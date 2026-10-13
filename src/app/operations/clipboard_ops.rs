@@ -52,6 +52,28 @@ impl ImageViewerApp {
                 .is_some_and(|snapshot| path_is_same_or_ancestor(path, Path::new(&snapshot.path)))
     }
 
+    /// Like `path_is_same_or_ancestor_of_open_panel`, but also covers every
+    /// tab: background workspaces' folders, and all non-live panel snapshots
+    /// (including the hidden panel tabs of the active workspace). The active
+    /// workspace's stored folder is skipped: it is only synced on tab
+    /// switches, and its live panels are checked directly.
+    pub(crate) fn path_is_same_or_ancestor_of_any_open_folder(&self, path: &Path) -> bool {
+        let active_tab = self.tab_manager.active_tab;
+        self.path_is_same_or_ancestor_of_open_panel(path)
+            || self
+                .tab_manager
+                .tabs
+                .iter()
+                .enumerate()
+                .any(|(index, tab)| {
+                    index != active_tab && path_is_same_or_ancestor(path, Path::new(&tab.path))
+                })
+            || self
+                .non_live_panel_paths()
+                .iter()
+                .any(|open| path_is_same_or_ancestor(path, open))
+    }
+
     pub(crate) fn path_is_archive_namespace(path: &Path) -> bool {
         if let Some((archive_path, _)) = crate::domain::file_entry::split_archive_path(path) {
             return std::fs::metadata(&archive_path)

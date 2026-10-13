@@ -8,6 +8,8 @@
 
 pub mod batch_rename;
 pub mod cache_state;
+pub mod cleanup_selection;
+pub mod cleanup_state;
 pub(crate) mod column_state;
 pub(crate) mod command_palette;
 pub mod copy_panel_state;

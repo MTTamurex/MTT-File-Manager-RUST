@@ -157,7 +157,12 @@ pub(super) fn invalidate_cached_panel_tab_listings_for_paths(
     });
 }
 
-pub(super) fn invalidate_all_inactive_panel_tab_listings(app: &mut ImageViewerApp) {
+/// Folders shown by panel snapshots that are not the live panels: every
+/// panel tab and inactive panel of background workspaces, plus the
+/// non-visible panel tabs of the active workspace. Keyed by normalized path.
+pub(super) fn non_live_panel_paths(
+    app: &ImageViewerApp,
+) -> std::collections::HashMap<String, PathBuf> {
     let active_workspace_id = app.tab_manager.active().id;
     let dual_panel_enabled = app.dual_panel_enabled;
     let focused_panel = app.dual_panel_active;
@@ -200,6 +205,12 @@ pub(super) fn invalidate_all_inactive_panel_tab_listings(app: &mut ImageViewerAp
             }
         }
     }
+
+    paths
+}
+
+pub(super) fn invalidate_all_inactive_panel_tab_listings(app: &mut ImageViewerApp) {
+    let paths = non_live_panel_paths(app);
 
     for path in paths.values() {
         app.directory_dirty_registry.mark_dirty(path);

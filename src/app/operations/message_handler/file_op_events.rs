@@ -347,6 +347,43 @@ impl ImageViewerApp {
                             self.handle_file_operation_finished(true);
                             self.request_global_search_refresh();
                         }
+                        FileOperationResult::CleanupDeleteCompleted {
+                            deleted_paths,
+                            already_gone,
+                            failed,
+                            partial_remaining,
+                            freed_bytes,
+                            permanent,
+                            aborted,
+                        } => {
+                            self.handle_cleanup_delete_completed(
+                                crate::app::operations::cleanup_ops::CleanupRunResult {
+                                    deleted_count: deleted_paths.len(),
+                                    failed,
+                                    freed_bytes,
+                                    permanent,
+                                    aborted,
+                                },
+                            );
+                            // Same refresh as a regular delete: active and
+                            // inactive panels, tabs, history and caches.
+                            // Items already gone are refreshed too.
+                            let mut removed_paths = deleted_paths;
+                            removed_paths.extend(already_gone);
+                            let affected_folders =
+                                crate::app::operations::cleanup_ops::cleanup_affected_folders(
+                                    &removed_paths,
+                                    &partial_remaining,
+                                );
+                            if !affected_folders.is_empty() {
+                                self.handle_delete_completed(
+                                    affected_folders,
+                                    removed_paths,
+                                    current_path_norm,
+                                );
+                                self.request_global_search_refresh();
+                            }
+                        }
                         FileOperationResult::Finished => self.handle_file_operation_finished(true),
                         FileOperationResult::FinishedNoRefresh => {
                             self.handle_file_operation_finished(false)

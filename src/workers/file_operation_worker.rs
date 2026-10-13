@@ -9,6 +9,8 @@ use windows::Win32::Foundation::HWND;
 use crate::domain::organizer_operation::OrganizerOperationId;
 use crate::domain::organizer_rule::OrganizerConflictPolicy;
 mod batch_outcome;
+mod cleanup;
+pub(crate) use cleanup::CleanupDeleteItem;
 mod handlers;
 mod message_pump;
 mod native_copy;
@@ -160,6 +162,23 @@ pub enum FileOperationResult {
     ClipboardMoveFailed {
         token: u64,
         message: String,
+    },
+    /// Cleanup run finished (its progress is shown by the operations panel
+    /// job). No generic Finished result follows — the cleanup handler owns
+    /// its own lifecycle.
+    CleanupDeleteCompleted {
+        deleted_paths: Vec<PathBuf>,
+        /// Items already removed by someone else: refreshed in views, but not
+        /// counted as deleted or freed by this run.
+        already_gone: Vec<PathBuf>,
+        /// (path, reason) for items that were not deleted.
+        failed: Vec<(PathBuf, String)>,
+        /// Failed folders the shell removed only partly: (path, bytes left).
+        partial_remaining: Vec<(PathBuf, u64)>,
+        /// Bytes freed (or moved to the Recycle Bin), from scan-time sizes.
+        freed_bytes: u64,
+        permanent: bool,
+        aborted: bool,
     },
 }
 
@@ -390,6 +409,18 @@ pub(crate) enum FileOperationRequest {
         paths: Vec<PathBuf>,
         hwnd: SendHwnd,
     },
+    /// Cleanup run: silent per-item deletes with per-item stale validation,
+    /// shown as a deletion job in the operations panel. Finishes with
+    /// `CleanupDeleteCompleted` (no generic Finished follows).
+    CleanupDelete {
+        items: Vec<cleanup::CleanupDeleteItem>,
+        permanent: bool,
+        /// Revalidation cutoff: items modified at/after this unix second are
+        /// skipped as "changed since the scan".
+        cutoff_unix: u64,
+        label: String,
+        hwnd: SendHwnd,
+    },
 }
 
 impl FileOperationRequest {
@@ -495,6 +526,21 @@ impl FileOperationRequest {
             hwnd: SendHwnd(hwnd),
         }
     }
+    pub(crate) fn cleanup_delete(
+        items: Vec<CleanupDeleteItem>,
+        permanent: bool,
+        cutoff_unix: u64,
+        label: String,
+        hwnd: HWND,
+    ) -> Self {
+        Self::CleanupDelete {
+            items,
+            permanent,
+            cutoff_unix,
+            label,
+            hwnd: SendHwnd(hwnd),
+        }
+    }
 
     /// Replaces the HWND in all variants that carry one.
     /// Used by the worker thread to substitute the UI-thread HWND with a
@@ -589,6 +635,19 @@ impl FileOperationRequest {
             },
             Self::EmptyRecycleBin { .. } => Self::EmptyRecycleBin { hwnd },
             Self::ShowProperties { paths, hwnd } => Self::ShowProperties { paths, hwnd },
+            Self::CleanupDelete {
+                items,
+                permanent,
+                cutoff_unix,
+                label,
+                ..
+            } => Self::CleanupDelete {
+                items,
+                permanent,
+                cutoff_unix,
+                label,
+                hwnd,
+            },
         }
     }
 }
@@ -774,6 +833,9 @@ fn run_file_operation_loop(
         let clipboard_paste_token = request.clipboard_paste_token();
         let organizer_operation = request.organizer_operation_context();
         let is_organizer_operation = organizer_operation.is_some();
+        // A cleanup run reports its own completion, also on panic (its
+        // outcome guard sends CleanupDeleteCompleted while unwinding).
+        let is_cleanup_delete = matches!(request, FileOperationRequest::CleanupDelete { .. });
 
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if native_copy::try_handle(&request, &result_sender, &copy_runtime) {
@@ -963,6 +1025,25 @@ fn run_file_operation_loop(
                     // No Finished message — fire-and-forget, dialog manages itself
                     return CompletionBehavior::NoFinished;
                 }
+                FileOperationRequest::CleanupDelete {
+                    items,
+                    permanent,
+                    cutoff_unix,
+                    label,
+                    hwnd,
+                } => {
+                    cleanup::handle_cleanup_delete(cleanup::CleanupDeleteContext {
+                        items,
+                        permanent,
+                        cutoff_unix,
+                        label,
+                        hwnd,
+                        result_sender: &result_sender,
+                        runtime: &copy_runtime,
+                    });
+                    // No Finished message — CleanupDeleteCompleted owns the lifecycle.
+                    return CompletionBehavior::NoFinished;
+                }
             }
             CompletionBehavior::SendFinished
         }));
@@ -976,6 +1057,13 @@ fn run_file_operation_loop(
                 let _ = result_sender.send(FileOperationResult::FinishedNoRefresh);
             }
             Ok(CompletionBehavior::NoFinished) => {}
+            Err(_) if is_cleanup_delete => {
+                // The cleanup outcome guard already reported the run as
+                // aborted; a generic failure + Finished would decrement the
+                // in-progress counter a second time.
+                log::error!("[FileOpWorker] cleanup run panicked");
+                diag_error("file_operation_worker", "cleanup_worker_panic", &[]);
+            }
             Err(e) => {
                 let (msg, panic_payload) = if let Some(s) = e.downcast_ref::<&str>() {
                     (s.to_string(), "str")

@@ -24,6 +24,7 @@
 
 mod archive_activation;
 mod batch_rename_selection;
+pub mod cleanup_ops;
 pub mod clipboard_ops;
 pub mod compression;
 pub mod context_menu;

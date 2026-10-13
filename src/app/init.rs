@@ -270,6 +270,9 @@ impl ImageViewerApp {
             date_format,
             tab_preferences,
             global_search_engine,
+            cleanup_age_hours,
+            cleanup_delete_mode,
+            cleanup_history,
         } = startup_preferences;
 
         copy_runtime.enabled.store(
@@ -1003,6 +1006,12 @@ impl ImageViewerApp {
                 prefetch_tx,
                 idle_warmup_tx,
                 pending_deletions,
+            ),
+
+            cleanup_state: crate::app::cleanup_state::CleanupState::with_persisted(
+                cleanup_age_hours,
+                cleanup_delete_mode,
+                cleanup_history,
             ),
 
             // BULK THUMBNAIL SCAN

@@ -1003,6 +1003,11 @@ pub fn handle_context_menu(app: &mut ImageViewerApp, ctx: &egui::Context) {
                         }
                     }
                 }
+                -85 => {
+                    if let Some(path) = context_menu.target_paths.first().cloned() {
+                        app.open_cleanup_modal(path);
+                    }
+                }
                 -90 => {}
                 // "Compress" submenu parent — leaf items dispatch via "compress:" command
                 -102 => {}

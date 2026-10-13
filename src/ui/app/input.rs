@@ -147,6 +147,11 @@ pub fn handle_input(app: &mut ImageViewerApp, ctx: &egui::Context) {
     if app.folder_export.is_some() {
         return;
     }
+    // The cleanup modal owns the keyboard: panel shortcuts (Delete, F2, …)
+    // must not act on the selection behind it.
+    if app.cleanup_state.is_open() {
+        return;
+    }
     if crate::app::operations::tabs::transfer_pending(ctx) {
         return;
     }

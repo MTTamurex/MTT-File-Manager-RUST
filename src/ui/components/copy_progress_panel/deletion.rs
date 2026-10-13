@@ -120,7 +120,12 @@ pub(super) fn card(ui: &mut egui::Ui, operation: &CopyOperation, paths: &[PathBu
         });
         ui.add_space(8.0);
         let expected_total = progress.total.load(Ordering::Relaxed);
-        let attempted = counts.permanent.saturating_add(failures);
+        // Recycled items count too: a cleanup run sent to the Recycle Bin
+        // reports a total and must advance like a permanent one.
+        let attempted = counts
+            .permanent
+            .saturating_add(counts.recycled)
+            .saturating_add(failures);
         if expected_total > 0 {
             let complete = outcome
                 .as_ref()

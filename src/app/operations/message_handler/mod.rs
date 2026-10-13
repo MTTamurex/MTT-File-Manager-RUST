@@ -68,6 +68,13 @@ impl ImageViewerApp {
         panel_tab_cache::invalidate_all_inactive_panel_tab_listings(self);
     }
 
+    /// Folders open in panel snapshots other than the live panels.
+    pub(in crate::app::operations) fn non_live_panel_paths(&self) -> Vec<PathBuf> {
+        panel_tab_cache::non_live_panel_paths(self)
+            .into_values()
+            .collect()
+    }
+
     pub(in crate::app::operations) fn has_panel_tab_snapshot_for_path(&self, path: &Path) -> bool {
         panel_tab_cache::has_panel_tab_snapshot_for_path(self, path)
     }

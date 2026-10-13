@@ -36,6 +36,7 @@ pub(super) fn handle_view_mode_input(app: &mut ImageViewerApp, ctx: &egui::Conte
         || app.folder_export.is_some()
         || app.show_tag_manager
         || app.batch_rename_state.is_some()
+        || app.cleanup_state.is_open()
         || app.is_item_dragging
         || app.file_panel_input_blocked_by_drag_move_confirmation()
     {

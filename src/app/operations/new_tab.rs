@@ -59,6 +59,7 @@ impl ImageViewerApp {
             || self.context_menu.is_open
             || self.show_tag_manager
             || self.batch_rename_state.is_some()
+            || self.cleanup_state.is_open()
             || self.renaming_state.is_some()
             || self.sidebar_renaming.is_some()
             || self.sidebar_folder_rename.is_some()

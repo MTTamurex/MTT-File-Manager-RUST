@@ -46,6 +46,13 @@ impl NotificationLevel {
     }
 }
 
+/// Button shown on a notification; dispatched by the UI when clicked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotificationAction {
+    /// Open the details (freed space, skipped items) of the last cleanup run.
+    ShowCleanupDetails,
+}
+
 /// A single notification message
 #[derive(Clone, Debug)]
 pub struct AppNotification {
@@ -55,6 +62,7 @@ pub struct AppNotification {
     pub created_at: Instant,
     pub duration: Option<Duration>,
     pub dismissible: bool,
+    pub action: Option<NotificationAction>,
     key: Option<&'static str>,
 }
 
@@ -68,6 +76,7 @@ impl AppNotification {
             created_at: Instant::now(),
             duration: Some(Duration::from_secs(6)),
             dismissible: false,
+            action: None,
             key: None,
         }
     }
@@ -95,6 +104,15 @@ impl AppNotification {
     /// With custom duration
     pub fn with_duration(mut self, duration: Duration) -> Self {
         self.duration = Some(duration);
+        self
+    }
+
+    /// Adds an action button. The notification then stays until the user
+    /// dismisses it or uses the action.
+    pub fn with_action(mut self, action: NotificationAction) -> Self {
+        self.action = Some(action);
+        self.duration = None;
+        self.dismissible = true;
         self
     }
 

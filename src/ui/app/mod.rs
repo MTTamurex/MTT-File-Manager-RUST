@@ -6,6 +6,7 @@ pub mod layers;
 pub mod lifecycle;
 pub mod menu_handler;
 mod navigation_input;
+mod notification_actions;
 pub mod notifications;
 pub mod panels;
 mod quick_search;

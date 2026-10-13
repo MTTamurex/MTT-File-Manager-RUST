@@ -813,6 +813,15 @@ impl ImageViewerApp {
                         .with_svg_icon("drive"),
                 );
             }
+            // Cleanup entry, only on drives that host cleanup roots.
+            if paths
+                .first()
+                .is_some_and(|path| Self::drive_has_cleanup_roots(path))
+            {
+                items.push(
+                    ContextMenuItem::new(-85, t!("context_menu.cleanup")).with_svg_icon("broom"),
+                );
+            }
         }
         let operation_location = explicit_operation_location
             .unwrap_or_else(|| std::path::Path::new(&self.navigation_state.current_path));
@@ -843,6 +852,14 @@ impl ImageViewerApp {
                     .with_svg_icon("terminal")
                     .enabled(!is_server_background),
             );
+            // Empty area of a drive root that hosts cleanup roots.
+            if operation_location.parent().is_none()
+                && Self::drive_has_cleanup_roots(operation_location)
+            {
+                items.push(
+                    ContextMenuItem::new(-85, t!("context_menu.cleanup")).with_svg_icon("broom"),
+                );
+            }
             if can_create_folder {
                 items.extend(background::folder_items(self));
             }

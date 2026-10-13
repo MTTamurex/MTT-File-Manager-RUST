@@ -69,6 +69,9 @@ pub(super) struct StartupPreferences {
     pub(super) tab_preferences: crate::app::tab_preferences::TabPreferences,
     pub(super) date_format: crate::domain::date_format::DateFormat,
     pub(super) global_search_engine: crate::workers::global_search_worker::SearchEngine,
+    pub(super) cleanup_age_hours: u64,
+    pub(super) cleanup_delete_mode: crate::domain::cleanup::CleanupDeleteMode,
+    pub(super) cleanup_history: Vec<crate::domain::cleanup::CleanupRunSummary>,
 }
 
 impl StartupPreferences {
@@ -374,6 +377,20 @@ impl StartupPreferences {
             .map(|value| value == "true")
             .unwrap_or(false);
 
+        let cleanup_age_hours = crate::app::cleanup_state::age_hours_from_preference(
+            prefs.get("cleanup_age_hours").map(String::as_str),
+        );
+        let cleanup_delete_mode = prefs
+            .get("cleanup_delete_mode")
+            .and_then(|value| {
+                crate::domain::cleanup::CleanupDeleteMode::from_preference_value(value)
+            })
+            .unwrap_or(crate::domain::cleanup::CleanupDeleteMode::Permanent);
+        let cleanup_history = prefs
+            .get("cleanup_history")
+            .map(|value| crate::domain::cleanup::CleanupRunSummary::decode_history(value))
+            .unwrap_or_default();
+
         Self {
             startup_location: crate::app::startup_location::StartupLocation::from_preference(
                 prefs
@@ -478,6 +495,9 @@ impl StartupPreferences {
             explorer_preferences: crate::app::explorer_preferences::ExplorerPreferences::load(
                 &prefs,
             ),
+            cleanup_age_hours,
+            cleanup_delete_mode,
+            cleanup_history,
         }
     }
 }
