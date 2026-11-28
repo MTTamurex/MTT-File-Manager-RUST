@@ -129,11 +129,20 @@ pub(super) fn run_organizer(
             }
         }
 
-        let mut next_command = match command_receiver.recv_timeout(Duration::from_millis(250)) {
-            Ok(command) => Some(command),
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => None,
-        };
+        // With no enabled rule there are no timers to run: sleep until the
+        // next command instead of ticking four times per second.
+        let any_enabled_rule = rules.iter().any(|rule| rule.enabled);
+        let dormant = crate::infrastructure::command_wait::rule_loop_is_dormant(
+            any_enabled_rule,
+            pending.is_empty(),
+            !any_enabled_rule && watcher_runtime.reflects(&rules),
+        );
+        let mut next_command =
+            match crate::infrastructure::command_wait::next_command(&command_receiver, dormant) {
+                crate::infrastructure::command_wait::NextCommand::Command(command) => Some(command),
+                crate::infrastructure::command_wait::NextCommand::Disconnected => break,
+                crate::infrastructure::command_wait::NextCommand::Tick => None,
+            };
         if shutdown.load(Ordering::Acquire) {
             break;
         }

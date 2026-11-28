@@ -187,6 +187,30 @@ pub fn disable_file_logging() {
     }
 }
 
+/// Check whether a real stderr console handle is attached.
+/// GUI-subsystem binaries launched from a shortcut (Explorer) have no console,
+/// so `GetStdHandle(STD_ERROR_HANDLE)` returns NULL or INVALID_HANDLE_VALUE.
+/// When launched from a terminal (`cargo run`, PowerShell), the handle is valid.
+#[cfg(target_os = "windows")]
+pub fn has_stderr_console() -> bool {
+    use std::os::windows::io::AsRawHandle;
+    let h = std::io::stderr().as_raw_handle() as usize;
+    // NULL = 0, INVALID_HANDLE_VALUE = usize::MAX (i.e. -1 as usize)
+    h != 0 && h != usize::MAX
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn has_stderr_console() -> bool {
+    true
+}
+
+/// Whether warnings reach a sink anyone can read: an attached console or the
+/// diagnostic log file. Without either, log records are discarded.
+pub fn logs_are_captured() -> bool {
+    static CONSOLE: OnceLock<bool> = OnceLock::new();
+    is_enabled() || *CONSOLE.get_or_init(has_stderr_console)
+}
+
 pub fn is_enabled() -> bool {
     LOGGER
         .get()

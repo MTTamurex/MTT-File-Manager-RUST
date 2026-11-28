@@ -28,6 +28,11 @@ pub(super) struct WatcherRuntime {
 }
 
 impl WatcherRuntime {
+    /// Whether the watcher was last configured for exactly these rules.
+    pub(super) fn reflects(&self, rules: &[OrganizerRule]) -> bool {
+        self.signature.as_ref() == Some(&watch_signature(rules))
+    }
+
     pub(super) fn new(
         event_sender: SyncSender<notify::Result<notify::Event>>,
         overflowed: Arc<AtomicBool>,

@@ -759,6 +759,11 @@ pub struct ImageViewerApp {
     /// Idle anchor (latest of user activity / restore) whose idle working-set
     /// trim has already been evaluated; prevents repeated idle wakeups.
     pub(crate) idle_trim_evaluated_for: Option<Instant>,
+    /// Deadline and trim success count while a due idle trim still waits for
+    /// a blocker to clear (see `idle_memory_trim`).
+    pub(crate) idle_trim_retry: Option<(Instant, u64)>,
+    /// Focus-loss instant whose first trim already bypassed the throttle.
+    pub(crate) unfocused_trim_requested_for: Option<Instant>,
     /// The monitor remains active for the full minimized lifetime. `pending`
     /// tracks whether the current rise still needs a successful trim.
     pub background_memory_trim_active: bool,

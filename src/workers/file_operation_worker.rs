@@ -702,14 +702,15 @@ pub(crate) fn start_file_operation_worker(
     archive_extract_sender: std::sync::mpsc::Sender<ArchiveExtractionRequest>,
     copy_runtime: Arc<crate::infrastructure::copy_engine::CopyRuntime>,
 ) {
+    let work_queue = message_pump::WorkQueue::start(receiver);
     for worker_id in 0..FILE_OPERATION_WORKERS {
-        let receiver = Arc::clone(&receiver);
+        let work_queue = work_queue.clone();
         let result_sender = result_sender.clone();
         let archive_extract_sender = archive_extract_sender.clone();
         let copy_runtime = copy_runtime.clone();
         let spawn_result = crate::spawn_named(&format!("file-op-worker-{worker_id}"), move || {
             run_file_operation_loop(
-                receiver,
+                work_queue,
                 result_sender,
                 archive_extract_sender,
                 copy_runtime,
@@ -727,7 +728,7 @@ pub(crate) fn start_file_operation_worker(
 }
 
 fn run_file_operation_loop(
-    receiver: Arc<crossbeam_channel::Receiver<FileOperationRequest>>,
+    work_queue: message_pump::WorkQueue,
     result_sender: std::sync::mpsc::Sender<FileOperationResult>,
     archive_extract_sender: std::sync::mpsc::Sender<ArchiveExtractionRequest>,
     copy_runtime: Arc<crate::infrastructure::copy_engine::CopyRuntime>,
@@ -762,7 +763,8 @@ fn run_file_operation_loop(
         );
     }
 
-    while let Some(request) = message_pump::receive(&receiver) {
+    work_queue.register_current_thread();
+    while let Some(request) = work_queue.receive() {
         // Substitute the UI-thread HWND with the worker-thread proxy.
         // Falls back to the original HWND if proxy creation failed.
         let request = match worker_proxy_hwnd {

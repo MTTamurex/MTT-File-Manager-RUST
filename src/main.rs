@@ -62,18 +62,6 @@ fn load_app_icon() -> Option<egui::IconData> {
     }
 }
 
-/// Check whether a real stderr console handle is attached.
-/// GUI-subsystem binaries launched from a shortcut (Explorer) have no console,
-/// so `GetStdHandle(STD_ERROR_HANDLE)` returns NULL or INVALID_HANDLE_VALUE.
-/// When launched from a terminal (`cargo run`, PowerShell), the handle is valid.
-#[cfg(target_os = "windows")]
-fn has_stderr_console() -> bool {
-    use std::os::windows::io::AsRawHandle;
-    let h = std::io::stderr().as_raw_handle() as usize;
-    // NULL = 0, INVALID_HANDLE_VALUE = usize::MAX (i.e. -1 as usize)
-    h != 0 && h != usize::MAX
-}
-
 /// Read startup-critical preferences with a single SQLite open before full app init.
 fn read_early_preferences(keys: &[&str]) -> std::collections::HashMap<String, String> {
     let mut values = std::collections::HashMap::new();
@@ -415,11 +403,12 @@ fn main() -> eframe::Result<()> {
     // Raising the floor to `warn` eliminates the vast majority of those
     // allocations while preserving actionable diagnostics.
     #[cfg(target_os = "windows")]
-    let default_filter = if has_stderr_console() {
-        "warn,wgpu_hal::vulkan::conv=error,mtt_file_manager=info"
-    } else {
-        "warn,wgpu_hal::vulkan::conv=error,mtt_file_manager=warn"
-    };
+    let default_filter =
+        if mtt_file_manager::infrastructure::diagnostic_logger::has_stderr_console() {
+            "warn,wgpu_hal::vulkan::conv=error,mtt_file_manager=info"
+        } else {
+            "warn,wgpu_hal::vulkan::conv=error,mtt_file_manager=warn"
+        };
     #[cfg(not(target_os = "windows"))]
     let default_filter = "warn,mtt_file_manager=info";
 

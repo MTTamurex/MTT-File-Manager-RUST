@@ -7,7 +7,7 @@ use notify::RecursiveMode;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
+use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -100,11 +100,20 @@ pub(crate) fn run_auto_tag(
             ui_ctx.request_repaint();
         }
 
-        let next_command = match command_receiver.recv_timeout(Duration::from_millis(250)) {
-            Ok(command) => Some(command),
-            Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => None,
-        };
+        // With no enabled rule there are no timers to run: sleep until the
+        // next command instead of ticking four times per second.
+        let any_enabled_rule = rules.iter().any(|rule| rule.enabled);
+        let dormant = crate::infrastructure::command_wait::rule_loop_is_dormant(
+            any_enabled_rule,
+            pending.is_empty(),
+            !any_enabled_rule && runtime.signature.as_ref() == Some(&watch_signature(&rules)),
+        );
+        let next_command =
+            match crate::infrastructure::command_wait::next_command(&command_receiver, dormant) {
+                crate::infrastructure::command_wait::NextCommand::Command(command) => Some(command),
+                crate::infrastructure::command_wait::NextCommand::Disconnected => break,
+                crate::infrastructure::command_wait::NextCommand::Tick => None,
+            };
         if context.shutdown.load(Ordering::Acquire) {
             break;
         }

@@ -227,6 +227,7 @@ pub fn track_window_state(app: &mut ImageViewerApp, ctx: &egui::Context) {
     let is_focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
     let mut restored_from_background = false;
     if is_focused && !app.was_focused {
+        app.resume_periodic_drive_refresh();
         let idle_secs = app
             .focus_lost_at
             .map(|t| t.elapsed().as_secs_f64())

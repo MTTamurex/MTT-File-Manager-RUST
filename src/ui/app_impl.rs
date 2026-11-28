@@ -30,7 +30,9 @@ struct RepaintDeadlineInputs {
     file_ops_in_progress: bool,
     clipboard_cleanup_pending: bool,
     preferences_save_elapsed: Option<Duration>,
-    drive_bitmask_check_elapsed: Duration,
+    /// `None` while unfocused: drive arrival/removal still wakes the app
+    /// through WM_DEVICECHANGE, and the fallback check runs on focus regain.
+    drive_bitmask_check_elapsed: Option<Duration>,
     drive_info_refresh_elapsed: Option<Duration>,
     drive_health_wakeup_in: Option<Duration>,
     background_memory_monitor_active: bool,
@@ -46,41 +48,49 @@ fn remaining_after_frame_check(elapsed: Duration, interval: Duration) -> Duratio
     }
 }
 
-fn next_background_repaint(inputs: RepaintDeadlineInputs) -> Duration {
-    let mut deadline = remaining_after_frame_check(
-        inputs.drive_bitmask_check_elapsed,
-        DRIVE_BITMASK_CHECK_INTERVAL,
-    );
+/// Earliest pending background deadline, or `None` when nothing needs a
+/// timed wakeup (workers and OS notifications still wake the app themselves).
+fn next_background_repaint(inputs: RepaintDeadlineInputs) -> Option<Duration> {
+    let mut deadline: Option<Duration> = None;
+    let mut consider = |remaining: Duration| {
+        deadline = Some(deadline.map_or(remaining, |current| current.min(remaining)));
+    };
+    if let Some(elapsed) = inputs.drive_bitmask_check_elapsed {
+        consider(remaining_after_frame_check(
+            elapsed,
+            DRIVE_BITMASK_CHECK_INTERVAL,
+        ));
+    }
 
     if inputs.file_ops_in_progress {
-        deadline = deadline.min(FILE_OP_REPAINT_INTERVAL);
+        consider(FILE_OP_REPAINT_INTERVAL);
     }
     if inputs.clipboard_cleanup_pending {
-        deadline = deadline.min(CLIPBOARD_CLEANUP_RETRY_INTERVAL);
+        consider(CLIPBOARD_CLEANUP_RETRY_INTERVAL);
     }
     if let Some(elapsed) = inputs.preferences_save_elapsed {
-        deadline = deadline.min(remaining_after_frame_check(
+        consider(remaining_after_frame_check(
             elapsed,
             PREFERENCES_FLUSH_INTERVAL,
         ));
     }
     if let Some(elapsed) = inputs.drive_info_refresh_elapsed {
-        deadline = deadline.min(remaining_after_frame_check(
+        consider(remaining_after_frame_check(
             elapsed,
             DRIVE_INFO_REFRESH_INTERVAL,
         ));
     }
     if let Some(remaining) = inputs.drive_health_wakeup_in {
-        deadline = deadline.min(remaining);
+        consider(remaining);
     }
     if inputs.background_memory_monitor_active {
-        deadline = deadline.min(BACKGROUND_MEMORY_MONITOR_INTERVAL);
+        consider(BACKGROUND_MEMORY_MONITOR_INTERVAL);
     }
     if let Some(remaining) = inputs.system_theme_poll_remaining {
-        deadline = deadline.min(remaining);
+        consider(remaining);
     }
     if let Some(remaining) = inputs.idle_trim_wakeup_in {
-        deadline = deadline.min(remaining);
+        consider(remaining);
     }
 
     deadline
@@ -94,8 +104,9 @@ fn changed_system_theme(current_dark: bool, apps_use_light_theme: Option<bool>) 
 impl ImageViewerApp {
     fn request_next_background_repaint(&self, ctx: &egui::Context) {
         let local_scope = crate::app::drive_state::DriveInfoRefreshScope::Local;
-        let drive_info_refresh_elapsed = (self.show_left_sidebar
-            || self.navigation_state.is_computer_view)
+        // Periodic drive-info refreshes pause while unfocused; no wakeup for them.
+        let drive_info_refresh_elapsed = (self.was_focused
+            && (self.show_left_sidebar || self.navigation_state.is_computer_view))
             .then(|| {
                 (!self.drive_state.drive_info_refresh.is_pending(local_scope))
                     .then(|| self.drive_state.drive_info_refresh.elapsed(local_scope))
@@ -110,23 +121,32 @@ impl ImageViewerApp {
             preferences_save_elapsed: self
                 .preferences_dirty
                 .then(|| self.preferences_last_save.elapsed()),
-            drive_bitmask_check_elapsed: self.drive_state.last_drive_bitmask_check.elapsed(),
+            drive_bitmask_check_elapsed: self
+                .was_focused
+                .then(|| self.drive_state.last_drive_bitmask_check.elapsed()),
             drive_info_refresh_elapsed,
             drive_health_wakeup_in: self.drive_health_next_wakeup_in(std::time::Instant::now()),
             background_memory_monitor_active: self.background_memory_trim_active,
-            system_theme_poll_remaining: (self.theme_mode == ThemeMode::System).then(|| {
-                SYSTEM_THEME_POLL_INTERVAL.saturating_sub(self.last_system_theme_poll.elapsed())
-            }),
+            // WM_SETTINGCHANGE wakes the app for theme changes; the fallback
+            // poll waits for focus like the other periodic checks.
+            system_theme_poll_remaining: (self.was_focused && self.theme_mode == ThemeMode::System)
+                .then(|| {
+                    SYSTEM_THEME_POLL_INTERVAL.saturating_sub(self.last_system_theme_poll.elapsed())
+                }),
             idle_trim_wakeup_in: self.idle_trim_wakeup_in(),
         });
-        ctx.request_repaint_after(deadline);
+        if let Some(deadline) = deadline {
+            ctx.request_repaint_after(deadline);
+        }
     }
 
     /// Keeps `ThemeMode::System` in sync with the Windows app mode.
     fn poll_system_theme(&mut self, ctx: &egui::Context) {
         let notified = crate::infrastructure::windows::device_change::take_system_theme_change();
         if self.theme_mode != ThemeMode::System
-            || (!notified && self.last_system_theme_poll.elapsed() < SYSTEM_THEME_POLL_INTERVAL)
+            || (!notified
+                && (!self.was_focused
+                    || self.last_system_theme_poll.elapsed() < SYSTEM_THEME_POLL_INTERVAL))
         {
             return;
         }
@@ -988,7 +1008,7 @@ mod tests {
             file_ops_in_progress: false,
             clipboard_cleanup_pending: false,
             preferences_save_elapsed: None,
-            drive_bitmask_check_elapsed: Duration::ZERO,
+            drive_bitmask_check_elapsed: Some(Duration::ZERO),
             drive_info_refresh_elapsed: None,
             drive_health_wakeup_in: None,
             background_memory_monitor_active: false,
@@ -1001,12 +1021,15 @@ mod tests {
     fn repaint_uses_earliest_pending_deadline() {
         let inputs = RepaintDeadlineInputs {
             preferences_save_elapsed: None,
-            drive_bitmask_check_elapsed: Duration::from_secs(1),
+            drive_bitmask_check_elapsed: Some(Duration::from_secs(1)),
             drive_info_refresh_elapsed: Some(Duration::from_millis(29_500)),
             ..idle_inputs()
         };
 
-        assert_eq!(next_background_repaint(inputs), Duration::from_millis(500));
+        assert_eq!(
+            next_background_repaint(inputs),
+            Some(Duration::from_millis(500))
+        );
     }
 
     #[test]
@@ -1016,7 +1039,10 @@ mod tests {
             ..idle_inputs()
         };
 
-        assert_eq!(next_background_repaint(inputs), Duration::from_millis(750));
+        assert_eq!(
+            next_background_repaint(inputs),
+            Some(Duration::from_millis(750))
+        );
     }
 
     #[test]
@@ -1026,7 +1052,10 @@ mod tests {
             ..idle_inputs()
         };
 
-        assert_eq!(next_background_repaint(inputs), Duration::from_millis(100));
+        assert_eq!(
+            next_background_repaint(inputs),
+            Some(Duration::from_millis(100))
+        );
     }
 
     #[test]
@@ -1036,32 +1065,41 @@ mod tests {
             ..idle_inputs()
         };
 
-        assert_eq!(next_background_repaint(inputs), Duration::from_secs(1));
+        assert_eq!(
+            next_background_repaint(inputs),
+            Some(Duration::from_secs(1))
+        );
     }
 
     #[test]
     fn idle_repaint_uses_low_frequency_drive_and_theme_fallbacks() {
         let inputs = RepaintDeadlineInputs {
-            drive_bitmask_check_elapsed: Duration::from_secs(5),
+            drive_bitmask_check_elapsed: Some(Duration::from_secs(5)),
             system_theme_poll_remaining: Some(Duration::from_secs(10)),
             ..idle_inputs()
         };
 
-        assert_eq!(next_background_repaint(inputs), Duration::from_secs(10));
+        assert_eq!(
+            next_background_repaint(inputs),
+            Some(Duration::from_secs(10))
+        );
     }
 
     #[test]
     fn idle_maintenance_does_not_restore_a_fast_polling_loop() {
         assert_eq!(
             next_background_repaint(idle_inputs()),
-            Duration::from_secs(30)
+            Some(Duration::from_secs(30))
         );
         let inputs = RepaintDeadlineInputs {
             drive_info_refresh_elapsed: Some(Duration::ZERO),
             system_theme_poll_remaining: Some(Duration::from_secs(30)),
             ..idle_inputs()
         };
-        assert_eq!(next_background_repaint(inputs), Duration::from_secs(30));
+        assert_eq!(
+            next_background_repaint(inputs),
+            Some(Duration::from_secs(30))
+        );
     }
 
     #[test]
@@ -1080,7 +1118,20 @@ mod tests {
             ..idle_inputs()
         };
 
-        assert_eq!(next_background_repaint(inputs), Duration::from_secs(8));
+        assert_eq!(
+            next_background_repaint(inputs),
+            Some(Duration::from_secs(8))
+        );
+    }
+
+    #[test]
+    fn unfocused_idle_window_needs_no_timed_wakeup() {
+        let inputs = RepaintDeadlineInputs {
+            drive_bitmask_check_elapsed: None,
+            ..idle_inputs()
+        };
+
+        assert_eq!(next_background_repaint(inputs), None);
     }
 
     #[test]
@@ -1090,7 +1141,10 @@ mod tests {
             ..idle_inputs()
         };
 
-        assert_eq!(next_background_repaint(inputs), Duration::from_secs(2));
+        assert_eq!(
+            next_background_repaint(inputs),
+            Some(Duration::from_secs(2))
+        );
     }
 
     #[test]
@@ -1153,7 +1207,10 @@ mod tests {
             ..idle_inputs()
         };
 
-        assert_eq!(next_background_repaint(inputs), Duration::from_millis(400));
+        assert_eq!(
+            next_background_repaint(inputs),
+            Some(Duration::from_millis(400))
+        );
     }
 
     #[test]
@@ -1171,6 +1228,9 @@ mod tests {
             ..idle_inputs()
         };
 
-        assert_eq!(next_background_repaint(inputs), Duration::from_millis(600));
+        assert_eq!(
+            next_background_repaint(inputs),
+            Some(Duration::from_millis(600))
+        );
     }
 }

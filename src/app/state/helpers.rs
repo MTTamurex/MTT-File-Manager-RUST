@@ -51,6 +51,17 @@ const WORKING_SET_TRIM_FOLLOW_UP_DELAYS: &[Duration] = &[
     Duration::from_millis(2500),
     Duration::from_millis(6000),
 ];
+/// Idle trims also re-trim late: memory touched by work that finishes after the
+/// first follow-ups (icon workers, watchers) is released without waking the UI,
+/// which matters when an idle window draws no frames at all. Any activity
+/// cancels the series through the trim epoch.
+const WORKING_SET_IDLE_TRIM_DELAYS: &[Duration] = &[
+    Duration::from_millis(750),
+    Duration::from_millis(2500),
+    Duration::from_millis(6000),
+    Duration::from_secs(20),
+    Duration::from_secs(60),
+];
 const WORKING_SET_TRIM_MIN_INTERVAL: Duration = Duration::from_secs(10);
 const WORKING_SET_TRIM_ACTIVITY_GRACE: Duration = Duration::from_secs(1);
 const BACKGROUND_MEMORY_DIAGNOSTIC_INTERVAL: Duration = Duration::from_secs(30);
@@ -1291,15 +1302,14 @@ impl ImageViewerApp {
         } else if !blocked && was_blocked {
             crate::infrastructure::diagnostic_logger::diag_info("memory_trim", "unblocked", &[]);
             if self.uses_aggressive_gpu_memory_policy()
-                && (self.background_memory_trim_active
-                    || self.last_restore_time.elapsed() >= WORKING_SET_TRIM_MIN_INTERVAL)
+                && (self.background_memory_trim_active || self.idle_trim_restore_settled())
                 && current_process_memory_snapshot().is_some_and(|snapshot| {
                     snapshot.working_set_bytes >= LOW_RAM_GPU_IDLE_WS_TRIM_MIN_BYTES
                 })
             {
                 request_process_working_set_trim_series(
                     format!("gpu activity completed backend={}", self.active_gpu_backend),
-                    WORKING_SET_TRIM_FOLLOW_UP_DELAYS,
+                    WORKING_SET_IDLE_TRIM_DELAYS,
                     false,
                 );
             }
@@ -2211,26 +2221,43 @@ impl ImageViewerApp {
     ) {
         if !self.uses_aggressive_gpu_memory_policy()
             || !self.idle_trim_delay_elapsed()
-            || self.last_restore_time.elapsed() < WORKING_SET_TRIM_MIN_INTERVAL
+            || !self.idle_trim_restore_settled()
         {
             return;
         }
         // The idle deadline was reached: stop requesting dedicated wakeups for
         // this idle period. A blocked trim is retried when work completes.
         self.mark_idle_trim_evaluated();
-        if working_set_trim_blocked || working_set_bytes < LOW_RAM_GPU_IDLE_WS_TRIM_MIN_BYTES {
+        if working_set_bytes < LOW_RAM_GPU_IDLE_WS_TRIM_MIN_BYTES {
+            return;
+        }
+        if working_set_trim_blocked {
+            // Re-check every maintenance pass until the blocker clears: workers
+            // that finish without a visible change do not request a frame.
+            self.arm_idle_trim_retry();
             return;
         }
 
-        request_process_working_set_trim_series(
-            format!(
-                "gpu idle backend={} ws={:.1}MB",
-                self.active_gpu_backend,
-                working_set_bytes as f64 / 1024.0 / 1024.0
-            ),
-            WORKING_SET_TRIM_FOLLOW_UP_DELAYS,
-            false,
+        let reason = format!(
+            "gpu idle backend={} ws={:.1}MB",
+            self.active_gpu_backend,
+            working_set_bytes as f64 / 1024.0 / 1024.0
         );
+        let requested = if let Some(focus_lost_at) = self.take_unfocused_trim_bypass() {
+            spawn_process_working_set_trim_series(
+                reason,
+                WORKING_SET_IDLE_TRIM_DELAYS,
+                false,
+                None,
+                Some(focus_lost_at),
+            )
+        } else {
+            request_process_working_set_trim_series(reason, WORKING_SET_IDLE_TRIM_DELAYS, false)
+        };
+        if requested {
+            // The series is running; no further wakeups needed for it.
+            self.idle_trim_retry = None;
+        }
     }
 
     pub(crate) fn estimated_visible_grid_items(&self) -> usize {
@@ -2504,6 +2531,34 @@ fn request_process_working_set_trim_series_with_completion(
     require_minimized: bool,
     completion: Option<std::sync::mpsc::Sender<bool>>,
 ) -> bool {
+    spawn_process_working_set_trim_series(reason, delays, require_minimized, completion, None)
+}
+
+/// Whether a new trim series may start.
+///
+/// Normally a request is dropped when another one started within
+/// `WORKING_SET_TRIM_MIN_INTERVAL`. With `bypass_since`, it is dropped only
+/// when a series already started at or after that instant (e.g. the focus
+/// loss), so an earlier series cannot hold it back and none is duplicated.
+fn trim_request_allowed(
+    now: Instant,
+    last: Option<Instant>,
+    bypass_since: Option<Instant>,
+) -> bool {
+    match (last, bypass_since) {
+        (None, _) => true,
+        (Some(last), Some(since)) => last < since,
+        (Some(last), None) => now.duration_since(last) >= WORKING_SET_TRIM_MIN_INTERVAL,
+    }
+}
+
+fn spawn_process_working_set_trim_series(
+    reason: String,
+    delays: &'static [Duration],
+    require_minimized: bool,
+    completion: Option<std::sync::mpsc::Sender<bool>>,
+    bypass_since: Option<Instant>,
+) -> bool {
     if process_working_set_trim_disabled() {
         return false;
     }
@@ -2516,10 +2571,7 @@ fn request_process_working_set_trim_series_with_completion(
         .get_or_init(|| Mutex::new(None))
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if last_trim
-        .as_ref()
-        .is_some_and(|last| now.duration_since(*last) < WORKING_SET_TRIM_MIN_INTERVAL)
-    {
+    if !trim_request_allowed(now, *last_trim, bypass_since) {
         return false;
     }
     *last_trim = Some(now);
@@ -2764,6 +2816,45 @@ fn current_process_memory_snapshot() -> Option<ProcessMemorySnapshot> {
 #[cfg(not(target_os = "windows"))]
 fn current_process_memory_snapshot() -> Option<ProcessMemorySnapshot> {
     None
+}
+
+#[cfg(test)]
+mod trim_request_throttle_tests {
+    use super::*;
+
+    #[test]
+    fn regular_requests_respect_the_minimum_interval() {
+        let now = Instant::now();
+        assert!(trim_request_allowed(now, None, None));
+        assert!(!trim_request_allowed(
+            now,
+            Some(now - Duration::from_secs(3)),
+            None
+        ));
+        assert!(trim_request_allowed(
+            now,
+            Some(now - WORKING_SET_TRIM_MIN_INTERVAL),
+            None
+        ));
+    }
+
+    #[test]
+    fn focus_loss_bypass_ignores_older_series_but_never_duplicates() {
+        let now = Instant::now();
+        let lost = now - Duration::from_secs(2);
+        // A series from before the focus loss (scroll pause) does not hold it back.
+        assert!(trim_request_allowed(
+            now,
+            Some(lost - Duration::from_secs(1)),
+            Some(lost)
+        ));
+        // A series that already started after the focus loss covers it.
+        assert!(!trim_request_allowed(
+            now,
+            Some(lost + Duration::from_millis(500)),
+            Some(lost)
+        ));
+    }
 }
 
 #[cfg(test)]

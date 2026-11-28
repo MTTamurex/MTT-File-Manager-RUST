@@ -5,6 +5,7 @@ pub mod app_state_db;
 pub mod archive_create;
 pub mod archive_extract;
 pub mod auto_tag;
+pub(crate) mod command_wait;
 pub mod copy_engine;
 pub mod db_utils;
 pub mod delete_engine;

@@ -174,8 +174,22 @@ impl ImageViewerApp {
         });
     }
 
+    /// Runs the fallback drive polling right away after focus returns: the
+    /// periodic scans pause while the window is unfocused.
+    pub(crate) fn resume_periodic_drive_refresh(&mut self) {
+        let interval = Duration::from_millis(DRIVE_BITMASK_CHECK_INTERVAL_MS);
+        if let Some(due) = Instant::now().checked_sub(interval) {
+            self.drive_state.last_drive_bitmask_check = due;
+        }
+    }
+
     pub fn refresh_drives_if_needed(&mut self) {
         let now = Instant::now();
+        // Periodic scans (drive list, cloud roots, free space, provider icons)
+        // pause while unfocused so an idle background window does no work that
+        // regrows its working set. Device arrival/removal still has the
+        // immediate WM_DEVICECHANGE path, and the cheap bitmask check below.
+        let periodic_scans_allowed = self.was_focused;
         if take_due_drive_bitmask_check(&mut self.drive_state.last_drive_bitmask_check, now) {
             let current_bitmask = crate::infrastructure::windows::get_logical_drives_bitmask();
             if current_bitmask != self.drive_state.last_drive_bitmask {
@@ -187,13 +201,17 @@ impl ImageViewerApp {
                 self.drive_state.last_drive_bitmask = current_bitmask;
                 self.drive_state.last_drive_full_refresh = now;
                 self.reload_drive_list_async();
-            } else if drive_full_refresh_is_due(self.drive_state.last_drive_full_refresh, now) {
+            } else if periodic_scans_allowed
+                && drive_full_refresh_is_due(self.drive_state.last_drive_full_refresh, now)
+            {
                 self.drive_state.last_drive_full_refresh = now;
                 self.reload_drive_list_quietly();
             }
         }
 
-        if self.navigation_state.is_computer_view || self.show_left_sidebar {
+        if periodic_scans_allowed
+            && (self.navigation_state.is_computer_view || self.show_left_sidebar)
+        {
             if !self
                 .drive_state
                 .drive_info_refresh

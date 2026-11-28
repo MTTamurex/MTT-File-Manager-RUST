@@ -869,6 +869,8 @@ impl ImageViewerApp {
             last_user_activity: Instant::now(),
             startup_memory_trim: initial_restore_time.into(),
             idle_trim_evaluated_for: None,
+            idle_trim_retry: None,
+            unfocused_trim_requested_for: None,
 
             // INACTIVITY RECOVERY
             last_restore_time: initial_restore_time,
