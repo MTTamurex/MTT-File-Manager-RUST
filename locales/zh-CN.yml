@@ -726,7 +726,7 @@ settings:
   graphics: "图形"
   graphics_description: "配置图形渲染后端。"
   backend_title: "图形后端"
-  backend_description: "选择图形渲染后端。自动模式使用 DirectX 12；当连接显示器的 GPU 为 Intel 时改用 Vulkan，因为其 DirectX 12 驱动存在内存泄漏。也可选用 Vulkan 或 Glow+OpenGL。更改后端需要重启应用才能生效。"
+  backend_description: "选择图形渲染后端。自动模式使用 DirectX 12；当连接显示器的 GPU 为 Intel 时改用 Vulkan，因为其 DirectX 12 驱动目前存在内存泄漏。也可选用 Vulkan 或 OpenGL。更改后端需要重启应用才能生效。"
   backend_automatic: "自动（DirectX 12；Intel GPU 上使用 Vulkan）"
   backend_active: "当前后端："
   gpu_active: "当前 GPU："
