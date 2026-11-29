@@ -4,7 +4,6 @@ use eframe::{egui_wgpu, wgpu};
 use std::sync::Arc;
 
 pub mod glow_pacing;
-pub mod intel_vulkan;
 pub mod tuning;
 
 pub const WGPU_REQUIRED_MAX_TEXTURE_DIMENSION_2D: u32 = 8192;
@@ -145,8 +144,7 @@ const INTEL_PCI_VENDOR_ID: u32 = 0x8086;
 /// GPU uses hardware independent flip. Measured on a UHD 730 driving the
 /// monitor: with the main window alpha-composited by DWM, 15% of the frames
 /// never reached the screen; composed as opaque (`make_root_window_opaque`),
-/// all of them did. DirectX 12 is not an alternative there: its present leaks
-/// memory (see `intel_vulkan`).
+/// all of them did.
 pub fn vulkan_presents_by_copy(backend: wgpu::Backend, vendor: u32) -> bool {
     backend == wgpu::Backend::Vulkan && vendor == INTEL_PCI_VENDOR_ID
 }

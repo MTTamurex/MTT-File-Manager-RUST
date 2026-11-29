@@ -65,13 +65,3 @@ fn direct_launch_uses_the_managers_fallback_order_and_legacy_preferences() {
         );
     }
 }
-
-#[test]
-fn vulkan_first_keeps_the_other_fallbacks_in_order() {
-    use GraphicsBackend::*;
-    assert_eq!(
-        vulkan_first(vec![Dx12, Vulkan, Glow]),
-        vec![Vulkan, Dx12, Glow]
-    );
-    assert_eq!(vulkan_first(vec![Glow]), vec![Glow]);
-}

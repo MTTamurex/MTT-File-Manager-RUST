@@ -199,17 +199,10 @@ impl StartupRenderer {
     }
 }
 
-fn startup_renderers(preference: Option<&str>, vulkan_first: bool) -> &'static [StartupRenderer] {
+fn startup_renderers(preference: Option<&str>) -> &'static [StartupRenderer] {
     match preference {
         Some("vulkan") => &[StartupRenderer::Vulkan, StartupRenderer::Glow],
         Some("glow") => &[StartupRenderer::Glow],
-        // Intel's DirectX 12 driver leaks memory on every present
-        // (see gpu_backend::intel_vulkan); DirectX 12 stays as the fallback.
-        _ if vulkan_first => &[
-            StartupRenderer::Vulkan,
-            StartupRenderer::Automatic,
-            StartupRenderer::Glow,
-        ],
         _ => &[
             StartupRenderer::Automatic,
             StartupRenderer::Vulkan,
@@ -329,8 +322,7 @@ fn run_main_app_with_fallback(
     preference: Option<&str>,
     startup_folder: Option<PathBuf>,
 ) -> (eframe::Result<()>, bool) {
-    let vulkan_first = mtt_file_manager::gpu_backend::intel_vulkan::prefers_vulkan(preference);
-    let renderers = startup_renderers(preference, vulkan_first);
+    let renderers = startup_renderers(preference);
     for (index, renderer) in renderers.iter().copied().enumerate() {
         let (result, app_started) =
             run_main_app_attempt(viewport.clone(), renderer, startup_folder.clone());
@@ -830,43 +822,23 @@ mod tests {
     #[test]
     fn automatic_renderer_has_vulkan_and_glow_fallbacks() {
         assert_eq!(
-            startup_renderers(Some("auto"), false),
+            startup_renderers(Some("auto")),
             &[
                 StartupRenderer::Automatic,
                 StartupRenderer::Vulkan,
                 StartupRenderer::Glow,
             ]
         );
-        assert_eq!(
-            startup_renderers(None, false),
-            startup_renderers(Some("auto"), false)
-        );
-    }
-
-    #[test]
-    fn automatic_renderer_on_intel_tries_vulkan_before_directx_12() {
-        assert_eq!(
-            startup_renderers(Some("auto"), true),
-            &[
-                StartupRenderer::Vulkan,
-                StartupRenderer::Automatic,
-                StartupRenderer::Glow,
-            ]
-        );
+        assert_eq!(startup_renderers(None), startup_renderers(Some("auto")));
     }
 
     #[test]
     fn explicit_renderer_only_falls_back_to_more_compatible_options() {
-        for vulkan_first in [false, true] {
-            assert_eq!(
-                startup_renderers(Some("vulkan"), vulkan_first),
-                &[StartupRenderer::Vulkan, StartupRenderer::Glow]
-            );
-            assert_eq!(
-                startup_renderers(Some("glow"), vulkan_first),
-                &[StartupRenderer::Glow]
-            );
-        }
+        assert_eq!(
+            startup_renderers(Some("vulkan")),
+            &[StartupRenderer::Vulkan, StartupRenderer::Glow]
+        );
+        assert_eq!(startup_renderers(Some("glow")), &[StartupRenderer::Glow]);
     }
 
     #[test]

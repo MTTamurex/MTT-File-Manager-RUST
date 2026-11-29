@@ -220,6 +220,39 @@ Dedicated image, PDF, DOCX, XLSX, and text viewer windows launched from MTT inhe
 
 Independently launched viewers use the saved preference: DirectX 12/default can fall back to Vulkan and then Glow; Vulkan can fall back to Glow; an explicit Glow preference uses Glow only. Fallback applies only to renderer initialization failures before viewer creation, not to file-loading or runtime errors. DirectX 12 viewers use DirectComposition, present updated content during resizing, and hide after close acceptance before graphics resources are released.
 
+## Known Issues
+
+### RivaTuner Statistics Server memory leak in DirectX 12 applications on multi-GPU systems
+
+**Symptom:** RivaTuner Statistics Server (RTSS), the overlay and frame rate limiter distributed with MSI Afterburner, leaks memory inside DirectX 12 applications that it hooks on some multi-GPU systems. This affects any such application, MTT included: its memory use grows steadily while the window is redrawn (scrolling, animations, video playback) and is released only when the application is closed.
+
+**When it happens:** only when all of the following apply:
+
+- **RTSS** is running and hooks the application, which it does by default while it is open.
+- The computer has an **NVIDIA GPU**.
+- The application renders with **DirectX 12** on a GPU that is **not** NVIDIA. MTT renders on the GPU connected to the monitor, so for MTT this happens when the monitor is driven by an integrated GPU, including laptops where the integrated GPU drives the display (NVIDIA Optimus).
+
+If any of these conditions is missing, memory stays stable.
+
+**Cause:** on every presented frame, the RTSS hook calls NVIDIA's NVAPI library inside the hooked application. When the frame comes from a non-NVIDIA GPU, each call creates a DXGI factory that is never released. A minimal DirectX 12 test program that only presents empty frames leaks the same way while RTSS is running and not at all once RTSS is closed or the program is excluded from RTSS, so the leak is not in MTT, its rendering library (`wgpu`), or the graphics drivers.
+
+**Measurements** (RTSS 7.3.7, Intel UHD Graphics 730, DirectX 12):
+
+| RTSS configuration | Memory growth per frame |
+|---|---|
+| Default settings | about 115 KB |
+| **Inject NVIDIA Reflex latency markers** disabled | about 16 KB |
+| Frame rate limit, frame rate limiter, or On-Screen Display support also disabled | about 16 KB (no change) |
+| RTSS closed, or the application excluded from detection | none |
+
+AMD integrated GPUs were not tested; they are expected to behave the same, because RTSS loads NVAPI whenever an NVIDIA GPU is present.
+
+**Workarounds:**
+
+1. **Exclude MTT from RTSS (recommended).** Open RTSS, click **Add**, select `mtt-file-manager.exe` in MTT's installation folder, and with the new profile selected set **Application detection level** to **None**. The standalone viewers run from the same executable, so this profile covers them too. RTSS overlays and frame limiting keep working in other applications.
+2. **Use Vulkan.** Select **Vulkan** in **Settings > Graphics** and restart MTT. No memory growth was observed with Vulkan while RTSS was running.
+3. **Reduce the growth.** If MTT must stay hooked by RTSS, disable **Inject NVIDIA Reflex latency markers** in RTSS **Setup**. This removes about 85% of the growth, but not all of it.
+
 ## Prerequisites
 
 - **Windows 10 or newer, 64-bit** — The installer targets x64-compatible Windows systems.

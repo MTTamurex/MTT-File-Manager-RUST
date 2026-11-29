@@ -3,8 +3,7 @@ use crate::ui::theme;
 use eframe::egui::{self, RichText};
 use rust_i18n::t;
 
-/// `None` labels are translated: the automatic renderer is DirectX 12, except
-/// on an Intel GPU where it is Vulkan (see `gpu_backend::intel_vulkan`).
+/// `None` labels are translated.
 const BACKENDS: &[(&str, Option<&str>)] = &[
     ("auto", None),
     ("vulkan", Some("Vulkan")),
