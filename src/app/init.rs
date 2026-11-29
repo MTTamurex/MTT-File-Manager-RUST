@@ -1178,7 +1178,6 @@ impl ImageViewerApp {
         }
         app.gpu_cross_adapter_display =
             crate::gpu_backend::log_display_adapter_topology(cc, &app.active_gpu_device);
-        app.video_gpu_preference.set_current();
         #[cfg(target_os = "windows")]
         {
             crate::infrastructure::windows::window_subclass::set_cross_adapter_presentation(
@@ -1187,6 +1186,13 @@ impl ImageViewerApp {
             app.gpu_single_adapter =
                 crate::infrastructure::windows::gpu_topology::hardware_adapter_count() == Some(1);
         }
+        // With a single GPU every option resolves to it, so the disabled list
+        // shows (and the next save stores) Automatic instead of a stale choice.
+        if app.gpu_single_adapter {
+            app.video_gpu_preference =
+                crate::ui::components::mpv::video_gpu::VideoGpuPreference::Automatic;
+        }
+        app.video_gpu_preference.set_current();
         if let Some(render_state) = &cc.wgpu_render_state {
             let info = render_state.adapter.get_info();
             if crate::gpu_backend::vulkan_presents_by_copy(info.backend, info.vendor) {
