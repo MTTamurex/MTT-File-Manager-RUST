@@ -1449,6 +1449,8 @@ disk_analysis:
   retry: "重试"
   used_of: "已用%{used} / 总%{total}"
   drill_hint: "点击打开文件夹"
+  restricted_items: "受限项目"
+  restricted_hint: "您无权查看其中的内容"
   open_in_main_app: "在主程序打开"
   logical_size: "文件大小"
   allocated_size: "占用空间"

@@ -4,6 +4,7 @@ use mtt_search_protocol::{DiskAnalysisRecord, DiskAnalysisSnapshot};
 fn state_with_queries() -> DiskAnalysisState {
     let mut state = DiskAnalysisState::new();
     state.model = Some(Arc::new(DiskAnalysisModel::build(DiskAnalysisSnapshot {
+        restricted: Default::default(),
         drive_letter: 'C',
         records: vec![DiskAnalysisRecord {
             frn: 5,
@@ -100,6 +101,7 @@ fn column_direction_and_grouping_changes_reselect_rows_and_reject_stale_results(
 fn query_worker_uses_requested_table_order_not_chart_metric() {
     use crate::app::disk_analysis_sorting::LargestGrouping;
     let model = Arc::new(DiskAnalysisModel::build(DiskAnalysisSnapshot {
+        restricted: Default::default(),
         drive_letter: 'C',
         records: vec![
             DiskAnalysisRecord {

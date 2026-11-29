@@ -305,6 +305,7 @@ mod tests {
             });
         }
         DiskAnalysisModel::build(DiskAnalysisSnapshot {
+            restricted: Default::default(),
             drive_letter: 'C',
             records,
         })
@@ -391,6 +392,7 @@ mod tests {
             is_reparse: false,
         };
         DiskAnalysisModel::build(DiskAnalysisSnapshot {
+            restricted: Default::default(),
             drive_letter: 'C',
             records: vec![
                 DiskAnalysisRecord {
@@ -508,6 +510,7 @@ mod tests {
         // under Allocated — callers must show an explicit empty state.
         use mtt_search_protocol::DiskAnalysisRecord;
         let model = DiskAnalysisModel::build(DiskAnalysisSnapshot {
+            restricted: Default::default(),
             drive_letter: 'C',
             records: vec![
                 DiskAnalysisRecord {

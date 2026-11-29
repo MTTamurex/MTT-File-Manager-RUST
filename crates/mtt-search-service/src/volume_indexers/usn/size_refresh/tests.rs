@@ -34,7 +34,7 @@ fn legacy_size_repair_restores_zero_and_shrunk_values_for_every_consumer() {
     assert!(index.dir_modified_at.contains_key(&10));
     index.state = crate::file_index::IndexState::Ready;
     let handle = crate::volume_indices::handle_from(index);
-    let snapshot = crate::disk_analysis::build_snapshot(&handle).unwrap();
+    let snapshot = crate::disk_analysis::build_snapshot(&handle, None).unwrap();
     let files: Vec<_> = snapshot.records.iter().filter(|r| !r.is_dir).collect();
     assert_eq!(files.len(), 2);
     assert!(files

@@ -1454,6 +1454,8 @@ disk_analysis:
   retry: "Tentar novamente"
   used_of: "%{used} usados de %{total}"
   drill_hint: "Clique para abrir a pasta"
+  restricted_items: "Itens restritos"
+  restricted_hint: "Você não tem permissão para ver o conteúdo"
   open_in_main_app: "Abrir no app principal"
   logical_size: "Tamanho do arquivo"
   allocated_size: "Espaço em disco"

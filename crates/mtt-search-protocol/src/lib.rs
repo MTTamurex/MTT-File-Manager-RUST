@@ -334,6 +334,7 @@ mod tests {
         ));
 
         let resp = SearchResponse::DiskAnalysis(Box::new(DiskAnalysisSnapshot {
+            restricted: Default::default(),
             drive_letter: 'D',
             records: vec![DiskAnalysisRecord {
                 frn: 5,
@@ -361,12 +362,14 @@ mod tests {
         assert!(validate_disk_analysis_record_count(MAX_DISK_ANALYSIS_RECORDS + 1).is_err());
 
         let snapshot = DiskAnalysisSnapshot {
+            restricted: Default::default(),
             drive_letter: 'C',
             records: Vec::new(),
         };
         assert!(snapshot.validate().is_ok());
 
         let bad_letter = DiskAnalysisSnapshot {
+            restricted: Default::default(),
             drive_letter: '7',
             records: Vec::new(),
         };

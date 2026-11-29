@@ -964,6 +964,7 @@ mod tests {
 
     fn model(letter: char) -> Arc<DiskAnalysisModel> {
         Arc::new(DiskAnalysisModel::build(DiskAnalysisSnapshot {
+            restricted: Default::default(),
             drive_letter: letter,
             records: vec![DiskAnalysisRecord {
                 frn: 5,
@@ -1166,6 +1167,7 @@ mod tests {
     fn reveal_file_drills_into_parent_and_selects() {
         let mut state = DiskAnalysisState::new();
         let m = Arc::new(DiskAnalysisModel::build(DiskAnalysisSnapshot {
+            restricted: Default::default(),
             drive_letter: 'C',
             records: vec![
                 DiskAnalysisRecord {
@@ -1238,6 +1240,7 @@ mod tests {
     fn same_model_navigation_preserves_duplicate_report() {
         let mut state = DiskAnalysisState::new();
         let m = Arc::new(DiskAnalysisModel::build(DiskAnalysisSnapshot {
+            restricted: Default::default(),
             drive_letter: 'C',
             records: vec![
                 DiskAnalysisRecord {

@@ -12,6 +12,7 @@ fn state() -> DiskAnalysisState {
         is_reparse: false,
     };
     let model = Arc::new(DiskAnalysisModel::build(DiskAnalysisSnapshot {
+        restricted: Default::default(),
         drive_letter: 'C',
         records: vec![
             record(5, 5, "", 0, 0, true),

@@ -67,7 +67,7 @@ fn unavailable_identity_retains_readable_search_results() {
 }
 
 #[test]
-fn simulated_trusted_identity_keeps_all_three_handlers_functional_and_totals_complete() {
+fn simulated_trusted_identity_keeps_all_three_handlers_functional_and_totals_scoped() {
     let fixture = EndpointFixture::new();
     let _deny = DenyRead::new(&fixture.root, "restricted");
     let _deny_file = DenyRead::new(&fixture.root, r"restricted\hidden.bin");
@@ -83,12 +83,23 @@ fn simulated_trusted_identity_keeps_all_three_handlers_functional_and_totals_com
             },
             Ok(())
         ),
+        // The client cannot list `restricted`: it counts as a folder, but
+        // its contents are left out of the total.
         SearchResponse::FolderSize {
-            total_size: 101,
-            file_count: 3,
+            total_size: 48,
+            file_count: 2,
             folder_count: 1,
             ..
         }
+    ));
+    assert!(matches!(
+        fixture.request_with_identity(
+            SearchRequest::FolderSize {
+                path: fixture.path("restricted")
+            },
+            Ok(())
+        ),
+        SearchResponse::Error(error) if error == "Access denied"
     ));
     assert!(fixture.index.write().update_file_metrics(
         fixture.hidden_frn,
@@ -161,7 +172,7 @@ fn unavailable_query_filters_denied_parent_and_rechecks_after_acl_restoration() 
 }
 
 #[test]
-fn unavailable_folder_size_preserves_aggregates_but_denies_the_exact_denied_path() {
+fn unavailable_folder_size_scopes_aggregates_and_denies_the_exact_denied_path() {
     let fixture = EndpointFixture::new();
     let _deny = DenyRead::new(&fixture.root, "restricted");
     let _deny_file = DenyRead::new(&fixture.root, r"restricted\hidden.bin");
@@ -182,11 +193,12 @@ fn unavailable_folder_size_preserves_aggregates_but_denies_the_exact_denied_path
             folder_count,
         } => {
             assert!(path == fixture.path(""));
-            assert_eq!(total_size, 11 + 37 + 53);
-            assert_eq!(file_count, 3);
+            // `restricted` cannot be listed: counted as a folder, contents left out.
+            assert_eq!(total_size, 11 + 37);
+            assert_eq!(file_count, 2);
             assert_eq!(folder_count, 1);
         }
-        _ => panic!("readable parent should return complete indexed subtree totals"),
+        _ => panic!("readable parent should return the subtree totals the client may list"),
     }
     assert!(matches!(
         fixture.request_with_unavailable_identity(SearchRequest::FolderSize { path: fixture.path("restricted") }),

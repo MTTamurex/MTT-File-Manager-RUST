@@ -57,6 +57,7 @@ fn model() -> DiskAnalysisModel {
         ));
     }
     DiskAnalysisModel::build(DiskAnalysisSnapshot {
+        restricted: Default::default(),
         drive_letter: 'C',
         records,
     })

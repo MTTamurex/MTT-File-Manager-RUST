@@ -16,6 +16,8 @@ const INCREMENTAL_WRITE_FALLBACK_TIMEOUT: std::time::Duration =
     std::time::Duration::from_millis(60);
 const INCREMENTAL_CONTENTION_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
+const SECURITY_ID_CYCLE_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
+
 fn next_journal_poll_delay(previous_usn: i64, current_usn: i64) -> std::time::Duration {
     if current_usn > previous_usn {
         // A read is limited to one buffer, not the entire pending journal.
@@ -247,6 +249,15 @@ pub(super) fn run_incremental(
             break 'incremental;
         }
         super::link_refresh::refresh_pending_links(drive_letter, &handle, &shutdown);
+        // Warm the directory security ids that per-user access scopes need,
+        // so the first Disk Analysis or folder-size request does not wait.
+        crate::access_scope::fill_security_ids(
+            drive_letter,
+            &handle,
+            Some(SECURITY_ID_CYCLE_BUDGET),
+            false,
+            || shutdown.is_stopped(),
+        );
 
         if last_contention_log.elapsed() >= INCREMENTAL_CONTENTION_LOG_INTERVAL {
             if contention_retries > 0

@@ -43,6 +43,20 @@ pub struct DiskAnalysisRecord {
 pub struct DiskAnalysisSnapshot {
     pub drive_letter: char,
     pub records: Vec<DiskAnalysisRecord>,
+    /// What the requesting user cannot list.
+    pub restricted: RestrictedSpace,
+}
+
+/// Part of the volume hidden from a user who cannot list it. The service
+/// sends restricted directories by name only, without their contents.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct RestrictedSpace {
+    /// Directories present in `records` whose contents were withheld.
+    pub dir_frns: Vec<u64>,
+    /// Logical bytes of every withheld file.
+    pub size: u64,
+    /// Allocated bytes of every withheld file.
+    pub allocated_size: u64,
 }
 
 impl DiskAnalysisSnapshot {

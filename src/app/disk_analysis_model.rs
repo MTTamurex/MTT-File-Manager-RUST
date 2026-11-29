@@ -12,8 +12,13 @@
 //! rollups exist only as build-time scratch and are dropped before the
 //! model is returned.
 
-use mtt_search_protocol::DiskAnalysisSnapshot;
+use mtt_search_protocol::{DiskAnalysisRecord, DiskAnalysisSnapshot};
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
+
+/// FRN of the synthetic "Restricted items" node. Real FRNs fit in 48 bits.
+const RESTRICTED_BUCKET_FRN: u64 = u64::MAX;
+const VOLUME_ROOT_FRN: u64 = 5;
 
 /// Coarse file-type categories used for coloring and the sidebar legend.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -98,7 +103,11 @@ pub struct AnalysisNode {
     /// Number of files in this subtree; a file counts itself once.
     pub subtree_files: u64,
     pub is_dir: bool,
+    /// Not descended into: a junction/symlink, or a restricted directory.
     pub is_reparse: bool,
+    /// The user cannot list it: its contents were withheld by the service.
+    /// Also set on the synthetic "Restricted items" node.
+    pub is_restricted: bool,
     /// Files: own category. Directories: dominant category by subtree bytes.
     pub category: FileCategory,
 }
@@ -133,6 +142,9 @@ pub struct DiskAnalysisModel {
     pub child_links: Vec<u32>,
     /// Index of the synthetic volume root ("C:").
     pub root: u32,
+    /// Synthetic node holding the bytes the user cannot list. It has no real
+    /// path, so it must never be opened, copied or deleted.
+    pub restricted_bucket: Option<u32>,
     pub total_size: u64,
     pub total_allocated_size: u64,
     pub total_files: u64,
@@ -163,7 +175,21 @@ impl DiskAnalysisModel {
     {
         let started = Instant::now();
         let drive_letter = snapshot.drive_letter;
-        let records = snapshot.records;
+        let mut records = snapshot.records;
+        let restricted_dirs: HashSet<u64> = snapshot.restricted.dir_frns.into_iter().collect();
+        let has_restricted_bytes =
+            snapshot.restricted.size > 0 || snapshot.restricted.allocated_size > 0;
+        if has_restricted_bytes {
+            records.push(DiskAnalysisRecord {
+                frn: RESTRICTED_BUCKET_FRN,
+                parent_frn: VOLUME_ROOT_FRN,
+                name: rust_i18n::t!("disk_analysis.restricted_items").to_string(),
+                size: snapshot.restricted.size,
+                allocated_size: snapshot.restricted.allocated_size,
+                is_dir: true,
+                is_reparse: true,
+            });
+        }
         let record_count = records.len();
 
         let mut nodes: Vec<AnalysisNode> = Vec::with_capacity(record_count + 1);
@@ -180,6 +206,7 @@ impl DiskAnalysisModel {
             subtree_files: 0,
             is_dir: true,
             is_reparse: false,
+            is_restricted: false,
             category: FileCategory::Other,
         });
 
@@ -191,6 +218,7 @@ impl DiskAnalysisModel {
         let mut self_parents: Vec<bool> = Vec::with_capacity(record_count);
         let mut frn_pairs: Vec<(u64, u32)> = Vec::with_capacity(record_count);
         let mut volume_root_idx: Option<u32> = None;
+        let mut restricted_bucket = None;
         for (record_pos, record) in records.into_iter().enumerate() {
             if record_pos % 4096 == 0 && is_cancelled() {
                 return None;
@@ -208,6 +236,11 @@ impl DiskAnalysisModel {
             } else {
                 FileCategory::from_file_name(&record.name)
             };
+            if has_restricted_bytes && record.frn == RESTRICTED_BUCKET_FRN {
+                restricted_bucket = Some(idx);
+            }
+            let is_restricted = record.is_dir
+                && (record.frn == RESTRICTED_BUCKET_FRN || restricted_dirs.contains(&record.frn));
             nodes.push(AnalysisNode {
                 name: record.name,
                 parent: 0,
@@ -219,7 +252,8 @@ impl DiskAnalysisModel {
                 subtree_allocated_size: record.allocated_size,
                 subtree_files: u64::from(!record.is_dir),
                 is_dir: record.is_dir,
-                is_reparse: record.is_reparse,
+                is_reparse: record.is_reparse || is_restricted,
+                is_restricted,
                 category,
             });
         }
@@ -453,6 +487,7 @@ impl DiskAnalysisModel {
             nodes,
             child_links,
             root,
+            restricted_bucket,
             total_size,
             total_allocated_size,
             total_files,
@@ -482,6 +517,11 @@ impl DiskAnalysisModel {
         chain
     }
 
+    /// Synthetic nodes have no path on disk.
+    pub fn is_synthetic(&self, idx: u32) -> bool {
+        self.restricted_bucket == Some(idx)
+    }
+
     /// Full backslash-separated path of a node (for tooltips).
     pub fn path_of(&self, idx: u32) -> String {
         let mut parts: Vec<&str> = Vec::new();
@@ -504,175 +544,4 @@ impl DiskAnalysisModel {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use mtt_search_protocol::DiskAnalysisRecord;
-
-    fn rec(frn: u64, parent: u64, name: &str, size: u64, is_dir: bool) -> DiskAnalysisRecord {
-        DiskAnalysisRecord {
-            frn,
-            parent_frn: parent,
-            name: name.to_string(),
-            size,
-            allocated_size: size,
-            is_dir,
-            is_reparse: false,
-        }
-    }
-
-    fn snapshot(records: Vec<DiskAnalysisRecord>) -> DiskAnalysisSnapshot {
-        DiskAnalysisSnapshot {
-            drive_letter: 'C',
-            records,
-        }
-    }
-
-    #[test]
-    fn builds_tree_with_orphan_and_cycle_safety() {
-        let model = DiskAnalysisModel::build(snapshot(vec![
-            rec(5, 5, "", 0, true),
-            rec(10, 5, "dir", 0, true),
-            rec(11, 10, "a.txt", 100, false),
-            rec(12, 999, "orphan.bin", 50, false),
-            // Cycle: unreachable component, must not hang nor aggregate.
-            rec(20, 21, "cyc1", 0, true),
-            rec(21, 20, "cyc2", 0, true),
-        ]));
-
-        assert_eq!(model.root, 1); // volume root record (frn 5)
-                                   // root children: dir + orphan (cycle members stay unreachable).
-        let root_children = model.children(model.root);
-        assert_eq!(root_children.len(), 2);
-
-        assert_eq!(model.total_files, 2);
-        assert_eq!(model.total_size, 150);
-        assert_eq!(model.deepest_path, 2);
-    }
-
-    #[test]
-    fn reparse_dirs_are_not_descended() {
-        let mut junction = rec(30, 5, "junction", 0, true);
-        junction.is_reparse = true;
-        let model = DiskAnalysisModel::build(snapshot(vec![
-            rec(5, 5, "", 0, true),
-            junction,
-            rec(31, 30, "inside.txt", 5_000, false),
-        ]));
-
-        let junction_idx = model
-            .nodes
-            .iter()
-            .position(|n| n.name == "junction")
-            .unwrap() as u32;
-        assert_eq!(model.nodes[junction_idx as usize].subtree_size, 0);
-        assert_eq!(model.total_size, 0);
-        assert_eq!(model.total_files, 0);
-    }
-
-    #[test]
-    fn aggregates_subtrees_and_categories() {
-        let model = DiskAnalysisModel::build(snapshot(vec![
-            rec(5, 5, "", 0, true),
-            rec(10, 5, "docs", 0, true),
-            rec(11, 10, "a.txt", 100, false),
-            rec(12, 10, "b.pdf", 300, false),
-            rec(13, 5, "vid.mp4", 600, false),
-        ]));
-
-        let docs_idx = model.nodes.iter().position(|n| n.name == "docs").unwrap() as u32;
-        assert_eq!(model.nodes[docs_idx as usize].subtree_size, 400);
-        assert_eq!(
-            model.nodes[docs_idx as usize].category,
-            FileCategory::Documents
-        );
-        assert_eq!(model.total_folders, 1);
-        assert_eq!(model.total_files, 3);
-
-        let docs = FileCategory::Documents.index();
-        let video = FileCategory::Video.index();
-        assert_eq!(model.category_totals.allocated[docs], 400);
-        assert_eq!(model.category_totals.files[docs], 2);
-        assert_eq!(model.category_totals.logical[docs], 400);
-        assert_eq!(model.category_totals.allocated[video], 600);
-        assert_eq!(model.category_totals.files[video], 1);
-    }
-
-    #[test]
-    fn keeps_logical_and_allocated_totals_independent() {
-        let mut sparse = rec(11, 5, "sparse.bin", 1 << 40, false);
-        sparse.allocated_size = 8_192;
-        let model = DiskAnalysisModel::build(snapshot(vec![rec(5, 5, "", 0, true), sparse]));
-
-        assert_eq!(model.total_size, 1 << 40);
-        assert_eq!(model.total_allocated_size, 8_192);
-        assert_eq!(
-            model.category_totals.allocated[FileCategory::Other.index()],
-            8_192
-        );
-        assert_eq!(
-            model.category_totals.logical[FileCategory::Other.index()],
-            1 << 40
-        );
-    }
-
-    #[test]
-    fn subtree_file_counts_are_kept_per_node() {
-        let model = DiskAnalysisModel::build(snapshot(vec![
-            rec(5, 5, "", 0, true),
-            rec(10, 5, "docs", 0, true),
-            rec(11, 10, "a.txt", 100, false),
-            rec(12, 10, "sub", 0, true),
-            rec(13, 12, "b.txt", 50, false),
-        ]));
-
-        let docs_idx = model.nodes.iter().position(|n| n.name == "docs").unwrap() as u32;
-        let sub_idx = model.nodes.iter().position(|n| n.name == "sub").unwrap() as u32;
-        assert_eq!(model.nodes[docs_idx as usize].subtree_files, 2);
-        assert_eq!(model.nodes[sub_idx as usize].subtree_files, 1);
-        assert_eq!(model.nodes[model.root as usize].subtree_files, 2);
-        // Files count themselves once.
-        let a = model.nodes.iter().position(|n| n.name == "a.txt").unwrap();
-        assert_eq!(model.nodes[a].subtree_files, 1);
-    }
-
-    #[test]
-    fn reparse_dirs_have_zero_file_count() {
-        let mut junction = rec(30, 5, "junction", 0, true);
-        junction.is_reparse = true;
-        let model = DiskAnalysisModel::build(snapshot(vec![
-            rec(5, 5, "", 0, true),
-            junction,
-            rec(31, 30, "inside.txt", 5_000, false),
-        ]));
-        assert_eq!(model.total_files, 0);
-    }
-
-    #[test]
-    fn csr_children_preserve_record_order() {
-        let model = DiskAnalysisModel::build(snapshot(vec![
-            rec(5, 5, "", 0, true),
-            rec(10, 5, "b.txt", 2, false),
-            rec(11, 5, "a.txt", 1, false),
-            rec(12, 5, "sub", 0, true),
-            rec(13, 5, "c.txt", 3, false),
-        ]));
-
-        let names: Vec<&str> = model
-            .children(model.root)
-            .iter()
-            .map(|&idx| model.nodes[idx as usize].name.as_str())
-            .collect();
-        assert_eq!(names, vec!["b.txt", "a.txt", "sub", "c.txt"]);
-    }
-
-    #[test]
-    fn path_of_walks_parents() {
-        let model = DiskAnalysisModel::build(snapshot(vec![
-            rec(5, 5, "", 0, true),
-            rec(10, 5, "dir", 0, true),
-            rec(11, 10, "a.txt", 1, false),
-        ]));
-        let file_idx = model.nodes.iter().position(|n| n.name == "a.txt").unwrap() as u32;
-        assert_eq!(model.path_of(file_idx), r"C:\dir\a.txt");
-    }
-}
+mod tests;

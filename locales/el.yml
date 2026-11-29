@@ -1448,6 +1448,8 @@ disk_analysis:
   retry: "Νέα προσπάθεια"
   used_of: "%{used} σε χρήση από %{total}"
   drill_hint: "Κλικ για άνοιγμα φακέλου"
+  restricted_items: "Περιορισμένα στοιχεία"
+  restricted_hint: "Δεν έχετε δικαίωμα να δείτε το περιεχόμενο"
   open_in_main_app: "Άνοιγμα στην κύρια εφαρμογή"
   logical_size: "Μέγεθος αρχείου"
   allocated_size: "Μέγεθος στον δίσκο"

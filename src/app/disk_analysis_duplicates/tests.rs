@@ -35,6 +35,7 @@ pub(super) fn fixture(
         });
     }
     let model = Arc::new(DiskAnalysisModel::build(DiskAnalysisSnapshot {
+        restricted: Default::default(),
         drive_letter: 'C',
         records,
     }));

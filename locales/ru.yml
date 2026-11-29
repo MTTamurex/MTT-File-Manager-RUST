@@ -1449,6 +1449,8 @@ disk_analysis:
   retry: "Повторить"
   used_of: "Использовано %{used} из %{total}"
   drill_hint: "Нажмите, чтобы открыть папку"
+  restricted_items: "Элементы с ограниченным доступом"
+  restricted_hint: "У вас нет прав на просмотр содержимого"
   open_in_main_app: "Открыть в основном приложении"
   logical_size: "Размер файла"
   allocated_size: "Место на диске"

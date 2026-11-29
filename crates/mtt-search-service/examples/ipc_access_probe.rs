@@ -179,6 +179,7 @@ mod tests {
                 service_executable_path: "service.exe".into(),
             }),
             SearchResponse::DiskAnalysis(Box::new(DiskAnalysisSnapshot {
+                restricted: Default::default(),
                 drive_letter: 'C',
                 records: Vec::new(),
             })),

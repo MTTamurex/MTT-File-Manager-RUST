@@ -1454,6 +1454,8 @@ disk_analysis:
   retry: "Retry"
   used_of: "%{used} used of %{total}"
   drill_hint: "Click to open folder"
+  restricted_items: "Restricted items"
+  restricted_hint: "You don't have permission to see what's inside"
   open_in_main_app: "Open in main app"
   logical_size: "File size"
   allocated_size: "Size on disk"

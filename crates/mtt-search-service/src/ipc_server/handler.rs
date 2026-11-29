@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hint::black_box;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use windows::Win32::Foundation::HANDLE;
 
+use crate::access_scope::{self, ClientScope, ClientToken};
 use crate::file_index::IndexState;
 use crate::indexing_progress::IndexingProgress;
 use crate::ipc_authorization::{
@@ -18,6 +19,7 @@ use crate::volume_lifecycle::VolumeLifecycle;
 use mtt_search_protocol::*;
 
 use super::client_access::{require_index_client, require_trusted_metadata_client};
+use super::folder_size_scope::FolderSizeScope;
 use super::folder_size_snapshot::summary as indexed_folder_summary;
 use super::live_directory::{self, LiveCheckError, LiveLookup};
 use super::pipe_io::{read_message, send_response};
@@ -44,6 +46,7 @@ fn repair_missing_live_directory_record(
     path: &str,
     frn: u64,
     is_reparse: bool,
+    excluded: Option<&HashSet<u64>>,
 ) -> Result<RepairedDirectorySummary, &'static str> {
     let path = Path::new(path);
     let name = path
@@ -68,7 +71,7 @@ fn repair_missing_live_directory_record(
         if !record.is_dir() {
             return Err("Path resolved to non-directory record");
         }
-        return indexed_folder_summary(&vol, frn).map(|summary| (frn, summary));
+        return indexed_folder_summary(&vol, frn, excluded).map(|summary| (frn, summary));
     }
 
     let parent_frn = vol
@@ -78,7 +81,7 @@ fn repair_missing_live_directory_record(
         return Err("Name arena full");
     }
 
-    indexed_folder_summary(&vol, frn).map(|summary| (frn, summary))
+    indexed_folder_summary(&vol, frn, excluded).map(|summary| (frn, summary))
 }
 
 fn repair_suspicious_zero_folder_size(
@@ -88,6 +91,7 @@ fn repair_suspicious_zero_folder_size(
     dir_frn: u64,
     summary: (u64, u64, u64, u64),
     has_pending_refreshes: bool,
+    excluded: Option<&HashSet<u64>>,
 ) -> (u64, u64, u64) {
     let (total_size, file_count, folder_count, zero_size_count) = summary;
 
@@ -192,7 +196,10 @@ fn repair_suspicious_zero_folder_size(
             if binary_dirty {
                 vol.binary_dirty = true;
             }
-            let (rt, rfc, rfoldc, _) = crate::mft_reader::folder_size_for_service(&vol, dir_frn);
+            let (rt, rfc, rfoldc, _) = match excluded {
+                Some(excluded) => vol.folder_tree_summary_excluding(dir_frn, excluded),
+                None => crate::mft_reader::folder_size_for_service(&vol, dir_frn),
+            };
             (changed, (rt, rfc, rfoldc))
         }
     };
@@ -599,6 +606,16 @@ pub(super) fn handle_client_with_verifier(
                 (vol.resolve_path_to_frn(&path), has_pending)
             };
 
+            // SEC: answer only for what this client may list. The index is
+            // built as LocalSystem and also covers other users' folders.
+            let size_scope = match FolderSizeScope::new(pipe, &handle, drive_letter, &path) {
+                Ok(scope) => scope,
+                Err(error) => {
+                    let _ = send_response(pipe, &SearchResponse::Error(error.to_string()));
+                    return;
+                }
+            };
+
             // SECURITY/COMPATIBILITY REGRESSION NOTE:
             // This order is intentional and both contexts are required.
             // System-owned folders such as C:\PerfLogs may be readable only by
@@ -626,13 +643,16 @@ pub(super) fn handle_client_with_verifier(
                             frn,
                         );
                     }
-                    Ok((frn, (0, 0, 0, 0)))
+                    size_scope
+                        .excluded_for(frn)
+                        .map(|excluded| (frn, (0, 0, 0, 0), excluded))
                 }
-                LiveLookup::Indexed(frn) => {
+                LiveLookup::Indexed(frn) => size_scope.excluded_for(frn).and_then(|excluded| {
                     let vol = handle.read();
-                    indexed_folder_summary(&vol, frn).map(|summary| (frn, summary))
-                }
-                LiveLookup::LiveFrn { frn, is_reparse } => {
+                    indexed_folder_summary(&vol, frn, excluded.as_deref())
+                        .map(|summary| (frn, summary, excluded))
+                }),
+                LiveLookup::LiveFrn { frn, is_reparse } => size_scope.excluded_for(frn).and_then(|excluded| {
                     let vol = handle.read();
                     if !matches!(vol.state, IndexState::Ready) {
                         Err("Volume not ready")
@@ -646,28 +666,33 @@ pub(super) fn handle_client_with_verifier(
                                     crate::redact_paths(&path),
                                     frn,
                                 );
-                                indexed_folder_summary(&vol, frn).map(|summary| (frn, summary))
+                                indexed_folder_summary(&vol, frn, excluded.as_deref())
+                                    .map(|summary| (frn, summary, excluded))
                             }
                             Some(_) => Err("Path resolved to non-directory record"),
                             None => {
                                 drop(vol);
                                 match repair_missing_live_directory_record(
-                                    &handle, &path, frn, is_reparse,
+                                    &handle,
+                                    &path,
+                                    frn,
+                                    is_reparse,
+                                    excluded.as_deref(),
                                 ) {
-                                    Ok(repaired) => {
+                                    Ok((frn, summary)) => {
                                         eprintln!(
                                                 "[FOLDER-SIZE] repaired missing live directory record path={} frn={}",
                                                 crate::redact_paths(&path),
                                                 frn,
                                             );
-                                        Ok(repaired)
+                                        Ok((frn, summary, excluded))
                                     }
                                     Err(error) => Err(error),
                                 }
                             }
                         }
                     }
-                }
+                }),
                 LiveLookup::Rejected { reason, detail } => {
                     if let Some(detail) = detail {
                         eprintln!(
@@ -681,7 +706,7 @@ pub(super) fn handle_client_with_verifier(
             };
 
             match result {
-                Ok((dir_frn, summary)) => {
+                Ok((dir_frn, summary, excluded)) => {
                     crate::startup_trace::query_state(drive_letter, 4, "folder_query_succeeded");
                     let (total_size, file_count, folder_count) = repair_suspicious_zero_folder_size(
                         &handle,
@@ -690,6 +715,7 @@ pub(super) fn handle_client_with_verifier(
                         dir_frn,
                         summary,
                         has_pending_refreshes,
+                        excluded.as_deref(),
                     );
                     eprintln!(
                         "[FOLDER-SIZE] responding path={} total_gb={:.2} files={} folders={}",
@@ -801,7 +827,26 @@ pub(super) fn handle_client_with_verifier(
                 }
             };
 
-            match crate::disk_analysis::build_snapshot(&handle) {
+            // SEC: the index covers every user's folders; send only what this
+            // client can list.
+            let scope = match ClientToken::from_pipe(pipe)
+                .map_err(|error| {
+                    eprintln!("[IPC] DiskAnalysis client token unavailable: {error}");
+                    "Authorization failed"
+                })
+                .and_then(|client| access_scope::scope_for(&client, &handle, drive_letter))
+            {
+                Ok(scope) => scope,
+                Err(error) => {
+                    let _ = send_response(pipe, &SearchResponse::Error(error.to_string()));
+                    return;
+                }
+            };
+            let excluded = match &scope {
+                ClientScope::Full => None,
+                ClientScope::Restricted(restricted) => Some(restricted.as_ref()),
+            };
+            match crate::disk_analysis::build_snapshot(&handle, excluded) {
                 Ok(snapshot) => {
                     let _ = send_response(pipe, &SearchResponse::DiskAnalysis(Box::new(snapshot)));
                 }
@@ -966,6 +1011,7 @@ mod tests {
             r"C:\Users\user\OneDrive\Documents\Project",
             200,
             true,
+            None,
         )
         .expect("repair should insert the missing directory");
 

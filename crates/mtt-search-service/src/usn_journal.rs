@@ -48,6 +48,8 @@ const USN_REASON_BASIC_INFO_CHANGE: u32 = 0x00008000;
 /// reported as `FILE_DELETE`.
 const USN_REASON_HARD_LINK_CHANGE: u32 = 0x00010000;
 const USN_REASON_COMPRESSION_CHANGE: u32 = 0x00020000;
+/// A security descriptor changed; per-client access scopes must be rebuilt.
+const USN_REASON_SECURITY_CHANGE: u32 = 0x00000800;
 const USN_REASON_ENCRYPTION_CHANGE: u32 = 0x00040000;
 const USN_REASON_STREAM_CHANGE: u32 = 0x00200000;
 const USN_REASON_CLOSE: u32 = 0x80000000;
@@ -300,6 +302,7 @@ pub fn read_usn_buffer(
             | USN_REASON_NAMED_DATA_TRUNCATION
             | USN_REASON_BASIC_INFO_CHANGE
             | USN_REASON_HARD_LINK_CHANGE
+            | USN_REASON_SECURITY_CHANGE
             | USN_REASON_COMPRESSION_CHANGE
             | USN_REASON_ENCRYPTION_CHANGE
             | USN_REASON_STREAM_CHANGE
@@ -435,6 +438,8 @@ pub fn parse_usn_records(
                 if reason & USN_REASON_FILE_DELETE != 0 {
                     let existed = index.records.get(&frn).is_some();
                     index.remove_record(frn);
+                    index.dir_security_ids.remove(&frn);
+                    index.pending_security_ids.remove(&frn);
                     if existed {
                         index
                             .dir_modified_at
@@ -511,6 +516,17 @@ pub fn parse_usn_records(
                     && reason & (USN_REASON_SIZE_CHANGED | USN_REASON_FILE_CREATE) != 0
                 {
                     index.pending_size_refresh.insert(frn);
+                }
+                if is_dir
+                    && reason & USN_REASON_FILE_DELETE == 0
+                    && reason & (USN_REASON_SECURITY_CHANGE | USN_REASON_FILE_CREATE) != 0
+                {
+                    // A new directory, or a reused FRN, has an unknown id.
+                    index.dir_security_ids.remove(&frn);
+                    index.pending_security_ids.insert(frn);
+                    if reason & USN_REASON_SECURITY_CHANGE != 0 {
+                        index.acl_epoch = crate::file_index::next_acl_epoch();
+                    }
                 }
             } else {
                 // Initial enumeration: just insert

@@ -1,6 +1,7 @@
 mod client_access;
 mod connection_lifecycle;
 mod connection_rejection;
+mod folder_size_scope;
 mod folder_size_snapshot;
 mod handler;
 mod live_directory;

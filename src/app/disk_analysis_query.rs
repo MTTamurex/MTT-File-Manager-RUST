@@ -366,6 +366,7 @@ mod tests {
 
     fn build(records: Vec<DiskAnalysisRecord>) -> DiskAnalysisModel {
         DiskAnalysisModel::build(DiskAnalysisSnapshot {
+            restricted: Default::default(),
             drive_letter: 'C',
             records,
         })

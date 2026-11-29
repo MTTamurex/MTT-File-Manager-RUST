@@ -8,6 +8,15 @@ use crate::record_store::RecordStore;
 
 mod links;
 mod metrics;
+mod tree;
+
+/// Globally unique ACL generation: a fresh index or any directory ACL change
+/// gets a value no other index has used, so access scopes cached for one
+/// index state are never reused for another.
+pub fn next_acl_epoch() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FileMetrics {
@@ -129,6 +138,17 @@ pub struct VolumeIndex {
     /// FRNs whose set of hardlink names may have changed. The journal cannot
     /// say which names remain, so the volume indexer re-reads them from the MFT.
     pub pending_link_refresh: HashSet<u64>,
+    /// Replaced (see [`next_acl_epoch`]) when a directory's security
+    /// descriptor may have changed, so per-client access scopes built from
+    /// the old ACLs are rebuilt.
+    pub acl_epoch: u64,
+    /// NTFS security id per directory, read from the MFT in the background.
+    /// Not persisted: rebuilt after each start.
+    pub dir_security_ids: HashMap<u64, u32>,
+    /// Directories whose security id must be (re)read.
+    pub pending_security_ids: HashSet<u64>,
+    /// Every directory was queued once for this index.
+    pub security_ids_seeded: bool,
     /// Extra parent FRNs for hardlinked files.  Key: child FRN, Value:
     /// additional parent FRNs beyond the primary one in `FileRecord.parent_ref`.
     /// Populated during MFT enumeration, consumed by `rebuild_children()`.
@@ -173,6 +193,10 @@ impl VolumeIndex {
             pending_size_refresh: HashSet::new(),
             size_refresh_in_progress: false,
             pending_link_refresh: HashSet::new(),
+            acl_epoch: next_acl_epoch(),
+            dir_security_ids: HashMap::new(),
+            pending_security_ids: HashSet::new(),
+            security_ids_seeded: false,
             hardlink_parents: HashMap::new(),
             reparse_points: HashSet::new(),
             hardlink_data_complete: false,
@@ -204,6 +228,10 @@ impl VolumeIndex {
             pending_size_refresh: HashSet::new(),
             size_refresh_in_progress: false,
             pending_link_refresh: HashSet::new(),
+            acl_epoch: next_acl_epoch(),
+            dir_security_ids: HashMap::new(),
+            pending_security_ids: HashSet::new(),
+            security_ids_seeded: false,
             hardlink_parents: HashMap::new(),
             reparse_points: HashSet::new(),
             hardlink_data_complete: false,
@@ -235,6 +263,10 @@ impl VolumeIndex {
             pending_size_refresh: HashSet::new(),
             size_refresh_in_progress: false,
             pending_link_refresh: HashSet::new(),
+            acl_epoch: next_acl_epoch(),
+            dir_security_ids: HashMap::new(),
+            pending_security_ids: HashSet::new(),
+            security_ids_seeded: false,
             hardlink_parents: HashMap::new(),
             reparse_points: HashSet::new(),
             hardlink_data_complete: false,
@@ -620,6 +652,10 @@ impl VolumeIndex {
         self.pending_size_refresh.clear();
         self.size_refresh_in_progress = false;
         self.pending_link_refresh.clear();
+        self.acl_epoch = next_acl_epoch();
+        self.dir_security_ids.clear();
+        self.pending_security_ids.clear();
+        self.security_ids_seeded = false;
         self.journal_refresh_in_progress = false;
         self.hardlink_parents.clear();
         self.reparse_points.clear();
@@ -712,6 +748,14 @@ impl VolumeIndex {
     /// folders (OneDrive) DO have real children and must be counted to
     /// match Explorer.  `visited_dirs` prevents cycles.
     pub fn folder_tree_summary(&self, dir_frn: u64) -> (u64, u64, u64, u64) {
+        self.summarize_tree(dir_frn, |_| false)
+    }
+
+    fn summarize_tree(
+        &self,
+        dir_frn: u64,
+        skip_contents: impl Fn(u64) -> bool,
+    ) -> (u64, u64, u64, u64) {
         let mut total_size: u64 = 0;
         let mut file_count: u64 = 0;
         let mut folder_count: u64 = 0;
@@ -732,7 +776,9 @@ impl VolumeIndex {
                         if record.is_dir() {
                             if is_primary_name {
                                 folder_count += 1;
-                                stack.push(child_frn);
+                                if !skip_contents(child_frn) {
+                                    stack.push(child_frn);
+                                }
                             }
                         } else if is_primary_name || self.has_extra_hardlink_name(child_frn, frn) {
                             total_size = total_size.saturating_add(record.size);

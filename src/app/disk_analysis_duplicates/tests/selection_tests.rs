@@ -12,6 +12,7 @@ fn recycle_bin_is_excluded_even_when_search_starts_inside_it() {
         is_reparse: false,
     };
     let model = DiskAnalysisModel::build(DiskAnalysisSnapshot {
+        restricted: Default::default(),
         drive_letter: 'C',
         records: vec![
             record(5, 5, "", true),
@@ -100,6 +101,7 @@ fn reparse_files_and_children_below_reparse_directories_never_become_candidates(
         is_reparse,
     };
     let model = DiskAnalysisModel::build(DiskAnalysisSnapshot {
+        restricted: Default::default(),
         drive_letter: 'C',
         records: vec![
             record(5, 5, "", true, false),

@@ -228,6 +228,14 @@ pub(crate) fn attach_row_menu(
     include_copy_path: bool,
 ) -> bool {
     use egui::SetOpenCommand;
+    // The restricted-items node has no path: nothing to open or copy.
+    if state
+        .model
+        .as_ref()
+        .is_some_and(|model| model.is_synthetic(idx))
+    {
+        return false;
+    }
     let menu_id = egui::Id::new("disk_analysis_row_menu").with(idx);
     let open_cmd = if resp.secondary_clicked() {
         Some(SetOpenCommand::Bool(true))

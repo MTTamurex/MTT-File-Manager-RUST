@@ -4,6 +4,7 @@ use mtt_search_protocol::{DiskAnalysisRecord, DiskAnalysisSnapshot};
 #[test]
 fn metadata_columns_fit_full_text_even_when_the_table_needs_horizontal_scroll() {
     let mut model = DiskAnalysisModel::build(DiskAnalysisSnapshot {
+        restricted: Default::default(),
         drive_letter: 'R',
         records: vec![DiskAnalysisRecord {
             frn: 5,

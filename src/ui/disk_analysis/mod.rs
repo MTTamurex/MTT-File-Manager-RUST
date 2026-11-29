@@ -563,9 +563,11 @@ fn render_treemap(
 
     // Right-click a tile: remember the target for the context menu below.
     if secondary_clicked {
+        // The restricted-items node has no path: nothing to open.
         state.context_menu = click_pos
             .and_then(|pos| treemap::hit_test(&placed, pos))
-            .map(|p| p.idx);
+            .map(|p| p.idx)
+            .filter(|&idx| !model.is_synthetic(idx));
     }
 
     // Tooltip for the hovered node (hidden while the context menu is open).
@@ -617,7 +619,14 @@ fn render_treemap(
                             format_size(allocated),
                             percent
                         ));
-                        if node.is_dir {
+                        if node.is_restricted {
+                            ui.label(
+                                egui::RichText::new(
+                                    t!("disk_analysis.restricted_hint").to_string(),
+                                )
+                                .color(weak_color),
+                            );
+                        } else if node.is_dir {
                             ui.label(
                                 egui::RichText::new(t!("disk_analysis.drill_hint").to_string())
                                     .color(weak_color),
