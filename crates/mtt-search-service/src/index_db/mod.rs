@@ -132,6 +132,19 @@ pub(crate) fn init_data_dir_for_tests() {
     });
 }
 
+/// Stored in `volume_state.has_hardlink_parent_data`. Rows holding `1` were
+/// written before HARD_LINK_CHANGE was tracked and may list removed hardlink
+/// names, so they read as incomplete and force one full MFT re-scan.
+pub(crate) const HARDLINK_DATA_GENERATION: i64 = 2;
+
+pub(crate) fn hardlink_data_generation(complete: bool) -> i64 {
+    if complete {
+        HARDLINK_DATA_GENERATION
+    } else {
+        0
+    }
+}
+
 /// Persisted volume state for fast restart.
 pub struct PersistedVolumeState {
     pub drive_letter: char,
@@ -719,7 +732,7 @@ impl IndexDb {
                 journal_id: row.get::<_, i64>(2)? as u64,
                 last_usn: row.get(3)?,
                 files_indexed: row.get::<_, i64>(4)? as u64,
-                has_hardlink_parent_data: row.get::<_, i64>(5)? != 0,
+                has_hardlink_parent_data: row.get::<_, i64>(5)? == HARDLINK_DATA_GENERATION,
                 has_reparse_point_data: row.get::<_, i64>(6)? != 0,
             })
         })
@@ -874,6 +887,9 @@ mod tests {
         let migrated = db.load_volume_state('R').unwrap();
         assert!(migrated.volume_id.is_empty());
         assert_eq!(migrated.volume_serial, 0);
+        // Written before HARD_LINK_CHANGE tracking: forces one full re-scan.
+        assert!(!migrated.has_hardlink_parent_data);
+        assert!(migrated.has_reparse_point_data);
 
         let volume_id = r"\\?\Volume{abcdef01-2345-6789-abcd-ef0123456789}\";
         db.save_volume_state_snapshot(&PersistedVolumeState {
@@ -891,6 +907,7 @@ mod tests {
         assert_eq!(saved.volume_id, volume_id);
         assert_eq!(saved.volume_serial, 0x1234_abcd);
         assert_eq!(saved.journal_id, 11);
+        assert!(saved.has_hardlink_parent_data);
 
         drop(db);
         std::fs::remove_dir_all(directory).unwrap();

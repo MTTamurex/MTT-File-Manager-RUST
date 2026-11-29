@@ -11,6 +11,7 @@ mod cache;
 mod filesystem_fallback;
 mod full_scan;
 mod incremental;
+mod link_refresh;
 mod persistence;
 mod ready;
 mod size_refresh;

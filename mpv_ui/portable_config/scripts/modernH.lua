@@ -1856,15 +1856,14 @@ function window_controls()
 
     local window_controls_x1, window_controls_y1, window_controls_x2, window_controls_y2 =
         get_hitbox_coords(controlbox_left, wc_geo.y, wc_geo.an, controlbox_w, wc_geo.h)
-    local window_controls_area = {
-        x1 = window_controls_x1,
+    add_area('window-controls', window_controls_x1, window_controls_y1,
+             window_controls_x2, window_controls_y2)
+    table.insert(osc_param.reveal_areas, {
+        x1 = wc_geo.x,
         y1 = window_controls_y1,
         x2 = window_controls_x2,
         y2 = window_controls_y2,
-    }
-    add_area('window-controls', window_controls_x1, window_controls_y1,
-             window_controls_x2, window_controls_y2)
-    table.insert(osc_param.reveal_areas, window_controls_area)
+    })
 
     local lo
 
@@ -2237,7 +2236,15 @@ function osc_init()
         end
     end
     ne.eventresponder['mbtn_left_up'] =
-        function () mp.commandv('cycle', 'pause') end
+        function ()
+            if mp.get_property_bool('eof-reached', false) then
+                if mp.commandv('seek', 0, 'absolute+exact') then
+                    mp.set_property_bool('pause', false)
+                end
+            else
+                mp.commandv('cycle', 'pause')
+            end
+        end
     --ne.eventresponder['mbtn_right_up'] =
     --    function () mp.commandv('script-binding', 'open-file-dialog') end
 

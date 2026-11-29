@@ -5,7 +5,7 @@ use crate::infrastructure::diagnostic_logger::{
 use crate::infrastructure::disk_cache::{ThumbnailCacheEntry, ThumbnailDiskCache};
 use crate::infrastructure::io_priority::IOPriority;
 use crate::infrastructure::onedrive::{self, IoTimeoutResult};
-use crate::infrastructure::windows::is_mpeg_ts_file;
+use crate::infrastructure::windows::mpeg_ts::has_ts_extension;
 use crate::workers::thumbnail::extraction::{
     generate_thumbnail_hybrid_cancellable, ThumbnailExtractionOutcome,
 };
@@ -157,11 +157,7 @@ pub(super) fn process_thumbnail_request(
 
     // If DB cache hit, send result and return - no source drive I/O needed.
     if let Some((data, w, h)) = final_result {
-        if path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("ts"))
-        {
+        if has_ts_extension(path) {
             crate::infrastructure::io_trace::record_ts_sniff_skipped_by_cache();
         }
         clear_failure_cache(path);
@@ -182,37 +178,6 @@ pub(super) fn process_thumbnail_request(
         );
         throttle_repaint_with_priority(ctx, last_repaint, req_priority);
         log_slow_worker_request(path, req_priority, request_start, "cache_hit");
-        return;
-    }
-
-    // Block .ts files that are NOT real MPEG-TS video (e.g. TypeScript sources).
-    // Real MPEG-TS starts with sync byte 0x47; anything else is rejected permanently.
-    // This runs only on the cache-miss path: the sniff opens the source file, so a
-    // cached thumbnail must resolve first (an HDD seek per scroll for every .ts).
-    if path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("ts"))
-        && !is_mpeg_ts_file(path)
-    {
-        mark_as_failed(path.clone());
-        send_thumbnail_result(
-            tx,
-            req_priority,
-            ThumbnailData {
-                path: path.clone(),
-                image_data: std::sync::Arc::new(Vec::new()),
-                width: 0,
-                height: 0,
-                generation: req_gen,
-                request_epoch: req_epoch,
-                priority: req_priority,
-                not_found: true,
-                premultiplied: false,
-            },
-        );
-        throttle_repaint_with_priority(ctx, last_repaint, req_priority);
-        log_slow_worker_request(path, req_priority, request_start, "not_video_ts");
         return;
     }
 

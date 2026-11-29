@@ -27,6 +27,7 @@ use crate::infrastructure::diagnostic_logger::{
 use crate::infrastructure::io_priority::IOPriority;
 use crate::infrastructure::onedrive;
 use crate::infrastructure::windows::file_type::is_video_extension;
+use crate::infrastructure::windows::mpeg_ts;
 use std::path::Path;
 use std::time::Duration;
 
@@ -97,16 +98,17 @@ pub fn generate_thumbnail_hybrid_cancellable(
     if cancelled() || pending_deletions.contains_key(path) {
         return ThumbnailExtractionOutcome::Cancelled;
     }
-    // DEFENSE IN DEPTH: Early exit for non-media files
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        if !crate::infrastructure::windows::is_media_extension(ext) {
-            log::trace!(
-                "[Thumbnail] Skipping non-media file: {:?}",
-                path.file_name()
-            );
-            return ThumbnailExtractionOutcome::Failed;
-        }
-    } else {
+    let is_ts = mpeg_ts::has_ts_extension(path);
+    if !is_ts
+        && !path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(crate::infrastructure::windows::is_media_extension)
+    {
+        log::trace!(
+            "[Thumbnail] Skipping non-media file: {:?}",
+            path.file_name()
+        );
         return ThumbnailExtractionOutcome::Failed;
     }
 
@@ -123,6 +125,14 @@ pub fn generate_thumbnail_hybrid_cancellable(
         return ThumbnailExtractionOutcome::UnsafeToRead(read_safety);
     }
 
+    // The worker checks cached thumbnails before it reaches this source probe.
+    if is_ts {
+        match mpeg_ts::probe(path) {
+            Ok(true) => {}
+            Ok(false) => return ThumbnailExtractionOutcome::Failed,
+            Err(_) => return ThumbnailExtractionOutcome::TransientFailure,
+        }
+    }
     if is_video_path(path) {
         return video::extract(
             path,
@@ -289,9 +299,11 @@ fn embedded_exif_thumbnail_target(path: &Path, requested_max_side: Option<u32>) 
 }
 
 fn is_video_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| is_video_extension(&ext.to_ascii_lowercase()))
+    mpeg_ts::has_ts_extension(path)
+        || path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(is_video_extension)
 }
 
 #[cfg(test)]
@@ -355,6 +367,7 @@ mod tests {
     fn is_video_path_matches_video_extensions_only() {
         assert!(is_video_path(Path::new("clip.mp4")));
         assert!(is_video_path(Path::new("clip.MKV")));
+        assert!(is_video_path(Path::new("clip.TS")));
         assert!(!is_video_path(Path::new("photo.jpg")));
     }
 }

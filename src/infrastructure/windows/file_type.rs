@@ -6,7 +6,6 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs;
-use std::io::Read;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -16,6 +15,8 @@ use windows::{
     core::PCWSTR,
     Win32::UI::Shell::{AssocGetPerceivedType, Common::PERCEIVED},
 };
+
+pub use super::mpeg_ts::is_mpeg_ts_file;
 
 // PERCEIVED type values from shlwapi.h
 const PERCEIVED_TYPE_IMAGE: i32 = 2;
@@ -402,32 +403,12 @@ pub fn find_folder_preview_item(folder_path: &Path) -> Option<PathBuf> {
     found
 }
 
-/// Check if a `.ts` file is a real MPEG Transport Stream (sync byte 0x47).
-/// Returns `false` for TypeScript or unreadable files.
-pub fn is_mpeg_ts_file(path: &Path) -> bool {
-    let mut file = match fs::File::open(path) {
-        Ok(f) => f,
-        Err(_) => return false,
-    };
-
-    let mut first_byte = [0u8; 1];
-    if file.read_exact(&mut first_byte).is_err() {
-        return false;
-    }
-
-    first_byte[0] == 0x47
-}
-
 fn is_valid_media_candidate(path: &Path, ptype: PerceivedType) -> bool {
     if ptype != PerceivedType::Video {
         return true;
     }
 
-    if path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("ts"))
-    {
+    if super::mpeg_ts::has_ts_extension(path) {
         return is_mpeg_ts_file(path);
     }
 

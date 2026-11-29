@@ -14,7 +14,9 @@ use windows::Win32::Storage::FileSystem::{ReadFile, SetFilePointerEx, FILE_BEGIN
 use windows::Win32::System::IO::DeviceIoControl;
 
 use crate::file_index::{FileMetrics, VolumeIndex};
+pub use file_links::{read_file_links, FileLink};
 
+mod file_links;
 mod file_metrics;
 #[cfg(test)]
 mod size_scan_tests;

@@ -8,6 +8,7 @@
 use crate::app::state::{ImageViewerApp, PendingVideoPlayerAction};
 use crate::domain::file_entry::FileEntry;
 use crate::ui::cache::FxHashSet;
+use crate::ui::preview_panel::ts_preview::{self, Status as TsStatus};
 use std::path::Path;
 
 mod detail_thumbnail;
@@ -71,6 +72,7 @@ fn selected_entry_display_changed(old: &FileEntry, new: &FileEntry) -> bool {
 
 impl ImageViewerApp {
     pub(crate) fn invalidate_changed_path_preview_state(&mut self, path: &Path) {
+        ts_preview::invalidate(&self.ui_ctx, path);
         let path = path.to_path_buf();
         let was_loading = self.cache_manager.loading_set.contains(&path);
         let was_pending_upload = self.cache_manager.pending_upload_set.contains(&path);
@@ -455,6 +457,10 @@ impl ImageViewerApp {
             return None;
         }
 
+        if let Some(status) = ts_preview::classify(&self.ui_ctx, selected) {
+            return (status == TsStatus::Video).then(|| selected.path.clone());
+        }
+
         let ext = selected
             .path
             .extension()
@@ -522,6 +528,14 @@ impl ImageViewerApp {
 
         if selected.is_dir {
             return SelectedPreviewOverlayAction::None;
+        }
+
+        if let Some(status) = ts_preview::classify(&self.ui_ctx, selected) {
+            return match status {
+                TsStatus::Video => SelectedPreviewOverlayAction::PlayMedia(selected.path.clone()),
+                TsStatus::Text => SelectedPreviewOverlayAction::OpenText(selected.path.clone()),
+                TsStatus::Loading | TsStatus::Unavailable => SelectedPreviewOverlayAction::None,
+            };
         }
 
         let ext = selected
@@ -649,13 +663,7 @@ impl ImageViewerApp {
         }
 
         let path = file.path.clone();
-        let thumbnail_size = crate::domain::thumbnail::detail_preview_size(&path);
-        self.ensure_detail_panel_thumbnail_request(
-            path.clone(),
-            file.modified,
-            file.is_media(),
-            thumbnail_size,
-        );
+        self.ensure_detail_panel_thumbnail_for_file(file);
 
         if crate::domain::thumbnail::detail_preview_size(&path)
             == crate::domain::thumbnail::DETAIL_PREVIEW_GIF_SIZE

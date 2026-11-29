@@ -198,9 +198,9 @@ fn validate_video_path(path: &Path) -> Result<(), String> {
 
     // 4. Extension whitelist (video + audio, since mpv plays both)
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    let ext_lower = ext.to_lowercase();
-    if !crate::infrastructure::windows::is_video_extension(&ext_lower)
-        && !crate::infrastructure::windows::is_audio_extension(&ext_lower)
+    if !ext.eq_ignore_ascii_case("ts")
+        && !crate::infrastructure::windows::is_video_extension(ext)
+        && !crate::infrastructure::windows::is_audio_extension(ext)
     {
         return Err(format!("Unsupported media extension: '{}'", ext));
     }
@@ -210,6 +210,16 @@ fn validate_video_path(path: &Path) -> Result<(), String> {
         return Err(format!("File not found: '{}'", path.display()));
     }
 
+    Ok(())
+}
+
+fn validate_standalone_video_file(path: &Path) -> Result<(), String> {
+    use crate::infrastructure::windows::mpeg_ts::{has_ts_extension, is_mpeg_ts_file};
+
+    validate_video_path(path)?;
+    if has_ts_extension(path) && !is_mpeg_ts_file(path) {
+        return Err("File does not contain MPEG transport packets".into());
+    }
     Ok(())
 }
 
@@ -767,7 +777,7 @@ fn run_standalone_source(source: PlaybackSource, position: f64, volume: f32) -> 
     // SEC: Validate again in child process (defense in depth).
     let resolved_disc = match &source {
         PlaybackSource::File(path) => {
-            if let Err(e) = validate_video_path(path) {
+            if let Err(e) = validate_standalone_video_file(path) {
                 log::error!("[VIDEO-PLAYER] path validation failed in standalone: {e}");
                 diag_error("video_player", "path_validation_failed", &[]);
                 return Ok(());
@@ -1230,8 +1240,23 @@ fn run_standalone_source(source: PlaybackSource, position: f64, volume: f32) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{PendingVolumeSave, VOLUME_SAVE_DEBOUNCE};
+    use super::{validate_standalone_video_file, PendingVolumeSave, VOLUME_SAVE_DEBOUNCE};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn standalone_player_distinguishes_transport_stream_from_typescript() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample.TS");
+        std::fs::write(&path, b"Graph.draw();").unwrap();
+        assert!(validate_standalone_video_file(&path).is_err());
+
+        let mut bytes = [0xff; 188 * 3];
+        for packet in bytes.chunks_exact_mut(188) {
+            packet[..4].copy_from_slice(&[0x47, 0x1f, 0xff, 0x10]);
+        }
+        std::fs::write(&path, bytes).unwrap();
+        assert!(validate_standalone_video_file(&path).is_ok());
+    }
 
     #[test]
     fn volume_save_uses_trailing_edge_debounce() {

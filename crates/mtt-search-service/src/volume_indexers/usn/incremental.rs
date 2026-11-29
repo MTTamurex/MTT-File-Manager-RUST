@@ -243,6 +243,11 @@ pub(super) fn run_incremental(
             }
         }
 
+        if shutdown.is_stopped() {
+            break 'incremental;
+        }
+        super::link_refresh::refresh_pending_links(drive_letter, &handle, &shutdown);
+
         if last_contention_log.elapsed() >= INCREMENTAL_CONTENTION_LOG_INTERVAL {
             if contention_retries > 0
                 || contention_applied_after_retry > 0

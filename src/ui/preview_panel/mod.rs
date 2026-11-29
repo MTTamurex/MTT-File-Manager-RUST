@@ -11,6 +11,7 @@ mod pdf_preview;
 mod svg_preview;
 mod text_preview;
 pub(crate) mod text_syntax;
+pub(crate) mod ts_preview;
 pub mod utils;
 pub mod video_preview;
 
@@ -65,16 +66,6 @@ pub fn render_preview_panel(
 ) -> Option<PreviewPanelAction> {
     // Metadata is processed asynchronously; when it arrives, metadata will be Some(...)
     let mut action = None;
-
-    // Check if this is a playable media file for MPV
-    let extension = file
-        .path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .unwrap_or("");
-    let is_video = crate::infrastructure::windows::is_video_extension(extension);
-    let is_audio = crate::infrastructure::windows::is_audio_extension(extension);
-    let is_playable_media = is_video || is_audio;
 
     // === MULTI-SELECTION VIEW ===
     if multi_selection_count > 1 {
@@ -134,13 +125,24 @@ pub fn render_preview_panel(
         return None;
     }
 
-    let has_content_preview = content_preview::render(ui, file, svg_manager);
+    let ts_status = ts_preview::classify(ui.ctx(), file);
+    let has_content_preview = content_preview::render(ui, file, svg_manager, ts_status);
     if !has_content_preview {
+        let is_ts_video = ts_status == Some(ts_preview::Status::Video);
+        let is_playable_media = is_ts_video
+            || file
+                .path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|extension| {
+                    crate::infrastructure::windows::is_video_extension(extension)
+                        || crate::infrastructure::windows::is_audio_extension(extension)
+                });
         ui.vertical_centered(|ui| {
             ui.add_space(20.0);
 
             // PERFORMANCE: Use is_media() method to avoid registry lookups
-            let is_media = file.is_media();
+            let is_media = is_ts_video || file.is_media();
 
             let texture = if is_failed || !is_media {
                 None

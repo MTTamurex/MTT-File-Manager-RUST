@@ -124,12 +124,16 @@ mod tests {
     fn cached_typescript_is_rejected_but_real_transport_stream_is_kept() {
         let dir = tempfile::tempdir().unwrap();
         let cover = dir.path().join("file.ts");
-        std::fs::write(&cover, b"const value = 1;").unwrap();
+        std::fs::write(&cover, b"Graph.draw();").unwrap();
         let db = AppStateDb::new_in_memory().unwrap();
         db.set_folder_cover(dir.path(), &cover);
         assert!(resolve_cover(&db, dir.path(), Some(&cover)).is_none());
         assert!(db.get_folder_covers(&[dir.path().to_path_buf()]).is_empty());
-        std::fs::write(&cover, [0x47, 0, 0]).unwrap();
+        let mut bytes = [0xff; 188 * 3];
+        for packet in bytes.chunks_exact_mut(188) {
+            packet[..4].copy_from_slice(&[0x47, 0x1f, 0xff, 0x10]);
+        }
+        std::fs::write(&cover, bytes).unwrap();
         assert_eq!(resolve_cover(&db, dir.path(), Some(&cover)), Some(cover));
     }
 }

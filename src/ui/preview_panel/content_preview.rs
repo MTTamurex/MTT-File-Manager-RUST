@@ -1,3 +1,4 @@
+use super::ts_preview::Status as TsStatus;
 use crate::domain::file_entry::FileEntry;
 use crate::ui::svg_icons::SvgIconManager;
 use eframe::egui;
@@ -9,11 +10,25 @@ enum ContentKind {
     Text,
     Pdf,
     Svg,
+    Loading,
+    Unavailable,
 }
 
-fn content_kind(file: &FileEntry, ctx: &eframe::egui::Context) -> Option<ContentKind> {
+fn content_kind(
+    file: &FileEntry,
+    ctx: &egui::Context,
+    ts_status: Option<TsStatus>,
+) -> Option<ContentKind> {
     if file.is_dir || crate::domain::file_entry::is_path_inside_archive(&file.path) {
         return None;
+    }
+    if let Some(status) = ts_status {
+        return match status {
+            TsStatus::Video => None,
+            TsStatus::Text => Some(ContentKind::Text),
+            TsStatus::Loading => Some(ContentKind::Loading),
+            TsStatus::Unavailable => Some(ContentKind::Unavailable),
+        };
     }
 
     let extension = file
@@ -38,8 +53,9 @@ pub(super) fn render(
     ui: &mut egui::Ui,
     file: &FileEntry,
     svg_manager: &mut SvgIconManager,
+    ts_status: Option<TsStatus>,
 ) -> bool {
-    let Some(kind) = content_kind(file, ui.ctx()) else {
+    let Some(kind) = content_kind(file, ui.ctx(), ts_status) else {
         return false;
     };
 
@@ -48,6 +64,13 @@ pub(super) fn render(
         ContentKind::Text => super::text_preview::render_text_preview(ui, file),
         ContentKind::Pdf => super::pdf_preview::render_pdf_preview(ui, file, svg_manager),
         ContentKind::Svg => super::svg_preview::render_svg_preview(ui, file, svg_manager),
+        ContentKind::Loading => {
+            ui.spinner();
+            ui.label(rust_i18n::t!("preview.content_loading").to_string());
+        }
+        ContentKind::Unavailable => {
+            ui.label(rust_i18n::t!("preview.content_unavailable").to_string());
+        }
     }
     true
 }
@@ -80,30 +103,46 @@ mod tests {
     fn classifies_supported_content_and_excludes_folders() {
         let ctx = eframe::egui::Context::default();
         assert!(matches!(
-            content_kind(&entry("document.pdf", false), &ctx),
+            content_kind(&entry("document.pdf", false), &ctx, None),
             Some(ContentKind::Pdf)
         ));
         assert!(matches!(
-            content_kind(&entry("notes.md", false), &ctx),
+            content_kind(&entry("notes.md", false), &ctx, None),
             Some(ContentKind::Markdown)
         ));
         assert!(matches!(
-            content_kind(&entry("source.rs", false), &ctx),
+            content_kind(&entry("source.rs", false), &ctx, None),
             Some(ContentKind::Text)
         ));
         assert!(matches!(
-            content_kind(&entry("drawing.svg", false), &ctx),
+            content_kind(&entry("drawing.svg", false), &ctx, None),
             Some(ContentKind::Svg)
         ));
-        assert!(content_kind(&entry("notes.md", true), &ctx).is_none());
+        assert!(content_kind(&entry("notes.md", true), &ctx, None).is_none());
     }
 
     #[test]
     fn archive_entries_do_not_start_content_previews() {
         assert!(content_kind(
             &entry("archive.zip\\folder\\notes.md", false),
-            &eframe::egui::Context::default()
+            &egui::Context::default(),
+            None,
         )
         .is_none());
+    }
+
+    #[test]
+    fn transport_streams_fall_through_to_media_and_typescript_uses_text() {
+        let ctx = egui::Context::default();
+        let file = entry("file.TS", false);
+        assert!(content_kind(&file, &ctx, Some(TsStatus::Video)).is_none());
+        assert!(matches!(
+            content_kind(&file, &ctx, Some(TsStatus::Text)),
+            Some(ContentKind::Text)
+        ));
+        assert!(matches!(
+            content_kind(&file, &ctx, Some(TsStatus::Loading)),
+            Some(ContentKind::Loading)
+        ));
     }
 }

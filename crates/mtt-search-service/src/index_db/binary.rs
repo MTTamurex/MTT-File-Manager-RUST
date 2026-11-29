@@ -45,6 +45,10 @@ const VERSION: u32 = 7;
 // from passing normalized IDs to OpenFileById. Keep their names/records, but
 // reload sizes through the existing background MFT pass once after upgrading.
 const SEQUENCE_AWARE_METRICS: u64 = 1 << 3;
+// Hardlink parents are complete. Replaces bit 0, which was also written before
+// HARD_LINK_CHANGE was tracked; those snapshots may still list removed names
+// and trigger one full MFT re-scan after upgrading.
+const TRACKED_HARDLINK_PARENTS: u64 = 1 << 5;
 const TRAILER_SIZE: usize = HMAC_OUTPUT_SIZE;
 const MMAP_ARENA_MIN_BYTES: usize = 64 * 1024 * 1024;
 /// Minimum records-section size to memory-map instead of reading into private
@@ -385,7 +389,7 @@ pub fn save(index: &VolumeIndex) -> Result<(), String> {
     // Build header.
     let mut flags: u64 = 0;
     if index.hardlink_data_complete {
-        flags |= 1;
+        flags |= TRACKED_HARDLINK_PARENTS;
     }
     if index.reparse_data_complete {
         flags |= 2;
@@ -882,7 +886,7 @@ fn load_v7(
     index.volume_serial = (h_flags >> 32) as u32;
     index.journal_id = h_journal_id;
     index.last_usn = h_last_usn;
-    index.hardlink_data_complete = h_flags & 1 != 0;
+    index.hardlink_data_complete = h_flags & TRACKED_HARDLINK_PARENTS != 0;
     index.reparse_data_complete = h_flags & 2 != 0;
     restore_size_state(&mut index, h_flags);
 
@@ -896,7 +900,7 @@ fn load_v7(
         journal_id: h_journal_id,
         last_usn: h_last_usn,
         files_indexed: h_record_count,
-        has_hardlink_parent_data: h_flags & 1 != 0,
+        has_hardlink_parent_data: h_flags & TRACKED_HARDLINK_PARENTS != 0,
         has_reparse_point_data: h_flags & 2 != 0,
     };
 

@@ -3,6 +3,7 @@ mod connection_lifecycle;
 mod connection_rejection;
 mod folder_size_snapshot;
 mod handler;
+mod live_directory;
 mod pipe_io;
 mod volume_access;
 

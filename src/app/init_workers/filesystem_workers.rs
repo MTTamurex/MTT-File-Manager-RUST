@@ -954,6 +954,16 @@ mod tests {
     }
 
     #[test]
+    fn permanent_access_denied_is_not_retried() {
+        assert!(!super::is_retryable_folder_size_service_error(
+            "Access denied"
+        ));
+        assert!(super::is_retryable_folder_size_service_error(
+            "Live path validation failed"
+        ));
+    }
+
+    #[test]
     fn cancelled_queued_folder_size_request_is_not_prepared_for_execution() {
         let cancel = AtomicBool::new(true);
         let latest_request_id = AtomicU64::new(0);

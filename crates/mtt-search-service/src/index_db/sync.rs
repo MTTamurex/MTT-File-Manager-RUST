@@ -159,7 +159,7 @@ impl IndexDb {
                 index.last_usn,
                 index.records.len() as i64,
                 now,
-                index.hardlink_data_complete,
+                super::hardlink_data_generation(index.hardlink_data_complete),
                 index.reparse_data_complete,
             ],
         )
@@ -200,7 +200,7 @@ impl IndexDb {
                 state.last_usn,
                 state.files_indexed as i64,
                 now,
-                state.has_hardlink_parent_data,
+                super::hardlink_data_generation(state.has_hardlink_parent_data),
                 state.has_reparse_point_data,
             ],
         )
@@ -311,7 +311,7 @@ impl IndexDb {
                 state.last_usn,
                 state.files_indexed as i64,
                 now,
-                state.has_hardlink_parent_data,
+                super::hardlink_data_generation(state.has_hardlink_parent_data),
                 state.has_reparse_point_data,
             ],
         )

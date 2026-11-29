@@ -10,9 +10,17 @@ pub(crate) struct DecodedText {
 
 pub(crate) fn decode_text(bytes: &[u8], truncated: bool) -> Result<DecodedText, String> {
     if let Some((encoding, bom_length)) = Encoding::for_bom(bytes) {
-        let text = decode_prefix(encoding, &bytes[bom_length..], truncated);
-        ensure_no_nulls(&text)?;
-        if is_utf16(encoding) && has_excessive_control_chars(&text) {
+        let mut text = decode_prefix(encoding, &bytes[bom_length..], truncated);
+        let utf16 = is_utf16(encoding);
+        if let Some(index) = text.find('\0') {
+            // Some UTF-16 text exports include a single NUL before a line break.
+            let rest = &text[index + 1..];
+            if !utf16 || !rest.starts_with(['\r', '\n']) || rest.contains('\0') {
+                return Err("binary content is not text".into());
+            }
+            text.remove(index);
+        }
+        if utf16 && has_excessive_control_chars(&text) {
             return Err("binary content is not text".into());
         }
         return Ok(DecodedText {
@@ -160,7 +168,48 @@ mod tests {
 
     #[test]
     fn bom_utf8_with_embedded_nulls_is_rejected_as_binary() {
-        assert!(decode_text(b"\xef\xbb\xbftext\0binary", false).is_err());
+        assert!(decode_text(b"\xef\xbb\xbftext\0\r\n", false).is_err());
+    }
+
+    #[test]
+    fn bom_utf16_ignores_one_null_before_a_line_break() {
+        let bytes = [0xfeff]
+            .into_iter()
+            .chain("Exemplo é\0\r\nSegunda linha".encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>();
+        let decoded = decode_text(&bytes, false).unwrap();
+        assert_eq!(decoded.text, "Exemplo é\r\nSegunda linha");
+        assert_eq!(decoded.encoding, "UTF-16LE");
+
+        let decoded = decode_text(b"\xfe\xff\0a\0\0\0\n\0b", true).unwrap();
+        assert_eq!(decoded.text, "a\nb");
+        assert_eq!(decoded.encoding, "UTF-16BE");
+    }
+
+    #[test]
+    fn rejects_other_nulls_in_utf16() {
+        for text in [
+            "Exemplo\0 texto\r\n",
+            "Exemplo\0\r\nOutro\0\r\n",
+            "Exemplo\r\n\0",
+            "Exemplo\0\r\n\u{1}\u{2}\u{3}\u{4}\u{5}",
+        ] {
+            let bytes = [0xfeff]
+                .into_iter()
+                .chain(text.encode_utf16())
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>();
+            assert!(decode_text(&bytes, false).is_err());
+        }
+
+        let without_bom = ["Exemplo\0\r\n", &"Mais texto\r\n".repeat(6)]
+            .concat()
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>();
+        assert_eq!(guess_utf16(&without_bom).unwrap().name(), "UTF-16LE");
+        assert!(decode_text(&without_bom, false).is_err());
     }
 
     #[test]

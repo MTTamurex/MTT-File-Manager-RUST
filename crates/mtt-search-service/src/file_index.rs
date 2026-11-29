@@ -6,6 +6,7 @@ use crate::name_arena::{NameArena, NameRef};
 use crate::path_resolver;
 use crate::record_store::RecordStore;
 
+mod links;
 mod metrics;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -125,6 +126,9 @@ pub struct VolumeIndex {
     pub pending_size_refresh: HashSet<u64>,
     /// Whether the volume indexer is currently refreshing a drained batch.
     pub size_refresh_in_progress: bool,
+    /// FRNs whose set of hardlink names may have changed. The journal cannot
+    /// say which names remain, so the volume indexer re-reads them from the MFT.
+    pub pending_link_refresh: HashSet<u64>,
     /// Extra parent FRNs for hardlinked files.  Key: child FRN, Value:
     /// additional parent FRNs beyond the primary one in `FileRecord.parent_ref`.
     /// Populated during MFT enumeration, consumed by `rebuild_children()`.
@@ -168,6 +172,7 @@ impl VolumeIndex {
             dir_modified_at: HashMap::new(),
             pending_size_refresh: HashSet::new(),
             size_refresh_in_progress: false,
+            pending_link_refresh: HashSet::new(),
             hardlink_parents: HashMap::new(),
             reparse_points: HashSet::new(),
             hardlink_data_complete: false,
@@ -198,6 +203,7 @@ impl VolumeIndex {
             dir_modified_at: HashMap::new(),
             pending_size_refresh: HashSet::new(),
             size_refresh_in_progress: false,
+            pending_link_refresh: HashSet::new(),
             hardlink_parents: HashMap::new(),
             reparse_points: HashSet::new(),
             hardlink_data_complete: false,
@@ -228,6 +234,7 @@ impl VolumeIndex {
             dir_modified_at: HashMap::new(),
             pending_size_refresh: HashSet::new(),
             size_refresh_in_progress: false,
+            pending_link_refresh: HashSet::new(),
             hardlink_parents: HashMap::new(),
             reparse_points: HashSet::new(),
             hardlink_data_complete: false,
@@ -291,6 +298,15 @@ impl VolumeIndex {
         }
     }
 
+    #[inline]
+    fn has_extra_hardlink_name(&self, frn: u64, parent_bucket: u64) -> bool {
+        self.hardlink_parents.get(&frn).is_some_and(|parents| {
+            parents
+                .iter()
+                .any(|&parent| Self::normalized_parent_bucket(frn, parent) == parent_bucket)
+        })
+    }
+
     fn sanitize_hardlink_parents(&mut self) {
         let frns: Vec<u64> = self.hardlink_parents.keys().copied().collect();
         for frn in frns {
@@ -313,7 +329,7 @@ impl VolumeIndex {
     /// **Hardlink handling**: when the same FRN is inserted with a *different*
     /// parent, the old parent's children entry is kept so the file remains
     /// discoverable through every directory that references it. Recursive disk
-    /// usage summaries attribute that FRN only to its primary parent.
+    /// usage summaries count that FRN once per name, like Explorer.
     fn insert_record_internal(
         &mut self,
         frn: u64,
@@ -603,6 +619,7 @@ impl VolumeIndex {
         self.dir_modified_at.clear();
         self.pending_size_refresh.clear();
         self.size_refresh_in_progress = false;
+        self.pending_link_refresh.clear();
         self.journal_refresh_in_progress = false;
         self.hardlink_parents.clear();
         self.reparse_points.clear();
@@ -636,6 +653,7 @@ impl VolumeIndex {
         self.pending_removals.shrink_to_fit();
         self.dir_modified_at.shrink_to_fit();
         self.pending_size_refresh.shrink_to_fit();
+        self.pending_link_refresh.shrink_to_fit();
         self.hardlink_parents.shrink_to_fit();
         for parents in self.hardlink_parents.values_mut() {
             parents.shrink_to_fit();
@@ -683,9 +701,10 @@ impl VolumeIndex {
     /// reverse index for O(subtree) traversal.
     ///
     /// Returns `(total_size, file_count, folder_count, zero_size_count)` where
-    /// `folder_count` excludes the queried root directory itself. Hardlinked
-    /// files are attributed only to their primary parent so this logical total
-    /// matches the Disk Analyzer's one-record-per-FRN tree.
+    /// `folder_count` excludes the queried root directory itself. Like
+    /// Explorer, a hardlinked file is counted once per name: under its primary
+    /// parent and under every extra parent recorded in `hardlink_parents`.
+    /// The Disk Analyzer keeps its own one-record-per-FRN tree instead.
     ///
     /// All directories are traversed, including reparse-point directories.
     /// Junction/symlink FRNs have zero children in the MFT (their content
@@ -699,7 +718,6 @@ impl VolumeIndex {
         let mut zero_size_count: u64 = 0;
         let mut stack = vec![dir_frn];
         let mut visited_dirs = HashSet::with_capacity(256);
-        let mut visited_files = HashSet::with_capacity(1024);
         while let Some(frn) = stack.pop() {
             if !visited_dirs.insert(frn) {
                 continue;
@@ -707,13 +725,16 @@ impl VolumeIndex {
             if let Some(child_frns) = self.children.get(frn) {
                 for &child_frn in child_frns {
                     if let Some(record) = self.records.get(&child_frn) {
-                        if Self::normalized_parent_bucket(child_frn, record.parent_ref) != frn {
-                            continue;
-                        }
+                        // Only edges backed by a current name count; stale
+                        // edges from removed links are ignored.
+                        let is_primary_name =
+                            Self::normalized_parent_bucket(child_frn, record.parent_ref) == frn;
                         if record.is_dir() {
-                            folder_count += 1;
-                            stack.push(child_frn);
-                        } else if visited_files.insert(child_frn) {
+                            if is_primary_name {
+                                folder_count += 1;
+                                stack.push(child_frn);
+                            }
+                        } else if is_primary_name || self.has_extra_hardlink_name(child_frn, frn) {
                             total_size = total_size.saturating_add(record.size);
                             file_count += 1;
                             if record.size == 0 {
@@ -1065,7 +1086,7 @@ mod tests {
     }
 
     #[test]
-    fn folder_size_attributes_hardlink_to_its_primary_parent() {
+    fn folder_size_counts_each_hardlink_name_like_explorer() {
         let mut index = VolumeIndex::empty('C');
         let root = 5u64;
         assert!(index.insert_record(10, "first", root, true, false));
@@ -1074,8 +1095,24 @@ mod tests {
         index.records.get_mut(&20).unwrap().size = 42;
         assert!(index.insert_record(20, "shared.bin", 11, false, false));
 
-        assert_eq!(index.folder_tree_summary(10), (0, 0, 0, 0));
+        assert_eq!(index.folder_tree_summary(10), (42, 1, 0, 0));
         assert_eq!(index.folder_tree_summary(11), (42, 1, 0, 0));
+        assert_eq!(index.folder_tree_summary(root), (84, 2, 2, 0));
+    }
+
+    #[test]
+    fn folder_size_ignores_stale_hardlink_edge() {
+        let mut index = VolumeIndex::empty('C');
+        let root = 5u64;
+        assert!(index.insert_record(10, "first", root, true, false));
+        assert!(index.insert_record(11, "second", root, true, false));
+        assert!(index.insert_record(20, "shared.bin", 10, false, false));
+        index.records.get_mut(&20).unwrap().size = 42;
+        assert!(index.insert_record(20, "shared.bin", 11, false, false));
+        // The extra name is gone, but the child edge is still present.
+        index.hardlink_parents.remove(&20);
+
+        assert_eq!(index.folder_tree_summary(10), (0, 0, 0, 0));
         assert_eq!(index.folder_tree_summary(root), (42, 1, 2, 0));
     }
 

@@ -44,6 +44,9 @@ const USN_REASON_NAMED_DATA_OVERWRITE: u32 = 0x00000010;
 const USN_REASON_NAMED_DATA_EXTEND: u32 = 0x00000020;
 const USN_REASON_NAMED_DATA_TRUNCATION: u32 = 0x00000040;
 const USN_REASON_BASIC_INFO_CHANGE: u32 = 0x00008000;
+/// A hardlink name was added or removed. Removing one of several names is not
+/// reported as `FILE_DELETE`.
+const USN_REASON_HARD_LINK_CHANGE: u32 = 0x00010000;
 const USN_REASON_COMPRESSION_CHANGE: u32 = 0x00020000;
 const USN_REASON_ENCRYPTION_CHANGE: u32 = 0x00040000;
 const USN_REASON_STREAM_CHANGE: u32 = 0x00200000;
@@ -296,6 +299,7 @@ pub fn read_usn_buffer(
             | USN_REASON_NAMED_DATA_EXTEND
             | USN_REASON_NAMED_DATA_TRUNCATION
             | USN_REASON_BASIC_INFO_CHANGE
+            | USN_REASON_HARD_LINK_CHANGE
             | USN_REASON_COMPRESSION_CHANGE
             | USN_REASON_ENCRYPTION_CHANGE
             | USN_REASON_STREAM_CHANGE
@@ -445,6 +449,11 @@ pub fn parse_usn_records(
                             index.names.try_get(record.name_ref()) == Some(name.as_str()),
                         )
                     });
+                    // `move_record` assumes one name; renaming one of several
+                    // hardlink names must be confirmed from the MFT.
+                    if !is_dir && index.hardlink_parents.contains_key(&frn) {
+                        index.pending_link_refresh.insert(frn);
+                    }
                     if !index.move_record(frn, &name, parent_frn, is_dir, is_reparse) {
                         return Err(format!("name arena full while moving FRN {frn}"));
                     }
@@ -464,16 +473,26 @@ pub fn parse_usn_records(
                 } else {
                     // Create or update (preserves hardlink children entries).
                     let is_reparse = (file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+                    let parent_changed = index
+                        .records
+                        .get(&frn)
+                        .is_some_and(|record| record.parent_ref != parent_frn);
                     let structure_changed = index
                         .records
                         .get(&frn)
                         .map(|record| {
-                            record.parent_ref != parent_frn
+                            parent_changed
                                 || index.names.try_get(record.name_ref()) != Some(name.as_str())
                                 || record.is_dir() != is_dir
                                 || index.reparse_points.contains(&frn) != is_reparse
                         })
                         .unwrap_or(true);
+                    // A different parent outside a rename is either a new or a
+                    // removed hardlink name; `insert_record` assumes "new", so
+                    // the real set is confirmed from the MFT afterwards.
+                    if !is_dir && (parent_changed || reason & USN_REASON_HARD_LINK_CHANGE != 0) {
+                        index.pending_link_refresh.insert(frn);
+                    }
                     if !index.insert_record(frn, &name, parent_frn, is_dir, is_reparse) {
                         return Err(format!("name arena full while inserting FRN {frn}"));
                     }

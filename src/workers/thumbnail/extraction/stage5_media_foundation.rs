@@ -5,7 +5,6 @@
 //! cache is broken or returns 0x8004B205 (extraction pending) indefinitely.
 
 use crate::domain::thumbnail::MAX_THUMBNAIL_SIDE;
-use crate::infrastructure::windows::file_type::is_video_extension;
 use crate::workers::thumbnail::processing::format_conversion::convert_nv12_to_rgba;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
@@ -17,8 +16,7 @@ use windows::{core::PCWSTR, Win32::Media::MediaFoundation::*};
 /// Only processes video files, returns None for non-video content.
 pub fn extract(path: &Path) -> Option<(Vec<u8>, u32, u32)> {
     // Only for video files - use centralized extension check
-    let ext = path.extension()?.to_string_lossy().to_lowercase();
-    if !is_video_extension(&ext) {
+    if !super::is_video_path(path) {
         return None;
     }
 

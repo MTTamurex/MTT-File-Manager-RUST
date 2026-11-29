@@ -1,19 +1,10 @@
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::OsStr;
 use std::hint::black_box;
-use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use windows::core::PCWSTR;
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
-use windows::Win32::Storage::FileSystem::{
-    CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    OPEN_EXISTING,
-};
+use windows::Win32::Foundation::HANDLE;
 
 use crate::file_index::IndexState;
 use crate::indexing_progress::IndexingProgress;
@@ -28,18 +19,16 @@ use mtt_search_protocol::*;
 
 use super::client_access::{require_index_client, require_trusted_metadata_client};
 use super::folder_size_snapshot::summary as indexed_folder_summary;
+use super::live_directory::{self, LiveCheckError, LiveLookup};
 use super::pipe_io::{read_message, send_response};
 use super::{MAX_QUERY_OFFSET, MAX_QUERY_RESULTS};
 
 /// Minimum seconds between WarmIndex operations to prevent DoS via repeated warm requests.
 const WARM_COOLDOWN_SECS: u64 = 60;
 const ZERO_SIZE_FOLDER_REPAIR_LIMIT: usize = 4_096;
-const FRN_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
 
 type FolderSizeSummary = (u64, u64, u64, u64);
 type RepairedDirectorySummary = (u64, FolderSizeSummary);
-type LiveDirectoryIdentity = (u64, bool);
-type LiveDirectoryInspection = (LiveDirectoryIdentity, bool);
 
 fn folder_size_needs_repair(
     total_size: u64,
@@ -48,106 +37,6 @@ fn folder_size_needs_repair(
     has_pending_refreshes: bool,
 ) -> bool {
     file_count > 0 && (total_size == 0 || (has_pending_refreshes && zero_size_count > 0))
-}
-
-#[inline]
-fn file_index_to_frn(high: u32, low: u32) -> u64 {
-    (((high as u64) << 32) | low as u64) & FRN_MASK
-}
-
-fn is_absolute_drive_path(path: &str) -> bool {
-    let bytes = path.as_bytes();
-    bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && (bytes[2] == b'\\' || bytes[2] == b'/')
-}
-
-fn live_directory_frn(path: &str) -> Result<(u64, bool), String> {
-    struct HandleGuard(HANDLE);
-
-    impl Drop for HandleGuard {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
-    }
-
-    const FILE_READ_ATTRIBUTES: u32 = 0x0080;
-
-    if !is_absolute_drive_path(path) {
-        return Err("Path is not an absolute drive path".to_string());
-    }
-
-    let path_wide: Vec<u16> = OsStr::new(path)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-
-    let handle = unsafe {
-        CreateFileW(
-            PCWSTR(path_wide.as_ptr()),
-            FILE_READ_ATTRIBUTES,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            None,
-            OPEN_EXISTING,
-            FILE_FLAGS_AND_ATTRIBUTES(
-                FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0,
-            ),
-            None,
-        )
-    }
-    .map_err(|error| format!("CreateFileW failed: {}", error))?;
-    let _guard = HandleGuard(handle);
-
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    unsafe {
-        GetFileInformationByHandle(handle, &mut info)
-            .map_err(|error| format!("GetFileInformationByHandle failed: {}", error))?;
-    }
-
-    if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
-        return Err("Path is not a directory".to_string());
-    }
-
-    Ok((
-        file_index_to_frn(info.nFileIndexHigh, info.nFileIndexLow),
-        info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0,
-    ))
-}
-
-fn live_directory_is_empty(path: &str) -> Result<bool, String> {
-    let mut entries = std::fs::read_dir(path).map_err(|error| error.to_string())?;
-    match entries.next() {
-        Some(Ok(_)) => Ok(false),
-        Some(Err(error)) => Err(error.to_string()),
-        None => Ok(true),
-    }
-}
-
-fn inspect_live_directory(path: &str) -> Result<LiveDirectoryInspection, String> {
-    let identity = live_directory_frn(path)?;
-    let is_empty = live_directory_is_empty(path)?;
-    Ok((identity, is_empty))
-}
-
-fn inspect_live_directory_with_fallback<P, F>(
-    service_check: P,
-    client_check: F,
-) -> Result<LiveDirectoryInspection, String>
-where
-    P: FnOnce() -> Result<LiveDirectoryInspection, String>,
-    F: FnOnce() -> Result<LiveDirectoryInspection, String>,
-{
-    match service_check() {
-        Ok(inspection) => Ok(inspection),
-        Err(service_error) => client_check().map_err(|client_error| {
-            format!(
-                "live validation failed as service: {service_error}; client retry failed: {client_error}"
-            )
-        }),
-    }
 }
 
 fn repair_missing_live_directory_record(
@@ -719,44 +608,31 @@ pub(super) fn handle_client_with_verifier(
             // validation broke protected system folders. Do not reorder or
             // collapse this fallback without testing both classes through the
             // installed SCM service. No index operation runs impersonated.
-            let live_directory = inspect_live_directory_with_fallback(
-                || inspect_live_directory(&path),
+            let live_directory = live_directory::inspect_with_fallback(
+                || live_directory::inspect(&path),
                 || {
-                    let _guard = PipeImpersonationGuard::new(pipe)?;
-                    inspect_live_directory(&path)
+                    let _guard =
+                        PipeImpersonationGuard::new(pipe).map_err(LiveCheckError::other)?;
+                    live_directory::inspect(&path)
                 },
             );
-            let result = match (indexed_frn, live_directory) {
-                (Some(indexed_frn), Ok(((live_frn, _), is_empty))) if indexed_frn != live_frn => {
-                    if is_empty {
+            let result = match live_directory::plan_lookup(indexed_frn, live_directory) {
+                LiveLookup::Empty { frn, replaced } => {
+                    if let Some(indexed_frn) = replaced {
                         eprintln!(
                             "[FOLDER-SIZE] live replacement is empty path={} indexed_frn={} live_frn={}",
                             crate::redact_paths(&path),
                             indexed_frn,
-                            live_frn,
+                            frn,
                         );
-                        Ok((live_frn, (0, 0, 0, 0)))
-                    } else {
-                        Err("Directory identity changed; index refresh pending")
                     }
+                    Ok((frn, (0, 0, 0, 0)))
                 }
-                (Some(frn), Ok(((_live_frn, _), is_empty))) => {
-                    if is_empty {
-                        Ok((frn, (0, 0, 0, 0)))
-                    } else {
-                        let vol = handle.read();
-                        indexed_folder_summary(&vol, frn).map(|summary| (frn, summary))
-                    }
+                LiveLookup::Indexed(frn) => {
+                    let vol = handle.read();
+                    indexed_folder_summary(&vol, frn).map(|summary| (frn, summary))
                 }
-                (Some(_), Err(error)) => {
-                    eprintln!(
-                        "[FOLDER-SIZE] live validation failed path={} reason={}",
-                        crate::redact_paths(&path),
-                        crate::redact_paths(&error),
-                    );
-                    Err("Live path validation failed")
-                }
-                (None, Ok(((frn, is_reparse), _is_empty))) => {
+                LiveLookup::LiveFrn { frn, is_reparse } => {
                     let vol = handle.read();
                     if !matches!(vol.state, IndexState::Ready) {
                         Err("Volume not ready")
@@ -792,13 +668,15 @@ pub(super) fn handle_client_with_verifier(
                         }
                     }
                 }
-                (None, Err(error)) => {
-                    eprintln!(
-                        "[FOLDER-SIZE] live FRN fallback failed path={} reason={}",
-                        crate::redact_paths(&path),
-                        crate::redact_paths(&error),
-                    );
-                    Err("Path not found in index")
+                LiveLookup::Rejected { reason, detail } => {
+                    if let Some(detail) = detail {
+                        eprintln!(
+                            "[FOLDER-SIZE] live validation failed path={} reason={}",
+                            crate::redact_paths(&path),
+                            crate::redact_paths(&detail),
+                        );
+                    }
+                    Err(reason)
                 }
             };
 
@@ -1058,62 +936,6 @@ mod tests {
     }
 
     #[test]
-    fn live_directory_inspection_prefers_service_context() {
-        let client_called = std::cell::Cell::new(false);
-        let inspection = inspect_live_directory_with_fallback(
-            || Ok(((10, false), false)),
-            || {
-                client_called.set(true);
-                Err("client fallback must not run".to_string())
-            },
-        )
-        .unwrap();
-
-        assert_eq!(inspection, ((10, false), false));
-        assert!(!client_called.get());
-    }
-
-    #[test]
-    fn live_directory_inspection_retries_as_client() {
-        let inspection = inspect_live_directory_with_fallback(
-            || Err("service access denied".to_string()),
-            || Ok(((20, true), false)),
-        )
-        .unwrap();
-
-        assert_eq!(inspection, ((20, true), false));
-    }
-
-    #[test]
-    fn live_directory_inspection_fails_when_both_contexts_fail() {
-        let error = inspect_live_directory_with_fallback(
-            || Err("service access denied".to_string()),
-            || Err("client access denied".to_string()),
-        )
-        .unwrap_err();
-
-        assert!(error.contains("service access denied"));
-        assert!(error.contains("client access denied"));
-    }
-
-    #[test]
-    fn file_index_to_frn_strips_sequence_number() {
-        assert_eq!(
-            super::file_index_to_frn(0x1234_5678, 0x9ABC_DEF0),
-            0x0000_5678_9ABC_DEF0
-        );
-    }
-
-    #[test]
-    fn live_fallback_accepts_only_absolute_drive_paths() {
-        assert!(super::is_absolute_drive_path(r"C:\data"));
-        assert!(super::is_absolute_drive_path("d:/data"));
-        assert!(!super::is_absolute_drive_path("C:relative"));
-        assert!(!super::is_absolute_drive_path(r"\\server\share"));
-        assert!(!super::is_absolute_drive_path(""));
-    }
-
-    #[test]
     fn healthy_small_folder_does_not_trigger_live_repair() {
         assert!(!super::folder_size_needs_repair(1_024, 8, 0, false));
         assert!(!super::folder_size_needs_repair(1_024, 8, 4, false));
@@ -1125,31 +947,6 @@ mod tests {
         assert!(super::folder_size_needs_repair(1_024, 20, 1, true));
         assert!(super::folder_size_needs_repair(1_024, 20, 5, true));
         assert!(!super::folder_size_needs_repair(1_024, 20, 4, false));
-    }
-
-    #[test]
-    fn live_empty_directory_check_observes_current_contents() {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "mtt-folder-size-empty-{}-{unique}",
-            std::process::id()
-        ));
-        std::fs::create_dir(&path).unwrap();
-
-        assert_eq!(
-            super::live_directory_is_empty(path.to_str().unwrap()),
-            Ok(true)
-        );
-        std::fs::write(path.join("present.txt"), b"present").unwrap();
-        assert_eq!(
-            super::live_directory_is_empty(path.to_str().unwrap()),
-            Ok(false)
-        );
-
-        std::fs::remove_dir_all(path).unwrap();
     }
 
     #[test]

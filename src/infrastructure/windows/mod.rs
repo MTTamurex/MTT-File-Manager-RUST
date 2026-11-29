@@ -29,6 +29,7 @@ pub mod iso_mount;
 pub mod key_state;
 pub mod media_foundation;
 pub mod metadata;
+pub(crate) mod mpeg_ts;
 pub mod native_menu;
 pub(crate) mod network_drive_dialog;
 pub(crate) mod network_location_wizard;
