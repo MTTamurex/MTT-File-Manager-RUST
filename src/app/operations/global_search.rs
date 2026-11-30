@@ -14,7 +14,10 @@ const FOLDER_SIZE_NOTIFICATION_KEY: &str = "folder_sizes_preparing";
 
 impl ImageViewerApp {
     pub(crate) fn request_global_search_refresh(&mut self) {
-        if !self.global_search.active || self.global_search.query.is_empty() {
+        if !self.global_search.active
+            || self.global_search.query.is_empty()
+            || self.global_search.pending_query_typed_at.is_some()
+        {
             return;
         }
         self.global_search.invalidate_search();

@@ -144,6 +144,7 @@ pub struct GlobalSearchState {
     pub opened_at: Instant,
     pub loading: bool,
     pub pending_query_dispatch_at: Option<Instant>,
+    pub(crate) empty_results_loading_since: Option<Instant>,
     pub(crate) pending_query_typed_at: Option<Instant>,
     pub(crate) first_page_to_render: Option<crate::workers::global_search_worker::FirstPageTrace>,
     pub(crate) search_cancellation: crate::workers::global_search_worker::SearchCancellation,
@@ -288,6 +289,7 @@ impl GlobalSearchState {
             opened_at: Instant::now(),
             loading: false,
             pending_query_dispatch_at: None,
+            empty_results_loading_since: None,
             pending_query_typed_at: None,
             first_page_to_render: None,
             search_cancellation: Default::default(),
@@ -513,6 +515,7 @@ impl GlobalSearchState {
 
     pub fn clear_transient_results(&mut self) {
         self.cancel_tagged_results_request();
+        self.empty_results_loading_since = None;
         self.results.clear();
         self.cached_filtered_indices.clear();
         self.cached_available_drives.clear();

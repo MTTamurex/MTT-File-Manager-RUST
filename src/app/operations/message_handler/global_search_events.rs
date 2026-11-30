@@ -2,9 +2,12 @@
 
 use crate::app::state::ImageViewerApp;
 use crate::workers::global_search_worker::GlobalSearchResponse;
-use crate::workers::tagged_results_worker::{normalize_search_path_key, TaggedResultsResponse};
+use crate::workers::tagged_results_worker::TaggedResultsResponse;
 use eframe::egui;
 use std::time::{Duration, Instant};
+
+mod service_pages;
+use service_pages::{merge_service_results, ServicePage};
 
 const SEARCH_LOADING_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -59,22 +62,27 @@ impl ImageViewerApp {
                             self.global_search.first_page_to_render = trace;
                             self.global_search.cancel_tagged_results_request();
                             self.global_search.service_results_loaded = items.len() as u32;
-                            self.global_search.results = items;
-                            self.global_search.service_results_prefix_len =
-                                self.global_search.results.len();
+                            merge_service_results(
+                                &mut self.global_search,
+                                items,
+                                ServicePage::FirstPage,
+                            );
                             self.global_search.clear_result_selection();
                             self.global_search.results_generation += 1;
                             self.global_search.reset_sort_metadata_for_current_results();
                             self.global_search.total_matches = total_matches.map(u64::from);
                         } else if offset == self.global_search.service_results_loaded {
                             let raw_items_len = items.len() as u32;
-                            self.global_search.truncate_tagged_results();
-                            self.global_search.tagged_results_cache_key = None;
-                            append_unique_results(&mut self.global_search.results, items);
+                            if !items.is_empty() {
+                                self.global_search.tagged_results_cache_key = None;
+                                merge_service_results(
+                                    &mut self.global_search,
+                                    items,
+                                    ServicePage::NextPage,
+                                );
+                            }
                             self.global_search.service_results_loaded =
                                 offset.saturating_add(raw_items_len);
-                            self.global_search.service_results_prefix_len =
-                                self.global_search.results.len();
                             self.global_search.results_generation += 1;
                             if let Some(total_matches) = total_matches {
                                 self.global_search.total_matches = Some(u64::from(total_matches));
@@ -258,27 +266,6 @@ fn is_connectivity_error(message: &str) -> bool {
         || m.contains("timeout")
 }
 
-fn append_unique_results(
-    target: &mut Vec<mtt_search_protocol::SearchResultItem>,
-    extra: Vec<mtt_search_protocol::SearchResultItem>,
-) {
-    if extra.is_empty() {
-        return;
-    }
-
-    let mut seen = std::collections::HashSet::with_capacity((target.len() + extra.len()).min(2048));
-    for item in target.iter() {
-        seen.insert(normalize_search_path_key(&item.full_path));
-    }
-
-    for item in extra {
-        let key = normalize_search_path_key(&item.full_path);
-        if seen.insert(key) {
-            target.push(item);
-        }
-    }
-}
-
 fn drain_tagged_results_responses(app: &mut ImageViewerApp) {
     while let Ok(response) = app.global_search.tagged_results_receiver.try_recv() {
         apply_tagged_results_response(app, response);
@@ -300,7 +287,7 @@ fn apply_tagged_results_response(app: &mut ImageViewerApp, response: TaggedResul
 
     let current_key = (
         app.global_search.query.clone(),
-        app.global_search.tag_filter.clone(),
+        app.expanded_global_tag_filter(),
         app.tag_assignments_epoch,
     );
     if current_key != response.cache_key
@@ -312,10 +299,10 @@ fn apply_tagged_results_response(app: &mut ImageViewerApp, response: TaggedResul
         return;
     }
 
-    app.global_search.truncate_tagged_results();
+    let removed = app.global_search.truncate_tagged_results();
     let previous_len = app.global_search.results.len();
     let response_len = response.items.len();
-    append_unique_results(&mut app.global_search.results, response.items);
+    service_pages::append_unique_results(&mut app.global_search.results, response.items);
     let added_len = app.global_search.results.len() - previous_len;
     app.global_search.tagged_results_cache_key =
         if tagged_response_needs_retry(response.limit_reached, response_len, added_len) {
@@ -323,7 +310,7 @@ fn apply_tagged_results_response(app: &mut ImageViewerApp, response: TaggedResul
         } else {
             Some(response.cache_key)
         };
-    if added_len > 0 {
+    if removed || added_len > 0 {
         app.global_search.reset_sort_metadata_for_current_results();
         app.global_search.cached_filtered_indices.clear();
         app.global_search.cached_sorted_indices.clear();

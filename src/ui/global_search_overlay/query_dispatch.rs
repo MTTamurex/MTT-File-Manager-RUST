@@ -6,7 +6,24 @@ use super::INITIAL_PAGE_LIMIT;
 use crate::app::global_search_state::GlobalSearchState;
 use crate::workers::global_search_worker::{FirstPageTrace, GlobalSearchRequest};
 
-fn deadline_reached(ctx: &egui::Context, deadline: Instant, now: Instant) -> bool {
+const SEARCH_INPUT_DEBOUNCE: Duration = Duration::from_millis(120);
+
+pub(super) fn schedule_typed_query(search: &mut GlobalSearchState, typed_at: Instant) {
+    search.clear_transient_results();
+    search.tooltip_texture_cache.clear();
+    search.metadata_cache.clear();
+    search.loading = true;
+    search.requested_offset = 0;
+    search.requested_limit = INITIAL_PAGE_LIMIT;
+    search.scroll_offset_y = 0.0;
+    search.last_scroll_offset_y = 0.0;
+    search.in_flight_query = None;
+    search.in_flight_started_at = None;
+    search.pending_query_typed_at = Some(typed_at);
+    search.pending_query_dispatch_at = Some(typed_at + SEARCH_INPUT_DEBOUNCE);
+}
+
+pub(super) fn deadline_reached(ctx: &egui::Context, deadline: Instant, now: Instant) -> bool {
     if now >= deadline {
         return true;
     }
@@ -32,17 +49,8 @@ pub(super) fn dispatch_if_due(search: &mut GlobalSearchState, ctx: &egui::Contex
 
     search.clear_result_selection();
     search.loading = true;
-    search.results.clear();
-    search.results_generation += 1;
-    search.service_results_loaded = 0;
-    search.service_results_prefix_len = 0;
-    search.cancel_tagged_results_request();
-    search.has_more_results = false;
-    search.total_matches = None;
     search.requested_offset = 0;
     search.requested_limit = INITIAL_PAGE_LIMIT;
-    search.scroll_offset_y = 0.0;
-    search.last_scroll_offset_y = 0.0;
     search.pending_query_dispatch_at = None;
 
     let dispatched_at = Instant::now();
@@ -86,5 +94,34 @@ mod tests {
         assert!(!deadline_reached(&ctx, deadline, now));
         assert_eq!(*observed_delay.lock().unwrap(), Some(remaining));
         assert!(deadline_reached(&ctx, deadline, deadline));
+    }
+
+    #[test]
+    fn dispatching_a_new_term_cannot_reuse_the_previous_page() {
+        let (sender, requests) = std::sync::mpsc::channel();
+        let (_, responses) = std::sync::mpsc::channel();
+        let mut search = GlobalSearchState::new(sender, responses);
+        search.query = "previous".into();
+        search.results.push(mtt_search_protocol::SearchResultItem {
+            name: "previous.txt".into(),
+            full_path: r"C:\Data\previous.txt".into(),
+            is_dir: false,
+            size: 0,
+        });
+        search.query = "next".into();
+        search.empty_results_loading_since = Some(Instant::now());
+        schedule_typed_query(&mut search, Instant::now());
+        assert!(search.results.is_empty());
+        assert!(search.empty_results_loading_since.is_none());
+        search.pending_query_dispatch_at = Some(Instant::now());
+
+        dispatch_if_due(&mut search, &egui::Context::default());
+
+        assert!(matches!(
+            requests.try_recv().unwrap(),
+            GlobalSearchRequest::Search { query, offset: 0, .. } if query == "next"
+        ));
+        assert!(search.loading);
+        assert!(search.results.is_empty());
     }
 }

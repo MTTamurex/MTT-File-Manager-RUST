@@ -5,8 +5,10 @@ use crate::workers::tagged_results_worker::{normalize_search_path_key, TaggedRes
 use eframe::egui;
 use rust_i18n::t;
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
 use super::actions::{self, ResultAction};
+use super::query_dispatch::deadline_reached;
 use super::result_row;
 use super::scrollbar::{self, SCROLLBAR_GAP, SCROLLBAR_WIDTH};
 
@@ -17,6 +19,7 @@ const RESULTS_FOOTER_HEIGHT: f32 = 32.0;
 const ACTIVE_SCROLL_WINDOW_MS: u64 = 80;
 const SCROLL_RENDER_OVERSCAN: usize = 1;
 const TAGGED_RESULTS_INJECTION_LIMIT: usize = 2_000;
+const SEARCHING_INDICATOR_DELAY: Duration = Duration::from_millis(300);
 
 const RESULT_ROW_HEIGHT: f32 = result_row::ROW_HEIGHT;
 
@@ -27,7 +30,9 @@ pub(super) fn render_results_panel(
     modal_max_height: f32,
     hover_color: egui::Color32,
 ) {
-    ensure_tagged_results_for_active_filter(app);
+    if !app.global_search.loading || !app.global_search.results.is_empty() {
+        ensure_tagged_results_for_active_filter(app);
+    }
     let rename_active_at_frame_start = app.global_search.rename_state.is_some();
 
     // Use cached sorted indices to avoid O(N) recomputation every frame.
@@ -43,10 +48,12 @@ pub(super) fn render_results_panel(
     let shows_load_more = !app.global_search.query.is_empty()
         && app.global_search.has_more_results
         && !app.global_search.loading
+        && app.global_search.pending_query_dispatch_at.is_none()
         && app.global_search.service_results_loaded < MAX_RESULTS_CAP;
     let shows_max_reached = app.global_search.has_more_results
         && app.global_search.service_results_loaded >= MAX_RESULTS_CAP;
-    let footer_height = if shows_load_more || shows_max_reached {
+    let loading_more = app.global_search.loading && app.global_search.requested_offset > 0;
+    let footer_height = if shows_load_more || shows_max_reached || loading_more {
         RESULTS_FOOTER_HEIGHT
     } else {
         0.0
@@ -55,84 +62,53 @@ pub(super) fn render_results_panel(
     let panel_height = (modal_max_height - 244.0).max(200.0 + footer_height);
     let results_height = (panel_height - footer_height).max(200.0);
 
-    if app.global_search.loading && app.global_search.results.is_empty() {
-        ui.allocate_ui_with_layout(
-            egui::vec2(ui.available_width(), results_height),
-            egui::Layout::top_down(egui::Align::Center),
-            |ui| {
-                ui.add_space(20.0);
-                ui.label(t!("search.searching").to_string());
-            },
-        );
-        app.global_search.cached_sorted_indices = filtered_indices;
-        return;
-    }
-
-    if app.global_search.results.is_empty()
-        && !app.global_search.query.is_empty()
-        && !app.global_search.loading
-    {
-        ui.allocate_ui_with_layout(
-            egui::vec2(ui.available_width(), results_height),
-            egui::Layout::top_down(egui::Align::Center),
-            |ui| {
-                ui.add_space(20.0);
-                ui.label(
-                    egui::RichText::new(t!("search.no_results").to_string())
-                        .color(egui::Color32::from_gray(120)),
-                );
-            },
-        );
-        app.global_search.cached_sorted_indices = filtered_indices;
-        return;
-    }
-
-    if !app.global_search.results.is_empty() && filtered_indices.is_empty() {
-        if !app.global_search.query.is_empty()
-            && app.global_search.has_more_results
-            && !app.global_search.loading
-            && app.global_search.service_results_loaded < MAX_RESULTS_CAP
-        {
+    if filtered_indices.is_empty() || app.global_search.query.is_empty() {
+        if shows_load_more && !app.global_search.results.is_empty() {
             let next_offset = app.global_search.service_results_loaded;
             let next_limit = LOAD_MORE_STEP.min(MAX_RESULTS_CAP.saturating_sub(next_offset));
             queue_load_more(app, next_offset, next_limit);
         }
 
-        ui.allocate_ui_with_layout(
-            egui::vec2(ui.available_width(), results_height),
-            egui::Layout::top_down(egui::Align::Center),
-            |ui| {
-                ui.add_space(20.0);
-                let message = if app.global_search.loading {
-                    t!("search.searching")
-                } else {
-                    t!("search.no_results_filtered")
-                };
-                ui.label(
-                    egui::RichText::new(message.to_string()).color(egui::Color32::from_gray(120)),
-                );
-            },
-        );
-        app.global_search.cached_sorted_indices = filtered_indices;
-        return;
-    }
+        let search = &mut app.global_search;
+        let empty_query = search.query.is_empty();
+        let waiting = !empty_query && (search.loading || search.tagged_results_inflight.is_some());
+        let message = if waiting {
+            searching_indicator_visible(
+                ctx,
+                &mut search.empty_results_loading_since,
+                Instant::now(),
+            )
+            .then(|| t!("search.searching"))
+        } else {
+            search.empty_results_loading_since = None;
+            Some(if empty_query {
+                t!("search.esc_to_close")
+            } else if search.results.is_empty() {
+                t!("search.no_results")
+            } else {
+                t!("search.no_results_filtered")
+            })
+        };
 
-    if app.global_search.query.is_empty() {
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), results_height),
             egui::Layout::top_down(egui::Align::Center),
             |ui| {
-                ui.add_space(20.0);
-                ui.label(
-                    egui::RichText::new(t!("search.esc_to_close").to_string())
-                        .size(11.0)
-                        .color(egui::Color32::from_gray(100)),
-                );
+                if let Some(message) = message {
+                    ui.add_space(20.0);
+                    let label = egui::RichText::new(message.to_string());
+                    ui.label(if empty_query {
+                        label.size(11.0).color(egui::Color32::from_gray(100))
+                    } else {
+                        label.color(egui::Color32::from_gray(120))
+                    });
+                }
             },
         );
-        app.global_search.cached_sorted_indices = filtered_indices;
+        search.cached_sorted_indices = filtered_indices;
         return;
     }
+    app.global_search.empty_results_loading_since = None;
 
     app.global_search.retain_valid_result_selection();
     app.global_search
@@ -175,13 +151,6 @@ pub(super) fn render_results_panel(
                 .size(11.0)
                 .color(egui::Color32::from_gray(120)),
         );
-        if app.global_search.loading {
-            ui.label(
-                egui::RichText::new(t!("search.searching").to_string())
-                    .size(11.0)
-                    .color(egui::Color32::from_gray(120)),
-            );
-        }
     });
 
     ui.add_space(4.0);
@@ -565,6 +534,15 @@ fn keyboard_actions_allowed(context_menu_open: bool, rename_active: bool) -> boo
     !context_menu_open && !rename_active
 }
 
+fn searching_indicator_visible(
+    ctx: &egui::Context,
+    loading_since: &mut Option<Instant>,
+    now: Instant,
+) -> bool {
+    let started_at = *loading_since.get_or_insert(now);
+    deadline_reached(ctx, started_at + SEARCHING_INDICATOR_DELAY, now)
+}
+
 fn scroll_to_keep_row_visible(
     current_scroll: f32,
     item_top: f32,
@@ -638,13 +616,12 @@ fn ensure_tagged_results_for_active_filter(app: &mut ImageViewerApp) {
     }
 
     app.global_search.cancel_tagged_results_request();
-    if app.global_search.truncate_tagged_results() {
-        mark_tagged_results_changed(app);
-    }
 
-    let excluded_paths = app
+    let service_len = app
         .global_search
-        .results
+        .service_results_prefix_len
+        .min(app.global_search.results.len());
+    let excluded_paths = app.global_search.results[..service_len]
         .iter()
         .map(|result| normalize_search_path_key(&result.full_path))
         .collect::<HashSet<_>>();
@@ -694,11 +671,33 @@ fn tag_filter_is_active(tag_filter: &GlobalSearchTagFilter) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{keyboard_actions_allowed, scroll_to_keep_row_visible};
+    use super::{
+        keyboard_actions_allowed, scroll_to_keep_row_visible, searching_indicator_visible,
+        SEARCHING_INDICATOR_DELAY,
+    };
     use crate::app::global_search_state::GlobalSearchTagFilter;
     use crate::workers::tagged_results_worker::{
         normalize_search_path_key, path_name_matches_query, tag_filter_matches_ids,
     };
+
+    #[test]
+    fn searching_indicator_only_appears_after_the_delay() {
+        let ctx = eframe::egui::Context::default();
+        let now = std::time::Instant::now();
+        let mut loading_since = None;
+
+        assert!(!searching_indicator_visible(&ctx, &mut loading_since, now));
+        assert!(!searching_indicator_visible(
+            &ctx,
+            &mut loading_since,
+            now + SEARCHING_INDICATOR_DELAY - std::time::Duration::from_millis(1),
+        ));
+        assert!(searching_indicator_visible(
+            &ctx,
+            &mut loading_since,
+            now + SEARCHING_INDICATOR_DELAY,
+        ));
+    }
     use std::path::Path;
 
     #[test]

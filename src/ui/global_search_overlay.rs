@@ -27,7 +27,6 @@ mod scrollbar;
 
 const INITIAL_PAGE_LIMIT: u32 = 500;
 const BACKDROP_ALPHA: u8 = 72;
-const SEARCH_INPUT_DEBOUNCE_MS: u64 = 120;
 const SEARCH_LOADING_TIMEOUT_MS: u64 = 12_000;
 const SERVICE_STARTUP_GRACE_SECS: u64 = 8;
 
@@ -347,20 +346,15 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
                     app.global_search.invalidate_search();
                 }
                 if search_resp.changed() && !app.global_search.query.is_empty() {
-                    let typed_at = std::time::Instant::now();
-                    app.global_search.clear_transient_results();
-                    app.global_search.tooltip_texture_cache.clear();
-                    app.global_search.metadata_cache.clear();
-                    app.global_search.loading = true;
-                    app.global_search.requested_offset = 0;
-                    app.global_search.requested_limit = INITIAL_PAGE_LIMIT;
-                    app.global_search.scroll_offset_y = 0.0;
-                    app.global_search.last_scroll_offset_y = 0.0;
-                    app.global_search.in_flight_query = None;
-                    app.global_search.in_flight_started_at = None;
-                    app.global_search.pending_query_typed_at = Some(typed_at);
-                    app.global_search.pending_query_dispatch_at =
-                        Some(typed_at + std::time::Duration::from_millis(SEARCH_INPUT_DEBOUNCE_MS));
+                    query_dispatch::schedule_typed_query(
+                        &mut app.global_search,
+                        std::time::Instant::now(),
+                    );
+                    if app.context_menu.origin
+                        == crate::application::context_menu::ContextMenuOrigin::GlobalSearch
+                    {
+                        app.context_menu.close();
+                    }
                 } else if app.global_search.query.is_empty() {
                     app.global_search.release_transient_results();
                     app.global_search.clear_transient_caches();
