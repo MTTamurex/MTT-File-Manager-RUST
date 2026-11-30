@@ -1408,6 +1408,9 @@ notifications:
   initial_indexing_preparing: "正在生成文件与文件夹初始索引..."
   initial_indexing_progress: "初始索引建立中，已处理%{count}个项目。"
   initial_indexing_completed: "初始索引完成。全局搜索及相关功能现已可用。"
+  folder_sizes_preparing: "正在准备文件夹大小..."
+  folder_sizes_preparing_progress: "正在准备文件夹大小：已检查 %{percent}% 的文件夹权限。"
+  folder_sizes_ready: "文件夹大小现已可用。"
 tabs:
   expand_folder_tree: "展开目录树至当前文件夹"
   collapse_folder_tree: "折叠目录树至当前文件夹"

@@ -16,6 +16,9 @@
 //! the records offset. v6 snapshots are rebuilt once because they do not contain
 //! a stable volume identity.
 //!
+//! Directory security ids live in a companion file bound to the same
+//! checkpoint (see [`security_ids`]).
+//!
 //! SEC: The trailer is HMAC-SHA256 with a per-machine key sealed by DPAPI. HMAC
 //! requires the per-machine key (see [`super::integrity`]).
 
@@ -33,6 +36,7 @@ use crate::record_store::RecordStore;
 mod pending_metrics;
 #[cfg(test)]
 mod replacement_tests;
+mod security_ids;
 
 const MAGIC: &[u8; 8] = b"MTTIDX07";
 const LEGACY_V6_MAGIC: &[u8; 8] = b"MTTIDX06";
@@ -497,6 +501,15 @@ pub fn save(index: &VolumeIndex) -> Result<(), String> {
     // Atomic rename.
     std::fs::rename(&tmp_path, &path).map_err(|e| format!("Rename temp index: {}", e))?;
 
+    // Ids are re-read in the background when this fails, so the snapshot stands.
+    if let Err(error) = security_ids::save(index) {
+        eprintln!(
+            "[BINARY-IDX] {}:\\ security ids not saved: {}",
+            index.drive_letter,
+            crate::redact_paths(&error)
+        );
+    }
+
     let elapsed = start.elapsed();
     eprintln!(
         "[BINARY-IDX] {}:\\ Saved {} records + {} compact arena bytes (reclaimed {} dead bytes) in {:.3}s",
@@ -889,6 +902,17 @@ fn load_v7(
     index.hardlink_data_complete = h_flags & TRACKED_HARDLINK_PARENTS != 0;
     index.reparse_data_complete = h_flags & 2 != 0;
     restore_size_state(&mut index, h_flags);
+    match security_ids::restore(&mut index) {
+        Ok(restored) => eprintln!(
+            "[BINARY-IDX] {}:\\ Restored {} directory security ids",
+            drive_letter, restored
+        ),
+        Err(error) => eprintln!(
+            "[BINARY-IDX] {}:\\ security ids not restored: {}",
+            drive_letter,
+            crate::redact_paths(&error)
+        ),
+    }
 
     // Rebuild the children reverse index from loaded records + hardlinks.
     index.rebuild_children();

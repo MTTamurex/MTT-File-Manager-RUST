@@ -9,9 +9,11 @@
 //! directories without a readable id are opened as the client.
 
 mod descriptors;
+mod prefetch;
 mod security_ids;
 mod token;
 mod walk;
+mod warm;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -29,8 +31,12 @@ use windows::Win32::Storage::FileSystem::{
 use crate::file_index::{IndexState, VolumeIndex};
 use crate::volume_indices::VolumeIndexHandle;
 
-pub(crate) use security_ids::fill_pending as fill_security_ids;
+pub(crate) use prefetch::prefetch;
+pub(crate) use security_ids::{
+    fill_pending as fill_security_ids, progress as security_id_progress,
+};
 pub(crate) use token::ClientToken;
+pub(crate) use warm::preparing as scope_preparing;
 
 const ROOT_FRN: u64 = 5;
 /// Bounds how long a new directory created with an explicit restrictive ACL

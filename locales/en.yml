@@ -1411,6 +1411,9 @@ notifications:
   initial_indexing_preparing: "Preparing the initial file and folder index..."
   initial_indexing_progress: "Initial indexing in progress: %{count} items indexed."
   initial_indexing_completed: "Initial indexing completed. Global Search and related features are now available."
+  folder_sizes_preparing: "Preparing folder sizes..."
+  folder_sizes_preparing_progress: "Preparing folder sizes: %{percent}% of folder permissions checked."
+  folder_sizes_ready: "Folder sizes are available."
 
 tabs:
   expand_folder_tree: "Expand tree to current folder"

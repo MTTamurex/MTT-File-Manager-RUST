@@ -29,6 +29,21 @@ pub(super) fn publish_and_run(
         crate::memory_trim::request_trim(format!("{}:\\ index ready", drive_letter));
     }
 
+    // Prepare per-user folder access now, not when the app first asks for a
+    // folder size.
+    {
+        let handle = handle.clone();
+        let shutdown = shutdown.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name(format!("scope-prefetch-{drive_letter}"))
+            .spawn(move || {
+                crate::access_scope::prefetch(drive_letter, &handle, || shutdown.is_stopped())
+            })
+        {
+            eprintln!("[SCOPE] {drive_letter}:\\ prefetch not started: {error}");
+        }
+    }
+
     let size_worker = (!sizes_already_loaded).then(|| {
         super::size_refresh::spawn_background_size_refresh(
             drive_letter,

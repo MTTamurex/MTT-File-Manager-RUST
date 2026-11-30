@@ -1411,6 +1411,9 @@ notifications:
   initial_indexing_preparing: "Preparando a indexação inicial de arquivos e pastas..."
   initial_indexing_progress: "Indexação inicial em andamento: %{count} itens indexados."
   initial_indexing_completed: "Indexação inicial concluída. A busca global e os recursos relacionados estão disponíveis."
+  folder_sizes_preparing: "Preparando os tamanhos das pastas..."
+  folder_sizes_preparing_progress: "Preparando os tamanhos das pastas: %{percent}% das permissões de pastas verificadas."
+  folder_sizes_ready: "Os tamanhos das pastas estão disponíveis."
 
 tabs:
   expand_folder_tree: "Expandir árvore até a pasta atual"

@@ -149,6 +149,11 @@ pub struct VolumeIndex {
     pub pending_security_ids: HashSet<u64>,
     /// Every directory was queued once for this index.
     pub security_ids_seeded: bool,
+    /// Directories queued when the current client-blocking fill started.
+    pub security_ids_queued: usize,
+    /// A client request is waiting for queued ids to be read; only then is
+    /// progress reported (background fills are invisible to the user).
+    pub security_ids_filling: bool,
     /// Extra parent FRNs for hardlinked files.  Key: child FRN, Value:
     /// additional parent FRNs beyond the primary one in `FileRecord.parent_ref`.
     /// Populated during MFT enumeration, consumed by `rebuild_children()`.
@@ -197,6 +202,8 @@ impl VolumeIndex {
             dir_security_ids: HashMap::new(),
             pending_security_ids: HashSet::new(),
             security_ids_seeded: false,
+            security_ids_queued: 0,
+            security_ids_filling: false,
             hardlink_parents: HashMap::new(),
             reparse_points: HashSet::new(),
             hardlink_data_complete: false,
@@ -232,6 +239,8 @@ impl VolumeIndex {
             dir_security_ids: HashMap::new(),
             pending_security_ids: HashSet::new(),
             security_ids_seeded: false,
+            security_ids_queued: 0,
+            security_ids_filling: false,
             hardlink_parents: HashMap::new(),
             reparse_points: HashSet::new(),
             hardlink_data_complete: false,
@@ -267,6 +276,8 @@ impl VolumeIndex {
             dir_security_ids: HashMap::new(),
             pending_security_ids: HashSet::new(),
             security_ids_seeded: false,
+            security_ids_queued: 0,
+            security_ids_filling: false,
             hardlink_parents: HashMap::new(),
             reparse_points: HashSet::new(),
             hardlink_data_complete: false,
@@ -656,6 +667,8 @@ impl VolumeIndex {
         self.dir_security_ids.clear();
         self.pending_security_ids.clear();
         self.security_ids_seeded = false;
+        self.security_ids_queued = 0;
+        self.security_ids_filling = false;
         self.journal_refresh_in_progress = false;
         self.hardlink_parents.clear();
         self.reparse_points.clear();

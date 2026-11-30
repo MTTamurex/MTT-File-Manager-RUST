@@ -1408,6 +1408,9 @@ notifications:
   initial_indexing_preparing: "Подготовка начального индекса файлов и папок..."
   initial_indexing_progress: "Выполняется начальное индексирование: обработано элементов — %{count}."
   initial_indexing_completed: "Начальное индексирование завершено. Глобальный поиск и связанные функции доступны."
+  folder_sizes_preparing: "Подготовка размеров папок..."
+  folder_sizes_preparing_progress: "Подготовка размеров папок: проверено %{percent}% разрешений папок."
+  folder_sizes_ready: "Размеры папок доступны."
 tabs:
   expand_folder_tree: "Развернуть дерево до текущей папки"
   collapse_folder_tree: "Свернуть дерево до текущей папки"

@@ -972,6 +972,7 @@ impl ImageViewerApp {
                 crate::app::initial_indexing_notice::InitialIndexingNotice::new(
                     initial_indexing_notice_generation,
                 ),
+            folder_size_notice: crate::app::folder_size_notice::FolderSizeNotice::new(),
 
             // FILE OPERATION WORKER/TRACKING
             file_operation_state: build_file_operation_state(

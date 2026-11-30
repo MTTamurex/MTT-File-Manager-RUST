@@ -388,7 +388,15 @@ pub(super) fn handle_client_with_verifier(
             }
 
             let handles = volume_indices::snapshot_handles(indices);
-            let status = build_status_response(&handles, indexing_progress, security_policy);
+            // Reports (and starts) the preparation of this client's folder
+            // access scope, which folder sizes wait for.
+            let client = ClientToken::from_pipe(pipe).ok();
+            let status = build_status_response(
+                &handles,
+                indexing_progress,
+                security_policy,
+                client.as_ref(),
+            );
 
             let _ = send_response(pipe, &SearchResponse::Status(status));
         }
@@ -862,6 +870,7 @@ fn build_status_response(
     handles: &[VolumeIndexHandle],
     indexing_progress: &IndexingProgress,
     security_policy: &IpcSecurityPolicy,
+    client: Option<&ClientToken>,
 ) -> IndexStatusInfo {
     let mut volume_map = BTreeMap::<char, VolumeStatus>::new();
     // SEC: Return only the executable basename, never the full path. Exposing
@@ -885,6 +894,7 @@ fn build_status_response(
                     phase_progress: None,
                     phase_total: None,
                     sizes_loading: false,
+                    access_scope_progress: None,
                 },
             );
         }
@@ -900,6 +910,7 @@ fn build_status_response(
                     phase_progress: None,
                     phase_total: None,
                     sizes_loading: false,
+                    access_scope_progress: None,
                 },
             );
         }
@@ -908,6 +919,9 @@ fn build_status_response(
             volume_map.insert(progress.drive_letter, progress);
         }
         for handle in handles {
+            // Before the read guard below: preparing() takes its own lock.
+            let scope_preparing =
+                client.is_some_and(|client| access_scope::scope_preparing(client, handle));
             let vol = handle.read();
             let count = vol.records.len() as u64;
             let next_status = VolumeStatus {
@@ -936,8 +950,13 @@ fn build_status_response(
                 },
                 phase_progress: None,
                 phase_total: None,
+                // Only USN volumes load sizes from the MFT; volumes indexed by
+                // a file system walk (journal id 0) never set `sizes_loaded`.
                 sizes_loading: matches!(vol.state, crate::file_index::IndexState::Ready)
+                    && vol.journal_id != 0
                     && !vol.sizes_loaded,
+                access_scope_progress: scope_preparing
+                    .then(|| access_scope::security_id_progress(&vol).unwrap_or((0, 0))),
             };
 
             match volume_map.get_mut(&vol.drive_letter) {
@@ -1041,11 +1060,26 @@ mod tests {
             redact_status_metrics: false,
         };
 
-        let status = build_status_response(&indices, &progress, &policy);
+        let status = build_status_response(&indices, &progress, &policy, None);
         assert_eq!(status.total_files_indexed, 3);
         assert_eq!(status.volumes.len(), 2);
         assert_eq!(status.volumes[0].files_indexed, 2);
         assert_eq!(status.volumes[1].state, "scanning");
+    }
+
+    #[test]
+    fn only_usn_volumes_report_sizes_loading() {
+        let mut usn = make_volume('C', 1, IndexState::Ready);
+        usn.journal_id = 7;
+        let walked = make_volume('E', 1, IndexState::Ready);
+        let indices = make_handles(vec![usn, walked]);
+        let policy = IpcSecurityPolicy {
+            redact_status_metrics: false,
+        };
+
+        let status = build_status_response(&indices, &IndexingProgress::new(), &policy, None);
+        assert!(status.volumes[0].sizes_loading);
+        assert!(!status.volumes[1].sizes_loading);
     }
 
     #[test]
@@ -1059,7 +1093,7 @@ mod tests {
             redact_status_metrics: true,
         };
 
-        let status = build_status_response(&indices, &progress, &policy);
+        let status = build_status_response(&indices, &progress, &policy, None);
         assert_eq!(status.total_files_indexed, 0);
         assert_eq!(status.volumes.len(), 2);
         assert_eq!(status.volumes[0].state, "redacted");
@@ -1077,7 +1111,7 @@ mod tests {
 
         progress.update('D', "scanning", 3, "filesystem_scan", Some(7), None);
 
-        let status = build_status_response(&indices, &progress, &policy);
+        let status = build_status_response(&indices, &progress, &policy, None);
         assert_eq!(status.total_files_indexed, 5);
         assert_eq!(status.volumes.len(), 2);
         assert!(status
@@ -1106,7 +1140,7 @@ mod tests {
             Some(20_000),
         );
 
-        let status = build_status_response(&indices, &progress, &policy);
+        let status = build_status_response(&indices, &progress, &policy, None);
 
         assert_eq!(status.total_files_indexed, 16);
         let volume = status
@@ -1135,10 +1169,10 @@ mod tests {
             Some(10_000),
             Some(20_000),
         );
-        let scanning_status = build_status_response(&indices, &progress, &policy);
+        let scanning_status = build_status_response(&indices, &progress, &policy, None);
 
         progress.update('D', "scanning", 37, "persisting_sqlite", Some(0), Some(37));
-        let persisting_status = build_status_response(&indices, &progress, &policy);
+        let persisting_status = build_status_response(&indices, &progress, &policy, None);
 
         assert_eq!(scanning_status.total_files_indexed, 37);
         assert_eq!(persisting_status.total_files_indexed, 37);

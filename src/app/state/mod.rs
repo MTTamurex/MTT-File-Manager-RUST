@@ -911,6 +911,7 @@ pub struct ImageViewerApp {
     // GLOBAL SEARCH (via MTT Search Service)
     pub global_search: GlobalSearchState,
     pub(crate) initial_indexing_notice: InitialIndexingNotice,
+    pub(crate) folder_size_notice: crate::app::folder_size_notice::FolderSizeNotice,
 
     // FILE OPERATION WORKER/TRACKING
     pub file_operation_state: FileOperationState,

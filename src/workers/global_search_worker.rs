@@ -91,6 +91,11 @@ fn volume_is_actively_scanning(volume: &VolumeStatus) -> bool {
     volume.state == "scanning"
 }
 
+/// Folder sizes are not served yet: poll fast so the progress toast moves.
+fn volume_is_preparing_folder_sizes(volume: &VolumeStatus) -> bool {
+    volume.sizes_loading || volume.access_scope_progress.is_some()
+}
+
 fn status_poll_interval(
     tracking_active: bool,
     service_available: bool,
@@ -103,7 +108,9 @@ fn status_poll_interval(
     Some(
         if !service_available
             || volumes.is_empty()
-            || volumes.iter().any(volume_is_actively_scanning)
+            || volumes.iter().any(|volume| {
+                volume_is_actively_scanning(volume) || volume_is_preparing_folder_sizes(volume)
+            })
         {
             std::time::Duration::from_millis(ACTIVE_STATUS_POLL_MS)
         } else {

@@ -1,3 +1,4 @@
+use crate::app::folder_size_notice::FolderSizeNoticeEvent;
 use crate::app::global_search_state::{GlobalSearchInteractionTarget, GlobalSearchTagFilter};
 use crate::app::initial_indexing_notice::InitialIndexingNoticeEvent;
 use crate::app::state::ImageViewerApp;
@@ -9,6 +10,7 @@ mod file_operations;
 const DEFAULT_GLOBAL_SEARCH_PAGE_LIMIT: u32 = 500;
 const INITIAL_INDEXING_NOTIFICATION_KEY: &str = "initial_indexing";
 const INITIAL_INDEXING_COMPLETED_GENERATION_KEY: &str = "initial_indexing_completed_generation";
+const FOLDER_SIZE_NOTIFICATION_KEY: &str = "folder_sizes_preparing";
 
 impl ImageViewerApp {
     pub(crate) fn request_global_search_refresh(&mut self) {
@@ -97,7 +99,7 @@ impl ImageViewerApp {
     }
 
     pub(crate) fn start_initial_indexing_notice(&mut self) {
-        if !self.initial_indexing_notice.is_tracking() {
+        if !self.initial_indexing_notice.is_tracking() && !self.folder_size_notice.is_tracking() {
             return;
         }
 
@@ -129,6 +131,12 @@ impl ImageViewerApp {
                 self.notifications
                     .persistent_info(INITIAL_INDEXING_NOTIFICATION_KEY, message);
             }
+            InitialIndexingNoticeEvent::FolderSizesPreparing(percent) => {
+                self.notifications.persistent_info(
+                    INITIAL_INDEXING_NOTIFICATION_KEY,
+                    folder_sizes_preparing_message(percent),
+                );
+            }
             InitialIndexingNoticeEvent::Completed => {
                 self.notifications.success_replacing(
                     INITIAL_INDEXING_NOTIFICATION_KEY,
@@ -142,6 +150,43 @@ impl ImageViewerApp {
         }
 
         self.persist_initial_indexing_completion();
+    }
+
+    pub(crate) fn update_folder_size_notice(&mut self) {
+        if !self.folder_size_notice.is_tracking() {
+            return;
+        }
+        if self.initial_indexing_notice.owns_folder_size_progress() {
+            if self.folder_size_notice.stop() {
+                self.notifications
+                    .dismiss_keyed(FOLDER_SIZE_NOTIFICATION_KEY);
+            }
+            self.sync_global_search_status_tracking();
+            return;
+        }
+        let event = self.folder_size_notice.observe_status(
+            self.global_search.available,
+            &self.global_search.status_volumes,
+            std::time::Instant::now(),
+        );
+        match event {
+            FolderSizeNoticeEvent::None => {}
+            FolderSizeNoticeEvent::Progress(percent) => {
+                self.notifications.persistent_info(
+                    FOLDER_SIZE_NOTIFICATION_KEY,
+                    folder_sizes_preparing_message(percent),
+                );
+            }
+            FolderSizeNoticeEvent::Ready { shown } => {
+                if shown {
+                    self.notifications.success_replacing(
+                        FOLDER_SIZE_NOTIFICATION_KEY,
+                        rust_i18n::t!("notifications.folder_sizes_ready").to_string(),
+                    );
+                }
+                self.sync_global_search_status_tracking();
+            }
+        }
     }
 
     pub(crate) fn persist_initial_indexing_completion(&mut self) {
@@ -173,7 +218,9 @@ impl ImageViewerApp {
     }
 
     fn sync_global_search_status_tracking(&self) {
-        let active = self.global_search.active || self.initial_indexing_notice.is_tracking();
+        let active = self.global_search.active
+            || self.initial_indexing_notice.is_tracking()
+            || self.folder_size_notice.is_tracking();
         if let Err(error) = self
             .global_search
             .sender
@@ -191,5 +238,16 @@ impl ImageViewerApp {
         {
             log::error!("[GLOBAL-SEARCH] Failed to queue status check: {error}");
         }
+    }
+}
+
+fn folder_sizes_preparing_message(percent: Option<u8>) -> String {
+    match percent {
+        Some(percent) => rust_i18n::t!(
+            "notifications.folder_sizes_preparing_progress",
+            percent = percent
+        )
+        .to_string(),
+        None => rust_i18n::t!("notifications.folder_sizes_preparing").to_string(),
     }
 }

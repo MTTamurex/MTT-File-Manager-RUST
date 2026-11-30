@@ -213,6 +213,11 @@ impl NotificationManager {
         self.notifications.retain(|n| !n.is_expired());
     }
 
+    pub fn dismiss_keyed(&mut self, key: &'static str) {
+        self.notifications
+            .retain(|notification| notification.key != Some(key));
+    }
+
     pub fn dismiss(&mut self, id: u64) {
         self.notifications
             .retain(|notification| notification.id != id);

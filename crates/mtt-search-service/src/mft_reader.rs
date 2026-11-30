@@ -992,6 +992,7 @@ fn parse_mft_record_bulk(record: &[u8], record_size: usize, frn: u64, state: Bul
     let mut has_reparse_attr = false;
     let mut reparse_tag: u32 = 0;
     let mut all_parents: Vec<u64> = Vec::new();
+    let mut security_id: Option<u32> = None;
 
     let mut offset = first_attr;
     while offset + 16 <= record_size {
@@ -1010,7 +1011,12 @@ fn parse_mft_record_bulk(record: &[u8], record_size: usize, frn: u64, state: Bul
                 // Resident — file attributes at content_start + 0x20.
                 let non_resident = record[offset + 8];
                 if non_resident == 0 {
-                    if let Some((cs, _)) = resident_attr_value_bounds(record, offset, record_size) {
+                    if let Some((cs, value_len)) =
+                        resident_attr_value_bounds(record, offset, record_size)
+                    {
+                        if is_dir {
+                            security_id = security_id::from_standard_info(record, cs, value_len);
+                        }
                         if cs + 0x24 <= record_size {
                             let Some(file_attrs) = read_u32_le(record, cs + 0x20) else {
                                 offset += attr_len;
@@ -1134,6 +1140,11 @@ fn parse_mft_record_bulk(record: &[u8], record_size: usize, frn: u64, state: Bul
             },
         ) {
             return; // Arena full.
+        }
+        // Read here, in the same sequential pass, so per-user access scopes
+        // need no extra MFT reads after a full scan.
+        if let Some(id) = security_id {
+            index.dir_security_ids.insert(frn, id);
         }
         // Register extra hardlink parents.
         if all_parents.len() > 1 {

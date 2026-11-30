@@ -113,6 +113,7 @@ impl ImageViewerApp {
                         self.global_search.last_progress_advance_at = now;
                     }
                     self.update_initial_indexing_notice();
+                    self.update_folder_size_notice();
                 }
                 GlobalSearchResponse::Error { query, message } => {
                     if query == self.global_search.query {

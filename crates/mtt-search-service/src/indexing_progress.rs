@@ -40,6 +40,7 @@ impl IndexingProgress {
                 phase_progress,
                 phase_total,
                 sizes_loading: false,
+                access_scope_progress: None,
             },
         );
     }

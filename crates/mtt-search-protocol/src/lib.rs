@@ -196,6 +196,10 @@ pub struct VolumeStatus {
     /// will return "Sizes not loaded".
     #[serde(default)]
     pub sizes_loading: bool,
+    /// Directories whose security has been read / total, while folder access
+    /// for this client is still being prepared. `None` when nothing is pending.
+    #[serde(default)]
+    pub access_scope_progress: Option<(u64, u64)>,
 }
 
 /// Encode a message with a 4-byte little-endian length prefix for Named Pipe transport.
