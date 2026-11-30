@@ -883,6 +883,11 @@ impl ImageViewerApp {
                 return;
             }
         }
+        // Reclaim focus only from this app's own Shell dialogs. A background
+        // operation must not pull the user away from another application.
+        if !crate::infrastructure::windows::may_reclaim_foreground() {
+            return;
+        }
         // Let winit focus only a visible window. Calling the native restore helper
         // here creates a race where a minimize between the checks above is undone.
         self.ui_ctx
