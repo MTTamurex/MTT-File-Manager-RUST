@@ -30,7 +30,7 @@ fn service_starts_on_demand_and_recreates_after_each_drained_queue() {
     assert_eq!(SINGLE_SPAWNS.load(Ordering::Relaxed), 0);
     for expected in 1..=2 {
         let frame = service
-            .extract_until(fixture(), 256, &|| false, Instant::now() + REQUEST_TIMEOUT)
+            .extract_until(fixture(), 256, &|| false, Instant::now() + PEER_DEADLINE)
             .unwrap();
         assert_eq!(frame.rgba, [1, 2, 3, 255]);
         assert_eq!(SINGLE_SPAWNS.load(Ordering::Relaxed), expected);
@@ -45,7 +45,7 @@ fn last_pending_request_reaps_the_child_and_allows_future_requests() {
     let service = service(echo_peer);
     let batch = service.register();
     service
-        .extract_until(fixture(), 256, &|| false, Instant::now() + REQUEST_TIMEOUT)
+        .extract_until(fixture(), 256, &|| false, Instant::now() + PEER_DEADLINE)
         .unwrap();
     let first_id = service.client.lock().process_id().unwrap();
     let first = process_handle(&service.client.lock());
@@ -55,7 +55,7 @@ fn last_pending_request_reaps_the_child_and_allows_future_requests() {
 
     let next_batch = service.register();
     service
-        .extract_until(fixture(), 256, &|| false, Instant::now() + REQUEST_TIMEOUT)
+        .extract_until(fixture(), 256, &|| false, Instant::now() + PEER_DEADLINE)
         .unwrap();
     let second = process_handle(&service.client.lock());
     assert_ne!(service.client.lock().process_id().unwrap(), first_id);
@@ -79,7 +79,7 @@ fn queued_requests_share_one_child_then_release_it_without_an_idle_delay() {
                     fixture(),
                     256,
                     &|| false,
-                    Instant::now() + REQUEST_TIMEOUT,
+                    Instant::now() + PEER_DEADLINE,
                 ))
                 .unwrap();
             });
@@ -92,11 +92,7 @@ fn queued_requests_share_one_child_then_release_it_without_an_idle_delay() {
         drop(owner);
         for _ in 0..3 {
             assert_eq!(
-                receiver
-                    .recv_timeout(REQUEST_TIMEOUT)
-                    .unwrap()
-                    .unwrap()
-                    .rgba,
+                receiver.recv_timeout(PEER_DEADLINE).unwrap().unwrap().rgba,
                 [1, 2, 3, 255]
             );
         }
@@ -115,7 +111,7 @@ fn cancelled_or_expired_requests_never_start_a_child() {
     let service = service(unexpected);
     assert_eq!(
         service
-            .extract_until(fixture(), 256, &|| true, Instant::now() + REQUEST_TIMEOUT)
+            .extract_until(fixture(), 256, &|| true, Instant::now() + PEER_DEADLINE)
             .unwrap_err(),
         Error::Cancelled
     );
@@ -142,7 +138,7 @@ fn failed_request_leaves_no_resident_child_and_the_next_one_can_succeed() {
     let service = service(crashed);
     assert_eq!(
         service
-            .extract_until(fixture(), 256, &|| false, Instant::now() + REQUEST_TIMEOUT)
+            .extract_until(fixture(), 256, &|| false, Instant::now() + PEER_DEADLINE)
             .unwrap_err(),
         Error::Transport
     );
@@ -150,7 +146,7 @@ fn failed_request_leaves_no_resident_child_and_the_next_one_can_succeed() {
     assert!(service.client.lock().process_id().is_none());
     service.client.lock().set_test_command(echo_peer);
     assert!(service
-        .extract_until(fixture(), 256, &|| false, Instant::now() + REQUEST_TIMEOUT)
+        .extract_until(fixture(), 256, &|| false, Instant::now() + PEER_DEADLINE)
         .is_ok());
     assert!(service.client.lock().process_id().is_none());
 }

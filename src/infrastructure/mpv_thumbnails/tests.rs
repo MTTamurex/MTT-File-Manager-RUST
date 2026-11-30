@@ -85,6 +85,18 @@ fn cancelled_pipeline_request_returns_before_source_io() {
     assert!(matches!(outcome, ThumbnailExtractionOutcome::Cancelled));
 }
 
+/// Peers are PowerShell processes. In a loaded parallel test run their startup
+/// alone can approach the production budget, so success paths wait longer.
+/// Tests of the timeout itself keep their own short deadlines.
+const PEER_DEADLINE: Duration = Duration::from_secs(60);
+
+fn extract_with_peer(
+    extractor: &mut Extractor,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Frame, Error> {
+    extractor.extract_until(fixture(), 256, cancelled, Instant::now() + PEER_DEADLINE)
+}
+
 fn extractor() -> Extractor {
     // No production spawn is needed: tests inject a contained peer before use.
     Extractor::new(std::env::current_exe().unwrap())
@@ -100,7 +112,7 @@ fn process_handle(extractor: &Extractor) -> OwnedHandle {
 
 fn assert_exited(handle: &OwnedHandle) {
     assert_eq!(
-        unsafe { WaitForSingleObject(handle.as_raw(), 2000) },
+        unsafe { WaitForSingleObject(handle.as_raw(), 10_000) },
         WAIT_OBJECT_0
     );
 }
@@ -112,7 +124,7 @@ fn healthy_peer_is_reused_and_drop_reaps_it() {
     let id = extractor.process_id();
     let handle = process_handle(&extractor);
     for _ in 0..5 {
-        let frame = extractor.extract(fixture(), 256, &|| false).unwrap();
+        let frame = extract_with_peer(&mut extractor, &|| false).unwrap();
         assert_eq!(frame.rgba, [1, 2, 3, 255]);
         assert_eq!(extractor.process_id(), id);
     }
@@ -150,7 +162,7 @@ fn cancellation_interrupts_inflight_request_without_marking_decode_failure() {
     let start = Instant::now();
     let cancelled = || start.elapsed() >= Duration::from_millis(200);
     assert_eq!(
-        extractor.extract(fixture(), 256, &cancelled).unwrap_err(),
+        extract_with_peer(&mut extractor, &cancelled).unwrap_err(),
         Error::Cancelled
     );
     assert_exited(&handle);
@@ -167,13 +179,13 @@ fn shutdown_closes_job_without_waiting_for_client_lock() {
         control.shutdown();
     });
     assert_eq!(
-        extractor.extract(fixture(), 256, &|| false).unwrap_err(),
+        extract_with_peer(&mut extractor, &|| false).unwrap_err(),
         Error::Cancelled
     );
     shutdown.join().unwrap();
     assert_exited(&handle);
     assert_eq!(
-        extractor.extract(fixture(), 256, &|| false).unwrap_err(),
+        extract_with_peer(&mut extractor, &|| false).unwrap_err(),
         Error::Cancelled
     );
 }
@@ -184,13 +196,13 @@ fn crash_discards_peer_and_next_request_can_use_a_new_process() {
     extractor.install_test_process(peer("exit 7"));
     let handle = process_handle(&extractor);
     assert_eq!(
-        extractor.extract(fixture(), 256, &|| false).unwrap_err(),
+        extract_with_peer(&mut extractor, &|| false).unwrap_err(),
         Error::Transport
     );
     assert_exited(&handle);
     assert!(extractor.process_id().is_none());
     extractor.install_test_process(echo_peer());
-    assert!(extractor.extract(fixture(), 256, &|| false).is_ok());
+    assert!(extract_with_peer(&mut extractor, &|| false).is_ok());
 }
 
 #[test]
@@ -207,7 +219,7 @@ fn malformed_reply_is_rejected_and_peer_is_killed() {
     ));
     let handle = process_handle(&extractor);
     assert_eq!(
-        extractor.extract(fixture(), 256, &|| false).unwrap_err(),
+        extract_with_peer(&mut extractor, &|| false).unwrap_err(),
         Error::Transport
     );
     assert_exited(&handle);
@@ -235,7 +247,7 @@ fn oversized_request_cannot_block_pipe_writer_past_deadline() {
 fn queued_timeout_and_cancellation_do_not_discard_an_inflight_helper() {
     let mut client = extractor();
     client.install_test_process(echo_peer());
-    client.extract(fixture(), 256, &|| false).unwrap();
+    extract_with_peer(&mut client, &|| false).unwrap();
     let pid = client.process_id();
     let handle = process_handle(&client);
     let service = Service::new(client);
@@ -267,7 +279,7 @@ fn queued_timeout_and_cancellation_do_not_discard_an_inflight_helper() {
     drop(owner);
     assert_eq!(service.client.lock().process_id(), pid);
     assert!(service
-        .extract_until(fixture(), 256, &|| false, Instant::now() + REQUEST_TIMEOUT)
+        .extract_until(fixture(), 256, &|| false, Instant::now() + PEER_DEADLINE)
         .is_ok());
     drop(active);
     assert!(service.client.lock().process_id().is_none());
