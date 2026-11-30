@@ -68,7 +68,7 @@ mod tests {
     fn rejects_typescript_starting_with_the_sync_byte() {
         assert!(!has_transport_packets(b"Graph.draw();"));
         let mut bytes = vec![0; 188 * 3];
-        for packet in bytes.chunks_exact_mut(188) {
+        for packet in bytes.as_chunks_mut::<188>().0 {
             packet[0] = SYNC_BYTE;
         }
         assert!(!has_transport_packets(&bytes));

@@ -130,7 +130,7 @@ mod tests {
         assert!(resolve_cover(&db, dir.path(), Some(&cover)).is_none());
         assert!(db.get_folder_covers(&[dir.path().to_path_buf()]).is_empty());
         let mut bytes = [0xff; 188 * 3];
-        for packet in bytes.chunks_exact_mut(188) {
+        for packet in bytes.as_chunks_mut::<188>().0 {
             packet[..4].copy_from_slice(&[0x47, 0x1f, 0xff, 0x10]);
         }
         std::fs::write(&cover, bytes).unwrap();
