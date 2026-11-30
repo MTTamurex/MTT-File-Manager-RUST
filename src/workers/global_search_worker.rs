@@ -2,11 +2,16 @@
 //! Follows the same Request/Response pattern as file_operation_worker.rs.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 
 use mtt_search_protocol::{IndexStatusInfo, SearchResultItem, VolumeStatus};
+
+mod first_page_trace;
+mod search_cancellation;
+pub use first_page_trace::FirstPageTrace;
+pub use search_cancellation::SearchCancellation;
 
 /// Requests sent from the UI to the global search worker.
 pub enum GlobalSearchRequest {
@@ -15,6 +20,8 @@ pub enum GlobalSearchRequest {
         query: String,
         offset: u32,
         limit: u32,
+        trace: Option<FirstPageTrace>,
+        cancellation: SearchCancellation,
     },
     /// Check if the search service is available.
     CheckStatus,
@@ -32,10 +39,13 @@ pub enum GlobalSearchResponse {
         limit: u32,
         has_more: bool,
         total_matches: Option<u32>,
+        trace: Option<FirstPageTrace>,
+        cancellation: SearchCancellation,
     },
     TotalCount {
         query: String,
         total_matches: u32,
+        cancellation: SearchCancellation,
     },
     /// Service availability status.
     Status {
@@ -49,6 +59,7 @@ pub enum GlobalSearchResponse {
     Error {
         query: String,
         message: String,
+        cancellation: SearchCancellation,
     },
 }
 
@@ -149,11 +160,18 @@ fn query_service_with_retry(
     query: &str,
     offset: u32,
     limit: u32,
-) -> Result<crate::infrastructure::global_search::SearchPage, String> {
+    cancellation: &SearchCancellation,
+) -> Result<Option<crate::infrastructure::global_search::SearchPage>, String> {
     let mut last_error = None;
 
     for attempt in 0..SEARCH_RETRY_COUNT {
-        match crate::infrastructure::global_search::search(query, offset, limit) {
+        let result = crate::infrastructure::global_search::search(query, offset, limit, || {
+            cancellation.is_cancelled()
+        });
+        if cancellation.is_cancelled() {
+            return Ok(None);
+        }
+        match result {
             Ok(page) => return Ok(page),
             Err(e) => {
                 let transient = is_transient_ipc_error(&e);
@@ -164,7 +182,15 @@ fn query_service_with_retry(
                 }
 
                 let _ = crate::infrastructure::global_search::warm_index();
-                std::thread::sleep(std::time::Duration::from_millis(300));
+                let retry_at = std::time::Instant::now() + std::time::Duration::from_millis(300);
+                while let Some(remaining) =
+                    retry_at.checked_duration_since(std::time::Instant::now())
+                {
+                    if cancellation.is_cancelled() {
+                        return Ok(None);
+                    }
+                    std::thread::sleep(remaining.min(std::time::Duration::from_millis(15)));
+                }
             }
         }
     }
@@ -182,17 +208,16 @@ fn should_load_exact_total_matches(query: &str) -> bool {
 
 fn load_exact_service_total_matches(
     query: &str,
-    generation: u64,
-    active_generation: &AtomicU64,
+    cancellation: &SearchCancellation,
 ) -> Result<Option<u32>, String> {
     let mut offset = 0u32;
 
     loop {
-        if active_generation.load(Ordering::Relaxed) != generation {
+        let Some(page) =
+            query_service_with_retry(query, offset, TOTAL_COUNT_PAGE_LIMIT, cancellation)?
+        else {
             return Ok(None);
-        }
-
-        let page = query_service_with_retry(query, offset, TOTAL_COUNT_PAGE_LIMIT)?;
+        };
         let page_len = page.items.len() as u32;
 
         if !page.has_more {
@@ -215,8 +240,7 @@ fn spawn_total_count_task(
     ctx: eframe::egui::Context,
     query: String,
     local_total_matches: u32,
-    generation: u64,
-    active_generation: Arc<AtomicU64>,
+    cancellation: SearchCancellation,
     in_flight: Arc<AtomicBool>,
 ) {
     // Limit to one in-flight total count task at a time to prevent unbounded
@@ -236,21 +260,22 @@ fn spawn_total_count_task(
         }
         let _guard = InFlightGuard(in_flight_for_task);
 
-        match load_exact_service_total_matches(&query, generation, &active_generation) {
+        match load_exact_service_total_matches(&query, &cancellation) {
             Ok(Some(service_total_matches)) => {
-                if active_generation.load(Ordering::Relaxed) != generation {
+                if cancellation.is_cancelled() {
                     return;
                 }
 
                 let _ = sender.send(GlobalSearchResponse::TotalCount {
                     query,
                     total_matches: service_total_matches.saturating_add(local_total_matches),
+                    cancellation,
                 });
                 ctx.request_repaint();
             }
             Ok(None) => {}
             Err(error) => {
-                if active_generation.load(Ordering::Relaxed) == generation {
+                if !cancellation.is_cancelled() {
                     log::debug!(
                         "[GLOBAL-SEARCH] Exact total count unavailable for '{}': {}",
                         query,
@@ -366,7 +391,6 @@ pub fn start_global_search_worker(
     ctx: eframe::egui::Context,
 ) {
     std::thread::spawn(move || {
-        let total_count_generation = Arc::new(AtomicU64::new(0));
         let total_count_in_flight = Arc::new(AtomicBool::new(false));
         let mut last_known_available = false;
         let mut last_known_total_indexed = 0u64;
@@ -417,36 +441,20 @@ pub fn start_global_search_worker(
 
             // ── Coalesce: drain the channel, keeping only the latest Search
             //    and noting whether any CheckStatus was enqueued. ──────────
-            let mut latest_search: Option<(String, u32, u32)> = None;
+            let mut latest_search = None;
             let mut pending_status_check = initial_request.is_none();
             let mut next_tracking_state: Option<bool> = None;
 
-            if let Some(request) = initial_request {
+            for request in initial_request.into_iter().chain(receiver.try_iter()) {
                 match request {
                     GlobalSearchRequest::Search {
                         query,
                         offset,
                         limit,
+                        trace,
+                        cancellation,
                     } => {
-                        latest_search = Some((query, offset, limit));
-                    }
-                    GlobalSearchRequest::CheckStatus => {
-                        pending_status_check = true;
-                    }
-                    GlobalSearchRequest::SetStatusTracking { active } => {
-                        next_tracking_state = Some(active);
-                    }
-                }
-            }
-
-            while let Ok(next) = receiver.try_recv() {
-                match next {
-                    GlobalSearchRequest::Search {
-                        query,
-                        offset,
-                        limit,
-                    } => {
-                        latest_search = Some((query, offset, limit));
+                        latest_search = Some((query, offset, limit, trace, cancellation));
                     }
                     GlobalSearchRequest::CheckStatus => {
                         pending_status_check = true;
@@ -465,12 +473,12 @@ pub fn start_global_search_worker(
             }
 
             // ── Search always takes priority over status checks ──────────
-            if let Some((query, offset, limit)) = latest_search {
-                let total_count_token = if offset == 0 {
-                    total_count_generation.fetch_add(1, Ordering::Relaxed) + 1
-                } else {
-                    total_count_generation.load(Ordering::Relaxed)
-                };
+            if let Some((query, offset, limit, trace, cancellation)) =
+                latest_search.filter(|(_, _, _, _, cancellation)| !cancellation.is_cancelled())
+            {
+                if let Some(trace) = trace {
+                    trace.stage("worker_started");
+                }
                 let max_limit = limit as usize;
                 if query.is_empty() || max_limit == 0 {
                     let _ = sender.send(GlobalSearchResponse::Results {
@@ -480,6 +488,8 @@ pub fn start_global_search_worker(
                         limit,
                         has_more: false,
                         total_matches: Some(0),
+                        trace,
+                        cancellation,
                     });
                     // Don't cascade into a status check — let the periodic timer handle it.
                     ctx.request_repaint();
@@ -497,6 +507,8 @@ pub fn start_global_search_worker(
                         limit,
                         has_more: local_has_more,
                         total_matches: Some(local_total_matches),
+                        trace,
+                        cancellation,
                     });
                     ctx.request_repaint();
                     continue;
@@ -504,15 +516,36 @@ pub fn start_global_search_worker(
 
                 // Never scan drives in the query path; use cached session index only.
                 session_index.poll_fast_updates();
+                if cancellation.is_cancelled() {
+                    if let Some(trace) = trace {
+                        trace.stage("cancelled_after_session_updates");
+                    }
+                    continue;
+                }
 
-                match query_service_with_retry(&query, offset, limit) {
-                    Ok(service_page) => {
+                if let Some(trace) = trace {
+                    trace.stage("service_query_started");
+                }
+                let service_page = query_service_with_retry(&query, offset, limit, &cancellation);
+                if let Some(trace) = trace {
+                    trace.stage("service_query_finished");
+                }
+                match service_page {
+                    Ok(None) => {
+                        if let Some(trace) = trace {
+                            trace.stage("query_cancelled");
+                        }
+                    }
+                    Ok(Some(service_page)) => {
                         let local_total_matches =
                             if offset == 0 || service_page.total_matches.is_some() {
                                 Some(session_index.count_matches(&query))
                             } else {
                                 None
                             };
+                        if let Some(trace) = trace {
+                            trace.stage("session_count_finished");
+                        }
                         let mut merged = service_page.items;
                         let mut has_more = service_page.has_more;
                         let total_matches = service_page.total_matches.map(|service_total| {
@@ -549,6 +582,9 @@ pub fn start_global_search_worker(
                             }
                         }
 
+                        if let Some(trace) = trace {
+                            trace.stage("page_ready");
+                        }
                         let _ = sender.send(GlobalSearchResponse::Results {
                             query: query.clone(),
                             items: merged,
@@ -556,19 +592,22 @@ pub fn start_global_search_worker(
                             limit,
                             has_more,
                             total_matches,
+                            trace,
+                            cancellation: cancellation.clone(),
                         });
+                        ctx.request_repaint();
 
                         if offset == 0
                             && total_matches.is_none()
                             && should_load_exact_total_matches(&query)
+                            && !cancellation.is_cancelled()
                         {
                             spawn_total_count_task(
                                 sender.clone(),
                                 ctx.clone(),
                                 query,
                                 local_total_matches.unwrap_or(0),
-                                total_count_token,
-                                Arc::clone(&total_count_generation),
+                                cancellation,
                                 Arc::clone(&total_count_in_flight),
                             );
                         }
@@ -587,6 +626,9 @@ pub fn start_global_search_worker(
                                 &mut consecutive_failures,
                             );
                         }
+                        if cancellation.is_cancelled() {
+                            continue;
+                        }
 
                         let local_total_matches = session_index.count_matches(&query);
                         let (local_items, local_has_more) =
@@ -600,6 +642,9 @@ pub fn start_global_search_worker(
                                 "[GLOBAL-SEARCH] Service unavailable, using session-only fallback: {}",
                                 e
                             );
+                            if let Some(trace) = trace {
+                                trace.stage("session_fallback_page_ready");
+                            }
                             let _ = sender.send(GlobalSearchResponse::Results {
                                 query,
                                 items: local_items,
@@ -607,9 +652,18 @@ pub fn start_global_search_worker(
                                 limit,
                                 has_more: local_has_more,
                                 total_matches: Some(local_total_matches),
+                                trace,
+                                cancellation,
                             });
                         } else {
-                            let _ = sender.send(GlobalSearchResponse::Error { query, message: e });
+                            if let Some(trace) = trace {
+                                trace.stage("query_failed");
+                            }
+                            let _ = sender.send(GlobalSearchResponse::Error {
+                                query,
+                                message: e,
+                                cancellation,
+                            });
                         }
                     }
                 }

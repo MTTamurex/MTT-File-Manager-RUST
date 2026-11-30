@@ -372,11 +372,26 @@ impl RecordStore {
     /// Iterate all live records in ascending FRN order. The immutable base is
     /// already sorted, so only overlay references need temporary sorting.
     pub fn iter_sorted(&self) -> SortedRecordIter<'_> {
-        let mut overlay: Vec<(&u64, &FileRecord)> = self.overlay.iter().collect();
+        self.iter_sorted_after(None)
+    }
+
+    /// Resume an ordered scan at the first live record after an exclusive FRN.
+    pub fn iter_sorted_after(&self, after: Option<u64>) -> SortedRecordIter<'_> {
+        let base_index = after.map_or(0, |after| match &self.base {
+            RecordBase::Owned { frns, .. } => frns.partition_point(|frn| *frn <= after),
+            RecordBase::Mapped { mmap, count } => {
+                RecordBase::entries(mmap, *count).partition_point(|entry| entry.frn <= after)
+            }
+        });
+        let mut overlay: Vec<_> = self
+            .overlay
+            .iter()
+            .filter(|(frn, _)| after.is_none_or(|after| **frn > after))
+            .collect();
         overlay.sort_unstable_by_key(|(frn, _)| **frn);
         SortedRecordIter {
             store: self,
-            base_index: 0,
+            base_index,
             base_len: self.base.len(),
             overlay,
             overlay_index: 0,
@@ -735,6 +750,12 @@ mod tests {
             .map(|(&frn, rec)| (frn, rec.size))
             .collect::<Vec<_>>();
         assert_eq!(pairs, vec![(10, 11), (20, 2), (25, 25), (30, 3)]);
+
+        let resumed = store
+            .iter_sorted_after(Some(20))
+            .map(|(&frn, rec)| (frn, rec.size))
+            .collect::<Vec<_>>();
+        assert_eq!(resumed, vec![(25, 25), (30, 3)]);
     }
 
     #[test]

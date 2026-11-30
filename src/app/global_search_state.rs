@@ -144,6 +144,9 @@ pub struct GlobalSearchState {
     pub opened_at: Instant,
     pub loading: bool,
     pub pending_query_dispatch_at: Option<Instant>,
+    pub(crate) pending_query_typed_at: Option<Instant>,
+    pub(crate) first_page_to_render: Option<crate::workers::global_search_worker::FirstPageTrace>,
+    pub(crate) search_cancellation: crate::workers::global_search_worker::SearchCancellation,
     pub in_flight_query: Option<String>,
     pub in_flight_started_at: Option<Instant>,
     pub requested_offset: u32,
@@ -231,6 +234,12 @@ pub struct GlobalSearchState {
 mod tag_cache_tests;
 
 impl GlobalSearchState {
+    pub(crate) fn invalidate_search(&mut self) {
+        self.search_cancellation.cancel();
+        self.search_cancellation = Default::default();
+        self.first_page_to_render = None;
+    }
+
     pub fn new(
         sender: Sender<crate::workers::global_search_worker::GlobalSearchRequest>,
         receiver: Receiver<crate::workers::global_search_worker::GlobalSearchResponse>,
@@ -279,6 +288,9 @@ impl GlobalSearchState {
             opened_at: Instant::now(),
             loading: false,
             pending_query_dispatch_at: None,
+            pending_query_typed_at: None,
+            first_page_to_render: None,
+            search_cancellation: Default::default(),
             in_flight_query: None,
             in_flight_started_at: None,
             requested_offset: 0,

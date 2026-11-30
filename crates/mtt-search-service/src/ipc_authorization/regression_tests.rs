@@ -2,9 +2,11 @@
 //! These characterize current pagination, not a new metadata access policy.
 
 use super::{
-    collect_existing_authorized_page, file_index, parent_dir_of, AuthorizedPageRequest,
-    CLIENT_CONNECTION_CHECK_INTERVAL,
+    collect_existing_authorized_page, file_index, parent_dir_of, AuthorizedPageCollector,
+    AuthorizedPageRequest, CLIENT_CONNECTION_CHECK_INTERVAL,
 };
+use crate::file_index::{IndexState, VolumeIndex};
+use crate::volume_indices::handle_from;
 
 fn result(name: &str, parent: &str) -> file_index::SearchResult {
     file_index::SearchResult {
@@ -13,6 +15,83 @@ fn result(name: &str, parent: &str) -> file_index::SearchResult {
         is_dir: false,
         size: 42,
     }
+}
+
+#[test]
+fn first_page_stops_preparing_candidates_after_its_authorized_lookahead() {
+    let mut index = VolumeIndex::empty('C');
+    index.state = IndexState::Ready;
+    for frn in 10..=2_009 {
+        assert!(index.insert_record(frn, &format!("file{frn}.txt"), 5, false, false));
+    }
+    let handle = handle_from(index);
+    let mut collector = AuthorizedPageCollector::new(0, 500);
+    let mut prepared = 0;
+
+    let exhausted = file_index::visit_search_batches(
+        std::slice::from_ref(&handle),
+        ".txt",
+        501,
+        32_768,
+        || Ok(()),
+        |batch| {
+            assert!(
+                handle.try_write().is_some(),
+                "authorization holds the index lock"
+            );
+            prepared += batch.len();
+            collector.visit(batch, |_| true, |_| true, |_| true, |_| Ok(true))
+        },
+    )
+    .unwrap();
+    let page = collector.finish(exhausted);
+
+    assert_eq!(prepared, 501);
+    assert_eq!(page.items.len(), 500);
+    assert_eq!(page.items[499].name, "file509.txt");
+    assert!(page.has_more);
+    assert_eq!(page.total_matches, None);
+}
+
+#[test]
+fn pagination_skips_denied_candidates_across_batches_and_volumes() {
+    let volumes = [
+        ('C', ["skip0.txt", "skip1.txt", "first.txt"]),
+        ('D', ["skip2.txt", "second.txt", "third.txt"]),
+    ]
+    .map(|(drive, names)| {
+        let mut index = VolumeIndex::empty(drive);
+        index.state = IndexState::Ready;
+        for (position, name) in names.into_iter().enumerate() {
+            assert!(index.insert_record(position as u64 + 10, name, 5, false, false));
+        }
+        handle_from(index)
+    });
+
+    let mut collector = AuthorizedPageCollector::new(1, 2);
+    let exhausted = file_index::visit_search_batches(
+        &volumes,
+        ".txt",
+        1,
+        100,
+        || Ok(()),
+        |batch| {
+            collector.visit(
+                batch,
+                |path| !path.contains("skip"),
+                |_| true,
+                |_| true,
+                |_| Ok(true),
+            )
+        },
+    )
+    .unwrap();
+    let page = collector.finish(exhausted);
+
+    let names: Vec<_> = page.items.iter().map(|item| item.name.as_str()).collect();
+    assert_eq!(names, ["second.txt", "third.txt"]);
+    assert_eq!(page.total_matches, Some(3));
+    assert!(!page.has_more);
 }
 
 #[test]

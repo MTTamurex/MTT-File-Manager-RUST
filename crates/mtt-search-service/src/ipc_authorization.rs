@@ -26,7 +26,7 @@ pub(crate) use client_identity::{
 pub(crate) use client_identity::os_fixture::with_restricting_sid;
 
 const AUTHZ_RAW_BATCH_SIZE: usize = 512;
-const AUTHZ_MAX_BATCHES: usize = 64;
+const AUTHZ_MAX_RAW_CANDIDATES: usize = 32_768;
 const CLIENT_CONNECTION_CHECK_INTERVAL: usize = 16;
 const GENERIC_READ: u32 = 0x80000000;
 
@@ -41,6 +41,13 @@ pub struct AuthorizedSearchPage {
     pub items: Vec<SearchResultItem>,
     pub has_more: bool,
     pub total_matches: Option<u32>,
+    pub timings: Option<SearchPageTimings>,
+}
+
+pub struct SearchPageTimings {
+    pub candidates: u64,
+    pub index_us: u64,
+    pub authorization_us: u64,
 }
 
 pub(crate) struct PipeImpersonationGuard {
@@ -156,101 +163,81 @@ fn ensure_client_connected(pipe: HANDLE) -> Result<(), String> {
     Ok(())
 }
 
-struct AuthorizedPageRequest {
-    raw_has_more: bool,
+struct AuthorizedPageCollector {
     offset: usize,
     limit: usize,
+    items: Vec<SearchResultItem>,
+    total_seen: usize,
+    candidates_checked: usize,
+    found_next: bool,
 }
 
-fn collect_existing_authorized_page<I, FPathExists, FParentAuthorized, FPathAuthorized, FProgress>(
-    raw_items: I,
-    request: AuthorizedPageRequest,
-    mut path_exists: FPathExists,
-    mut parent_authorized: FParentAuthorized,
-    mut path_authorized: FPathAuthorized,
-    mut should_continue: FProgress,
-) -> Result<AuthorizedSearchPage, String>
-where
-    I: IntoIterator<Item = file_index::SearchResult>,
-    FPathExists: FnMut(&str) -> bool,
-    FParentAuthorized: FnMut(&str) -> bool,
-    FPathAuthorized: FnMut(&str) -> bool,
-    FProgress: FnMut(usize) -> Result<bool, String>,
-{
-    let AuthorizedPageRequest {
-        raw_has_more,
-        offset,
-        limit,
-    } = request;
-    let mut authorized_items: Vec<SearchResultItem> = Vec::with_capacity(limit.min(1024));
-    let mut authorized_total_seen = 0usize;
-    let mut has_more_authorized = false;
-    let mut deadline_exceeded = false;
-
-    for (result_index, result) in raw_items.into_iter().enumerate() {
-        if result_index.is_multiple_of(CLIENT_CONNECTION_CHECK_INTERVAL)
-            && !should_continue(result_index)?
-        {
-            deadline_exceeded = true;
-            break;
+impl AuthorizedPageCollector {
+    fn new(offset: usize, limit: usize) -> Self {
+        Self {
+            offset,
+            limit,
+            items: Vec::with_capacity(limit.min(1024)),
+            total_seen: 0,
+            candidates_checked: 0,
+            found_next: false,
         }
+    }
 
-        if !path_exists(&result.full_path) {
-            continue;
-        }
-
-        let authorized = match parent_dir_of(&result.full_path) {
-            Some(parent) => parent_authorized(parent),
-            None => path_authorized(&result.full_path),
-        };
-
-        if !authorized {
-            continue;
-        }
-
-        authorized_total_seen = authorized_total_seen.saturating_add(1);
-
-        // Offset is applied to existing authorized results, not raw index results.
-        if authorized_total_seen <= offset {
-            continue;
-        }
-
-        if authorized_items.len() < limit {
-            authorized_items.push(SearchResultItem {
+    fn visit(
+        &mut self,
+        batch: impl IntoIterator<Item = file_index::SearchResult>,
+        mut path_exists: impl FnMut(&str) -> bool,
+        mut parent_authorized: impl FnMut(&str) -> bool,
+        mut path_authorized: impl FnMut(&str) -> bool,
+        mut should_continue: impl FnMut(usize) -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        for result in batch {
+            let candidate = self.candidates_checked;
+            if candidate.is_multiple_of(CLIENT_CONNECTION_CHECK_INTERVAL)
+                && !should_continue(candidate)?
+            {
+                return Ok(false);
+            }
+            self.candidates_checked += 1;
+            if !path_exists(&result.full_path) {
+                continue;
+            }
+            let authorized = match parent_dir_of(&result.full_path) {
+                Some(parent) => parent_authorized(parent),
+                None => path_authorized(&result.full_path),
+            };
+            if !authorized {
+                continue;
+            }
+            self.total_seen += 1;
+            if self.total_seen <= self.offset {
+                continue;
+            }
+            if self.items.len() == self.limit {
+                self.found_next = true;
+                return Ok(false);
+            }
+            self.items.push(SearchResultItem {
                 name: result.name,
                 full_path: result.full_path,
                 is_dir: result.is_dir,
                 size: result.size,
             });
-            continue;
         }
-
-        has_more_authorized = true;
-        break;
+        Ok(true)
     }
 
-    // Safety cap reached with pending raw pages: keep pagination open only
-    // when items were emitted so the caller can advance the offset. If zero
-    // authorized items were collected the caller's offset cannot advance and
-    // returning has_more=true would cause an infinite retry with the same
-    // offset (raw_offset always restarts from 0 on each call).
-    if (raw_has_more || deadline_exceeded) && !authorized_items.is_empty() {
-        has_more_authorized = true;
+    fn finish(self, exhausted: bool) -> AuthorizedSearchPage {
+        // A capped or interrupted empty page cannot advance the offset.
+        let has_more = self.found_next || (!exhausted && !self.items.is_empty());
+        AuthorizedSearchPage {
+            items: self.items,
+            has_more,
+            total_matches: exhausted.then_some(self.total_seen.min(u32::MAX as usize) as u32),
+            timings: None,
+        }
     }
-
-    let has_more = has_more_authorized || (raw_has_more && !authorized_items.is_empty());
-
-    let total_matches = if !raw_has_more && !has_more_authorized {
-        Some(authorized_total_seen.min(u32::MAX as usize) as u32)
-    } else {
-        None
-    };
-
-    Ok(AuthorizedSearchPage {
-        items: authorized_items,
-        has_more,
-        total_matches,
-    })
 }
 
 pub fn collect_authorized_search_page(
@@ -265,6 +252,7 @@ pub fn collect_authorized_search_page(
             items: Vec::new(),
             has_more: false,
             total_matches: Some(0),
+            timings: None,
         });
     }
 
@@ -276,38 +264,79 @@ pub fn collect_authorized_search_page(
     let mut dir_auth_cache: HashMap<String, bool> = HashMap::with_capacity(64);
     let response_deadline = std::time::Instant::now() + AUTHZ_RESPONSE_DEADLINE;
 
-    ensure_client_connected(pipe)?;
-    let raw_scan_limit = AUTHZ_RAW_BATCH_SIZE.saturating_mul(AUTHZ_MAX_BATCHES);
+    let first_batch_size = offset
+        .saturating_add(limit)
+        .saturating_add(1)
+        .min(AUTHZ_RAW_BATCH_SIZE);
+    let index_started = crate::startup_trace::is_enabled().then(std::time::Instant::now);
+    let mut authorization_time = std::time::Duration::ZERO;
+    let mut candidates = 0;
+    let mut collector = AuthorizedPageCollector::new(offset, limit);
 
-    // Snapshot per-volume handles once and scan the raw index once for this
-    // client request. The previous loop restarted `search_page` from record 0
-    // for every raw batch and paid O(index * batches) under read locks before
-    // authorization began.
-    let raw_page = file_index::search_page(handles, query, 0, raw_scan_limit);
-    let raw_has_more = raw_page.has_more;
-
-    // Authorization runs WITHOUT the index lock held — CreateFileW, ACL
-    // checks, and path resolution can now take arbitrarily long without
-    // blocking writers (USN journal incremental updates).
-    collect_existing_authorized_page(
-        raw_page.items,
-        AuthorizedPageRequest {
-            raw_has_more,
-            offset,
-            limit,
-        },
-        exact_path_exists,
-        |parent| is_parent_authorized(&mut dir_auth_cache, parent),
-        current_client_can_read_path,
-        |_| {
-            ensure_client_connected(pipe)?;
-            if std::time::Instant::now() >= response_deadline {
-                return Ok(false);
+    let exhausted = file_index::visit_search_batches(
+        handles,
+        query,
+        first_batch_size,
+        AUTHZ_MAX_RAW_CANDIDATES,
+        || ensure_client_connected(pipe),
+        |batch| {
+            let started = index_started.map(|_| std::time::Instant::now());
+            candidates += batch.len() as u64;
+            let progress = collector.visit(
+                batch,
+                exact_path_exists,
+                |parent| is_parent_authorized(&mut dir_auth_cache, parent),
+                current_client_can_read_path,
+                |_| {
+                    ensure_client_connected(pipe)?;
+                    Ok(std::time::Instant::now() < response_deadline)
+                },
+            );
+            if let Some(started) = started {
+                authorization_time += started.elapsed();
             }
-
-            Ok(true)
+            progress
         },
-    )
+    )?;
+    let mut page = collector.finish(exhausted);
+    if let Some(index_started) = index_started {
+        page.timings = Some(SearchPageTimings {
+            candidates,
+            index_us: index_started
+                .elapsed()
+                .saturating_sub(authorization_time)
+                .as_micros() as u64,
+            authorization_us: authorization_time.as_micros() as u64,
+        });
+    }
+    Ok(page)
+}
+
+#[cfg(test)]
+struct AuthorizedPageRequest {
+    raw_has_more: bool,
+    offset: usize,
+    limit: usize,
+}
+
+#[cfg(test)]
+fn collect_existing_authorized_page(
+    items: impl IntoIterator<Item = file_index::SearchResult>,
+    request: AuthorizedPageRequest,
+    path_exists: impl FnMut(&str) -> bool,
+    parent_authorized: impl FnMut(&str) -> bool,
+    path_authorized: impl FnMut(&str) -> bool,
+    should_continue: impl FnMut(usize) -> Result<bool, String>,
+) -> Result<AuthorizedSearchPage, String> {
+    let mut collector = AuthorizedPageCollector::new(request.offset, request.limit);
+    let all_visited = collector.visit(
+        items,
+        path_exists,
+        parent_authorized,
+        path_authorized,
+        should_continue,
+    )?;
+    Ok(collector.finish(all_visited && !request.raw_has_more))
 }
 
 #[cfg(test)]

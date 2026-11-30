@@ -3,7 +3,6 @@ use std::time::Duration;
 
 use crate::child_index::ChildIndex;
 use crate::name_arena::{NameArena, NameRef};
-use crate::path_resolver;
 use crate::record_store::RecordStore;
 
 mod links;
@@ -921,6 +920,7 @@ pub struct SearchResult {
     pub size: u64,
 }
 
+#[cfg(test)]
 pub struct SearchPage {
     pub items: Vec<SearchResult>,
     pub has_more: bool,
@@ -974,141 +974,54 @@ fn matches_all_tokens(haystack: &str, tokens: &[&str]) -> bool {
         .all(|token| contains_case_insensitive(haystack, token))
 }
 
-/// Search the indices for files matching a query string.
-/// Returns one page (`offset`, `limit`) of matching records with resolved paths.
-/// Enforces a time limit to avoid holding locks indefinitely on cold memory.
-///
-/// Uses SIMD-accelerated `memchr::memmem` over a reusable lowercased scratch
-/// buffer for ASCII file names, avoiding a permanent lowercased copy of the
-/// entire name arena. Non-ASCII names use the Unicode-safe fallback.
-///
-/// Each volume's read lock is acquired independently for the duration of
-/// scanning that single volume only — see `volume_indices` (F5.4). A USN
-/// writer on volume D no longer blocks a search reading volume C.
+mod search_batches;
+pub(crate) use search_batches::visit_search_batches;
+
+#[cfg(test)]
+pub fn search_page_cancellable(
+    handles: &[crate::volume_indices::VolumeIndexHandle],
+    query: &str,
+    offset: usize,
+    limit: usize,
+    check_connection: impl FnMut() -> Result<(), String>,
+) -> Result<SearchPage, String> {
+    let mut items = Vec::with_capacity(limit.min(1000));
+    let mut total = 0usize;
+    let exhausted = visit_search_batches(
+        handles,
+        query,
+        limit,
+        if limit == 0 {
+            0
+        } else {
+            offset.saturating_add(limit)
+        },
+        check_connection,
+        |batch| {
+            for result in batch {
+                if total >= offset {
+                    items.push(result);
+                }
+                total += 1;
+            }
+            Ok(true)
+        },
+    )?;
+    Ok(SearchPage {
+        items,
+        has_more: !exhausted,
+        total_matches: exhausted.then_some(total),
+    })
+}
+
+#[cfg(test)]
 pub fn search_page(
     handles: &[crate::volume_indices::VolumeIndexHandle],
     query: &str,
     offset: usize,
     limit: usize,
 ) -> SearchPage {
-    let _active_operation = crate::memory_trim::begin_active_operation("search");
-    if query.is_empty() || limit == 0 {
-        return SearchPage {
-            items: Vec::new(),
-            has_more: false,
-            total_matches: Some(0),
-        };
-    }
-
-    let query_lower = query.to_lowercase();
-    let name_query = mtt_search_protocol::name_query::NameQuery::uses_masks_or_alternatives(query)
-        .then(|| mtt_search_protocol::name_query::NameQuery::new(query));
-    let tokens: Vec<&str> = query_lower.split_whitespace().collect();
-    if tokens.is_empty() {
-        return SearchPage {
-            items: Vec::new(),
-            has_more: false,
-            total_matches: Some(0),
-        };
-    }
-
-    // Pre-build memmem finders for SIMD search (cheaply reused across volumes).
-    let finders: Vec<memchr::memmem::Finder<'_>> = tokens
-        .iter()
-        .map(|t| memchr::memmem::Finder::new(t.as_bytes()))
-        .collect();
-    let tokens_are_ascii = tokens.iter().all(|t| t.is_ascii());
-    let mut lowercase_scratch = Vec::with_capacity(512);
-
-    let mut items = Vec::with_capacity(limit.min(1000));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1_500);
-    let mut scanned: u64 = 0;
-    let mut matched_after_filters: usize = 0;
-    let mut timed_out = false;
-
-    for handle in handles {
-        let index = handle.read();
-        if !matches!(index.state, IndexState::Ready) {
-            continue;
-        }
-        let mut dir_path_cache = HashMap::new();
-
-        for (&frn, record) in index.records.iter_sorted() {
-            scanned += 1;
-            if scanned.is_multiple_of(50_000) && std::time::Instant::now() > deadline {
-                eprintln!(
-                    "[SEARCH] Time limit reached after scanning {} records, returning {} partial results",
-                    scanned, items.len()
-                );
-                timed_out = true;
-                break;
-            }
-
-            let name = index.names.get(record.name_ref());
-            let matches = if let Some(matcher) = &name_query {
-                if name.is_ascii() {
-                    lowercase_scratch.clear();
-                    lowercase_scratch.extend_from_slice(name.as_bytes());
-                    lowercase_scratch.make_ascii_lowercase();
-                    matcher.matches_lowercase(
-                        std::str::from_utf8(&lowercase_scratch).expect("ASCII filename"),
-                    )
-                } else {
-                    matcher.matches(name)
-                }
-            } else if tokens_are_ascii && name.is_ascii() {
-                lowercase_scratch.clear();
-                lowercase_scratch.extend_from_slice(name.as_bytes());
-                lowercase_scratch.make_ascii_lowercase();
-                finders
-                    .iter()
-                    .all(|finder| finder.find(&lowercase_scratch).is_some())
-            } else {
-                matches_all_tokens(name, &tokens)
-            };
-
-            if matches {
-                if let Some(full_path) =
-                    path_resolver::resolve_path_cached(frn, &index, &mut dir_path_cache)
-                {
-                    if matched_after_filters < offset {
-                        matched_after_filters += 1;
-                        continue;
-                    }
-
-                    if items.len() >= limit {
-                        return SearchPage {
-                            items,
-                            has_more: true,
-                            total_matches: None,
-                        };
-                    }
-
-                    items.push(SearchResult {
-                        name: name.to_owned(),
-                        full_path,
-                        is_dir: record.is_dir(),
-                        size: record.size,
-                    });
-                    matched_after_filters += 1;
-                }
-            }
-        }
-
-        if timed_out {
-            break;
-        }
-    }
-
-    SearchPage {
-        items,
-        has_more: timed_out,
-        total_matches: if timed_out {
-            None
-        } else {
-            Some(matched_after_filters)
-        },
-    }
+    search_page_cancellable(handles, query, offset, limit, || Ok(())).unwrap()
 }
 
 #[cfg(test)]
@@ -1117,8 +1030,29 @@ mod mask_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{search_page, FileMetrics, IndexState, VolumeIndex};
+    use super::{search_page, search_page_cancellable, FileMetrics, IndexState, VolumeIndex};
     use crate::volume_indices::handle_from;
+
+    #[test]
+    fn index_scan_stops_when_the_client_disconnects() {
+        let mut index = VolumeIndex::empty('C');
+        index.state = IndexState::Ready;
+        for frn in 10..4_200 {
+            assert!(index.insert_record(frn, "item.txt", 5, false, false));
+        }
+
+        let mut checks = 0;
+        let result = search_page_cancellable(&[handle_from(index)], "absent", 0, 10, || {
+            checks += 1;
+            if checks == 2 {
+                return Err("Client disconnected".into());
+            }
+            Ok(())
+        });
+
+        assert!(matches!(result, Err(error) if error == "Client disconnected"));
+        assert_eq!(checks, 2);
+    }
 
     #[test]
     fn folder_size_includes_reparse_children() {

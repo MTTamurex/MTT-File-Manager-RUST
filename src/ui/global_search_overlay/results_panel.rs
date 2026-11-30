@@ -582,6 +582,9 @@ fn scroll_to_keep_row_visible(
 }
 
 fn queue_load_more(app: &mut ImageViewerApp, next_offset: u32, next_limit: u32) {
+    if app.global_search.pending_query_dispatch_at.is_some() {
+        return;
+    }
     app.global_search.loading = true;
     app.global_search.in_flight_query = Some(app.global_search.query.clone());
     app.global_search.in_flight_started_at = Some(std::time::Instant::now());
@@ -594,6 +597,8 @@ fn queue_load_more(app: &mut ImageViewerApp, next_offset: u32, next_limit: u32) 
             query: app.global_search.query.clone(),
             offset: next_offset,
             limit: next_limit,
+            trace: None,
+            cancellation: app.global_search.search_cancellation.clone(),
         },
     ) {
         app.global_search.loading = false;

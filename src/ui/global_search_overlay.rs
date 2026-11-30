@@ -20,6 +20,7 @@ pub(crate) mod date_filter;
 pub(crate) mod filters;
 mod keyboard;
 mod layout;
+mod query_dispatch;
 mod result_row;
 mod results_panel;
 mod scrollbar;
@@ -111,6 +112,7 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
                 started_at.elapsed() >= std::time::Duration::from_millis(SEARCH_LOADING_TIMEOUT_MS)
             })
     {
+        app.global_search.invalidate_search();
         log::warn!(
             "[GLOBAL-SEARCH] Search watchdog released stuck loading state for query='{}'",
             app.global_search.query
@@ -124,47 +126,6 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
             .global_search
             .sender
             .send(crate::workers::global_search_worker::GlobalSearchRequest::CheckStatus);
-    }
-
-    if app
-        .global_search
-        .pending_query_dispatch_at
-        .is_some_and(|deadline| {
-            std::time::Instant::now() >= deadline
-                && !app.global_search.query.is_empty()
-                && app.global_search.rename_state.is_none()
-        })
-    {
-        app.global_search.clear_result_selection();
-        app.global_search.loading = true;
-        app.global_search.results.clear();
-        app.global_search.results_generation += 1;
-        app.global_search.service_results_loaded = 0;
-        app.global_search.service_results_prefix_len = 0;
-        app.global_search.cancel_tagged_results_request();
-        app.global_search.has_more_results = false;
-        app.global_search.total_matches = None;
-        app.global_search.requested_offset = 0;
-        app.global_search.requested_limit = INITIAL_PAGE_LIMIT;
-        app.global_search.scroll_offset_y = 0.0;
-        app.global_search.last_scroll_offset_y = 0.0;
-        app.global_search.in_flight_query = Some(app.global_search.query.clone());
-        app.global_search.in_flight_started_at = Some(std::time::Instant::now());
-
-        if let Err(e) = app.global_search.sender.send(
-            crate::workers::global_search_worker::GlobalSearchRequest::Search {
-                query: app.global_search.query.clone(),
-                offset: app.global_search.requested_offset,
-                limit: app.global_search.requested_limit,
-            },
-        ) {
-            app.global_search.loading = false;
-            app.global_search.in_flight_query = None;
-            app.global_search.in_flight_started_at = None;
-            log::error!("[GLOBAL-SEARCH] Failed to queue search request: {}", e);
-        }
-
-        app.global_search.pending_query_dispatch_at = None;
     }
 
     // Render modal
@@ -345,6 +306,7 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
                         .clicked()
                 {
                     app.global_search.query.clear();
+                    search_resp.mark_changed();
                     app.global_search.release_transient_results();
                     app.global_search.clear_transient_caches();
                     app.global_search.loading = false;
@@ -381,7 +343,11 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
                 }
 
                 // Trigger search on text change (with debounce)
+                if search_resp.changed() {
+                    app.global_search.invalidate_search();
+                }
                 if search_resp.changed() && !app.global_search.query.is_empty() {
+                    let typed_at = std::time::Instant::now();
                     app.global_search.clear_transient_results();
                     app.global_search.tooltip_texture_cache.clear();
                     app.global_search.metadata_cache.clear();
@@ -392,13 +358,9 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
                     app.global_search.last_scroll_offset_y = 0.0;
                     app.global_search.in_flight_query = None;
                     app.global_search.in_flight_started_at = None;
-                    app.global_search.pending_query_dispatch_at = Some(
-                        std::time::Instant::now()
-                            + std::time::Duration::from_millis(SEARCH_INPUT_DEBOUNCE_MS),
-                    );
-                    ctx.request_repaint_after(std::time::Duration::from_millis(
-                        SEARCH_INPUT_DEBOUNCE_MS,
-                    ));
+                    app.global_search.pending_query_typed_at = Some(typed_at);
+                    app.global_search.pending_query_dispatch_at =
+                        Some(typed_at + std::time::Duration::from_millis(SEARCH_INPUT_DEBOUNCE_MS));
                 } else if app.global_search.query.is_empty() {
                     app.global_search.release_transient_results();
                     app.global_search.clear_transient_caches();
@@ -406,6 +368,8 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
                     app.global_search.requested_offset = 0;
                     app.global_search.requested_limit = INITIAL_PAGE_LIMIT;
                     app.global_search.pending_query_dispatch_at = None;
+                    app.global_search.pending_query_typed_at = None;
+                    app.global_search.first_page_to_render = None;
                     app.global_search.scroll_offset_y = 0.0;
                     app.global_search.last_scroll_offset_y = 0.0;
                     app.global_search.in_flight_query = None;
@@ -418,6 +382,9 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
                     app.global_search.created_before_text.clear();
                 }
 
+                // Process this frame's edits before sending a pending query.
+                query_dispatch::dispatch_if_due(&mut app.global_search, ctx);
+
                 ui.add_space(8.0);
                 render_filter_controls(ui, app);
                 ui.add_space(8.0);
@@ -429,6 +396,9 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
                     modal_max_height,
                     theme::selection_hover_color(ui.ctx()),
                 );
+                if let Some(trace) = app.global_search.first_page_to_render.take() {
+                    trace.stage("page_rendered");
+                }
                 if app.global_search.interaction_target
                     != crate::app::global_search_state::GlobalSearchInteractionTarget::SearchInput
                     && search_resp.has_focus()

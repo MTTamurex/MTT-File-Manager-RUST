@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use windows::Win32::Foundation::HANDLE;
+use windows::Win32::System::Pipes::GetNamedPipeClientProcessId;
 
 use crate::access_scope::{self, ClientScope, ClientToken};
 use crate::file_index::IndexState;
@@ -439,6 +440,12 @@ pub(super) fn handle_client_with_verifier(
 
             match result {
                 Ok(page) => {
+                    let result_count = page.items.len() as u64;
+                    let client_pid = page.timings.as_ref().map(|_| {
+                        let mut pid = 0;
+                        let _ = unsafe { GetNamedPipeClientProcessId(pipe, &mut pid) };
+                        u64::from(pid)
+                    });
                     let _ = send_response(
                         pipe,
                         &SearchResponse::Results {
@@ -447,6 +454,21 @@ pub(super) fn handle_client_with_verifier(
                             total_matches: page.total_matches,
                         },
                     );
+                    if let Some((timings, client_pid)) = page.timings.zip(client_pid) {
+                        crate::startup_trace::event(
+                            None,
+                            "search_page",
+                            &[
+                                ("client_pid", client_pid),
+                                ("offset", offset as u64),
+                                ("limit", limit as u64),
+                                ("candidates", timings.candidates),
+                                ("results", result_count),
+                                ("index_us", timings.index_us),
+                                ("authorization_us", timings.authorization_us),
+                            ],
+                        );
+                    }
                 }
                 Err(e) => {
                     if e == "Client disconnected" {

@@ -44,10 +44,19 @@ impl ImageViewerApp {
                     limit,
                     has_more,
                     total_matches,
+                    trace,
+                    cancellation,
                 } => {
                     // Only apply if the query still matches (user may have typed more)
-                    if query == self.global_search.query {
+                    if !cancellation.is_cancelled() && query == self.global_search.query {
                         if offset == 0 {
+                            let trace = trace.filter(|trace| {
+                                trace.matches_dispatch(self.global_search.in_flight_started_at)
+                            });
+                            if let Some(trace) = trace {
+                                trace.stage("page_applied");
+                            }
+                            self.global_search.first_page_to_render = trace;
                             self.global_search.cancel_tagged_results_request();
                             self.global_search.service_results_loaded = items.len() as u32;
                             self.global_search.results = items;
@@ -86,8 +95,9 @@ impl ImageViewerApp {
                 GlobalSearchResponse::TotalCount {
                     query,
                     total_matches,
+                    cancellation,
                 } => {
-                    if query == self.global_search.query {
+                    if !cancellation.is_cancelled() && query == self.global_search.query {
                         self.global_search.total_matches = Some(u64::from(total_matches));
                     }
                 }
@@ -115,7 +125,14 @@ impl ImageViewerApp {
                     self.update_initial_indexing_notice();
                     self.update_folder_size_notice();
                 }
-                GlobalSearchResponse::Error { query, message } => {
+                GlobalSearchResponse::Error {
+                    query,
+                    message,
+                    cancellation,
+                } => {
+                    if cancellation.is_cancelled() {
+                        continue;
+                    }
                     if query == self.global_search.query {
                         self.global_search.loading = false;
                         self.global_search.in_flight_query = None;
@@ -194,6 +211,7 @@ impl ImageViewerApp {
         }
 
         self.global_search.loading = false;
+        self.global_search.invalidate_search();
         self.global_search.in_flight_query = None;
         self.global_search.in_flight_started_at = None;
         self.global_search.has_more_results = false;

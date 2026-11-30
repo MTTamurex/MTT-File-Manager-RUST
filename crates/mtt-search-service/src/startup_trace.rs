@@ -35,6 +35,10 @@ pub(crate) fn init() {
     event(None, "process_started", &[]);
 }
 
+pub(crate) fn is_enabled() -> bool {
+    OUTPUT.get().is_some_and(Option::is_some)
+}
+
 pub(crate) fn event(drive: Option<char>, name: &'static str, fields: &[(&'static str, u64)]) {
     let Some(Some(output)) = OUTPUT.get() else {
         return;
