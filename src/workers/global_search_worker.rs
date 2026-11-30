@@ -2,14 +2,13 @@
 //! Follows the same Request/Response pattern as file_operation_worker.rs.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
-use std::sync::Arc;
 
 use mtt_search_protocol::{IndexStatusInfo, SearchResultItem, VolumeStatus};
 
 mod first_page_trace;
 mod search_cancellation;
+mod total_count;
 pub use first_page_trace::FirstPageTrace;
 pub use search_cancellation::SearchCancellation;
 
@@ -68,7 +67,6 @@ const STATUS_RETRY_COUNT: usize = 1;
 const SEARCH_RETRY_COUNT: usize = 2;
 const MIN_QUERY_LEN_FOR_SERVICE_SEARCH: usize = 1;
 const MIN_QUERY_LEN_FOR_EXACT_TOTAL_COUNT: usize = 2;
-const TOTAL_COUNT_PAGE_LIMIT: u32 = 1_000;
 const ACTIVE_STATUS_POLL_MS: u64 = 250;
 const IDLE_STATUS_POLL_MS: u64 = 1_000;
 
@@ -206,95 +204,6 @@ fn should_load_exact_total_matches(query: &str) -> bool {
     query.chars().count() >= MIN_QUERY_LEN_FOR_EXACT_TOTAL_COUNT
 }
 
-fn load_exact_service_total_matches(
-    query: &str,
-    cancellation: &SearchCancellation,
-) -> Result<Option<u32>, String> {
-    let mut offset = 0u32;
-
-    loop {
-        let Some(page) =
-            query_service_with_retry(query, offset, TOTAL_COUNT_PAGE_LIMIT, cancellation)?
-        else {
-            return Ok(None);
-        };
-        let page_len = page.items.len() as u32;
-
-        if !page.has_more {
-            return Ok(Some(
-                page.total_matches
-                    .unwrap_or(offset.saturating_add(page_len)),
-            ));
-        }
-
-        if page_len == 0 {
-            return Ok(Some(offset));
-        }
-
-        offset = offset.saturating_add(page_len);
-    }
-}
-
-fn spawn_total_count_task(
-    sender: Sender<GlobalSearchResponse>,
-    ctx: eframe::egui::Context,
-    query: String,
-    local_total_matches: u32,
-    cancellation: SearchCancellation,
-    in_flight: Arc<AtomicBool>,
-) {
-    // Limit to one in-flight total count task at a time to prevent unbounded
-    // thread accumulation during rapid typing.
-    if in_flight.swap(true, Ordering::AcqRel) {
-        return; // Another task is already running — skip this one.
-    }
-
-    let in_flight_for_task = Arc::clone(&in_flight);
-    let spawn_result = crate::spawn_named("global-search-total-count", move || {
-        // RAII guard to reset in_flight on any exit path (including panic).
-        struct InFlightGuard(Arc<AtomicBool>);
-        impl Drop for InFlightGuard {
-            fn drop(&mut self) {
-                self.0.store(false, Ordering::Release);
-            }
-        }
-        let _guard = InFlightGuard(in_flight_for_task);
-
-        match load_exact_service_total_matches(&query, &cancellation) {
-            Ok(Some(service_total_matches)) => {
-                if cancellation.is_cancelled() {
-                    return;
-                }
-
-                let _ = sender.send(GlobalSearchResponse::TotalCount {
-                    query,
-                    total_matches: service_total_matches.saturating_add(local_total_matches),
-                    cancellation,
-                });
-                ctx.request_repaint();
-            }
-            Ok(None) => {}
-            Err(error) => {
-                if !cancellation.is_cancelled() {
-                    log::debug!(
-                        "[GLOBAL-SEARCH] Exact total count unavailable for '{}': {}",
-                        query,
-                        error
-                    );
-                }
-            }
-        }
-    });
-
-    if let Err(error) = spawn_result {
-        in_flight.store(false, Ordering::Release);
-        log::error!(
-            "[GLOBAL-SEARCH] Failed to spawn total count task: {}",
-            error
-        );
-    }
-}
-
 fn refresh_and_send_status(
     sender: &Sender<GlobalSearchResponse>,
     session_index: &mut crate::infrastructure::user_session_search::UserSessionSearchIndex,
@@ -391,7 +300,7 @@ pub fn start_global_search_worker(
     ctx: eframe::egui::Context,
 ) {
     std::thread::spawn(move || {
-        let total_count_in_flight = Arc::new(AtomicBool::new(false));
+        let total_count_sender = total_count::start_worker(sender.clone(), ctx.clone());
         let mut last_known_available = false;
         let mut last_known_total_indexed = 0u64;
         let mut last_known_status_volumes = Vec::<VolumeStatus>::new();
@@ -597,19 +506,18 @@ pub fn start_global_search_worker(
                         });
                         ctx.request_repaint();
 
-                        if offset == 0
-                            && total_matches.is_none()
-                            && should_load_exact_total_matches(&query)
-                            && !cancellation.is_cancelled()
-                        {
-                            spawn_total_count_task(
-                                sender.clone(),
-                                ctx.clone(),
+                        if let Some(count_sender) = total_count_sender.as_ref().filter(|_| {
+                            offset == 0
+                                && total_matches.is_none()
+                                && should_load_exact_total_matches(&query)
+                                && !cancellation.is_cancelled()
+                        }) {
+                            let _ = count_sender.send(total_count::CountRequest::new(
                                 query,
                                 local_total_matches.unwrap_or(0),
                                 cancellation,
-                                Arc::clone(&total_count_in_flight),
-                            );
+                                trace,
+                            ));
                         }
                     }
                     Err(e) => {
