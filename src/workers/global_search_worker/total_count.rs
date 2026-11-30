@@ -1,10 +1,12 @@
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use super::{query_service_with_retry, FirstPageTrace, GlobalSearchResponse, SearchCancellation};
+use super::page_fetch::with_retry;
+use super::{FirstPageTrace, GlobalSearchResponse, SearchCancellation};
+use crate::infrastructure::global_search;
 
-const COUNT_DELAY: Duration = Duration::from_millis(500);
-const COUNT_PAGE_LIMIT: u32 = 1_000;
+/// Lets a quick follow-up keystroke cancel the count before it starts.
+const COUNT_DELAY: Duration = Duration::from_millis(150);
 
 pub(super) struct CountRequest {
     query: String,
@@ -100,29 +102,16 @@ pub(super) fn start_worker(
     }
 }
 
+/// The service total, or `None` when cancelled or when the count stopped at
+/// the service time budget (a partial count would show a wrong total).
 fn load_exact_service_total_matches(
     query: &str,
     cancellation: &SearchCancellation,
 ) -> Result<Option<u32>, String> {
-    let mut offset = 0u32;
-    loop {
-        let Some(page) = query_service_with_retry(query, offset, COUNT_PAGE_LIMIT, cancellation)?
-        else {
-            return Ok(None);
-        };
-        let page_len = page.items.len() as u32;
-
-        if !page.has_more {
-            return Ok(Some(
-                page.total_matches
-                    .unwrap_or(offset.saturating_add(page_len)),
-            ));
-        }
-        if page_len == 0 {
-            return Ok(Some(offset));
-        }
-        offset = offset.saturating_add(page_len);
-    }
+    let count = with_retry(cancellation, |is_cancelled| {
+        global_search::count_matches(query, is_cancelled)
+    })?;
+    Ok(count.and_then(|(total, complete)| complete.then_some(total)))
 }
 
 #[cfg(test)]

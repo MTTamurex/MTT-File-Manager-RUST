@@ -102,8 +102,7 @@ mod tests {
                 Kind::Query,
                 SearchResponse::Results {
                     items: vec![],
-                    has_more: false,
-                    total_matches: Some(0),
+                    next_cursor: None,
                 },
             ),
             (
@@ -212,8 +211,7 @@ mod tests {
             SearchRequest::Ping => Ok(SearchResponse::Pong),
             SearchRequest::Query { .. } => Ok(SearchResponse::Results {
                 items: vec![],
-                has_more: false,
-                total_matches: Some(0),
+                next_cursor: None,
             }),
             SearchRequest::FolderSize { .. } => Err("synthetic unavailable volume"),
             _ => Ok(SearchResponse::Error("Authorization failed".into())),

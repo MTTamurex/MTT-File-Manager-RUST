@@ -45,7 +45,7 @@ impl ImageViewerApp {
                     items,
                     offset,
                     limit,
-                    has_more,
+                    next_page,
                     total_matches,
                     trace,
                     cancellation,
@@ -97,7 +97,7 @@ impl ImageViewerApp {
                         self.global_search.in_flight_started_at = None;
                         self.global_search.requested_offset = offset;
                         self.global_search.requested_limit = limit;
-                        self.global_search.has_more_results = has_more;
+                        self.global_search.next_page = next_page;
                     }
                 }
                 GlobalSearchResponse::TotalCount {
@@ -145,7 +145,7 @@ impl ImageViewerApp {
                         self.global_search.loading = false;
                         self.global_search.in_flight_query = None;
                         self.global_search.in_flight_started_at = None;
-                        self.global_search.has_more_results = false;
+                        self.global_search.next_page = None;
                         self.global_search.total_matches = None;
                     }
                     log::error!("[GLOBAL-SEARCH] Error for '{}': {}", query, message);
@@ -222,7 +222,7 @@ impl ImageViewerApp {
         self.global_search.invalidate_search();
         self.global_search.in_flight_query = None;
         self.global_search.in_flight_started_at = None;
-        self.global_search.has_more_results = false;
+        self.global_search.next_page = None;
         self.global_search.total_matches = None;
         let _ = self
             .global_search

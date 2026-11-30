@@ -25,10 +25,11 @@ pub const MAX_CHECK_PATHS: usize = 64;
 /// Requests sent from the app to the search service.
 #[derive(Serialize, Deserialize, Debug)]
 pub enum SearchRequest {
-    /// Search for files matching the query.
+    /// Search for files matching the query. `cursor` is `None` for the first
+    /// page and the previous response's `next_cursor` for the following ones.
     Query {
         text: String,
-        offset: u32,
+        cursor: Option<SearchCursor>,
         limit: u32,
     },
     /// Get the current indexing status.
@@ -56,18 +57,45 @@ pub enum SearchRequest {
     /// Request a full-volume snapshot for disk usage analysis (NTFS only).
     /// The service copies its in-memory MFT/USN index; no new disk I/O.
     DiskAnalysis { drive_letter: char },
+    /// Count every match the client may see, in one pass over the index.
+    CountMatches { text: String },
+}
+
+/// Resume point of a paged search: the scan continues after record
+/// `after_frn` of volume `drive`, then with the following drive letters.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchCursor {
+    pub drive: char,
+    pub after_frn: u64,
+}
+
+/// Error text for a search the index could not serve yet (its lock stayed
+/// busy). Clients retry it.
+pub const SEARCH_INDEX_BUSY: &str = "Search index busy";
+
+fn validate_query_text(text: &str) -> Result<(), String> {
+    if text.len() > MAX_QUERY_TEXT_LEN {
+        return Err(format!(
+            "query text too long ({} bytes, max {})",
+            text.len(),
+            MAX_QUERY_TEXT_LEN
+        ));
+    }
+    Ok(())
 }
 
 impl SearchRequest {
     /// Validate deserialized fields to reject obviously malformed requests.
     pub fn validate(&self) -> Result<(), String> {
-        if let SearchRequest::Query { text, limit, .. } = self {
-            if text.len() > MAX_QUERY_TEXT_LEN {
-                return Err(format!(
-                    "query text too long ({} bytes, max {})",
-                    text.len(),
-                    MAX_QUERY_TEXT_LEN
-                ));
+        if let SearchRequest::Query {
+            text,
+            cursor,
+            limit,
+        } = self
+        {
+            validate_query_text(text)?;
+            if cursor.is_some_and(|cursor| !cursor.drive.is_ascii_alphabetic()) {
+                return Err("cursor drive letter must be an ASCII letter".to_string());
             }
             if *limit > MAX_RESULT_ITEMS as u32 {
                 return Err(format!(
@@ -75,6 +103,9 @@ impl SearchRequest {
                     limit, MAX_RESULT_ITEMS
                 ));
             }
+        }
+        if let SearchRequest::CountMatches { text } = self {
+            validate_query_text(text)?;
         }
         if let SearchRequest::CheckPathsModified { paths, .. } = self {
             if paths.len() > MAX_CHECK_PATHS {
@@ -114,11 +145,12 @@ impl SearchRequest {
 /// Responses sent from the search service to the app.
 #[derive(Serialize, Deserialize, Debug)]
 pub enum SearchResponse {
-    /// Search results.
+    /// One page of search results. `next_cursor` is `None` once the index is
+    /// exhausted. A page may be empty and still carry a cursor when the scan
+    /// stopped at its time budget.
     Results {
         items: Vec<SearchResultItem>,
-        has_more: bool,
-        total_matches: Option<u32>,
+        next_cursor: Option<SearchCursor>,
     },
     /// Index status information.
     Status(IndexStatusInfo),
@@ -141,6 +173,9 @@ pub enum SearchResponse {
     DriveHealth(Box<DriveHealthSnapshot>),
     /// Full-volume snapshot for disk usage analysis (NTFS only).
     DiskAnalysis(Box<DiskAnalysisSnapshot>),
+    /// Matches the client may see. `complete` is false when the count stopped
+    /// at its time budget, so `total` is only a lower bound.
+    MatchCount { total: u32, complete: bool },
 }
 
 impl SearchResponse {
@@ -232,264 +267,4 @@ pub fn decode_message<T: for<'de> Deserialize<'de>>(data: &[u8]) -> Result<T, St
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_roundtrip_request() {
-        let req = SearchRequest::Query {
-            text: "test.txt".to_string(),
-            offset: 50,
-            limit: 100,
-        };
-        let encoded = encode_message(&req).unwrap();
-        // Skip 4-byte length prefix
-        let decoded: SearchRequest = decode_message(&encoded[4..]).unwrap();
-        match decoded {
-            SearchRequest::Query {
-                text,
-                offset,
-                limit,
-            } => {
-                assert_eq!(text, "test.txt");
-                assert_eq!(offset, 50);
-                assert_eq!(limit, 100);
-            }
-            _ => panic!("unexpected variant"),
-        }
-    }
-
-    #[test]
-    fn test_roundtrip_response() {
-        let resp = SearchResponse::Results {
-            items: vec![SearchResultItem {
-                name: "hello.rs".to_string(),
-                full_path: r"C:\projects\hello.rs".to_string(),
-                is_dir: false,
-                size: 1024,
-            }],
-            has_more: true,
-            total_matches: None,
-        };
-        let encoded = encode_message(&resp).unwrap();
-        let decoded: SearchResponse = decode_message(&encoded[4..]).unwrap();
-        let SearchResponse::Results {
-            items,
-            has_more,
-            total_matches,
-        } = decoded
-        else {
-            panic!("unexpected variant");
-        };
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].name, "hello.rs");
-        assert!(has_more);
-        assert!(total_matches.is_none());
-    }
-
-    #[test]
-    fn test_ping_pong() {
-        let req = SearchRequest::Ping;
-        let encoded = encode_message(&req).unwrap();
-        let decoded: SearchRequest = decode_message(&encoded[4..]).unwrap();
-        assert!(matches!(decoded, SearchRequest::Ping));
-
-        let resp = SearchResponse::Pong;
-        let encoded = encode_message(&resp).unwrap();
-        let decoded: SearchResponse = decode_message(&encoded[4..]).unwrap();
-        assert!(matches!(decoded, SearchResponse::Pong));
-    }
-
-    #[test]
-    fn test_roundtrip_folder_size_response() {
-        let resp = SearchResponse::FolderSize {
-            path: r"C:\projects".to_string(),
-            total_size: 4_096,
-            file_count: 12,
-            folder_count: 3,
-        };
-        let encoded = encode_message(&resp).unwrap();
-        let decoded: SearchResponse = decode_message(&encoded[4..]).unwrap();
-
-        let SearchResponse::FolderSize {
-            path,
-            total_size,
-            file_count,
-            folder_count,
-        } = decoded
-        else {
-            panic!("unexpected variant");
-        };
-
-        assert_eq!(path, r"C:\projects");
-        assert_eq!(total_size, 4_096);
-        assert_eq!(file_count, 12);
-        assert_eq!(folder_count, 3);
-    }
-
-    #[test]
-    fn test_roundtrip_disk_analysis() {
-        let req = SearchRequest::DiskAnalysis { drive_letter: 'D' };
-        let encoded = encode_message(&req).unwrap();
-        let decoded: SearchRequest = decode_message(&encoded[4..]).unwrap();
-        assert!(matches!(
-            decoded,
-            SearchRequest::DiskAnalysis { drive_letter: 'D' }
-        ));
-
-        let resp = SearchResponse::DiskAnalysis(Box::new(DiskAnalysisSnapshot {
-            restricted: Default::default(),
-            drive_letter: 'D',
-            records: vec![DiskAnalysisRecord {
-                frn: 5,
-                parent_frn: 5,
-                name: String::new(),
-                size: 0,
-                allocated_size: 0,
-                is_dir: true,
-                is_reparse: false,
-            }],
-        }));
-        let encoded = encode_message(&resp).unwrap();
-        let decoded: SearchResponse = decode_message(&encoded[4..]).unwrap();
-        let SearchResponse::DiskAnalysis(snapshot) = decoded else {
-            panic!("unexpected variant");
-        };
-        assert_eq!(snapshot.drive_letter, 'D');
-        assert_eq!(snapshot.records.len(), 1);
-        snapshot.validate().unwrap();
-    }
-
-    #[test]
-    fn disk_analysis_validate_rejects_excess_records() {
-        assert!(validate_disk_analysis_record_count(MAX_DISK_ANALYSIS_RECORDS).is_ok());
-        assert!(validate_disk_analysis_record_count(MAX_DISK_ANALYSIS_RECORDS + 1).is_err());
-
-        let snapshot = DiskAnalysisSnapshot {
-            restricted: Default::default(),
-            drive_letter: 'C',
-            records: Vec::new(),
-        };
-        assert!(snapshot.validate().is_ok());
-
-        let bad_letter = DiskAnalysisSnapshot {
-            restricted: Default::default(),
-            drive_letter: '7',
-            records: Vec::new(),
-        };
-        assert!(bad_letter.validate().is_err());
-    }
-
-    /// Deterministic pseudo-random generator (SplitMix64) so the robustness
-    /// sweep below is reproducible and runs inside `cargo test` without a
-    /// nightly libFuzzer target.
-    struct SplitMix64(u64);
-    impl SplitMix64 {
-        fn next_u64(&mut self) -> u64 {
-            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = self.0;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            z ^ (z >> 31)
-        }
-        fn fill(&mut self, buf: &mut [u8]) {
-            for chunk in buf.chunks_mut(8) {
-                let bytes = self.next_u64().to_le_bytes();
-                chunk.copy_from_slice(&bytes[..chunk.len()]);
-            }
-        }
-    }
-
-    /// SEC-L1 robustness: `decode_message::<SearchRequest>` composed with
-    /// `validate()` must never panic, over-allocate, or hang on hostile input.
-    /// Covers truncated valid encodings, random bytes, inflated internal
-    /// lengths, trailing bytes, and sizes from zero up to 64 KiB.
-    #[test]
-    fn fuzz_decode_and_validate_search_request_never_panics() {
-        let mut rng = SplitMix64(0x0DDB_1A5E_5EED_1234);
-
-        // A set of valid encodings to derive truncated / trailing-byte mutants.
-        let seeds = [
-            SearchRequest::Ping,
-            SearchRequest::GetStatus,
-            SearchRequest::WarmIndex,
-            SearchRequest::Query {
-                text: "a".repeat(300),
-                offset: 123,
-                limit: 999,
-            },
-            SearchRequest::CheckPathsModified {
-                paths: vec!["C:/x".to_string(); 8],
-                threshold_secs: 42,
-            },
-            SearchRequest::FolderSize {
-                path: r"C:\projects".to_string(),
-            },
-            SearchRequest::GetDriveHealth {
-                drive_letter: 'C',
-                background: true,
-            },
-            SearchRequest::DiskAnalysis { drive_letter: 'C' },
-        ];
-        let seed_payloads: Vec<Vec<u8>> = seeds
-            .iter()
-            .map(|req| {
-                let framed = encode_message(req).unwrap();
-                framed[4..].to_vec() // strip the length prefix; decode takes raw payload
-            })
-            .collect();
-
-        let try_decode = |bytes: &[u8]| {
-            if let Ok(req) = decode_message::<SearchRequest>(bytes) {
-                // Validation must also be panic-free on anything that decodes.
-                let _ = req.validate();
-            }
-        };
-
-        for _ in 0..20_000 {
-            match rng.next_u64() % 4 {
-                // Pure random bytes, size 0..=64 KiB (log-ish distribution).
-                0 => {
-                    let len = (rng.next_u64() as usize) % (64 * 1024 + 1);
-                    let mut buf = vec![0u8; len];
-                    rng.fill(&mut buf);
-                    try_decode(&buf);
-                }
-                // Truncated valid payload.
-                1 => {
-                    let seed = &seed_payloads[(rng.next_u64() as usize) % seed_payloads.len()];
-                    let cut = if seed.is_empty() {
-                        0
-                    } else {
-                        (rng.next_u64() as usize) % (seed.len() + 1)
-                    };
-                    try_decode(&seed[..cut]);
-                }
-                // Valid payload with random trailing bytes appended.
-                2 => {
-                    let seed = &seed_payloads[(rng.next_u64() as usize) % seed_payloads.len()];
-                    let extra = (rng.next_u64() as usize) % 512;
-                    let mut buf = seed.clone();
-                    let start = buf.len();
-                    buf.resize(start + extra, 0);
-                    rng.fill(&mut buf[start..]);
-                    try_decode(&buf);
-                }
-                // Valid payload with a few random byte flips (invalid
-                // discriminants / inflated internal lengths).
-                _ => {
-                    let seed = &seed_payloads[(rng.next_u64() as usize) % seed_payloads.len()];
-                    let mut buf = seed.clone();
-                    if !buf.is_empty() {
-                        let flips = 1 + (rng.next_u64() as usize) % 4;
-                        for _ in 0..flips {
-                            let idx = (rng.next_u64() as usize) % buf.len();
-                            buf[idx] = rng.next_u64() as u8;
-                        }
-                    }
-                    try_decode(&buf);
-                }
-            }
-        }
-    }
-}
+mod tests;

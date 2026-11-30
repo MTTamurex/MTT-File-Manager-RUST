@@ -152,7 +152,8 @@ pub struct GlobalSearchState {
     pub in_flight_started_at: Option<Instant>,
     pub requested_offset: u32,
     pub requested_limit: u32,
-    pub has_more_results: bool,
+    /// Where the next page starts; `None` once every result is loaded.
+    pub(crate) next_page: Option<crate::workers::global_search_worker::PageCursor>,
     pub available: bool,
     pub last_check: Instant,
     pub last_status_received_at: Instant,
@@ -297,7 +298,7 @@ impl GlobalSearchState {
             in_flight_started_at: None,
             requested_offset: 0,
             requested_limit: 500,
-            has_more_results: false,
+            next_page: None,
             available: false,
             last_check: Instant::now(),
             last_status_received_at: Instant::now(),
@@ -526,7 +527,7 @@ impl GlobalSearchState {
         self.created_metadata_inflight.clear();
         self.clear_result_selection();
         self.rename_state = None;
-        self.has_more_results = false;
+        self.next_page = None;
         self.total_matches = None;
         self.service_results_loaded = 0;
         self.service_results_prefix_len = 0;

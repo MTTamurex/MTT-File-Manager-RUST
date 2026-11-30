@@ -64,6 +64,7 @@ pub(super) fn dispatch_if_due(search: &mut GlobalSearchState, ctx: &egui::Contex
     if let Err(error) = search.sender.send(GlobalSearchRequest::Search {
         query: search.query.clone(),
         offset: search.requested_offset,
+        page: None,
         limit: search.requested_limit,
         trace,
         cancellation: search.search_cancellation.clone(),

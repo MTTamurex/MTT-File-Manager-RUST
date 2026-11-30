@@ -48,6 +48,20 @@ pub fn resolve_path_cached(
     Some(format!("{}\\{}", parent_path, file_name))
 }
 
+/// Path of the directory that holds a record whose parent is `parent_frn`,
+/// spelled like the parent of a [`resolve_path_cached`] result (`C:\` for
+/// the volume root, `C:\Dir` otherwise).
+pub fn resolve_parent_dir_cached(
+    parent_frn: u64,
+    index: &VolumeIndex,
+    dir_cache: &mut HashMap<u64, String>,
+) -> Option<String> {
+    if parent_frn == NTFS_ROOT_FRN || parent_frn == 0 {
+        return Some(format!("{}:\\", index.drive_letter));
+    }
+    resolve_dir_path(parent_frn, index, dir_cache)
+}
+
 /// Resolve the full path of a directory by walking its parent chain.
 /// Caches all intermediate directory paths for future lookups.
 fn resolve_dir_path(

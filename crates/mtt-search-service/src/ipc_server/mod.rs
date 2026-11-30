@@ -6,6 +6,7 @@ mod folder_size_snapshot;
 mod handler;
 mod live_directory;
 mod pipe_io;
+mod search_requests;
 mod volume_access;
 
 use std::collections::HashMap;
@@ -39,8 +40,6 @@ const MAX_ACTIVE_CLIENTS_PER_PID: u32 = 4;
 const MAX_REQUEST_PAYLOAD: usize = 64 * 1024;
 /// Maximum results per query page.
 const MAX_QUERY_RESULTS: usize = 10_000;
-/// Maximum query offset to avoid pathological skip scans.
-const MAX_QUERY_OFFSET: usize = 5_000_000;
 /// Per-connection I/O timeout in seconds (prevents slowloris DoS).
 const IO_TIMEOUT_SECS: u64 = 30;
 const MAX_ACTIVE_REJECTIONS: u32 = 2;

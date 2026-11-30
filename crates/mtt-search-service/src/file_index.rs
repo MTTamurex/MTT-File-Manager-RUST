@@ -914,6 +914,7 @@ impl VolumeIndex {
 /// Search result item returned from a search query.
 #[derive(Clone, Debug)]
 pub struct SearchResult {
+    pub frn: u64,
     pub name: String,
     pub full_path: String,
     pub is_dir: bool,
@@ -968,15 +969,19 @@ fn contains_case_insensitive(haystack: &str, needle_lower: &str) -> bool {
 /// (case-insensitively) somewhere in `haystack`.
 /// Single-token slices behave identically to the old `contains_case_insensitive` call.
 #[inline]
-fn matches_all_tokens(haystack: &str, tokens: &[&str]) -> bool {
+fn matches_all_tokens<T: AsRef<str>>(haystack: &str, tokens: &[T]) -> bool {
     tokens
         .iter()
-        .all(|token| contains_case_insensitive(haystack, token))
+        .all(|token| contains_case_insensitive(haystack, token.as_ref()))
 }
 
+mod match_parents;
+mod query_matcher;
 mod search_batches;
-pub(crate) use search_batches::visit_search_batches;
+pub(crate) use match_parents::visit_match_parents;
+pub(crate) use search_batches::{visit_search_batches, ScanEnd};
 
+/// Scan everything and keep `offset..offset + limit` of the matches.
 #[cfg(test)]
 pub fn search_page_cancellable(
     handles: &[crate::volume_indices::VolumeIndexHandle],
@@ -987,19 +992,16 @@ pub fn search_page_cancellable(
 ) -> Result<SearchPage, String> {
     let mut items = Vec::with_capacity(limit.min(1000));
     let mut total = 0usize;
-    let exhausted = visit_search_batches(
+    let end = visit_search_batches(
         handles,
         query,
-        limit,
-        if limit == 0 {
-            0
-        } else {
-            offset.saturating_add(limit)
-        },
+        None,
+        limit.max(1),
+        usize::MAX,
         check_connection,
-        |batch| {
+        |_, batch| {
             for result in batch {
-                if total >= offset {
+                if total >= offset && items.len() < limit {
                     items.push(result);
                 }
                 total += 1;
@@ -1007,9 +1009,10 @@ pub fn search_page_cancellable(
             Ok(true)
         },
     )?;
+    let exhausted = end == ScanEnd::Exhausted;
     Ok(SearchPage {
         items,
-        has_more: !exhausted,
+        has_more: !exhausted || total > offset.saturating_add(limit),
         total_matches: exhausted.then_some(total),
     })
 }

@@ -1,10 +1,11 @@
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use memchr::memmem::Finder;
-use mtt_search_protocol::name_query::NameQuery;
+use mtt_search_protocol::{SearchCursor, SEARCH_INDEX_BUSY};
 
-use super::{matches_all_tokens, IndexState, SearchResult, VolumeIndex};
+use super::query_matcher::QueryMatcher;
+use super::{IndexState, SearchResult, VolumeIndex};
 use crate::path_resolver;
 use crate::volume_indices::VolumeIndexHandle;
 
@@ -12,35 +13,16 @@ const CONNECTION_CHECK_INTERVAL: usize = 4_096;
 const MAX_BATCH_SIZE: usize = 8_192;
 const INDEX_TIME_BUDGET: Duration = Duration::from_millis(1_500);
 
-struct Matcher<'a> {
-    masks: Option<NameQuery>,
-    tokens: Vec<&'a str>,
-    finders: Vec<Finder<'a>>,
-    ascii_tokens: bool,
-    lowercase: Vec<u8>,
-}
-
-impl Matcher<'_> {
-    fn matches(&mut self, name: &str) -> bool {
-        if !name.is_ascii() {
-            return match &self.masks {
-                Some(masks) => masks.matches(name),
-                None => matches_all_tokens(name, &self.tokens),
-            };
-        }
-
-        self.lowercase.clear();
-        self.lowercase.extend_from_slice(name.as_bytes());
-        self.lowercase.make_ascii_lowercase();
-        if let Some(masks) = &self.masks {
-            return masks.matches_lowercase(std::str::from_utf8(&self.lowercase).expect("ASCII"));
-        }
-        self.ascii_tokens
-            && self
-                .finders
-                .iter()
-                .all(|finder| finder.find(&self.lowercase).is_some())
-    }
+/// How a scan ended.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ScanEnd {
+    /// Every volume from the start on was scanned and visited.
+    Exhausted,
+    /// The visitor asked to stop; it tracks where it stopped.
+    VisitorStopped,
+    /// The time budget, the candidate cap or a busy lock paused the scan.
+    /// Everything up to the cursor was scanned and visited.
+    Paused(SearchCursor),
 }
 
 enum BatchEnd {
@@ -49,96 +31,141 @@ enum BatchEnd {
     BudgetExhausted,
 }
 
-/// Visit matching candidates in volume and FRN order. Returns true only if all
-/// volumes were exhausted. The visitor runs after the volume read lock drops.
+struct Batch {
+    results: Vec<SearchResult>,
+    end: BatchEnd,
+    /// Last record examined, matching or not.
+    scanned_through: Option<u64>,
+}
+
+/// Visit matching candidates in drive-letter and FRN order, resuming after
+/// `start`. `handles` must be sorted by drive letter. The visitor runs after
+/// the volume read lock drops. Fails with [`SEARCH_INDEX_BUSY`] when a busy
+/// lock prevents any progress.
 pub(crate) fn visit_search_batches(
     handles: &[VolumeIndexHandle],
     query: &str,
+    start: Option<SearchCursor>,
     first_batch_size: usize,
     candidate_limit: usize,
     mut check_connection: impl FnMut() -> Result<(), String>,
-    mut visit: impl FnMut(Vec<SearchResult>) -> Result<bool, String>,
-) -> Result<bool, String> {
-    let lowercase_query = query.to_lowercase();
-    let tokens: Vec<_> = lowercase_query.split_whitespace().collect();
-    if tokens.is_empty() || candidate_limit == 0 {
-        return Ok(true);
+    mut visit: impl FnMut(char, Vec<SearchResult>) -> Result<bool, String>,
+) -> Result<ScanEnd, String> {
+    let Some(mut matcher) = QueryMatcher::new(query) else {
+        return Ok(ScanEnd::Exhausted);
+    };
+    if candidate_limit == 0 {
+        return Ok(ScanEnd::Exhausted);
     }
 
-    let mut matcher = Matcher {
-        masks: NameQuery::uses_masks_or_alternatives(query).then(|| NameQuery::new(query)),
-        finders: tokens
-            .iter()
-            .map(|term| Finder::new(term.as_bytes()))
-            .collect(),
-        ascii_tokens: tokens.iter().all(|term| term.is_ascii()),
-        tokens,
-        lowercase: Vec::with_capacity(512),
-    };
     let _active_operation = crate::memory_trim::begin_active_operation("search");
     let mut batch_size = first_batch_size.clamp(1, MAX_BATCH_SIZE);
     let mut candidates_left = candidate_limit;
     let mut index_time_left = INDEX_TIME_BUDGET;
+    let mut position = start;
 
     for handle in handles {
         let mut after = None;
+        let mut entered = false;
         loop {
             check_connection()?;
             let started = Instant::now();
-            let deadline = started + index_time_left;
-            let (batch, end) = {
+            let (drive, batch) = {
                 let Some(index) = handle.try_read_for(index_time_left) else {
-                    return Ok(false);
+                    return paused(position);
                 };
-                read_batch(
+                if !entered {
+                    entered = true;
+                    let drive = index.drive_letter.to_ascii_uppercase();
+                    match start.map(|start| drive.cmp(&start.drive.to_ascii_uppercase())) {
+                        Some(Ordering::Less) => break,
+                        Some(Ordering::Equal) => after = start.map(|start| start.after_frn),
+                        _ => {}
+                    }
+                }
+                let batch = read_batch(
                     &index,
                     &mut matcher,
-                    &mut after,
+                    after,
                     batch_size.min(candidates_left),
-                    deadline,
+                    started + index_time_left,
                     &mut check_connection,
-                )?
+                )?;
+                (index.drive_letter, batch)
             };
             index_time_left = index_time_left.saturating_sub(started.elapsed());
-            candidates_left -= batch.len();
-            if !batch.is_empty() && !visit(batch)? {
-                return Ok(false);
+            candidates_left -= batch.results.len();
+
+            let complete = matches!(batch.end, BatchEnd::VolumeComplete);
+            let scanned = if complete {
+                Some(u64::MAX)
+            } else {
+                batch.scanned_through
+            };
+            if let Some(frn) = scanned {
+                after = Some(frn);
+                position = Some(SearchCursor {
+                    drive,
+                    after_frn: frn,
+                });
+            }
+            if !batch.results.is_empty() && !visit(drive, batch.results)? {
+                return Ok(ScanEnd::VisitorStopped);
             }
 
-            match end {
-                BatchEnd::VolumeComplete => break,
+            match batch.end {
+                BatchEnd::VolumeComplete => {}
                 BatchEnd::BatchFull => batch_size = (batch_size * 2).min(MAX_BATCH_SIZE),
-                BatchEnd::BudgetExhausted => return Ok(false),
+                BatchEnd::BudgetExhausted => return paused(position),
+            }
+            if candidates_left == 0 {
+                return paused(position);
+            }
+            if complete {
+                break;
             }
         }
     }
-    Ok(true)
+    Ok(ScanEnd::Exhausted)
+}
+
+fn paused(position: Option<SearchCursor>) -> Result<ScanEnd, String> {
+    position
+        .map(ScanEnd::Paused)
+        .ok_or_else(|| SEARCH_INDEX_BUSY.to_owned())
 }
 
 fn read_batch(
     index: &VolumeIndex,
-    matcher: &mut Matcher<'_>,
-    after: &mut Option<u64>,
+    matcher: &mut QueryMatcher,
+    after: Option<u64>,
     limit: usize,
     deadline: Instant,
     check_connection: &mut impl FnMut() -> Result<(), String>,
-) -> Result<(Vec<SearchResult>, BatchEnd), String> {
+) -> Result<Batch, String> {
+    let batch = |results, end, scanned_through| Batch {
+        results,
+        end,
+        scanned_through,
+    };
     if !matches!(index.state, IndexState::Ready) {
-        return Ok((Vec::new(), BatchEnd::VolumeComplete));
+        return Ok(batch(Vec::new(), BatchEnd::VolumeComplete, None));
     }
     if Instant::now() >= deadline {
-        return Ok((Vec::new(), BatchEnd::BudgetExhausted));
+        return Ok(batch(Vec::new(), BatchEnd::BudgetExhausted, None));
     }
 
-    let mut batch = Vec::with_capacity(limit);
+    let mut results = Vec::with_capacity(limit.min(1_024));
     let mut dir_path_cache = HashMap::new();
-    for (position, (&frn, record)) in index.records.iter_sorted_after(*after).enumerate() {
+    let mut scanned_through = None;
+    for (position, (&frn, record)) in index.records.iter_sorted_after(after).enumerate() {
         if (position + 1).is_multiple_of(CONNECTION_CHECK_INTERVAL) {
             check_connection()?;
             if Instant::now() >= deadline {
-                return Ok((batch, BatchEnd::BudgetExhausted));
+                return Ok(batch(results, BatchEnd::BudgetExhausted, scanned_through));
             }
         }
+        scanned_through = Some(frn);
 
         let name = index.names.get(record.name_ref());
         if !matcher.matches(name) {
@@ -148,22 +175,104 @@ fn read_batch(
         else {
             continue;
         };
-        // At the candidate cap, resolve one lookahead only to distinguish an
-        // exhausted index from a truncated one. Never pass it to the visitor.
-        if limit == 0 {
-            return Ok((batch, BatchEnd::BudgetExhausted));
-        }
-
-        batch.push(SearchResult {
+        results.push(SearchResult {
+            frn,
             name: name.to_owned(),
             full_path,
             is_dir: record.is_dir(),
             size: record.size,
         });
-        if batch.len() == limit {
-            *after = Some(frn);
-            return Ok((batch, BatchEnd::BatchFull));
+        if results.len() == limit {
+            return Ok(batch(results, BatchEnd::BatchFull, scanned_through));
         }
     }
-    Ok((batch, BatchEnd::VolumeComplete))
+    Ok(batch(results, BatchEnd::VolumeComplete, scanned_through))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::volume_indices::handle_from;
+
+    fn volume(drive: char, names: &[&str]) -> VolumeIndexHandle {
+        let mut index = VolumeIndex::empty(drive);
+        index.state = IndexState::Ready;
+        for (position, name) in names.iter().enumerate() {
+            assert!(index.insert_record(position as u64 + 10, name, 5, false, false));
+        }
+        handle_from(index)
+    }
+
+    fn collect(
+        handles: &[VolumeIndexHandle],
+        start: Option<SearchCursor>,
+        candidate_limit: usize,
+    ) -> (Vec<String>, ScanEnd) {
+        let mut names = Vec::new();
+        let end = visit_search_batches(
+            handles,
+            ".txt",
+            start,
+            1,
+            candidate_limit,
+            || Ok(()),
+            |_, batch| {
+                names.extend(batch.into_iter().map(|result| result.name));
+                Ok(true)
+            },
+        )
+        .unwrap();
+        (names, end)
+    }
+
+    #[test]
+    fn a_paused_scan_resumes_exactly_after_its_cursor_across_volumes() {
+        let handles = [
+            volume('C', &["a.txt", "skip.bin", "b.txt"]),
+            volume('D', &["c.txt", "d.txt"]),
+        ];
+
+        let (first, end) = collect(&handles, None, 3);
+        assert_eq!(first, ["a.txt", "b.txt", "c.txt"]);
+        let ScanEnd::Paused(cursor) = end else {
+            panic!("the candidate cap pauses the scan");
+        };
+        assert_eq!(cursor.drive, 'D');
+
+        let (rest, end) = collect(&handles, Some(cursor), 100);
+        assert_eq!(rest, ["d.txt"]);
+        assert_eq!(end, ScanEnd::Exhausted);
+    }
+
+    #[test]
+    fn a_cursor_past_a_volume_skips_it_entirely() {
+        let handles = [volume('C', &["a.txt"]), volume('D', &["b.txt"])];
+        let cursor = SearchCursor {
+            drive: 'C',
+            after_frn: u64::MAX,
+        };
+
+        let (names, end) = collect(&handles, Some(cursor), 100);
+
+        assert_eq!(names, ["b.txt"]);
+        assert_eq!(end, ScanEnd::Exhausted);
+    }
+
+    #[test]
+    fn a_busy_lock_without_progress_is_reported_as_busy() {
+        let handle = volume('C', &["a.txt"]);
+        let _writer = handle.write();
+
+        let result = visit_search_batches(
+            std::slice::from_ref(&handle),
+            ".txt",
+            None,
+            1,
+            100,
+            || Ok(()),
+            |_, _| Ok(true),
+        );
+
+        assert_eq!(result, Err(SEARCH_INDEX_BUSY.to_owned()));
+    }
 }

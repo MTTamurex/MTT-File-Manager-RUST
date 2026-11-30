@@ -13,7 +13,7 @@ use super::restricted_token::without_admin_rights;
 fn query(text: &str) -> SearchRequest {
     SearchRequest::Query {
         text: text.into(),
-        offset: 0,
+        cursor: None,
         limit: 10,
     }
 }
@@ -51,16 +51,11 @@ fn identified_foreign_client_is_denied_at_all_three_index_endpoints() {
 fn unavailable_identity_retains_readable_search_results() {
     let fixture = EndpointFixture::new();
     match fixture.request_with_unavailable_identity(query("public.bin")) {
-        SearchResponse::Results {
-            items,
-            has_more,
-            total_matches,
-        } => {
+        SearchResponse::Results { items, next_cursor } => {
             assert_eq!(items.len(), 1);
             assert!(items[0].full_path == fixture.path("public.bin"));
             assert_eq!(items[0].size, 11);
-            assert!(!has_more);
-            assert_eq!(total_matches, Some(1));
+            assert!(next_cursor.is_none());
         }
         _ => panic!("unavailable identity must retain legacy ACL-authorized results"),
     }
@@ -73,8 +68,20 @@ fn simulated_trusted_identity_keeps_all_three_handlers_functional_and_totals_sco
     let _deny_file = DenyRead::new(&fixture.root, r"restricted\hidden.bin");
     assert!(matches!(
         fixture.request_with_identity(query("public.bin"), Ok(())),
-        SearchResponse::Results { items, total_matches: Some(1), .. }
+        SearchResponse::Results { items, next_cursor: None }
             if items.len() == 1 && items[0].size == 11
+    ));
+    assert!(matches!(
+        fixture.request_with_identity(
+            SearchRequest::CountMatches {
+                text: "public.bin".into()
+            },
+            Ok(())
+        ),
+        SearchResponse::MatchCount {
+            total: 1,
+            complete: true
+        }
     ));
     assert!(matches!(
         fixture.request_with_identity(
@@ -130,15 +137,11 @@ fn unavailable_query_retains_parent_based_metadata_authorization() {
         assert!(std::fs::metadata(fixture.path("blocked.bin")).is_ok());
     });
     match fixture.request_with_unavailable_identity(query("blocked.bin")) {
-        SearchResponse::Results {
-            items,
-            total_matches,
-            ..
-        } => {
+        SearchResponse::Results { items, next_cursor } => {
             assert_eq!(items.len(), 1);
             assert!(items[0].full_path == fixture.path("blocked.bin"));
             assert_eq!(items[0].size, 37);
-            assert_eq!(total_matches, Some(1));
+            assert!(next_cursor.is_none());
         }
         _ => panic!("current parent-based search should return indexed metadata"),
     }
@@ -159,14 +162,15 @@ fn unavailable_query_filters_denied_parent_and_rechecks_after_acl_restoration() 
     });
     assert!(matches!(
         fixture.request_with_unavailable_identity(query("hidden.bin")),
-        SearchResponse::Results { items, has_more: false, total_matches: Some(0) }
-            if items.is_empty()
+        SearchResponse::Results { items, next_cursor: None } if items.is_empty()
     ));
     drop(deny);
+    // The journal reports the directory security change.
+    fixture.index.write().acl_epoch = crate::file_index::next_acl_epoch();
     without_admin_rights(|| assert!(current_client_can_read_path(&fixture.path("restricted"))));
     assert!(matches!(
         fixture.request_with_unavailable_identity(query("hidden.bin")),
-        SearchResponse::Results { items, total_matches: Some(1), .. }
+        SearchResponse::Results { items, next_cursor: None }
             if items.len() == 1 && items[0].size == 53
     ));
 }

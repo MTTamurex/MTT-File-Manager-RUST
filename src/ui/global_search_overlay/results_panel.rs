@@ -46,11 +46,11 @@ pub(super) fn render_results_panel(
     let context_menu_open = app.context_menu.is_open;
 
     let shows_load_more = !app.global_search.query.is_empty()
-        && app.global_search.has_more_results
+        && app.global_search.next_page.is_some()
         && !app.global_search.loading
         && app.global_search.pending_query_dispatch_at.is_none()
         && app.global_search.service_results_loaded < MAX_RESULTS_CAP;
-    let shows_max_reached = app.global_search.has_more_results
+    let shows_max_reached = app.global_search.next_page.is_some()
         && app.global_search.service_results_loaded >= MAX_RESULTS_CAP;
     let loading_more = app.global_search.loading && app.global_search.requested_offset > 0;
     let footer_height = if shows_load_more || shows_max_reached || loading_more {
@@ -563,10 +563,12 @@ fn queue_load_more(app: &mut ImageViewerApp, next_offset: u32, next_limit: u32) 
     if app.global_search.pending_query_dispatch_at.is_some() {
         return;
     }
+    let Some(page) = app.global_search.next_page.take() else {
+        return;
+    };
     app.global_search.loading = true;
     app.global_search.in_flight_query = Some(app.global_search.query.clone());
     app.global_search.in_flight_started_at = Some(std::time::Instant::now());
-    app.global_search.has_more_results = false;
     app.global_search.requested_offset = next_offset;
     app.global_search.requested_limit = next_limit;
 
@@ -574,11 +576,13 @@ fn queue_load_more(app: &mut ImageViewerApp, next_offset: u32, next_limit: u32) 
         crate::workers::global_search_worker::GlobalSearchRequest::Search {
             query: app.global_search.query.clone(),
             offset: next_offset,
+            page: Some(page),
             limit: next_limit,
             trace: None,
             cancellation: app.global_search.search_cancellation.clone(),
         },
     ) {
+        app.global_search.next_page = Some(page);
         app.global_search.loading = false;
         app.global_search.in_flight_query = None;
         app.global_search.in_flight_started_at = None;

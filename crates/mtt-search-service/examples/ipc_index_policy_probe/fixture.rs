@@ -53,7 +53,7 @@ impl Fixture {
                 kind: Kind::Query,
                 request: SearchRequest::Query {
                     text: self.marker_name.clone(),
-                    offset: 0,
+                    cursor: None,
                     limit: 1,
                 },
             },
@@ -90,12 +90,12 @@ mod tests {
         match query.request {
             SearchRequest::Query {
                 text,
-                offset,
+                cursor,
                 limit,
             } => {
                 assert_eq!(text, fixture.marker_name);
                 assert!(fixture.root.path().join(text).is_file());
-                assert_eq!((offset, limit), (0, 1));
+                assert_eq!((cursor, limit), (None, 1));
             }
             _ => panic!("expected marker query"),
         }

@@ -18,67 +18,8 @@ const CONTROL_PIPE_IO_TIMEOUT_MS: u64 = 5_000;
 const DRIVE_HEALTH_PIPE_IO_TIMEOUT_MS: u64 = 22_000;
 const PIPE_POLL_INTERVAL_MS: u64 = 15;
 
-pub struct SearchPage {
-    pub items: Vec<SearchResultItem>,
-    pub has_more: bool,
-    pub total_matches: Option<u32>,
-}
-
-/// Send a search query to the service and return results.
-pub fn search(
-    query: &str,
-    offset: u32,
-    limit: u32,
-    is_cancelled: impl Fn() -> bool,
-) -> Result<Option<SearchPage>, String> {
-    if is_cancelled() {
-        return Ok(None);
-    }
-    let pipe = open_pipe()?;
-
-    let result = (|| {
-        if is_cancelled() {
-            return Ok(None);
-        }
-        let request = SearchRequest::Query {
-            text: query.to_string(),
-            offset,
-            limit,
-        };
-        write_message(pipe, &request)?;
-        let Some(response) = read_response_cancellable::<SearchResponse, _>(
-            pipe,
-            SEARCH_PIPE_IO_TIMEOUT_MS,
-            SEARCH_PIPE_IO_TIMEOUT_MS,
-            DEFAULT_MAX_RESPONSE_PAYLOAD,
-            &is_cancelled,
-        )?
-        else {
-            return Ok(None);
-        };
-        response.validate()?;
-
-        match response {
-            SearchResponse::Results {
-                items,
-                has_more,
-                total_matches,
-            } => Ok(Some(SearchPage {
-                items,
-                has_more,
-                total_matches,
-            })),
-            SearchResponse::Error(e) => Err(e),
-            _ => Err("Unexpected response type".into()),
-        }
-    })();
-
-    unsafe {
-        let _ = CloseHandle(pipe);
-    }
-
-    result
-}
+mod search_queries;
+pub use search_queries::{count_matches, search, SearchPage};
 
 /// Ask the service to warm its in-memory index, bringing paged-out memory back to RAM.
 /// Fire-and-forget: the service responds immediately and warms in the background.

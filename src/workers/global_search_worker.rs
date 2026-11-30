@@ -7,9 +7,11 @@ use std::sync::mpsc::{Receiver, Sender};
 use mtt_search_protocol::{IndexStatusInfo, SearchResultItem, VolumeStatus};
 
 mod first_page_trace;
+mod page_fetch;
 mod search_cancellation;
 mod total_count;
 pub use first_page_trace::FirstPageTrace;
+pub use page_fetch::PageCursor;
 pub use search_cancellation::SearchCancellation;
 
 /// Requests sent from the UI to the global search worker.
@@ -17,7 +19,10 @@ pub enum GlobalSearchRequest {
     /// Search for files matching the query.
     Search {
         query: String,
+        /// Results the UI already holds for this search.
         offset: u32,
+        /// `None` for the first page, else the previous page's `next_page`.
+        page: Option<PageCursor>,
         limit: u32,
         trace: Option<FirstPageTrace>,
         cancellation: SearchCancellation,
@@ -36,7 +41,7 @@ pub enum GlobalSearchResponse {
         items: Vec<SearchResultItem>,
         offset: u32,
         limit: u32,
-        has_more: bool,
+        next_page: Option<PageCursor>,
         total_matches: Option<u32>,
         trace: Option<FirstPageTrace>,
         cancellation: SearchCancellation,
@@ -64,7 +69,6 @@ pub enum GlobalSearchResponse {
 
 const OFFLINE_FAILURE_THRESHOLD: u8 = 3;
 const STATUS_RETRY_COUNT: usize = 1;
-const SEARCH_RETRY_COUNT: usize = 2;
 const MIN_QUERY_LEN_FOR_SERVICE_SEARCH: usize = 1;
 const MIN_QUERY_LEN_FOR_EXACT_TOTAL_COUNT: usize = 2;
 const ACTIVE_STATUS_POLL_MS: u64 = 250;
@@ -79,6 +83,7 @@ fn is_transient_ipc_error(message: &str) -> bool {
         || m.contains("peeknamedpipe failed")
         || m.contains("readfile failed")
         || m.contains("writefile failed")
+        || message == mtt_search_protocol::SEARCH_INDEX_BUSY
 }
 
 fn normalize_result_path(path: &str) -> String {
@@ -152,48 +157,6 @@ fn append_unique_items(
             target.push(item);
         }
     }
-}
-
-fn query_service_with_retry(
-    query: &str,
-    offset: u32,
-    limit: u32,
-    cancellation: &SearchCancellation,
-) -> Result<Option<crate::infrastructure::global_search::SearchPage>, String> {
-    let mut last_error = None;
-
-    for attempt in 0..SEARCH_RETRY_COUNT {
-        let result = crate::infrastructure::global_search::search(query, offset, limit, || {
-            cancellation.is_cancelled()
-        });
-        if cancellation.is_cancelled() {
-            return Ok(None);
-        }
-        match result {
-            Ok(page) => return Ok(page),
-            Err(e) => {
-                let transient = is_transient_ipc_error(&e);
-                last_error = Some(e.clone());
-
-                if !transient || attempt + 1 >= SEARCH_RETRY_COUNT {
-                    break;
-                }
-
-                let _ = crate::infrastructure::global_search::warm_index();
-                let retry_at = std::time::Instant::now() + std::time::Duration::from_millis(300);
-                while let Some(remaining) =
-                    retry_at.checked_duration_since(std::time::Instant::now())
-                {
-                    if cancellation.is_cancelled() {
-                        return Ok(None);
-                    }
-                    std::thread::sleep(remaining.min(std::time::Duration::from_millis(15)));
-                }
-            }
-        }
-    }
-
-    Err(last_error.unwrap_or_else(|| "Search service query failed".to_string()))
 }
 
 fn should_skip_service_query(query: &str, _offset: u32) -> bool {
@@ -359,11 +322,12 @@ pub fn start_global_search_worker(
                     GlobalSearchRequest::Search {
                         query,
                         offset,
+                        page,
                         limit,
                         trace,
                         cancellation,
                     } => {
-                        latest_search = Some((query, offset, limit, trace, cancellation));
+                        latest_search = Some((query, offset, page, limit, trace, cancellation));
                     }
                     GlobalSearchRequest::CheckStatus => {
                         pending_status_check = true;
@@ -382,20 +346,25 @@ pub fn start_global_search_worker(
             }
 
             // ── Search always takes priority over status checks ──────────
-            if let Some((query, offset, limit, trace, cancellation)) =
-                latest_search.filter(|(_, _, _, _, cancellation)| !cancellation.is_cancelled())
+            if let Some((query, offset, page, limit, trace, cancellation)) =
+                latest_search.filter(|search| !search.5.is_cancelled())
             {
                 if let Some(trace) = trace {
                     trace.stage("worker_started");
                 }
-                let max_limit = limit as usize;
-                if query.is_empty() || max_limit == 0 {
+                // Session matches follow the service ones; without a session
+                // cursor the UI count is the best session position known.
+                let session_offset = match page {
+                    Some(PageCursor::Session(consumed)) => consumed,
+                    _ => offset as usize,
+                };
+                if query.is_empty() || limit == 0 {
                     let _ = sender.send(GlobalSearchResponse::Results {
                         query,
                         items: Vec::new(),
                         offset,
                         limit,
-                        has_more: false,
+                        next_page: None,
                         total_matches: Some(0),
                         trace,
                         cancellation,
@@ -406,16 +375,19 @@ pub fn start_global_search_worker(
                 }
 
                 if should_skip_service_query(&query, offset) {
-                    let local_total_matches = session_index.count_matches(&query);
-                    let (local_items, local_has_more) =
-                        session_index.search_page(&query, offset as usize, max_limit);
+                    let local = page_fetch::with_session_matches(
+                        Vec::new(),
+                        session_offset,
+                        limit as usize,
+                        |offset, limit| session_index.search_page(&query, offset, limit),
+                    );
                     let _ = sender.send(GlobalSearchResponse::Results {
+                        total_matches: Some(session_index.count_matches(&query)),
                         query,
-                        items: local_items,
+                        items: local.items,
                         offset,
                         limit,
-                        has_more: local_has_more,
-                        total_matches: Some(local_total_matches),
+                        next_page: local.next_page,
                         trace,
                         cancellation,
                     });
@@ -435,71 +407,33 @@ pub fn start_global_search_worker(
                 if let Some(trace) = trace {
                     trace.stage("service_query_started");
                 }
-                let service_page = query_service_with_retry(&query, offset, limit, &cancellation);
+                let fetched =
+                    page_fetch::fetch_page(&session_index, &query, page, limit, &cancellation);
                 if let Some(trace) = trace {
                     trace.stage("service_query_finished");
                 }
-                match service_page {
+                match fetched {
                     Ok(None) => {
                         if let Some(trace) = trace {
                             trace.stage("query_cancelled");
                         }
                     }
-                    Ok(Some(service_page)) => {
-                        let local_total_matches =
-                            if offset == 0 || service_page.total_matches.is_some() {
-                                Some(session_index.count_matches(&query))
-                            } else {
-                                None
-                            };
-                        if let Some(trace) = trace {
-                            trace.stage("session_count_finished");
-                        }
-                        let mut merged = service_page.items;
-                        let mut has_more = service_page.has_more;
-                        let total_matches = service_page.total_matches.map(|service_total| {
-                            service_total.saturating_add(local_total_matches.unwrap_or(0))
-                        });
-
-                        if !service_page.has_more && merged.len() < max_limit {
-                            let service_total = service_page
-                                .total_matches
-                                .unwrap_or(offset.saturating_add(merged.len() as u32));
-                            let local_offset = offset.saturating_sub(service_total);
-                            let local_limit = max_limit.saturating_sub(merged.len());
-
-                            if local_limit > 0 {
-                                let (local_items, local_has_more) = session_index.search_page(
-                                    &query,
-                                    local_offset as usize,
-                                    local_limit,
-                                );
-                                append_unique_items(&mut merged, local_items, max_limit);
-                                has_more = local_has_more;
-                            } else {
-                                has_more = false;
-                            }
-                        } else if !service_page.has_more && merged.len() == max_limit {
-                            if let Some(service_total) = service_page.total_matches {
-                                let next_offset = offset.saturating_add(merged.len() as u32);
-                                if next_offset >= service_total {
-                                    let local_offset = next_offset.saturating_sub(service_total);
-                                    let (probe_items, probe_has_more) =
-                                        session_index.search_page(&query, local_offset as usize, 1);
-                                    has_more = !probe_items.is_empty() || probe_has_more;
-                                }
-                            }
-                        }
-
+                    Ok(Some(fetched)) => {
+                        // Every page before this one was delivered, so the
+                        // last page knows the exact total.
+                        let total_matches = fetched
+                            .next_page
+                            .is_none()
+                            .then(|| offset.saturating_add(fetched.items.len() as u32));
                         if let Some(trace) = trace {
                             trace.stage("page_ready");
                         }
                         let _ = sender.send(GlobalSearchResponse::Results {
                             query: query.clone(),
-                            items: merged,
+                            items: fetched.items,
                             offset,
                             limit,
-                            has_more,
+                            next_page: fetched.next_page,
                             total_matches,
                             trace,
                             cancellation: cancellation.clone(),
@@ -512,9 +446,10 @@ pub fn start_global_search_worker(
                                 && should_load_exact_total_matches(&query)
                                 && !cancellation.is_cancelled()
                         }) {
+                            let local_total_matches = session_index.count_matches(&query);
                             let _ = count_sender.send(total_count::CountRequest::new(
                                 query,
-                                local_total_matches.unwrap_or(0),
+                                local_total_matches,
                                 cancellation,
                                 trace,
                             ));
@@ -538,12 +473,15 @@ pub fn start_global_search_worker(
                             continue;
                         }
 
-                        let local_total_matches = session_index.count_matches(&query);
-                        let (local_items, local_has_more) =
-                            session_index.search_page(&query, offset as usize, max_limit);
+                        let local = page_fetch::with_session_matches(
+                            Vec::new(),
+                            session_offset,
+                            limit as usize,
+                            |offset, limit| session_index.search_page(&query, offset, limit),
+                        );
                         let can_use_local_only = !last_known_available
                             && last_known_total_indexed == 0
-                            && !local_items.is_empty();
+                            && !local.items.is_empty();
 
                         if can_use_local_only {
                             log::warn!(
@@ -554,12 +492,12 @@ pub fn start_global_search_worker(
                                 trace.stage("session_fallback_page_ready");
                             }
                             let _ = sender.send(GlobalSearchResponse::Results {
+                                total_matches: Some(session_index.count_matches(&query)),
                                 query,
-                                items: local_items,
+                                items: local.items,
                                 offset,
                                 limit,
-                                has_more: local_has_more,
-                                total_matches: Some(local_total_matches),
+                                next_page: local.next_page,
                                 trace,
                                 cancellation,
                             });

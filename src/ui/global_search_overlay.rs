@@ -119,7 +119,7 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
         app.global_search.loading = false;
         app.global_search.in_flight_query = None;
         app.global_search.in_flight_started_at = None;
-        app.global_search.has_more_results = false;
+        app.global_search.next_page = None;
         app.global_search.total_matches = None;
         let _ = app
             .global_search
