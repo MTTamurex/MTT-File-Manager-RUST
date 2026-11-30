@@ -128,15 +128,14 @@ fn accepted_fallback_processes_pending_batch_and_cancellation_stops_remaining_it
         let worker_paths = paths.clone();
         let worker_recycled = recycled.clone();
         let worker = std::thread::spawn(move || {
-            let mut first_call = true;
+            let first_call = std::sync::atomic::AtomicBool::new(true);
             let completed = run_with_recycler(
                 &worker_paths,
                 &operation,
                 observer.clone(),
                 &ask,
                 |batch, operation, observer| {
-                    if first_call {
-                        first_call = false;
+                    if first_call.swap(false, Ordering::Relaxed) {
                         return Ok(recycle::BatchOutcome {
                             unavailable: vec![worker_paths[0].clone()],
                             pending: worker_paths[1..].to_vec(),
@@ -216,9 +215,8 @@ fn accepted_fallback_processes_pending_batch_and_cancellation_stops_remaining_it
     }
 }
 
-#[test]
-fn large_selections_are_submitted_in_bounded_batches() {
-    let paths: Vec<_> = (0..(RECYCLE_BATCH_SIZE * 2 + 1))
+fn submitted_batch_sizes(count: usize) -> Vec<usize> {
+    let paths: Vec<_> = (0..count)
         .map(|index| PathBuf::from(format!("synthetic/file-{index}.txt")))
         .collect();
     let runtime = CopyRuntime::default();
@@ -234,10 +232,116 @@ fn large_selections_are_submitted_in_bounded_batches() {
             Ok(recycle::BatchOutcome::default())
         },
     );
-
     assert!(completed);
+    let mut sizes = batch_sizes.into_inner().unwrap();
+    sizes.sort_unstable();
+    sizes
+}
+
+#[test]
+fn small_selections_keep_one_bounded_shell_batch_per_round() {
+    assert_eq!(submitted_batch_sizes(1), [1]);
     assert_eq!(
-        *batch_sizes.lock().unwrap(),
-        [RECYCLE_BATCH_SIZE, RECYCLE_BATCH_SIZE, 1]
+        submitted_batch_sizes(PARALLEL_MIN_ITEMS - 1),
+        [
+            PARALLEL_MIN_ITEMS - 1 - RECYCLE_BATCH_SIZE,
+            RECYCLE_BATCH_SIZE
+        ]
     );
+}
+
+#[test]
+fn large_selections_are_split_across_bounded_parallel_batches() {
+    let full_round = RECYCLE_WORKERS * RECYCLE_BATCH_SIZE;
+    let sizes = submitted_batch_sizes(full_round + PARALLEL_MIN_ITEMS);
+    assert!(sizes.iter().all(|size| *size <= RECYCLE_BATCH_SIZE));
+    assert_eq!(sizes.len(), 2 * RECYCLE_WORKERS);
+    assert_eq!(sizes.iter().sum::<usize>(), full_round + PARALLEL_MIN_ITEMS);
+}
+
+#[test]
+fn parallel_outcomes_ask_for_each_unavailable_root_in_order_and_retry_pending_items() {
+    let paths: Vec<_> = (0..PARALLEL_MIN_ITEMS)
+        .map(|index| PathBuf::from(format!("synthetic/file-{index}.txt")))
+        .collect();
+    let runtime = CopyRuntime::default();
+    let job = runtime.start_delete(paths.clone(), false);
+    let asked = std::sync::Mutex::new(Vec::new());
+    let retried = std::sync::Mutex::new(Vec::new());
+    let completed = run_with_recycler(
+        &paths,
+        &job.operation,
+        Arc::new(|_| {}),
+        &|_, kind, pending| {
+            assert_eq!(kind, Kind::RecycleUnavailable);
+            asked.lock().unwrap().extend_from_slice(pending);
+            false
+        },
+        |batch, _, _| {
+            if batch.len() == 1 {
+                retried.lock().unwrap().push(batch[0].clone());
+                return Ok(recycle::BatchOutcome::default());
+            }
+            Ok(recycle::BatchOutcome {
+                unavailable: vec![batch[0].clone()],
+                pending: batch[1..2].to_vec(),
+                ..Default::default()
+            })
+        },
+    );
+    assert!(!completed);
+    // The first refusal cancels; no further consent or retry is requested.
+    assert_eq!(*asked.lock().unwrap(), [paths[0].clone()]);
+    assert!(retried.lock().unwrap().is_empty());
+    assert!(job.operation.progress.is_cancelled());
+}
+
+#[test]
+fn accepted_parallel_fallbacks_run_one_at_a_time_then_pending_items_are_retried() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths: Vec<_> = (0..PARALLEL_MIN_ITEMS)
+        .map(|index| {
+            let path = temp.path().join(format!("file-{index}.txt"));
+            std::fs::write(&path, b"synthetic").unwrap();
+            path
+        })
+        .collect();
+    let runtime = CopyRuntime::default();
+    let job = runtime.start_delete(paths.clone(), false);
+    let asked = std::sync::Mutex::new(Vec::new());
+    let completed = run_with_recycler(
+        &paths,
+        &job.operation,
+        Arc::new(|_| {}),
+        &|_, _, pending| {
+            asked.lock().unwrap().extend_from_slice(pending);
+            true
+        },
+        |batch, _, _| {
+            if batch.len() < RECYCLE_WORKERS * 2 {
+                for path in batch {
+                    std::fs::remove_file(path).unwrap();
+                }
+                return Ok(recycle::BatchOutcome::default());
+            }
+            for path in &batch[2..] {
+                std::fs::remove_file(path).unwrap();
+            }
+            Ok(recycle::BatchOutcome {
+                unavailable: vec![batch[0].clone()],
+                pending: vec![batch[1].clone()],
+                ..Default::default()
+            })
+        },
+    );
+    assert!(completed);
+    let per_batch = PARALLEL_MIN_ITEMS / RECYCLE_WORKERS;
+    let expected: Vec<_> = (0..RECYCLE_WORKERS)
+        .map(|worker| paths[worker * per_batch].clone())
+        .collect();
+    assert_eq!(*asked.lock().unwrap(), expected);
+    assert!(paths.iter().all(|path| !path.exists()));
+    let deletion = job.operation.deletion.as_ref().unwrap();
+    assert_eq!(deletion.failures.load(Ordering::Relaxed), 0);
+    temp.close().unwrap();
 }

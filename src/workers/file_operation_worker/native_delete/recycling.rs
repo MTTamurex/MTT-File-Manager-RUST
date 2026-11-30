@@ -4,6 +4,7 @@ use crate::infrastructure::copy_engine::CopyOperation;
 use crate::infrastructure::delete_engine::{
     confirmation::Kind, permanent, recycle, RemovalObserver,
 };
+use crate::infrastructure::windows::recycle_bin::ComApartmentGuard;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -11,6 +12,11 @@ use std::sync::Arc;
 use windows::Win32::Foundation::HWND;
 
 const RECYCLE_BATCH_SIZE: usize = 128;
+/// Shell spends most of each recycle waiting on disk; independent operations
+/// overlap. Measured on one volume: 4 workers took about half the time of 1.
+const RECYCLE_WORKERS: usize = 4;
+/// Smaller rounds gain only milliseconds, so they keep a single Shell operation.
+const PARALLEL_MIN_ITEMS: usize = 2 * RECYCLE_BATCH_SIZE;
 
 pub(super) fn run(
     paths: &[PathBuf],
@@ -19,25 +25,78 @@ pub(super) fn run(
     observer: RemovalObserver,
     confirm: &impl Fn(&CopyOperation, Kind, &[PathBuf]) -> bool,
 ) -> bool {
+    // HWND is not Send; the owner handle is only passed back to Shell.
+    let owner = hwnd.0 as usize;
     run_with_recycler(
         paths,
         operation,
         observer,
         confirm,
-        |paths, operation, observer| recycle::delete(paths, hwnd, operation, observer),
+        move |paths, operation, observer| {
+            // Parallel workers need their own apartment; on the calling thread
+            // this only balances an existing initialization.
+            let _com = ComApartmentGuard::init_sta_best_effort();
+            recycle::delete(paths, HWND(owner as _), operation, observer)
+        },
     )
 }
 
+/// Split the next round into Shell batches, in selection order.
+fn next_round(pending: &mut VecDeque<PathBuf>) -> Vec<Vec<PathBuf>> {
+    let workers = if pending.len() >= PARALLEL_MIN_ITEMS {
+        RECYCLE_WORKERS
+    } else {
+        1
+    };
+    let count = pending.len().min(workers * RECYCLE_BATCH_SIZE);
+    let per_batch = count.div_ceil(workers).max(1);
+    let round: Vec<_> = pending.drain(..count).collect();
+    round.chunks(per_batch).map(<[PathBuf]>::to_vec).collect()
+}
+
+fn recycle_round(
+    batches: &[Vec<PathBuf>],
+    operation: &Arc<CopyOperation>,
+    observer: &RemovalObserver,
+    recycle: &(impl Fn(
+        &[PathBuf],
+        Arc<CopyOperation>,
+        RemovalObserver,
+    ) -> windows::core::Result<recycle::BatchOutcome>
+          + Sync),
+) -> Vec<windows::core::Result<recycle::BatchOutcome>> {
+    if let [batch] = batches {
+        return vec![recycle(batch, operation.clone(), observer.clone())];
+    }
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = batches
+            .iter()
+            .map(|batch| scope.spawn(|| recycle(batch, operation.clone(), observer.clone())))
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|_| Err(windows::Win32::Foundation::E_UNEXPECTED.into()))
+            })
+            .collect()
+    })
+}
+
+/// Workers only submit items to Shell. Consent, permanent fallback, failure
+/// accounting and retries stay on this thread, one outcome at a time.
 fn run_with_recycler(
     paths: &[PathBuf],
     operation: &Arc<CopyOperation>,
     observer: RemovalObserver,
     confirm: &impl Fn(&CopyOperation, Kind, &[PathBuf]) -> bool,
-    mut recycle: impl FnMut(
-        &[PathBuf],
-        Arc<CopyOperation>,
-        RemovalObserver,
-    ) -> windows::core::Result<recycle::BatchOutcome>,
+    recycle: impl Fn(
+            &[PathBuf],
+            Arc<CopyOperation>,
+            RemovalObserver,
+        ) -> windows::core::Result<recycle::BatchOutcome>
+        + Sync,
 ) -> bool {
     let progress = operation.deletion.as_ref().unwrap();
     let mut pending: VecDeque<_> = paths.iter().cloned().collect();
@@ -46,23 +105,27 @@ fn run_with_recycler(
             return false;
         }
 
-        let count = pending.len().min(RECYCLE_BATCH_SIZE);
-        let batch: Vec<_> = pending.drain(..count).collect();
+        let batches = next_round(&mut pending);
+        let round_size: usize = batches.iter().map(Vec::len).sum();
         let failures_before = progress.failures.load(Ordering::Relaxed);
-        let outcome = match recycle(&batch, operation.clone(), observer.clone()) {
-            Ok(outcome) => outcome,
-            Err(_) => {
-                if !operation.progress.is_cancelled() {
-                    progress.failed();
+        let results = recycle_round(&batches, operation, &observer, &recycle);
+        let mut outcomes = Vec::with_capacity(results.len());
+        for result in results {
+            match result {
+                Ok(outcome) => outcomes.push(outcome),
+                Err(_) => {
+                    if !operation.progress.is_cancelled() {
+                        progress.failed();
+                    }
+                    return false;
                 }
-                return false;
             }
-        };
-        if outcome.cancelled || operation.progress.is_cancelled() {
+        }
+        if outcomes.iter().any(|outcome| outcome.cancelled) || operation.progress.is_cancelled() {
             operation.progress.cancel();
             return false;
         }
-        if outcome.fatal {
+        if outcomes.iter().any(|outcome| outcome.fatal) {
             let failures_after = progress.failures.load(Ordering::Relaxed);
             if failures_after == failures_before {
                 progress.failed();
@@ -74,7 +137,7 @@ fn run_with_recycler(
             .failures
             .load(Ordering::Relaxed)
             .saturating_sub(failures_before) as usize;
-        for path in &outcome.unavailable {
+        for path in outcomes.iter().flat_map(|outcome| &outcome.unavailable) {
             progress.permanent_phase.store(false, Ordering::Relaxed);
             if !confirm(
                 operation,
@@ -100,23 +163,31 @@ fn run_with_recycler(
             }
         }
 
-        for _ in callback_failures..outcome.failed.len() {
+        let failed: usize = outcomes.iter().map(|outcome| outcome.failed.len()).sum();
+        for _ in callback_failures..failed {
             progress.failed();
         }
 
-        if outcome.pending.len() == batch.len()
-            && outcome.unavailable.is_empty()
-            && outcome.failed.is_empty()
-        {
+        let unavailable = outcomes
+            .iter()
+            .any(|outcome| !outcome.unavailable.is_empty());
+        let retried: usize = outcomes.iter().map(|outcome| outcome.pending.len()).sum();
+        if retried == round_size && !unavailable && failed == 0 {
             progress.failed();
             return false;
         }
-        for path in outcome.pending.into_iter().rev() {
+        for path in outcomes
+            .into_iter()
+            .rev()
+            .flat_map(|outcome| outcome.pending.into_iter().rev())
+        {
             pending.push_front(path);
         }
     }
     !operation.progress.is_cancelled()
 }
 
+#[cfg(test)]
+mod measurements;
 #[cfg(test)]
 mod tests;
