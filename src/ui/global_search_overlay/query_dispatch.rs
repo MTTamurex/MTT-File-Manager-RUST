@@ -6,12 +6,13 @@ use super::INITIAL_PAGE_LIMIT;
 use crate::app::global_search_state::GlobalSearchState;
 use crate::workers::global_search_worker::{FirstPageTrace, GlobalSearchRequest};
 
-const SEARCH_INPUT_DEBOUNCE: Duration = Duration::from_millis(120);
-
+/// Dispatched on the frame of the edit: each keystroke cancels the previous
+/// search end to end, so waiting for typing to pause would only add latency.
 pub(super) fn schedule_typed_query(search: &mut GlobalSearchState, typed_at: Instant) {
-    search.clear_transient_results();
-    search.tooltip_texture_cache.clear();
-    search.metadata_cache.clear();
+    // Keep matching rows (and their cached metadata and thumbnails) so the
+    // list does not blink between "searching" and results while typing.
+    let query = search.query.clone();
+    search.retain_results_matching(&query);
     search.loading = true;
     search.requested_offset = 0;
     search.requested_limit = INITIAL_PAGE_LIMIT;
@@ -20,7 +21,7 @@ pub(super) fn schedule_typed_query(search: &mut GlobalSearchState, typed_at: Ins
     search.in_flight_query = None;
     search.in_flight_started_at = None;
     search.pending_query_typed_at = Some(typed_at);
-    search.pending_query_dispatch_at = Some(typed_at + SEARCH_INPUT_DEBOUNCE);
+    search.pending_query_dispatch_at = Some(typed_at);
 }
 
 pub(super) fn deadline_reached(ctx: &egui::Context, deadline: Instant, now: Instant) -> bool {

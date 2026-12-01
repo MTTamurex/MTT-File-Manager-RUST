@@ -7,6 +7,7 @@ use super::PipeImpersonationGuard;
 
 mod directory_retry;
 mod snapshot_rejection;
+mod verified_clients;
 
 const EXPECTED_CLIENT_BASENAME: &str = "mtt-file-manager.exe";
 
@@ -36,6 +37,10 @@ pub(crate) fn inspect_file_manager_client(pipe: HANDLE) -> Result<(), ClientIden
     if client_pid == 0 {
         return Err(ClientIdentityError::Unavailable("Client PID is 0".into()));
     }
+    if verified_clients::is_verified(client_pid) {
+        return Ok(());
+    }
+    let process = verified_clients::ProcessHandle::open(client_pid);
 
     // Keep the LocalSystem compatibility retry: the service may be unable to
     // query an interactive process until it impersonates that pipe's client.
@@ -49,7 +54,11 @@ pub(crate) fn inspect_file_manager_client(pipe: HANDLE) -> Result<(), ClientIden
         || std::env::current_exe().map_err(|error| format!("current_exe failed: {error}")),
         |service_dir, client_dir| directory_retry::verify_as_client(pipe, service_dir, client_dir),
         || snapshot_rejection::inspect_pid(client_pid),
-    )
+    )?;
+    if let Some(process) = process {
+        verified_clients::remember(client_pid, process);
+    }
+    Ok(())
 }
 
 // Existing strictly protected endpoints must continue to deny BOTH error kinds.

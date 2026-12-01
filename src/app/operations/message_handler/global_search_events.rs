@@ -47,6 +47,7 @@ impl ImageViewerApp {
                     limit,
                     next_page,
                     total_matches,
+                    prefetching,
                     trace,
                     cancellation,
                 } => {
@@ -92,9 +93,14 @@ impl ImageViewerApp {
                             continue;
                         }
 
-                        self.global_search.loading = false;
-                        self.global_search.in_flight_query = None;
-                        self.global_search.in_flight_started_at = None;
+                        // While the worker prefetches the continuation the
+                        // search stays in flight (and watched), so "load more"
+                        // cannot request the same page twice.
+                        self.global_search.loading = prefetching;
+                        if !prefetching {
+                            self.global_search.in_flight_query = None;
+                            self.global_search.in_flight_started_at = None;
+                        }
                         self.global_search.requested_offset = offset;
                         self.global_search.requested_limit = limit;
                         self.global_search.next_page = next_page;

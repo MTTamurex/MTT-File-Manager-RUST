@@ -25,7 +25,9 @@ mod result_row;
 mod results_panel;
 mod scrollbar;
 
-const INITIAL_PAGE_LIMIT: u32 = 500;
+/// A few screens of rows: small enough to reach the screen first. The worker
+/// prefetches the rest of a full page right after it.
+const INITIAL_PAGE_LIMIT: u32 = 100;
 const BACKDROP_ALPHA: u8 = 72;
 const SEARCH_LOADING_TIMEOUT_MS: u64 = 12_000;
 const SERVICE_STARTUP_GRACE_SECS: u64 = 8;

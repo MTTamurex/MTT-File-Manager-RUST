@@ -232,6 +232,7 @@ pub struct GlobalSearchState {
     pub tooltip_thumbnail_inflight: HashSet<String>,
 }
 
+mod result_refinement;
 #[cfg(test)]
 mod tag_cache_tests;
 

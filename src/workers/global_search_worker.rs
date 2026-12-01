@@ -43,6 +43,8 @@ pub enum GlobalSearchResponse {
         limit: u32,
         next_page: Option<PageCursor>,
         total_matches: Option<u32>,
+        /// The worker fetches the continuation of this page by itself.
+        prefetching: bool,
         trace: Option<FirstPageTrace>,
         cancellation: SearchCancellation,
     },
@@ -72,6 +74,9 @@ const STATUS_RETRY_COUNT: usize = 1;
 const MIN_QUERY_LEN_FOR_SERVICE_SEARCH: usize = 1;
 const MIN_QUERY_LEN_FOR_EXACT_TOTAL_COUNT: usize = 2;
 const ACTIVE_STATUS_POLL_MS: u64 = 250;
+/// Fetched right after a first page, so the list soon holds as many results
+/// as one larger page did, without delaying the first rows on screen.
+const FIRST_PAGE_PREFETCH_LIMIT: u32 = 400;
 const IDLE_STATUS_POLL_MS: u64 = 1_000;
 
 fn is_transient_ipc_error(message: &str) -> bool {
@@ -285,36 +290,45 @@ pub fn start_global_search_worker(
         );
         ctx.request_repaint();
 
+        // Continuation of a small first page, fetched unless the UI sends a
+        // newer search first.
+        let mut pending_prefetch = None;
         loop {
-            let initial_request = match status_poll_interval(
-                status_tracking_active,
-                last_known_available,
-                &last_known_status_volumes,
-            ) {
-                Some(timeout) => match receiver.recv_timeout(timeout) {
-                    Ok(request) => Some(request),
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                },
-                None => match receiver.recv_timeout(std::time::Duration::from_secs(30)) {
-                    Ok(request) => Some(request),
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                        // PERF-06: even while idle (search overlay closed),
-                        // drain completed background rescan deliveries so a
-                        // finished scan does not linger in the channel holding
-                        // a full volume's worth of items alongside the stale
-                        // in-memory index.
-                        session_index.drain_completed_rescans();
-                        continue;
-                    }
-                    Err(_) => break,
-                },
+            let initial_request = if pending_prefetch.is_some() {
+                receiver.try_recv().ok()
+            } else {
+                match status_poll_interval(
+                    status_tracking_active,
+                    last_known_available,
+                    &last_known_status_volumes,
+                ) {
+                    Some(timeout) => match receiver.recv_timeout(timeout) {
+                        Ok(request) => Some(request),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    },
+                    None => match receiver.recv_timeout(std::time::Duration::from_secs(30)) {
+                        Ok(request) => Some(request),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                            // PERF-06: even while idle (search overlay closed),
+                            // drain completed background rescan deliveries so a
+                            // finished scan does not linger in the channel holding
+                            // a full volume's worth of items alongside the stale
+                            // in-memory index.
+                            session_index.drain_completed_rescans();
+                            continue;
+                        }
+                        Err(_) => break,
+                    },
+                }
             };
 
             // ── Coalesce: drain the channel, keeping only the latest Search
             //    and noting whether any CheckStatus was enqueued. ──────────
-            let mut latest_search = None;
-            let mut pending_status_check = initial_request.is_none();
+            // A newer search from the UI replaces the prefetch below.
+            let prefetching = pending_prefetch.is_some();
+            let mut latest_search = pending_prefetch.take();
+            let mut pending_status_check = initial_request.is_none() && !prefetching;
             let mut next_tracking_state: Option<bool> = None;
 
             for request in initial_request.into_iter().chain(receiver.try_iter()) {
@@ -366,6 +380,7 @@ pub fn start_global_search_worker(
                         limit,
                         next_page: None,
                         total_matches: Some(0),
+                        prefetching: false,
                         trace,
                         cancellation,
                     });
@@ -388,6 +403,7 @@ pub fn start_global_search_worker(
                         offset,
                         limit,
                         next_page: local.next_page,
+                        prefetching: false,
                         trace,
                         cancellation,
                     });
@@ -428,6 +444,20 @@ pub fn start_global_search_worker(
                         if let Some(trace) = trace {
                             trace.stage("page_ready");
                         }
+                        let delivered = fetched.items.len() as u32;
+                        pending_prefetch = fetched
+                            .next_page
+                            .filter(|_| offset == 0 && delivered > 0)
+                            .map(|next| {
+                                (
+                                    query.clone(),
+                                    delivered,
+                                    Some(next),
+                                    FIRST_PAGE_PREFETCH_LIMIT,
+                                    None,
+                                    cancellation.clone(),
+                                )
+                            });
                         let _ = sender.send(GlobalSearchResponse::Results {
                             query: query.clone(),
                             items: fetched.items,
@@ -435,6 +465,7 @@ pub fn start_global_search_worker(
                             limit,
                             next_page: fetched.next_page,
                             total_matches,
+                            prefetching: pending_prefetch.is_some(),
                             trace,
                             cancellation: cancellation.clone(),
                         });
@@ -498,6 +529,7 @@ pub fn start_global_search_worker(
                                 offset,
                                 limit,
                                 next_page: local.next_page,
+                                prefetching: false,
                                 trace,
                                 cancellation,
                             });

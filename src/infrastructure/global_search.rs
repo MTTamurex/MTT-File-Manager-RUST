@@ -8,7 +8,7 @@ use windows::Win32::Storage::FileSystem::{
     FILE_SHARE_NONE, OPEN_EXISTING,
 };
 use windows::Win32::System::Pipes::{
-    GetNamedPipeServerProcessId, GetNamedPipeServerSessionId, PeekNamedPipe,
+    GetNamedPipeServerProcessId, GetNamedPipeServerSessionId, PeekNamedPipe, WaitNamedPipeW,
 };
 
 const SEARCH_PIPE_IO_TIMEOUT_MS: u64 = 8_000;
@@ -19,6 +19,7 @@ const DRIVE_HEALTH_PIPE_IO_TIMEOUT_MS: u64 = 22_000;
 const PIPE_POLL_INTERVAL_MS: u64 = 15;
 
 mod search_queries;
+mod server_verification;
 pub use search_queries::{count_matches, search, SearchPage};
 
 /// Ask the service to warm its in-memory index, bringing paged-out memory back to RAM.
@@ -304,7 +305,7 @@ fn open_pipe() -> Result<HANDLE, String> {
     // FILE_NOT_FOUND means the service isn't running — fail immediately
     // instead of blocking the worker thread for seconds.
     const BUSY_RETRY_COUNT: usize = 6;
-    const BUSY_WAIT_MS: u64 = 150;
+    const BUSY_WAIT_MS: u32 = 150;
 
     let mut last_error = String::from("Search service not available");
     // SEC/UX: SECURITY_SQOS_PRESENT (0x00100000) | SECURITY_IMPERSONATION (0x00020000).
@@ -331,7 +332,9 @@ fn open_pipe() -> Result<HANDLE, String> {
                 Ok(handle) => {
                     // SEC: Verify the server process is the legitimate search service.
                     // A rogue process could squat the pipe name and impersonate the service.
-                    if let Err(e) = verify_server_process(handle) {
+                    if let Err(e) =
+                        server_verification::verify_cached(handle, verify_server_process)
+                    {
                         log::warn!("[SEARCH-CLIENT] Pipe server verification failed: {}", e);
                         let _ = CloseHandle(handle);
                         return Err(format!("Pipe server verification failed: {}", e));
@@ -341,9 +344,12 @@ fn open_pipe() -> Result<HANDLE, String> {
                 Err(e) => {
                     let code = e.code();
                     if code == ERROR_PIPE_BUSY.to_hresult() {
-                        // Service is alive but all pipe instances are busy — worth retrying.
+                        // Service is alive but all pipe instances are busy — worth
+                        // retrying. The server listens again right after it hands
+                        // a connection to its handler, so wake as soon as an
+                        // instance is free instead of sleeping the full interval.
                         last_error = "All pipe instances are busy".to_string();
-                        std::thread::sleep(std::time::Duration::from_millis(BUSY_WAIT_MS));
+                        let _ = WaitNamedPipeW(PCWSTR(pipe_name_wide.as_ptr()), BUSY_WAIT_MS);
                         continue;
                     }
                     // FILE_NOT_FOUND or any other error — service not running, fail fast.
