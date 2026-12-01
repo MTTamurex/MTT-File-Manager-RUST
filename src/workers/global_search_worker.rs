@@ -4,6 +4,9 @@
 use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, Sender};
 
+use mtt_search_protocol::search_pattern::{
+    SearchMode, SearchPattern, INVALID_REGEX, REGEX_MATCH_FAILED, REGEX_UNSUPPORTED,
+};
 use mtt_search_protocol::{IndexStatusInfo, SearchResultItem, VolumeStatus};
 
 mod first_page_trace;
@@ -14,11 +17,12 @@ pub use first_page_trace::FirstPageTrace;
 pub use page_fetch::PageCursor;
 pub use search_cancellation::SearchCancellation;
 
-use crate::app::global_search_state::service_filter::{item_matches, ServiceFilterSpec};
+use crate::app::global_search_state::service_filter::ServiceFilterSpec;
 
 /// One page request, from the UI or a prefetch.
 struct SearchJob {
     query: String,
+    mode: SearchMode,
     offset: u32,
     page: Option<PageCursor>,
     limit: u32,
@@ -32,6 +36,7 @@ pub enum GlobalSearchRequest {
     /// Search for files matching the query.
     Search {
         query: String,
+        mode: SearchMode,
         /// Results the UI already holds for this search.
         offset: u32,
         /// `None` for the first page, else the previous page's `next_page`.
@@ -85,7 +90,6 @@ pub enum GlobalSearchResponse {
 
 const OFFLINE_FAILURE_THRESHOLD: u8 = 3;
 const STATUS_RETRY_COUNT: usize = 1;
-const MIN_QUERY_LEN_FOR_SERVICE_SEARCH: usize = 1;
 const MIN_QUERY_LEN_FOR_EXACT_TOTAL_COUNT: usize = 2;
 const ACTIVE_STATUS_POLL_MS: u64 = 250;
 /// Fetched right after a first page, so the list soon holds as many results
@@ -178,12 +182,11 @@ fn append_unique_items(
     }
 }
 
-fn should_skip_service_query(query: &str, _offset: u32) -> bool {
-    query.chars().count() < MIN_QUERY_LEN_FOR_SERVICE_SEARCH
-}
-
-fn should_load_exact_total_matches(query: &str) -> bool {
-    query.chars().count() >= MIN_QUERY_LEN_FOR_EXACT_TOTAL_COUNT
+fn should_load_exact_total_matches(pattern: SearchPattern<'_>) -> bool {
+    match pattern.mode {
+        SearchMode::Text => pattern.text.chars().count() >= MIN_QUERY_LEN_FOR_EXACT_TOTAL_COUNT,
+        SearchMode::Regex => !pattern.is_empty(),
+    }
 }
 
 fn refresh_and_send_status(
@@ -349,6 +352,7 @@ pub fn start_global_search_worker(
                 match request {
                     GlobalSearchRequest::Search {
                         query,
+                        mode,
                         offset,
                         page,
                         limit,
@@ -358,6 +362,7 @@ pub fn start_global_search_worker(
                     } => {
                         latest_search = Some(SearchJob {
                             query,
+                            mode,
                             offset,
                             page,
                             limit,
@@ -385,6 +390,7 @@ pub fn start_global_search_worker(
             // ── Search always takes priority over status checks ──────────
             if let Some(SearchJob {
                 query,
+                mode,
                 offset,
                 page,
                 limit,
@@ -402,7 +408,8 @@ pub fn start_global_search_worker(
                     Some(PageCursor::Session(consumed)) => consumed,
                     _ => offset as usize,
                 };
-                if query.is_empty() || limit == 0 {
+                let pattern = SearchPattern { text: &query, mode };
+                if pattern.is_empty() || limit == 0 {
                     let _ = sender.send(GlobalSearchResponse::Results {
                         query,
                         items: Vec::new(),
@@ -419,27 +426,21 @@ pub fn start_global_search_worker(
                     continue;
                 }
 
-                if should_skip_service_query(&query, offset) {
-                    let local = page_fetch::with_session_matches(
-                        Vec::new(),
-                        session_offset,
-                        limit as usize,
-                        |offset, limit| session_index.search_page(&query, offset, limit),
-                    );
-                    let _ = sender.send(GlobalSearchResponse::Results {
-                        total_matches: Some(session_index.count_matches(&query)),
+                let send_error = |query, message, cancellation| {
+                    let _ = sender.send(GlobalSearchResponse::Error {
                         query,
-                        items: local.items,
-                        offset,
-                        limit,
-                        next_page: local.next_page,
-                        prefetching: false,
-                        trace,
+                        message,
                         cancellation,
                     });
                     ctx.request_repaint();
-                    continue;
-                }
+                };
+                let mut matcher = match pattern.compile() {
+                    Ok(matcher) => matcher,
+                    Err(error) => {
+                        send_error(query, error.to_owned(), cancellation);
+                        continue;
+                    }
+                };
 
                 // Never scan drives in the query path; use cached session index only.
                 session_index.poll_fast_updates();
@@ -456,7 +457,8 @@ pub fn start_global_search_worker(
                 let service_filter = filter.to_protocol();
                 let fetched = page_fetch::fetch_page(
                     &session_index,
-                    &query,
+                    pattern,
+                    &mut matcher,
                     &service_filter,
                     page,
                     limit,
@@ -487,6 +489,7 @@ pub fn start_global_search_worker(
                             .filter(|_| offset == 0 && delivered > 0)
                             .map(|next| SearchJob {
                                 query: query.clone(),
+                                mode,
                                 offset: delivered,
                                 page: Some(next),
                                 limit: FIRST_PAGE_PREFETCH_LIMIT,
@@ -510,20 +513,25 @@ pub fn start_global_search_worker(
                         if let Some(count_sender) = total_count_sender.as_ref().filter(|_| {
                             offset == 0
                                 && total_matches.is_none()
-                                && should_load_exact_total_matches(&query)
+                                && should_load_exact_total_matches(pattern)
                                 && !cancellation.is_cancelled()
                         }) {
-                            let local_total_matches = if service_filter == Default::default() {
-                                session_index.count_matches(&query)
-                            } else {
-                                let (local, _) = session_index.search_page(&query, 0, usize::MAX);
-                                local
-                                    .iter()
-                                    .filter(|item| item_matches(&service_filter, item))
-                                    .count() as u32
+                            let local_total_matches = match session_index.count_matching(
+                                &mut matcher,
+                                &service_filter,
+                                || cancellation.is_cancelled(),
+                            ) {
+                                Ok(Some(total)) => total,
+                                Ok(None) => continue,
+                                Err(error) => {
+                                    pending_prefetch = None;
+                                    send_error(query, error.to_owned(), cancellation);
+                                    continue;
+                                }
                             };
                             let _ = count_sender.send(total_count::CountRequest::new(
                                 query,
+                                mode,
                                 service_filter,
                                 local_total_matches,
                                 cancellation,
@@ -532,6 +540,13 @@ pub fn start_global_search_worker(
                         }
                     }
                     Err(e) => {
+                        if matches!(
+                            e.as_str(),
+                            INVALID_REGEX | REGEX_MATCH_FAILED | REGEX_UNSUPPORTED
+                        ) {
+                            send_error(query, e, cancellation);
+                            continue;
+                        }
                         let transient = is_transient_ipc_error(&e);
                         if transient {
                             let _ = crate::infrastructure::global_search::warm_index();
@@ -549,17 +564,44 @@ pub fn start_global_search_worker(
                             continue;
                         }
 
-                        let local = page_fetch::with_session_matches(
+                        let local = match page_fetch::with_session_matches(
                             Vec::new(),
                             session_offset,
                             limit as usize,
-                            |offset, limit| session_index.search_page(&query, offset, limit),
-                        );
+                            |offset, limit| {
+                                session_index.search_matching(
+                                    &mut matcher,
+                                    &service_filter,
+                                    offset,
+                                    limit,
+                                    || cancellation.is_cancelled(),
+                                )
+                            },
+                        ) {
+                            Ok(Some(local)) => local,
+                            Ok(None) => continue,
+                            Err(error) => {
+                                send_error(query, error.to_owned(), cancellation);
+                                continue;
+                            }
+                        };
                         let can_use_local_only = !last_known_available
                             && last_known_total_indexed == 0
                             && !local.items.is_empty();
 
                         if can_use_local_only {
+                            let local_total_matches = match session_index.count_matching(
+                                &mut matcher,
+                                &service_filter,
+                                || cancellation.is_cancelled(),
+                            ) {
+                                Ok(Some(total)) => total,
+                                Ok(None) => continue,
+                                Err(error) => {
+                                    send_error(query, error.to_owned(), cancellation);
+                                    continue;
+                                }
+                            };
                             log::warn!(
                                 "[GLOBAL-SEARCH] Service unavailable, using session-only fallback: {}",
                                 e
@@ -568,7 +610,7 @@ pub fn start_global_search_worker(
                                 trace.stage("session_fallback_page_ready");
                             }
                             let _ = sender.send(GlobalSearchResponse::Results {
-                                total_matches: Some(session_index.count_matches(&query)),
+                                total_matches: Some(local_total_matches),
                                 query,
                                 items: local.items,
                                 offset,
@@ -582,11 +624,7 @@ pub fn start_global_search_worker(
                             if let Some(trace) = trace {
                                 trace.stage("query_failed");
                             }
-                            let _ = sender.send(GlobalSearchResponse::Error {
-                                query,
-                                message: e,
-                                cancellation,
-                            });
+                            send_error(query, e, cancellation);
                         }
                     }
                 }
@@ -611,17 +649,20 @@ pub fn start_global_search_worker(
 
 #[cfg(test)]
 mod tests {
-    use super::{should_load_exact_total_matches, should_skip_service_query};
+    use super::*;
 
     #[test]
     fn single_character_queries_use_global_service_without_exact_total_count() {
-        assert!(!should_skip_service_query("E", 0));
-        assert!(!should_load_exact_total_matches("E"));
+        assert!(!SearchPattern::from("E").is_empty());
+        assert!(!should_load_exact_total_matches("E".into()));
     }
 
     #[test]
     fn multi_character_queries_can_load_exact_total_count() {
-        assert!(!should_skip_service_query("em", 0));
-        assert!(should_load_exact_total_matches("em"));
+        assert!(should_load_exact_total_matches("em".into()));
+        assert!(should_load_exact_total_matches(SearchPattern {
+            text: ".",
+            mode: SearchMode::Regex,
+        }));
     }
 }

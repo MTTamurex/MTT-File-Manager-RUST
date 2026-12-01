@@ -18,8 +18,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use mtt_search_protocol::SearchResultItem;
+use mtt_search_protocol::search_pattern::NameMatcher;
+use mtt_search_protocol::{SearchFilter, SearchResultItem};
 
+use crate::app::global_search_state::service_filter::item_matches;
 use crate::infrastructure::drive_watcher::{DriveWatcher, DriveWatcherEvent};
 use watcher_retry::WatcherRetryState;
 
@@ -31,6 +33,7 @@ const MAX_ITEMS_PER_VOLUME: usize = 1_500_000;
 /// full-volume walkers at once.
 const MAX_CONCURRENT_SESSION_RESCANS: usize = 2;
 const MAX_RESCAN_JOURNAL_EVENTS: usize = 8_192;
+const QUERY_CANCELLATION_INTERVAL: usize = 256;
 
 #[derive(Clone)]
 struct IndexedItem {
@@ -398,21 +401,32 @@ impl UserSessionSearchIndex {
     }
 
     pub fn count_matches(&self, query: &str) -> u32 {
-        if query.trim().is_empty() {
-            return 0;
-        }
+        let mut matcher = NameMatcher::Text(mtt_search_protocol::name_query::NameQuery::new(query));
+        self.count_matching(&mut matcher, &SearchFilter::default(), || false)
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
 
-        let matcher = mtt_search_protocol::name_query::NameQuery::new(query);
+    /// `None` means cancelled. A partial count must never be published as exact.
+    pub(crate) fn count_matching(
+        &self,
+        matcher: &mut NameMatcher,
+        filter: &SearchFilter,
+        is_cancelled: impl Fn() -> bool,
+    ) -> Result<Option<u32>, &'static str> {
         let mut matched = 0usize;
-
-        for volume in self.volumes.values() {
-            visit_volume_query(volume, &matcher, |_item| {
+        for volume in self.volumes_matching_drive(filter) {
+            visit_volume_matching(volume, matcher, filter, &is_cancelled, |_| {
                 matched = matched.saturating_add(1);
                 true
-            });
+            })?;
+            if is_cancelled() {
+                return Ok(None);
+            }
         }
 
-        matched.min(u32::MAX as usize) as u32
+        Ok((!is_cancelled()).then_some(matched.min(u32::MAX as usize) as u32))
     }
 
     pub fn search_page(
@@ -425,13 +439,33 @@ impl UserSessionSearchIndex {
             return (Vec::new(), false);
         }
 
-        let matcher = mtt_search_protocol::name_query::NameQuery::new(query);
+        let mut matcher = NameMatcher::Text(mtt_search_protocol::name_query::NameQuery::new(query));
+        self.search_matching(
+            &mut matcher,
+            &SearchFilter::default(),
+            offset,
+            limit,
+            || false,
+        )
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    pub(crate) fn search_matching(
+        &self,
+        matcher: &mut NameMatcher,
+        filter: &SearchFilter,
+        offset: usize,
+        limit: usize,
+        is_cancelled: impl Fn() -> bool,
+    ) -> Result<Option<(Vec<SearchResultItem>, bool)>, &'static str> {
         let mut results = Vec::with_capacity(limit.min(128));
         let mut matched = 0usize;
 
-        for volume in self.volumes.values() {
+        for volume in self.volumes_matching_drive(filter) {
             let mut page_full = false;
-            visit_volume_query(volume, &matcher, |item| {
+            visit_volume_matching(volume, matcher, filter, &is_cancelled, |item| {
                 if matched < offset {
                     matched += 1;
                     return true;
@@ -450,13 +484,28 @@ impl UserSessionSearchIndex {
                 });
                 matched += 1;
                 true
-            });
+            })?;
+            if is_cancelled() {
+                return Ok(None);
+            }
             if page_full {
-                return (results, true);
+                return Ok(Some((results, true)));
             }
         }
 
-        (results, false)
+        Ok((!is_cancelled()).then_some((results, false)))
+    }
+
+    fn volumes_matching_drive<'a>(
+        &'a self,
+        filter: &SearchFilter,
+    ) -> impl Iterator<Item = &'a IndexedVolume> + 'a {
+        let wanted = filter.drive.map(|letter| letter.to_ascii_uppercase());
+        self.volumes.iter().filter_map(move |(drive, volume)| {
+            wanted
+                .is_none_or(|wanted| drive.eq_ignore_ascii_case(&wanted))
+                .then_some(volume)
+        })
     }
 
     pub fn total_indexed(&self) -> u64 {
@@ -594,6 +643,41 @@ fn item_matches_query(
     volume.live_paths.contains(&item.path_key) && matcher.matches_lowercase(&item.name_lower)
 }
 
+fn visit_volume_matching(
+    volume: &IndexedVolume,
+    matcher: &mut NameMatcher,
+    filter: &SearchFilter,
+    is_cancelled: &impl Fn() -> bool,
+    mut visit: impl FnMut(&IndexedItem) -> bool,
+) -> Result<(), &'static str> {
+    let passes_filter =
+        |item: &IndexedItem| item_matches(filter, &item.name, item.is_dir, item.size);
+    match matcher {
+        NameMatcher::Text(query) => {
+            if !query.is_empty() {
+                visit_volume_query(volume, query, is_cancelled, |item| {
+                    !passes_filter(item) || visit(item)
+                });
+            }
+        }
+        NameMatcher::Regex(regex) => {
+            for (position, item) in volume.items.iter().enumerate() {
+                if position.is_multiple_of(32) && is_cancelled() {
+                    break;
+                }
+                if passes_filter(item)
+                    && volume.live_paths.contains(&item.path_key)
+                    && regex.matches(&item.name)?
+                    && !visit(item)
+                {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// PERF-06: visits every matching item of a volume in items-vector order
 /// (identical order to the pre-PERF-06 linear scan), calling `visit` for
 /// each one. `visit` returns `false` to stop early.
@@ -605,10 +689,14 @@ fn item_matches_query(
 fn visit_volume_query<F>(
     volume: &IndexedVolume,
     matcher: &mtt_search_protocol::name_query::NameQuery,
+    is_cancelled: &impl Fn() -> bool,
     mut visit: F,
 ) where
     F: FnMut(&IndexedItem) -> bool,
 {
+    if is_cancelled() {
+        return;
+    }
     let candidate_indices: Option<Vec<u32>> = volume.trigram_index.as_ref().and_then(|index| {
         let mut union: Option<Vec<u32>> = None;
         for literals in matcher.literal_alternatives() {
@@ -641,7 +729,10 @@ fn visit_volume_query<F>(
 
     match candidate_indices {
         Some(indices) => {
-            for idx in indices {
+            for (position, idx) in indices.into_iter().enumerate() {
+                if position.is_multiple_of(QUERY_CANCELLATION_INTERVAL) && is_cancelled() {
+                    return;
+                }
                 let Some(item) = volume.items.get(idx as usize) else {
                     continue;
                 };
@@ -651,7 +742,10 @@ fn visit_volume_query<F>(
             }
         }
         None => {
-            for item in &volume.items {
+            for (position, item) in volume.items.iter().enumerate() {
+                if position.is_multiple_of(QUERY_CANCELLATION_INTERVAL) && is_cancelled() {
+                    return;
+                }
                 if item_matches_query(volume, item, matcher) && !visit(item) {
                     return;
                 }
@@ -759,7 +853,7 @@ mod tests {
     fn indexed_visit_matches(volume: &IndexedVolume, tokens: &[&str]) -> Vec<usize> {
         let mut matches = Vec::new();
         let matcher = mtt_search_protocol::name_query::NameQuery::new(&tokens.join(" "));
-        visit_volume_query(volume, &matcher, |item| {
+        visit_volume_query(volume, &matcher, &|| false, |item| {
             let idx = volume
                 .items
                 .iter()

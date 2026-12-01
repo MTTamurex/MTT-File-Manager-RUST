@@ -537,6 +537,11 @@ context_menu:
 search:
   title: "全局搜索"
   placeholder: "输入内容以搜索整台计算机..."
+  regex_placeholder: "输入正则表达式以匹配名称..."
+  regex_hint: "使用 PCRE2 正则表达式匹配文件和文件夹名称（默认不区分大小写）"
+  regex_invalid: "正则表达式无效或过于复杂。"
+  regex_match_failed: "无法完成正则表达式搜索。请尝试简化表达式。"
+  regex_unsupported: "此版本的搜索服务不支持正则表达式。请更新服务。"
   searching: "正在搜索..."
   no_results: "未找到结果"
   no_results_filtered: "当前筛选条件下无结果"

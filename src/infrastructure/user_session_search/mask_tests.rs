@@ -1,4 +1,77 @@
 use super::tests::{empty_index, test_volume};
+use mtt_search_protocol::search_pattern::{SearchMode, SearchPattern};
+
+#[test]
+fn regex_session_results_apply_filters_before_paging_and_counting() {
+    let mut index = empty_index();
+    index.volumes.insert(
+        'C',
+        test_volume(&["clip.mov", "CAFÉ.mkv", "clip.mp4", "clip.mp4.bak"], true),
+    );
+    index.volumes.insert('D', test_volume(&["other.mp4"], true));
+    let mut matcher = SearchPattern {
+        text: r"\.(?=(mov|mp4|mkv)$)",
+        mode: SearchMode::Regex,
+    }
+    .compile()
+    .unwrap();
+    let filter = mtt_search_protocol::SearchFilter {
+        drive: Some('c'),
+        extensions: vec!["mp4".into(), "mkv".into()],
+        ..Default::default()
+    };
+    assert_eq!(
+        index.count_matching(&mut matcher, &filter, || false),
+        Ok(Some(2))
+    );
+    let (first, has_more) = index
+        .search_matching(&mut matcher, &filter, 0, 1, || false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(first[0].name, "CAFÉ.mkv");
+    assert!(has_more);
+    let (second, has_more) = index
+        .search_matching(&mut matcher, &filter, 1, 1, || false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(second[0].name, "clip.mp4");
+    assert!(!has_more);
+    assert_eq!(
+        index.count_matching(&mut matcher, &filter, || true),
+        Ok(None)
+    );
+    assert!(index
+        .search_matching(&mut matcher, &filter, 0, 1, || true)
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn regex_session_scan_checks_cancellation_even_when_nothing_matches() {
+    use std::cell::Cell;
+
+    let names = vec!["clip.mp4"; super::QUERY_CANCELLATION_INTERVAL * 3];
+    let volume = test_volume(&names, false);
+    let mut matcher = SearchPattern {
+        text: r"^absent$",
+        mode: SearchMode::Regex,
+    }
+    .compile()
+    .unwrap();
+    let checks = Cell::new(0);
+    super::visit_volume_matching(
+        &volume,
+        &mut matcher,
+        &mtt_search_protocol::SearchFilter::default(),
+        &|| {
+            checks.set(checks.get() + 1);
+            checks.get() >= 2
+        },
+        |_| panic!("the regex must not match"),
+    )
+    .unwrap();
+    assert_eq!(checks.get(), 2);
+}
 
 #[test]
 fn masks_keep_counts_pagination_and_index_parity() {

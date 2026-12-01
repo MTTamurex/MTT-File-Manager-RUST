@@ -221,6 +221,52 @@ fn disk_analysis_validate_rejects_excess_records() {
     assert!(bad_letter.validate().is_err());
 }
 
+#[test]
+fn regex_requests_leave_existing_wire_discriminants_unchanged() {
+    let requests = [
+        (
+            0u32,
+            SearchRequest::Query {
+                text: "file".into(),
+                filter: SearchFilter::default(),
+                cursor: None,
+                limit: 10,
+            },
+        ),
+        (
+            8,
+            SearchRequest::CountMatches {
+                text: "file".into(),
+                filter: SearchFilter::default(),
+            },
+        ),
+        (
+            9,
+            SearchRequest::RegexQuery {
+                text: r"\.txt$".into(),
+                filter: SearchFilter::default(),
+                cursor: None,
+                limit: 10,
+            },
+        ),
+        (
+            10,
+            SearchRequest::CountRegexMatches {
+                text: r"\.txt$".into(),
+                filter: SearchFilter::default(),
+            },
+        ),
+    ];
+    for (discriminant, request) in requests {
+        let frame = encode_message(&request).unwrap();
+        assert_eq!(&frame[4..8], &discriminant.to_le_bytes());
+        decode_message::<SearchRequest>(&frame[4..])
+            .unwrap()
+            .validate()
+            .unwrap();
+    }
+}
+
 /// Deterministic pseudo-random generator (SplitMix64) so the robustness
 /// sweep below is reproducible and runs inside `cargo test` without a
 /// nightly libFuzzer target.

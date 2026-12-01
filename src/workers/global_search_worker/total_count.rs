@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use super::page_fetch::with_retry;
 use super::{FirstPageTrace, GlobalSearchResponse, SearchCancellation};
 use crate::infrastructure::global_search;
+use mtt_search_protocol::search_pattern::{SearchMode, SearchPattern, REGEX_MATCH_FAILED};
 use mtt_search_protocol::SearchFilter;
 
 /// Lets a quick follow-up keystroke cancel the count before it starts.
@@ -11,6 +12,7 @@ const COUNT_DELAY: Duration = Duration::from_millis(150);
 
 pub(super) struct CountRequest {
     query: String,
+    mode: SearchMode,
     filter: SearchFilter,
     local_total_matches: u32,
     cancellation: SearchCancellation,
@@ -21,6 +23,7 @@ pub(super) struct CountRequest {
 impl CountRequest {
     pub(super) fn new(
         query: String,
+        mode: SearchMode,
         filter: SearchFilter,
         local_total_matches: u32,
         cancellation: SearchCancellation,
@@ -28,6 +31,7 @@ impl CountRequest {
     ) -> Self {
         Self {
             query,
+            mode,
             filter,
             local_total_matches,
             cancellation,
@@ -65,7 +69,10 @@ pub(super) fn start_worker(
                 trace.stage("exact_count_started");
             }
             let result = load_exact_service_total_matches(
-                &request.query,
+                SearchPattern {
+                    text: &request.query,
+                    mode: request.mode,
+                },
                 &request.filter,
                 &request.cancellation,
             );
@@ -79,23 +86,27 @@ pub(super) fn start_worker(
                 trace.stage("exact_count_finished");
             }
 
-            match result {
-                Ok(Some(service_total)) => {
-                    let response = GlobalSearchResponse::TotalCount {
-                        query: request.query,
-                        total_matches: service_total.saturating_add(request.local_total_matches),
-                        cancellation: request.cancellation,
-                    };
-                    if sender.send(response).is_err() {
-                        break;
-                    }
-                    ctx.request_repaint();
-                }
-                Ok(None) => {}
+            let response = match result {
+                Ok(Some(service_total)) => GlobalSearchResponse::TotalCount {
+                    query: request.query,
+                    total_matches: service_total.saturating_add(request.local_total_matches),
+                    cancellation: request.cancellation,
+                },
+                Err(message) if message == REGEX_MATCH_FAILED => GlobalSearchResponse::Error {
+                    query: request.query,
+                    message,
+                    cancellation: request.cancellation,
+                },
+                Ok(None) => continue,
                 Err(error) => {
                     log::debug!("[GLOBAL-SEARCH] Exact total count unavailable: {}", error);
+                    continue;
                 }
+            };
+            if sender.send(response).is_err() {
+                break;
             }
+            ctx.request_repaint();
         }
     });
     match spawned {
@@ -113,12 +124,12 @@ pub(super) fn start_worker(
 /// The service total, or `None` when cancelled or when the count stopped at
 /// the service time budget (a partial count would show a wrong total).
 fn load_exact_service_total_matches(
-    query: &str,
+    pattern: SearchPattern<'_>,
     filter: &SearchFilter,
     cancellation: &SearchCancellation,
 ) -> Result<Option<u32>, String> {
     let count = with_retry(cancellation, |is_cancelled| {
-        global_search::count_matches(query, filter, is_cancelled)
+        global_search::count_matches(pattern, filter, is_cancelled)
     })?;
     Ok(count.and_then(|(total, complete)| complete.then_some(total)))
 }
@@ -132,6 +143,7 @@ mod tests {
         let (sender, receiver) = mpsc::channel();
         let mut old = CountRequest::new(
             "first".into(),
+            SearchMode::Text,
             SearchFilter::default(),
             0,
             SearchCancellation::default(),
@@ -140,6 +152,7 @@ mod tests {
         old.due_at = Instant::now();
         let mut latest = CountRequest::new(
             "second".into(),
+            SearchMode::Text,
             SearchFilter::default(),
             0,
             SearchCancellation::default(),
@@ -157,6 +170,7 @@ mod tests {
         let (sender, receiver) = mpsc::channel();
         let mut request = CountRequest::new(
             "first".into(),
+            SearchMode::Text,
             SearchFilter::default(),
             0,
             SearchCancellation::default(),

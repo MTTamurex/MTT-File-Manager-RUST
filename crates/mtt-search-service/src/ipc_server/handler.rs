@@ -296,6 +296,16 @@ pub(super) fn handle_client_with_verifier(
         return;
     }
 
+    use mtt_search_protocol::search_pattern::{SearchMode, SearchPattern};
+    let mode = if matches!(
+        request,
+        SearchRequest::RegexQuery { .. } | SearchRequest::CountRegexMatches { .. }
+    ) {
+        SearchMode::Regex
+    } else {
+        SearchMode::Text
+    };
+
     match request {
         SearchRequest::Ping => {
             let _ = send_response(pipe, &SearchResponse::Pong);
@@ -404,19 +414,32 @@ pub(super) fn handle_client_with_verifier(
             filter,
             cursor,
             limit,
+        }
+        | SearchRequest::RegexQuery {
+            text,
+            filter,
+            cursor,
+            limit,
         } => {
             super::search_requests::handle_query(
                 pipe,
                 volume_lifecycle,
                 verify,
-                text,
+                SearchPattern { text: &text, mode },
                 filter,
                 cursor,
                 limit,
             );
         }
-        SearchRequest::CountMatches { text, filter } => {
-            super::search_requests::handle_count(pipe, volume_lifecycle, verify, text, filter);
+        SearchRequest::CountMatches { text, filter }
+        | SearchRequest::CountRegexMatches { text, filter } => {
+            super::search_requests::handle_count(
+                pipe,
+                volume_lifecycle,
+                verify,
+                SearchPattern { text: &text, mode },
+                filter,
+            );
         }
         SearchRequest::CheckPathsModified {
             paths,
@@ -910,9 +933,11 @@ fn build_status_response(
                 phase_total: None,
                 // Only USN volumes load sizes from the MFT; volumes indexed by
                 // a file system walk (journal id 0) never set `sizes_loaded`.
+                // A failed load is not retried, so it is not loading either.
                 sizes_loading: matches!(vol.state, crate::file_index::IndexState::Ready)
                     && vol.journal_id != 0
-                    && !vol.sizes_loaded,
+                    && !vol.sizes_loaded
+                    && !vol.size_load_failed,
                 access_scope_progress: scope_preparing
                     .then(|| access_scope::security_id_progress(&vol).unwrap_or((0, 0))),
             };
@@ -1030,7 +1055,10 @@ mod tests {
         let mut usn = make_volume('C', 1, IndexState::Ready);
         usn.journal_id = 7;
         let walked = make_volume('E', 1, IndexState::Ready);
-        let indices = make_handles(vec![usn, walked]);
+        let mut failed = make_volume('F', 1, IndexState::Ready);
+        failed.journal_id = 8;
+        failed.size_load_failed = true;
+        let indices = make_handles(vec![usn, walked, failed]);
         let policy = IpcSecurityPolicy {
             redact_status_metrics: false,
         };
@@ -1038,6 +1066,10 @@ mod tests {
         let status = build_status_response(&indices, &IndexingProgress::new(), &policy, None);
         assert!(status.volumes[0].sizes_loading);
         assert!(!status.volumes[1].sizes_loading);
+        assert!(
+            !status.volumes[2].sizes_loading,
+            "a failed load is not loading"
+        );
     }
 
     #[test]

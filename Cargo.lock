@@ -3948,6 +3948,7 @@ name = "mtt-search-protocol"
 version = "0.2.15"
 dependencies = [
  "bincode",
+ "pcre2-oxide",
  "serde",
 ]
 
@@ -4694,6 +4695,12 @@ dependencies = [
  "digest 0.11.3",
  "hmac",
 ]
+
+[[package]]
+name = "pcre2-oxide"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e07ac0b07d6cd8d167e745708beeb9327b72f4ef6b90fc35440dd8d62218ca38"
 
 [[package]]
 name = "pdfium-render"

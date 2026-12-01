@@ -2,7 +2,7 @@
 //! Activated via Ctrl+Shift+F or the secondary toolbar button.
 
 use crate::app::global_search_state::{
-    GlobalSearchCategory, GlobalSearchSortMode, GlobalSearchTagFilter,
+    GlobalSearchCategory, GlobalSearchSortMode, GlobalSearchTagFilter, RegexSearchError,
 };
 use crate::app::state::ImageViewerApp;
 use crate::ui::theme;
@@ -12,6 +12,7 @@ use date_filter::{
 };
 use eframe::egui;
 use filters::{category_label, format_exact_number};
+use mtt_search_protocol::search_pattern::SearchMode;
 use rust_i18n::t;
 use std::time::Duration;
 
@@ -114,10 +115,7 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
             })
     {
         app.global_search.invalidate_search();
-        log::warn!(
-            "[GLOBAL-SEARCH] Search watchdog released stuck loading state for query='{}'",
-            app.global_search.query
-        );
+        log::warn!("[GLOBAL-SEARCH] Search watchdog released stuck loading state");
         app.global_search.loading = false;
         app.global_search.in_flight_query = None;
         app.global_search.in_flight_started_at = None;
@@ -274,9 +272,20 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
                 // Text input
                 let has_text = !app.global_search.query.is_empty();
                 let clear_btn_space = if has_text { 22.0 + 4.0 } else { 0.0 };
-                let text_available_w = search_ui.available_width() - 8.0 - clear_btn_space;
-                let hint = egui::RichText::new(t!("search.placeholder"))
-                    .color(egui::Color32::from_gray(120));
+                let regex_enabled = app.global_search.search_mode == SearchMode::Regex;
+                let regex_width = 28.0;
+                let text_available_w = (search_ui.available_width()
+                    - 8.0
+                    - clear_btn_space
+                    - regex_width
+                    - search_ui.spacing().item_spacing.x)
+                    .max(1.0);
+                let hint = egui::RichText::new(if regex_enabled {
+                    t!("search.regex_placeholder")
+                } else {
+                    t!("search.placeholder")
+                })
+                .color(egui::Color32::from_gray(120));
                 let mut search_resp = search_ui.add_sized(
                     egui::vec2(text_available_w, input_height - 2.0),
                     egui::TextEdit::singleline(&mut app.global_search.query)
@@ -294,6 +303,25 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
                 );
                 if search_text_menu.text_changed {
                     search_resp.mark_changed();
+                }
+
+                let regex_changed = search_ui
+                    .add_sized(
+                        egui::vec2(regex_width, 24.0),
+                        egui::Button::selectable(
+                            regex_enabled,
+                            egui::RichText::new(".*").monospace(),
+                        ),
+                    )
+                    .on_hover_text(t!("search.regex_hint").to_string())
+                    .clicked();
+                if regex_changed {
+                    app.global_search.search_mode = if regex_enabled {
+                        SearchMode::Text
+                    } else {
+                        SearchMode::Regex
+                    };
+                    search_resp.request_focus();
                 }
 
                 // Clear button (X)
@@ -317,6 +345,7 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
                     app.global_search.in_flight_started_at = None;
                     search_resp.request_focus();
                 }
+                let search_changed = search_resp.changed() || regex_changed;
 
                 // Focus input when clicking empty container area
                 if container_resp.clicked() {
@@ -335,7 +364,7 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
 
                 if search_resp.clicked()
                     || search_resp.gained_focus()
-                    || search_resp.changed()
+                    || search_changed
                     || search_text_menu.menu_active
                 {
                     app.global_search.interaction_target =
@@ -343,11 +372,8 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
                     app.global_search.rename_state = None;
                 }
 
-                // Trigger search on text change (with debounce)
-                if search_resp.changed() {
-                    app.global_search.invalidate_search();
-                }
-                if search_resp.changed() && !app.global_search.query.is_empty() {
+                // A change of mode is a new query even if the text is unchanged.
+                if search_changed && !app.global_search.query.is_empty() {
                     query_dispatch::schedule_typed_query(
                         &mut app.global_search,
                         std::time::Instant::now(),
@@ -358,6 +384,10 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
                         app.context_menu.close();
                     }
                 } else if app.global_search.query.is_empty() {
+                    if search_changed {
+                        app.global_search.invalidate_search();
+                    }
+                    app.global_search.regex_error = None;
                     app.global_search.release_transient_results();
                     app.global_search.clear_transient_caches();
                     app.global_search.loading = false;
@@ -433,15 +463,10 @@ fn render_filter_controls(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
         app.tag_assignments_epoch,
         &app.expanded_global_tag_filter(),
     );
-    let drives = app.global_search.cached_available_drives.clone();
-    if app
-        .global_search
-        .drive_filter
-        .is_some_and(|drive| !drives.contains(&drive))
-    {
-        app.global_search.drive_filter = None;
-        app.global_search.clear_result_selection();
-    }
+    let drives = filters::drive_choices(
+        &app.global_search.cached_available_drives,
+        app.global_search.drive_filter,
+    );
 
     // Row 1: category filters (left) + drive filter (right)
     ui.horizontal(|ui| {
@@ -980,6 +1005,11 @@ fn render_tag_filter_button(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
                     }
                 });
         });
+
+    if item_clicked && app.global_search.regex_error == Some(RegexSearchError::MatchFailed) {
+        query_dispatch::schedule_typed_query(&mut app.global_search, std::time::Instant::now());
+        ui.ctx().request_repaint();
+    }
 
     if close_popup {
         ui.ctx()

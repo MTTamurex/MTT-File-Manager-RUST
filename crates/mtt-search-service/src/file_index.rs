@@ -118,6 +118,9 @@ pub struct VolumeIndex {
     pub state: IndexState,
     /// Whether file sizes have been populated from the MFT.
     pub sizes_loaded: bool,
+    /// The background size load failed; sizes stay unloaded and are no
+    /// longer reported as loading.
+    pub size_load_failed: bool,
     /// Whether the on-disk binary snapshot needs to be rewritten.
     pub binary_dirty: bool,
     /// FRNs added or modified since the last DB persist.
@@ -192,6 +195,7 @@ impl VolumeIndex {
             journal_refresh_in_progress: false,
             state: IndexState::NotStarted,
             sizes_loaded: false,
+            size_load_failed: false,
             binary_dirty: false,
             pending_additions: HashSet::new(),
             pending_removals: HashSet::new(),
@@ -230,6 +234,7 @@ impl VolumeIndex {
             journal_refresh_in_progress: false,
             state: IndexState::NotStarted,
             sizes_loaded: false,
+            size_load_failed: false,
             binary_dirty: false,
             pending_additions: HashSet::new(),
             pending_removals: HashSet::new(),
@@ -268,6 +273,7 @@ impl VolumeIndex {
             journal_refresh_in_progress: false,
             state: IndexState::NotStarted,
             sizes_loaded: false,
+            size_load_failed: false,
             binary_dirty: false,
             pending_additions: HashSet::new(),
             pending_removals: HashSet::new(),
@@ -660,6 +666,7 @@ impl VolumeIndex {
         self.children.clear();
         self.names.clear();
         self.sizes_loaded = false;
+        self.size_load_failed = false;
         self.binary_dirty = false;
         self.pending_additions.clear();
         self.pending_removals.clear();
@@ -946,6 +953,8 @@ pub struct SearchResult {
     pub frn: u64,
     /// Security of the directory the path's parent names, when known.
     pub parent_security: Option<DirSecurity>,
+    /// Expose a matching error only after checking the candidate's visibility.
+    pub match_error: Option<&'static str>,
     pub name: String,
     pub full_path: String,
     pub is_dir: bool,

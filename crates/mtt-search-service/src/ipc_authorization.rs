@@ -142,14 +142,15 @@ fn ensure_client_connected(pipe: HANDLE) -> Result<(), String> {
     Ok(())
 }
 
-pub fn collect_authorized_search_page(
+pub fn collect_authorized_search_page<'a>(
     pipe: HANDLE,
     handles: &[VolumeIndexHandle],
-    query: &str,
+    query: impl Into<mtt_search_protocol::search_pattern::SearchPattern<'a>>,
     filter: &SearchFilter,
     cursor: Option<SearchCursor>,
     limit: usize,
 ) -> Result<AuthorizedSearchPage, String> {
+    let query = query.into();
     if limit == 0 || query.is_empty() {
         return Ok(AuthorizedSearchPage {
             items: Vec::new(),

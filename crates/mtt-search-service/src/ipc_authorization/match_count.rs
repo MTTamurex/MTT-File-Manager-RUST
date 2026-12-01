@@ -6,6 +6,7 @@ use super::dir_auth_cache::DirAuthorizer;
 use super::{current_client_can_read_path, ensure_client_connected, PipeImpersonationGuard};
 use crate::file_index;
 use crate::volume_indices::VolumeIndexHandle;
+use mtt_search_protocol::search_pattern::SearchPattern;
 use mtt_search_protocol::SearchFilter;
 
 /// Shorter than the client-side pipe I/O timeout (8 s), like page requests.
@@ -18,7 +19,7 @@ const CLIENT_CONNECTION_CHECK_INTERVAL: usize = 64;
 pub fn collect_authorized_match_count(
     pipe: HANDLE,
     handles: &[VolumeIndexHandle],
-    query: &str,
+    query: SearchPattern<'_>,
     filter: &SearchFilter,
 ) -> Result<(u32, bool), String> {
     if query.is_empty() {
@@ -37,9 +38,9 @@ pub fn collect_authorized_match_count(
     )
 }
 
-fn count_with(
+fn count_with<'a>(
     handles: &[VolumeIndexHandle],
-    query: &str,
+    query: impl Into<SearchPattern<'a>>,
     filter: &file_index::RecordFilter,
     deadline: Instant,
     check_connection: impl Fn() -> Result<(), String>,
@@ -65,6 +66,9 @@ fn count_with(
                 }
                 checked += 1;
                 if dir_allowed(&group.path, group.security) {
+                    if let Some(error) = group.match_error {
+                        return Err(error.to_owned());
+                    }
                     total = total.saturating_add(group.count);
                 }
             }
@@ -128,5 +132,36 @@ mod tests {
         );
 
         assert_eq!(result, Err("Client disconnected".to_owned()));
+    }
+
+    #[test]
+    fn a_regex_error_is_reported_only_for_an_authorized_parent() {
+        use mtt_search_protocol::search_pattern::{SearchMode, REGEX_MATCH_FAILED};
+
+        let mut index = VolumeIndex::empty('C');
+        index.state = IndexState::Ready;
+        assert!(index.insert_record(20, "Data", 5, true, false));
+        assert!(index.insert_record(21, "aa1", 20, false, false));
+        assert!(index.insert_record(22, "Restricted", 5, true, false));
+        let expensive_name = format!("{}x", "a".repeat(64));
+        assert!(index.insert_record(23, &expensive_name, 22, false, false));
+
+        let handles = [handle_from(index)];
+        let pattern = SearchPattern {
+            text: r"(*NO_AUTO_POSSESS)^(a+)+\d$",
+            mode: SearchMode::Regex,
+        };
+        let scan = |allow_restricted| {
+            count_with(
+                &handles,
+                pattern,
+                &file_index::RecordFilter::default(),
+                Instant::now() + Duration::from_secs(5),
+                || Ok(()),
+                |dir, _| allow_restricted || dir == r"C:\Data",
+            )
+        };
+        assert_eq!(scan(false), Ok((1, true)));
+        assert_eq!(scan(true), Err(REGEX_MATCH_FAILED.to_owned()));
     }
 }

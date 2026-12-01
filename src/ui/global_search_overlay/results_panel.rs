@@ -1,8 +1,9 @@
-use crate::app::global_search_state::GlobalSearchTagFilter;
+use crate::app::global_search_state::{GlobalSearchTagFilter, RegexSearchError};
 use crate::app::shortcuts::ShortcutAction;
 use crate::app::state::ImageViewerApp;
 use crate::workers::tagged_results_worker::{normalize_search_path_key, TaggedResultsRequest};
 use eframe::egui;
+use mtt_search_protocol::search_pattern::SearchPattern;
 use rust_i18n::t;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -33,7 +34,9 @@ pub(super) fn render_results_panel(
     modal_max_height: f32,
     hover_color: egui::Color32,
 ) {
-    if !app.global_search.loading || !app.global_search.results.is_empty() {
+    if app.global_search.regex_error.is_none()
+        && (!app.global_search.loading || !app.global_search.results.is_empty())
+    {
         ensure_tagged_results_for_active_filter(app);
     }
     let rename_active_at_frame_start = app.global_search.rename_state.is_some();
@@ -80,7 +83,13 @@ pub(super) fn render_results_panel(
         let search = &mut app.global_search;
         let empty_query = search.query.is_empty();
         let waiting = !empty_query && (search.loading || search.tagged_results_inflight.is_some());
-        let message = if waiting {
+        let message = if let Some(error) = search.regex_error {
+            Some(match error {
+                RegexSearchError::InvalidPattern => t!("search.regex_invalid"),
+                RegexSearchError::MatchFailed => t!("search.regex_match_failed"),
+                RegexSearchError::UnsupportedService => t!("search.regex_unsupported"),
+            })
+        } else if waiting {
             searching_indicator_visible(
                 ctx,
                 &mut search.empty_results_loading_since,
@@ -583,6 +592,7 @@ fn queue_load_more(app: &mut ImageViewerApp, next_offset: u32, next_limit: u32) 
     if let Err(e) = app.global_search.sender.send(
         crate::workers::global_search_worker::GlobalSearchRequest::Search {
             query: app.global_search.query.clone(),
+            mode: app.global_search.search_mode,
             offset: next_offset,
             page: Some(page),
             limit: next_limit,
@@ -600,7 +610,11 @@ fn queue_load_more(app: &mut ImageViewerApp, next_offset: u32, next_limit: u32) 
 }
 
 fn ensure_tagged_results_for_active_filter(app: &mut ImageViewerApp) {
-    if app.global_search.query.trim().is_empty() {
+    let pattern = SearchPattern {
+        text: &app.global_search.query,
+        mode: app.global_search.search_mode,
+    };
+    if pattern.is_empty() {
         clear_tagged_results(app);
         return;
     }
@@ -615,6 +629,7 @@ fn ensure_tagged_results_for_active_filter(app: &mut ImageViewerApp) {
         app.global_search.query.clone(),
         tag_filter.clone(),
         app.tag_assignments_epoch,
+        app.global_search.search_mode,
     );
     if app.global_search.tagged_results_cache_key.as_ref() == Some(&cache_key) {
         return;
@@ -722,15 +737,14 @@ mod tests {
 
     #[test]
     fn tagged_path_query_uses_file_name_tokens() {
-        let matcher = mtt_search_protocol::name_query::NameQuery::new("file txt");
-        assert!(path_name_matches_query(
-            Path::new(r"C:\Documents\file notes.txt"),
-            &matcher
-        ));
-        assert!(!path_name_matches_query(
-            Path::new(r"C:\Files\notes.txt"),
-            &matcher
-        ));
+        let mut matcher = mtt_search_protocol::search_pattern::SearchPattern::from("file txt")
+            .compile()
+            .unwrap();
+        assert!(
+            path_name_matches_query(Path::new(r"C:\Documents\file notes.txt"), &mut matcher)
+                .unwrap()
+        );
+        assert!(!path_name_matches_query(Path::new(r"C:\Files\notes.txt"), &mut matcher).unwrap());
     }
 
     #[test]

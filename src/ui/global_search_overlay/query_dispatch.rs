@@ -1,18 +1,35 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use mtt_search_protocol::name_query::NameQuery;
+use mtt_search_protocol::search_pattern::SearchMode;
 
 use super::INITIAL_PAGE_LIMIT;
-use crate::app::global_search_state::GlobalSearchState;
+use crate::app::global_search_state::{GlobalSearchState, RegexSearchError};
 use crate::workers::global_search_worker::{FirstPageTrace, GlobalSearchRequest};
 
 /// Dispatched on the frame of the edit: each keystroke cancels the previous
 /// search end to end, so waiting for typing to pause would only add latency.
 pub(super) fn schedule_typed_query(search: &mut GlobalSearchState, typed_at: Instant) {
-    // Keep matching rows (and their cached metadata and thumbnails) so the
-    // list does not blink between "searching" and results while typing.
-    let query = search.query.clone();
-    search.retain_results_matching(&query);
+    search.invalidate_search();
+    search.regex_error = None;
+    match search.search_mode {
+        SearchMode::Text => {
+            let matcher = NameQuery::new(&search.query);
+            search.retain_results_matching(&matcher);
+        }
+        SearchMode::Regex => {
+            // The worker compiles regexes. Previous rows cannot be considered
+            // matches until the new expression is checked.
+            let loading_since = if search.results.is_empty() {
+                search.empty_results_loading_since
+            } else {
+                None
+            };
+            search.clear_transient_results();
+            search.empty_results_loading_since = loading_since;
+        }
+    }
     search.loading = true;
     search.requested_offset = 0;
     search.requested_limit = INITIAL_PAGE_LIMIT;
@@ -43,12 +60,17 @@ pub(super) fn deadline_reached(ctx: &egui::Context, deadline: Instant, now: Inst
 /// excludes) until the first filtered page replaces them.
 pub(super) fn refilter_if_changed(search: &mut GlobalSearchState, ctx: &egui::Context) {
     if search.query.is_empty()
+        || matches!(
+            search.regex_error,
+            Some(RegexSearchError::InvalidPattern | RegexSearchError::UnsupportedService)
+        )
         || search.pending_query_dispatch_at.is_some()
         || search.service_filter() == search.dispatched_filter
     {
         return;
     }
     search.invalidate_search();
+    search.regex_error = None;
     search.next_page = None;
     search.total_matches = None;
     search.loading = true;
@@ -61,6 +83,7 @@ pub(super) fn dispatch_if_due(search: &mut GlobalSearchState, ctx: &egui::Contex
         return;
     };
     if search.query.is_empty()
+        || search.regex_error.is_some()
         || search.rename_state.is_some()
         || !deadline_reached(ctx, deadline, Instant::now())
     {
@@ -84,6 +107,7 @@ pub(super) fn dispatch_if_due(search: &mut GlobalSearchState, ctx: &egui::Contex
     search.dispatched_filter = search.service_filter();
     if let Err(error) = search.sender.send(GlobalSearchRequest::Search {
         query: search.query.clone(),
+        mode: search.search_mode,
         offset: search.requested_offset,
         page: None,
         limit: search.requested_limit,
@@ -101,6 +125,58 @@ pub(super) fn dispatch_if_due(search: &mut GlobalSearchState, ctx: &egui::Contex
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_modes_reschedules_the_same_text_and_cancels_the_previous_query() {
+        let (sender, requests) = std::sync::mpsc::channel();
+        let (_, responses) = std::sync::mpsc::channel();
+        let mut search = GlobalSearchState::new(sender, responses);
+        let ctx = egui::Context::default();
+        search.query = r"\.mp4$".into();
+
+        schedule_typed_query(&mut search, Instant::now());
+        dispatch_if_due(&mut search, &ctx);
+        let GlobalSearchRequest::Search {
+            mode: SearchMode::Text,
+            cancellation,
+            ..
+        } = requests.try_recv().unwrap()
+        else {
+            panic!("expected a text search");
+        };
+
+        search.search_mode = SearchMode::Regex;
+        schedule_typed_query(&mut search, Instant::now());
+        dispatch_if_due(&mut search, &ctx);
+        assert!(cancellation.is_cancelled());
+        assert!(matches!(
+            requests.try_recv().unwrap(),
+            GlobalSearchRequest::Search { query, mode: SearchMode::Regex, page: None, .. }
+                if query == r"\.mp4$"
+        ));
+    }
+
+    #[test]
+    fn regex_edits_dispatch_without_using_previous_rows_or_resetting_an_empty_loading_timer() {
+        let (sender, requests) = std::sync::mpsc::channel();
+        let (_, responses) = std::sync::mpsc::channel();
+        let mut search = GlobalSearchState::new(sender, responses);
+        let previous = search.search_cancellation.clone();
+        search.search_mode = SearchMode::Regex;
+        search.query = "[".into();
+        let now = Instant::now();
+        search.empty_results_loading_since = Some(now);
+
+        schedule_typed_query(&mut search, now);
+        dispatch_if_due(&mut search, &egui::Context::default());
+        assert!(previous.is_cancelled());
+        assert!(search.results.is_empty());
+        assert_eq!(search.empty_results_loading_since, Some(now));
+        assert!(matches!(
+            requests.try_recv().unwrap(),
+            GlobalSearchRequest::Search { query, mode: SearchMode::Regex, .. } if query == "["
+        ));
+    }
 
     #[test]
     fn an_early_frame_rearms_the_debounce_at_the_actual_deadline() {

@@ -7,27 +7,23 @@ use crate::ipc_authorization::{
     collect_authorized_match_count, collect_authorized_search_page, ClientIdentityError,
 };
 use crate::volume_lifecycle::VolumeLifecycle;
+use mtt_search_protocol::search_pattern::{SearchPattern, INVALID_REGEX, REGEX_MATCH_FAILED};
 use mtt_search_protocol::*;
 
 use super::client_access::require_index_client;
 use super::pipe_io::send_response;
 use super::MAX_QUERY_RESULTS;
 
-fn truncated_query(text: String) -> String {
-    if text.len() > MAX_QUERY_TEXT_LEN {
-        text[..text.floor_char_boundary(MAX_QUERY_TEXT_LEN)].to_string()
-    } else {
-        text
-    }
-}
-
-/// Errors other than a busy index reveal nothing to the client.
+/// Report safe search errors after the authorization layer.
 fn send_error(pipe: HANDLE, error: &str) {
     if error == "Client disconnected" {
         return;
     }
-    let message = if error == SEARCH_INDEX_BUSY {
-        SEARCH_INDEX_BUSY
+    let message = if matches!(
+        error,
+        SEARCH_INDEX_BUSY | INVALID_REGEX | REGEX_MATCH_FAILED
+    ) {
+        error
     } else {
         eprintln!("[IPC] Authorization check failed: {}", error);
         "Authorization failed"
@@ -39,7 +35,7 @@ pub(super) fn handle_query(
     pipe: HANDLE,
     volume_lifecycle: &VolumeLifecycle,
     verify: impl FnOnce(HANDLE) -> Result<(), ClientIdentityError>,
-    text: String,
+    pattern: SearchPattern<'_>,
     filter: SearchFilter,
     cursor: Option<SearchCursor>,
     limit: u32,
@@ -48,8 +44,7 @@ pub(super) fn handle_query(
         return;
     }
     let limit = (limit as usize).min(MAX_QUERY_RESULTS);
-    let text = truncated_query(text);
-    if text.is_empty() {
+    if pattern.is_empty() {
         let _ = send_response(
             pipe,
             &SearchResponse::Results {
@@ -64,7 +59,7 @@ pub(super) fn handle_query(
     let page = match collect_authorized_search_page(
         pipe,
         volume_access.handles(),
-        &text,
+        pattern,
         &filter,
         cursor,
         limit,
@@ -107,15 +102,14 @@ pub(super) fn handle_count(
     pipe: HANDLE,
     volume_lifecycle: &VolumeLifecycle,
     verify: impl FnOnce(HANDLE) -> Result<(), ClientIdentityError>,
-    text: String,
+    pattern: SearchPattern<'_>,
     filter: SearchFilter,
 ) {
     if !require_index_client(pipe, "CountMatches", None, verify) {
         return;
     }
-    let text = truncated_query(text);
     let volume_access = volume_lifecycle.acquire_search_access();
-    match collect_authorized_match_count(pipe, volume_access.handles(), &text, &filter) {
+    match collect_authorized_match_count(pipe, volume_access.handles(), pattern, &filter) {
         Ok((total, complete)) => {
             let _ = send_response(pipe, &SearchResponse::MatchCount { total, complete });
         }

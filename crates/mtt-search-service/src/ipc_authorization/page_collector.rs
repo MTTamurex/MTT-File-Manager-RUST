@@ -53,6 +53,9 @@ impl AuthorizedPageCollector {
                     // Lookahead only: the next page starts with it.
                     return Ok(false);
                 }
+                if let Some(error) = result.match_error {
+                    return Err(error.to_owned());
+                }
                 self.items.push(SearchResultItem {
                     name: result.name,
                     full_path: result.full_path,

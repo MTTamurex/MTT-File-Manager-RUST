@@ -2,7 +2,7 @@
 //! the total only hold matches of the chosen category, drive and size.
 //! Created-date and tag filters stay in the app: the index has neither.
 
-use mtt_search_protocol::{SearchFilter, SearchResultItem};
+use mtt_search_protocol::SearchFilter;
 
 use super::{GlobalSearchCategory, GlobalSearchState};
 
@@ -84,22 +84,12 @@ impl GlobalSearchState {
 
 /// Whether `item` meets `filter`, with the service's rules: for matches the
 /// service never sees (volumes only the app indexes).
-pub(crate) fn item_matches(filter: &SearchFilter, item: &SearchResultItem) -> bool {
-    if filter.is_dir.is_some_and(|wanted| wanted != item.is_dir) {
+pub(crate) fn item_matches(filter: &SearchFilter, name: &str, is_dir: bool, size: u64) -> bool {
+    if filter.is_dir.is_some_and(|wanted| wanted != is_dir) {
         return false;
     }
-    if let Some(drive) = filter.drive {
-        let item_drive = item
-            .full_path
-            .chars()
-            .next()
-            .map(|c| c.to_ascii_uppercase());
-        if item_drive != Some(drive.to_ascii_uppercase()) {
-            return false;
-        }
-    }
     if !filter.extensions.is_empty() {
-        let extension = std::path::Path::new(&item.full_path)
+        let extension = std::path::Path::new(name)
             .extension()
             .and_then(|extension| extension.to_str())
             .map(str::to_ascii_lowercase);
@@ -107,23 +97,14 @@ pub(crate) fn item_matches(filter: &SearchFilter, item: &SearchResultItem) -> bo
             return false;
         }
     }
-    item.is_dir
-        || (filter.min_size.is_none_or(|min| item.size >= min)
-            && filter.max_size.is_none_or(|max| item.size <= max))
+    is_dir
+        || (filter.min_size.is_none_or(|min| size >= min)
+            && filter.max_size.is_none_or(|max| size <= max))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn item(path: &str, is_dir: bool, size: u64) -> SearchResultItem {
-        SearchResultItem {
-            name: path.rsplit('\\').next().unwrap_or(path).into(),
-            full_path: path.into(),
-            is_dir,
-            size,
-        }
-    }
 
     #[test]
     fn categories_map_to_kind_and_extensions() {
@@ -158,21 +139,8 @@ mod tests {
             ..Default::default()
         }
         .to_protocol();
-        assert!(item_matches(
-            &documents,
-            &item(r"E:\Docs\report.PDF", false, 50)
-        ));
-        assert!(!item_matches(
-            &documents,
-            &item(r"E:\Docs\report.pdf", false, 5)
-        ));
-        assert!(!item_matches(
-            &documents,
-            &item(r"F:\Docs\report.pdf", false, 50)
-        ));
-        assert!(!item_matches(
-            &documents,
-            &item(r"E:\Docs\clip.mp4", false, 50)
-        ));
+        assert!(item_matches(&documents, "report.PDF", false, 50));
+        assert!(!item_matches(&documents, "report.pdf", false, 5));
+        assert!(!item_matches(&documents, "clip.mp4", false, 50));
     }
 }

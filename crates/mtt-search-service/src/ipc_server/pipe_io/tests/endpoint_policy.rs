@@ -20,6 +20,60 @@ fn query(text: &str) -> SearchRequest {
 }
 
 #[test]
+fn regex_pages_and_count_use_the_same_pattern_and_access_checks() {
+    let fixture = EndpointFixture::new();
+    let _deny = DenyRead::new(&fixture.root, "restricted");
+    let query = |text: &str, cursor| SearchRequest::RegexQuery {
+        text: text.into(),
+        filter: Default::default(),
+        cursor,
+        limit: 1,
+    };
+    let pattern = r"^(PUBLIC|blocked|hidden)\.bin$";
+
+    let SearchResponse::Results {
+        items,
+        next_cursor: Some(cursor),
+    } = fixture.request_with_identity(query(pattern, None), Ok(()))
+    else {
+        panic!("expected a regex page with a continuation");
+    };
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].name, "public.bin");
+    assert!(matches!(
+        fixture.request_with_identity(query(pattern, Some(cursor)), Ok(())),
+        SearchResponse::Results { items, next_cursor: None }
+            if items.len() == 1 && items[0].name == "blocked.bin"
+    ));
+    assert!(matches!(
+        fixture.request_with_identity(
+            SearchRequest::CountRegexMatches {
+                text: pattern.into(),
+                filter: Default::default(),
+            },
+            Ok(())
+        ),
+        SearchResponse::MatchCount {
+            total: 2,
+            complete: true
+        }
+    ));
+    assert!(matches!(
+        fixture.request_with_identity(query(r"^absent$", None), Ok(())),
+        SearchResponse::Results { items, next_cursor: None } if items.is_empty()
+    ));
+    assert!(matches!(
+        fixture.request_with_identity(query("[", None), Ok(())),
+        SearchResponse::Error(error)
+            if error == mtt_search_protocol::search_pattern::INVALID_REGEX
+    ));
+    assert!(matches!(
+        fixture.request(query(pattern, None)),
+        SearchResponse::Error(error) if error == "Authorization failed"
+    ));
+}
+
+#[test]
 fn identified_foreign_client_is_denied_at_all_three_index_endpoints() {
     let fixture = EndpointFixture::new();
     assert!(matches!(

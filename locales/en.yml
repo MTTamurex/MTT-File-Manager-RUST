@@ -537,6 +537,11 @@ context_menu:
 search:
   title: "Global Search"
   placeholder: "Type to search across the entire computer..."
+  regex_placeholder: "Enter a regular expression to match names..."
+  regex_hint: "Match file and folder names with a PCRE2 regular expression (case-insensitive by default)"
+  regex_invalid: "Invalid or too complex regular expression."
+  regex_match_failed: "The regular expression search could not finish. Try simplifying the pattern."
+  regex_unsupported: "This version of the search service does not support regular expressions. Update the service."
   searching: "Searching..."
   no_results: "No results found"
   no_results_filtered: "No results with current filters"

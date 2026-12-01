@@ -137,10 +137,14 @@ pub(super) fn spawn_background_size_refresh(
                     ],
                 );
             }
-            Err(e) => eprintln!(
-                "[MFT-SIZE] {}:\\ Bulk size extraction failed: {}, keeping sizes unloaded",
-                drive_letter, e
-            ),
+            Err(e) => {
+                eprintln!(
+                    "[MFT-SIZE] {}:\\ Bulk size extraction failed: {}, keeping sizes unloaded",
+                    drive_letter, e
+                );
+                // Nothing is loading any more; clients must not keep waiting.
+                bg_handle.write().size_load_failed = true;
+            }
         }
 
         crate::memory_trim::request_trim(format!("{}:\\ background size extraction", drive_letter));

@@ -104,10 +104,19 @@ pub struct GlobalSearchFilters {
     pub tag_filter: GlobalSearchTagFilter,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RegexSearchError {
+    InvalidPattern,
+    MatchFailed,
+    UnsupportedService,
+}
+
 pub struct GlobalSearchState {
     pub sender: Sender<crate::workers::global_search_worker::GlobalSearchRequest>,
     pub receiver: Receiver<crate::workers::global_search_worker::GlobalSearchResponse>,
     pub query: String,
+    pub(crate) search_mode: mtt_search_protocol::search_pattern::SearchMode,
+    pub(crate) regex_error: Option<RegexSearchError>,
     pub results: Vec<mtt_search_protocol::SearchResultItem>,
     pub selected_index: Option<usize>,
     pub selected_indices: HashSet<usize>,
@@ -246,6 +255,15 @@ impl GlobalSearchState {
         self.first_page_to_render = None;
     }
 
+    pub(crate) fn fail_regex_search(&mut self, error: RegexSearchError) {
+        self.invalidate_search();
+        self.clear_transient_results();
+        self.loading = false;
+        self.in_flight_query = None;
+        self.in_flight_started_at = None;
+        self.regex_error = Some(error);
+    }
+
     pub fn new(
         sender: Sender<crate::workers::global_search_worker::GlobalSearchRequest>,
         receiver: Receiver<crate::workers::global_search_worker::GlobalSearchResponse>,
@@ -259,6 +277,8 @@ impl GlobalSearchState {
             sender,
             receiver,
             query: String::new(),
+            search_mode: Default::default(),
+            regex_error: None,
             results: Vec::new(),
             selected_index: None,
             selected_indices: HashSet::new(),

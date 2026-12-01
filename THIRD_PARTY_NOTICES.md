@@ -39,6 +39,13 @@ Source-location notes for public installers are kept in
 
 ## Bundled or copied files
 
+### pcre2-oxide
+
+- Source: https://github.com/BrineStorm/pcre2-oxide
+- The app and search service use this Rust port of PCRE2 in Global Search's regex mode.
+- License: BSD-3-Clause with the PCRE2 exception; the Unicode tables use Unicode License V3.
+- Full texts: `third_party_licenses/PCRE2.txt` and `third_party_licenses/PCRE2-Unicode.txt`.
+
 ### BetterCopy
 
 - Source: https://github.com/articulite/BetterCopy

@@ -17,6 +17,7 @@ impl ImageViewerApp {
         if !self.global_search.active
             || self.global_search.query.is_empty()
             || self.global_search.pending_query_typed_at.is_some()
+            || self.global_search.regex_error.is_some()
         {
             return;
         }
@@ -39,6 +40,8 @@ impl ImageViewerApp {
         self.global_search.suspended_for_drag = false;
         self.global_search.shell_refresh_request_id = None;
         self.global_search.query.clear();
+        self.global_search.search_mode = Default::default();
+        self.global_search.regex_error = None;
         self.global_search.clear_transient_results();
         self.global_search.clear_transient_caches();
         self.global_search.loading = false;

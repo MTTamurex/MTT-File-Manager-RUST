@@ -51,16 +51,16 @@ struct Batch {
 /// `start`. `handles` must be sorted by drive letter. The visitor runs after
 /// the volume read lock drops. Fails with [`SEARCH_INDEX_BUSY`] when a busy
 /// lock prevents any progress.
-pub(crate) fn visit_search_batches(
+pub(crate) fn visit_search_batches<'a>(
     handles: &[VolumeIndexHandle],
-    query: &str,
+    query: impl Into<mtt_search_protocol::search_pattern::SearchPattern<'a>>,
     filter: &RecordFilter,
     start: Option<SearchCursor>,
     limits: BatchLimits,
     mut check_connection: impl FnMut() -> Result<(), String>,
     mut visit: impl FnMut(char, Vec<SearchResult>) -> Result<bool, String>,
 ) -> Result<ScanEnd, String> {
-    let Some(mut matcher) = QueryMatcher::new(query) else {
+    let Some(mut matcher) = QueryMatcher::new(query.into())? else {
         return Ok(ScanEnd::Exhausted);
     };
     if limits.candidates == 0 {
@@ -169,8 +169,9 @@ fn read_batch(
     let mut results = Vec::with_capacity(limit.min(1_024));
     let mut dir_path_cache = HashMap::new();
     let mut scanned_through = None;
+    let check_interval = matcher.progress_check_interval(CONNECTION_CHECK_INTERVAL);
     for (position, (&frn, record)) in index.records.iter_sorted_after(after).enumerate() {
-        if (position + 1).is_multiple_of(CONNECTION_CHECK_INTERVAL) {
+        if (position + 1).is_multiple_of(check_interval) {
             check_connection()?;
             if Instant::now() >= deadline {
                 return Ok(batch(results, BatchEnd::BudgetExhausted, scanned_through));
@@ -179,11 +180,12 @@ fn read_batch(
         scanned_through = Some(frn);
 
         let name = index.names.get(record.name_ref());
-        if !matcher.matches(name)
-            || !filter.accepts(name, record.is_dir(), record.size, index.sizes_loaded)
-        {
-            continue;
-        }
+        let match_error = match matcher.matches(name, || {
+            filter.accepts(name, record.is_dir(), record.size, index.sizes_loaded)
+        }) {
+            Ok(false) => continue,
+            result => result.err(),
+        };
         let Some(full_path) = path_resolver::resolve_path_cached(frn, index, &mut dir_path_cache)
         else {
             continue;
@@ -191,6 +193,7 @@ fn read_batch(
         results.push(SearchResult {
             frn,
             parent_security: super::parent_security(index, frn, record.parent_ref),
+            match_error,
             name: name.to_owned(),
             full_path,
             is_dir: record.is_dir(),

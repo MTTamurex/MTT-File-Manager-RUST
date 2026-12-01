@@ -4,6 +4,8 @@ mod disk_analysis;
 mod drive_health;
 pub mod name_query;
 mod pipe_access;
+mod regex_name_query;
+pub mod search_pattern;
 pub use disk_analysis::*;
 pub use drive_health::*;
 pub use pipe_access::PIPE_CLIENT_ACCESS;
@@ -49,7 +51,9 @@ pub enum SearchRequest {
     /// Request the total size of a folder on an NTFS volume.
     /// The service computes the sum in-memory from its MFT-based index
     /// (zero disk I/O). Returns an error for non-NTFS or unindexed volumes.
-    FolderSize { path: String },
+    FolderSize {
+        path: String,
+    },
     /// Query a point-in-time hardware health snapshot for a local drive.
     GetDriveHealth {
         drive_letter: char,
@@ -57,9 +61,26 @@ pub enum SearchRequest {
     },
     /// Request a full-volume snapshot for disk usage analysis (NTFS only).
     /// The service copies its in-memory MFT/USN index; no new disk I/O.
-    DiskAnalysis { drive_letter: char },
+    DiskAnalysis {
+        drive_letter: char,
+    },
     /// Count every match the client may see, in one pass over the index.
-    CountMatches { text: String, filter: SearchFilter },
+    CountMatches {
+        text: String,
+        filter: SearchFilter,
+    },
+    /// Regex versions of the existing requests. Appended to preserve the
+    /// bincode discriminants and payloads of older requests.
+    RegexQuery {
+        text: String,
+        filter: SearchFilter,
+        cursor: Option<SearchCursor>,
+        limit: u32,
+    },
+    CountRegexMatches {
+        text: String,
+        filter: SearchFilter,
+    },
 }
 
 pub const MAX_FILTER_EXTENSIONS: usize = 512;
@@ -127,6 +148,12 @@ impl SearchRequest {
             filter,
             cursor,
             limit,
+        }
+        | SearchRequest::RegexQuery {
+            text,
+            filter,
+            cursor,
+            limit,
         } = self
         {
             validate_query_text(text)?;
@@ -141,7 +168,9 @@ impl SearchRequest {
                 ));
             }
         }
-        if let SearchRequest::CountMatches { text, filter } = self {
+        if let SearchRequest::CountMatches { text, filter }
+        | SearchRequest::CountRegexMatches { text, filter } = self
+        {
             validate_query_text(text)?;
             filter.validate()?;
         }

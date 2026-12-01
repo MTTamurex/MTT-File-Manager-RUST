@@ -1,5 +1,5 @@
 use crate::app::global_search_state::GlobalSearchTagFilter;
-use mtt_search_protocol::name_query::NameQuery;
+use mtt_search_protocol::search_pattern::{NameMatcher, SearchMode, SearchPattern};
 use mtt_search_protocol::SearchResultItem;
 use rustc_hash::FxHashMap;
 use std::collections::HashSet;
@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 
-pub type TaggedResultsCacheKey = (String, GlobalSearchTagFilter, u64);
+pub type TaggedResultsCacheKey = (String, GlobalSearchTagFilter, u64, SearchMode);
 
 pub struct TaggedResultsRequest {
     pub request_id: u64,
@@ -23,6 +23,7 @@ pub struct TaggedResultsResponse {
     pub cache_key: TaggedResultsCacheKey,
     pub items: Vec<SearchResultItem>,
     pub limit_reached: bool,
+    pub regex_match_failed: bool,
 }
 
 pub fn spawn_tagged_results_worker(
@@ -67,8 +68,26 @@ fn build_tagged_results(
         return None;
     }
 
-    let query_is_blank = request.cache_key.0.trim().is_empty();
-    let matcher = NameQuery::new(&request.cache_key.0);
+    let pattern = SearchPattern {
+        text: &request.cache_key.0,
+        mode: request.cache_key.3,
+    };
+    let mut matcher = if pattern.is_empty() && pattern.mode == SearchMode::Text {
+        None
+    } else {
+        match pattern.compile() {
+            Ok(matcher) => Some(matcher),
+            Err(_) => {
+                return Some(TaggedResultsResponse {
+                    request_id: request.request_id,
+                    cache_key: request.cache_key,
+                    items: Vec::new(),
+                    limit_reached: false,
+                    regex_match_failed: false,
+                });
+            }
+        }
+    };
     let mut seen_paths = request.excluded_paths;
     let mut items = Vec::new();
 
@@ -79,9 +98,13 @@ fn build_tagged_results(
         if items.len() >= request.limit {
             break;
         }
-        if !tag_filter_matches_ids(&request.cache_key.1, tag_ids)
-            || (!query_is_blank && !path_name_matches_query(path, &matcher))
-        {
+        if !tag_filter_matches_ids(&request.cache_key.1, tag_ids) {
+            continue;
+        }
+        let name_matches = matcher
+            .as_mut()
+            .map_or(Ok(true), |matcher| path_name_matches_query(path, matcher));
+        if name_matches == Ok(false) {
             continue;
         }
 
@@ -95,6 +118,15 @@ fn build_tagged_results(
         };
         if active_request_id.load(Ordering::Relaxed) != request.request_id {
             return None;
+        }
+        if name_matches.is_err() {
+            return Some(TaggedResultsResponse {
+                request_id: request.request_id,
+                cache_key: request.cache_key,
+                items: Vec::new(),
+                limit_reached: false,
+                regex_match_failed: true,
+            });
         }
         let Some(name) = path
             .file_name()
@@ -122,6 +154,7 @@ fn build_tagged_results(
         cache_key: request.cache_key,
         items,
         limit_reached,
+        regex_match_failed: false,
     })
 }
 
@@ -135,9 +168,12 @@ pub(crate) fn tag_filter_matches_ids(tag_filter: &GlobalSearchTagFilter, tag_ids
     }
 }
 
-pub(crate) fn path_name_matches_query(path: &Path, matcher: &NameQuery) -> bool {
+pub(crate) fn path_name_matches_query(
+    path: &Path,
+    matcher: &mut NameMatcher,
+) -> Result<bool, &'static str> {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-        return false;
+        return Ok(false);
     };
     matcher.matches(name)
 }
@@ -160,6 +196,7 @@ pub(crate) fn normalize_search_path_key(path: &str) -> String {
 mod tests {
     use super::{build_tagged_results, normalize_search_path_key, TaggedResultsRequest};
     use crate::app::global_search_state::GlobalSearchTagFilter;
+    use mtt_search_protocol::search_pattern::SearchMode;
     use rustc_hash::FxHashMap;
     use std::collections::HashSet;
     use std::sync::atomic::AtomicU64;
@@ -175,7 +212,13 @@ mod tests {
             assignments.insert(path, vec![5]);
         }
         let assignments = Arc::new(assignments);
-        for (query, expected) in [("*.exe;*.com", 2), ("*.exe;file*", 3), ("", 3), ("; ;", 0)] {
+        for (mode, query, expected) in [
+            (SearchMode::Text, "*.exe;*.com", 2),
+            (SearchMode::Text, "*.exe;file*", 3),
+            (SearchMode::Text, "", 3),
+            (SearchMode::Text, "; ;", 0),
+            (SearchMode::Regex, r"(?<=^file\.)(exe|com)$", 2),
+        ] {
             let response = build_tagged_results(
                 TaggedResultsRequest {
                     request_id: 1,
@@ -183,6 +226,7 @@ mod tests {
                         query.to_owned(),
                         GlobalSearchTagFilter::Selected(vec![5]),
                         0,
+                        mode,
                     ),
                     tag_assignments: assignments.clone(),
                     excluded_paths: HashSet::new(),
@@ -214,6 +258,7 @@ mod tests {
                     "emma txt".to_string(),
                     GlobalSearchTagFilter::Selected(vec![5]),
                     0,
+                    SearchMode::Text,
                 ),
                 tag_assignments: assignments,
                 excluded_paths: HashSet::new(),
@@ -234,7 +279,12 @@ mod tests {
         let response = build_tagged_results(
             TaggedResultsRequest {
                 request_id: 1,
-                cache_key: ("file".to_string(), GlobalSearchTagFilter::Any, 0),
+                cache_key: (
+                    "file".to_string(),
+                    GlobalSearchTagFilter::Any,
+                    0,
+                    SearchMode::Text,
+                ),
                 tag_assignments: Arc::new(FxHashMap::default()),
                 excluded_paths: HashSet::new(),
                 limit: 10,

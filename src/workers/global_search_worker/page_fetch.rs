@@ -1,6 +1,7 @@
 //! One page of global search results: service matches first, then matches
 //! from the session index (volumes the service does not index).
 
+use mtt_search_protocol::search_pattern::{NameMatcher, SearchPattern};
 use mtt_search_protocol::{SearchCursor, SearchFilter, SearchResultItem};
 
 use super::{append_unique_items, is_transient_ipc_error, SearchCancellation};
@@ -66,7 +67,7 @@ pub(super) fn with_retry<T>(
 /// pages only mean the scan paused at its time budget, so they are resumed
 /// right away; the service fails instead of returning a page without progress.
 fn service_page(
-    query: &str,
+    pattern: SearchPattern<'_>,
     filter: &SearchFilter,
     mut cursor: Option<SearchCursor>,
     limit: u32,
@@ -74,7 +75,7 @@ fn service_page(
 ) -> Result<Option<SearchPage>, String> {
     loop {
         let Some(page) = with_retry(cancellation, |is_cancelled| {
-            global_search::search(query, filter, cursor, limit, is_cancelled)
+            global_search::search(pattern, filter, cursor, limit, is_cancelled)
         })?
         else {
             return Ok(None);
@@ -88,7 +89,8 @@ fn service_page(
 
 pub(super) fn fetch_page(
     session_index: &UserSessionSearchIndex,
-    query: &str,
+    pattern: SearchPattern<'_>,
+    matcher: &mut NameMatcher,
     filter: &SearchFilter,
     page: Option<PageCursor>,
     limit: u32,
@@ -101,7 +103,7 @@ pub(super) fn fetch_page(
                 Some(PageCursor::Service(cursor)) => Some(cursor),
                 _ => None,
             };
-            let Some(service) = service_page(query, filter, cursor, limit, cancellation)? else {
+            let Some(service) = service_page(pattern, filter, cursor, limit, cancellation)? else {
                 return Ok(None);
             };
             if let Some(next) = service.next_cursor {
@@ -113,37 +115,47 @@ pub(super) fn fetch_page(
             (service.items, 0)
         }
     };
-    Ok(Some(with_session_matches(
+    Ok(with_session_matches(
         items,
         session_offset,
         limit as usize,
-        |offset, limit| session_index.search_page(query, offset, limit),
-    )))
+        |offset, limit| {
+            session_index.search_matching(matcher, filter, offset, limit, || {
+                cancellation.is_cancelled()
+            })
+        },
+    )?)
 }
 
 /// Fill the page with session matches starting at `offset`.
-/// `search_session(offset, limit)` returns matches and whether more follow.
+/// `search_session(offset, limit)` returns matches and whether more follow, or
+/// `Ok(None)` if cancelled.
 pub(super) fn with_session_matches(
     mut items: Vec<SearchResultItem>,
     offset: usize,
     limit: usize,
-    search_session: impl FnOnce(usize, usize) -> (Vec<SearchResultItem>, bool),
-) -> FetchedPage {
+    search_session: impl FnOnce(
+        usize,
+        usize,
+    ) -> Result<Option<(Vec<SearchResultItem>, bool)>, &'static str>,
+) -> Result<Option<FetchedPage>, &'static str> {
     let room = limit.saturating_sub(items.len());
-    let (local_items, local_has_more) = search_session(offset, room.max(1));
+    let Some((local_items, local_has_more)) = search_session(offset, room.max(1))? else {
+        return Ok(None);
+    };
     if room == 0 {
         let more = !local_items.is_empty() || local_has_more;
-        return FetchedPage {
+        return Ok(Some(FetchedPage {
             items,
             next_page: more.then_some(PageCursor::Session(offset)),
-        };
+        }));
     }
     let consumed = local_items.len();
     append_unique_items(&mut items, local_items, limit);
-    FetchedPage {
+    Ok(Some(FetchedPage {
         items,
         next_page: local_has_more.then_some(PageCursor::Session(offset + consumed)),
-    }
+    }))
 }
 
 #[cfg(test)]
@@ -167,8 +179,10 @@ mod tests {
     fn session_matches_fill_the_rest_of_the_last_service_page() {
         let page = with_session_matches(vec![item("service.txt")], 0, 3, |offset, limit| {
             assert_eq!((offset, limit), (0, 2));
-            (vec![item("service.txt"), item("local.txt")], true)
-        });
+            Ok(Some((vec![item("service.txt"), item("local.txt")], true)))
+        })
+        .unwrap()
+        .unwrap();
 
         assert_eq!(names(&page), ["service.txt", "local.txt"]);
         assert_eq!(page.next_page, Some(PageCursor::Session(2)));
@@ -178,13 +192,19 @@ mod tests {
     fn a_full_page_only_probes_for_session_matches() {
         let page = with_session_matches(vec![item("a.txt")], 4, 1, |offset, limit| {
             assert_eq!((offset, limit), (4, 1));
-            (vec![item("b.txt")], false)
-        });
+            Ok(Some((vec![item("b.txt")], false)))
+        })
+        .unwrap()
+        .unwrap();
 
         assert_eq!(names(&page), ["a.txt"]);
         assert_eq!(page.next_page, Some(PageCursor::Session(4)));
 
-        let page = with_session_matches(vec![item("a.txt")], 4, 1, |_, _| (Vec::new(), false));
+        let page = with_session_matches(vec![item("a.txt")], 4, 1, |_, _| {
+            Ok(Some((Vec::new(), false)))
+        })
+        .unwrap()
+        .unwrap();
         assert_eq!(page.next_page, None);
     }
 }

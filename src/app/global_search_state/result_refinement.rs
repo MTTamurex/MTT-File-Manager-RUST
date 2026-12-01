@@ -7,14 +7,13 @@ impl GlobalSearchState {
     /// `query` stay (they are results of it too), the rest go. The list
     /// narrows on the keystroke instead of blanking until the first page of
     /// the new search replaces it.
-    pub(crate) fn retain_results_matching(&mut self, query: &str) {
+    pub(crate) fn retain_results_matching(&mut self, matcher: &NameQuery) {
         self.cancel_tagged_results_request();
         // An already empty list keeps its "searching" delay running, so the
         // indicator does not restart (blink) on every keystroke.
         if !self.results.is_empty() {
             self.empty_results_loading_since = None;
         }
-        let matcher = NameQuery::new(query);
         let service_len = self.service_results_prefix_len.min(self.results.len());
         let mut position = 0;
         let mut kept_service_rows = 0;
@@ -68,7 +67,8 @@ mod tests {
         search.service_results_prefix_len = 2;
         search.selected_index = Some(1);
 
-        search.retain_results_matching("repo");
+        let matcher = super::NameQuery::new("repo");
+        search.retain_results_matching(&matcher);
 
         let names: Vec<_> = search.results.iter().map(|row| row.name.as_str()).collect();
         assert_eq!(names, ["report.txt", "report-tagged.txt"]);

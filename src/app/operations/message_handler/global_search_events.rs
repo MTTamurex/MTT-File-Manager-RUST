@@ -1,9 +1,12 @@
 //! Processes responses from the global search worker.
 
-use crate::app::state::ImageViewerApp;
+use crate::app::{global_search_state::RegexSearchError, state::ImageViewerApp};
 use crate::workers::global_search_worker::GlobalSearchResponse;
 use crate::workers::tagged_results_worker::TaggedResultsResponse;
 use eframe::egui;
+use mtt_search_protocol::search_pattern::{
+    SearchMode, INVALID_REGEX, REGEX_MATCH_FAILED, REGEX_UNSUPPORTED,
+};
 use std::time::{Duration, Instant};
 
 mod service_pages;
@@ -153,8 +156,21 @@ impl ImageViewerApp {
                         self.global_search.in_flight_started_at = None;
                         self.global_search.next_page = None;
                         self.global_search.total_matches = None;
+                        if self.global_search.search_mode == SearchMode::Regex {
+                            let regex_error = match message.as_str() {
+                                INVALID_REGEX => Some(RegexSearchError::InvalidPattern),
+                                REGEX_MATCH_FAILED => Some(RegexSearchError::MatchFailed),
+                                REGEX_UNSUPPORTED => Some(RegexSearchError::UnsupportedService),
+                                _ => None,
+                            };
+                            if let Some(error) = regex_error {
+                                self.global_search.fail_regex_search(error);
+                            }
+                        }
                     }
-                    log::error!("[GLOBAL-SEARCH] Error for '{}': {}", query, message);
+                    if !matches!(message.as_str(), INVALID_REGEX | REGEX_MATCH_FAILED) {
+                        log::error!("[GLOBAL-SEARCH] Search failed: {}", message);
+                    }
 
                     // Service IPC can be temporarily unstable after app/service restart.
                     // Trigger an expedited status check to recover UI state quickly.
@@ -295,6 +311,7 @@ fn apply_tagged_results_response(app: &mut ImageViewerApp, response: TaggedResul
         app.global_search.query.clone(),
         app.expanded_global_tag_filter(),
         app.tag_assignments_epoch,
+        app.global_search.search_mode,
     );
     if current_key != response.cache_key
         || matches!(
@@ -302,6 +319,11 @@ fn apply_tagged_results_response(app: &mut ImageViewerApp, response: TaggedResul
             crate::app::global_search_state::GlobalSearchTagFilter::All
         )
     {
+        return;
+    }
+    if response.regex_match_failed {
+        app.global_search
+            .fail_regex_search(RegexSearchError::MatchFailed);
         return;
     }
 

@@ -12,6 +12,7 @@ use crate::volume_indices::VolumeIndexHandle;
 
 /// Records examined per read-lock hold.
 const CHUNK_RECORDS: usize = 131_072;
+const PROGRESS_CHECK_INTERVAL: usize = 4_096;
 const ROOT_FRN: u64 = 5;
 
 /// Matches whose primary parent is the directory at `path`.
@@ -20,24 +21,26 @@ pub(crate) struct ParentMatches {
     pub path: String,
     pub security: Option<super::DirSecurity>,
     pub count: u32,
+    pub match_error: Option<&'static str>,
 }
 
 /// Visit match counts per parent directory, volume by volume, in chunks
 /// that each hold the read lock briefly. The visitor runs without the lock.
 /// Returns `false` when the deadline (or a lock busy until then) stopped the
 /// scan, so the visited counts are only a lower bound.
-pub(crate) fn visit_match_parents(
+pub(crate) fn visit_match_parents<'a>(
     handles: &[VolumeIndexHandle],
-    query: &str,
+    query: impl Into<mtt_search_protocol::search_pattern::SearchPattern<'a>>,
     filter: &RecordFilter,
     deadline: Instant,
     mut check_connection: impl FnMut() -> Result<(), String>,
     mut visit: impl FnMut(Vec<ParentMatches>) -> Result<(), String>,
 ) -> Result<bool, String> {
-    let Some(mut matcher) = QueryMatcher::new(query) else {
+    let Some(mut matcher) = QueryMatcher::new(query.into())? else {
         return Ok(true);
     };
     let _active_operation = crate::memory_trim::begin_active_operation("count");
+    let check_interval = matcher.progress_check_interval(PROGRESS_CHECK_INTERVAL);
 
     for handle in handles {
         let mut after = None;
@@ -57,7 +60,7 @@ pub(crate) fn visit_match_parents(
                     break;
                 }
 
-                let mut counts: HashMap<u64, u32> = HashMap::new();
+                let mut counts: HashMap<u64, (u32, Option<&'static str>)> = HashMap::new();
                 let mut volume_done = true;
                 for (examined, (&frn, record)) in index.records.iter_sorted_after(after).enumerate()
                 {
@@ -65,12 +68,21 @@ pub(crate) fn visit_match_parents(
                         volume_done = false;
                         break;
                     }
+                    if examined != 0 && examined.is_multiple_of(check_interval) {
+                        check_connection()?;
+                        if Instant::now() >= deadline {
+                            return Ok(false);
+                        }
+                    }
                     after = Some(frn);
+                    if frn == ROOT_FRN {
+                        continue;
+                    }
                     let name = index.names.get(record.name_ref());
-                    if frn == ROOT_FRN
-                        || !matcher.matches(name)
-                        || !filter.accepts(name, record.is_dir(), record.size, index.sizes_loaded)
-                    {
+                    let result = matcher.matches(name, || {
+                        filter.accepts(name, record.is_dir(), record.size, index.sizes_loaded)
+                    });
+                    if result == Ok(false) {
                         continue;
                     }
                     let parent = match record.parent_ref {
@@ -78,13 +90,16 @@ pub(crate) fn visit_match_parents(
                         parent if parent == frn => ROOT_FRN,
                         parent => parent,
                     };
-                    let count = counts.entry(parent).or_default();
-                    *count = count.saturating_add(1);
+                    let (count, match_error) = counts.entry(parent).or_default();
+                    match result {
+                        Ok(_) => *count = count.saturating_add(1),
+                        Err(error) => *match_error = Some(error),
+                    }
                 }
 
                 let matches = counts
                     .into_iter()
-                    .filter_map(|(parent, count)| {
+                    .filter_map(|(parent, (count, match_error))| {
                         path_resolver::resolve_parent_dir_cached(parent, &index, &mut dir_paths)
                             .map(|path| ParentMatches {
                                 path,
@@ -93,6 +108,7 @@ pub(crate) fn visit_match_parents(
                                     .get(&parent)
                                     .map(|&id| (index.volume_serial, id)),
                                 count,
+                                match_error,
                             })
                     })
                     .collect::<Vec<_>>();
@@ -150,12 +166,14 @@ mod tests {
                 ParentMatches {
                     path: r"C:\".into(),
                     security: None,
-                    count: 1
+                    count: 1,
+                    match_error: None,
                 },
                 ParentMatches {
                     path: r"C:\Data".into(),
                     security: Some((0x1234, 7)),
-                    count: 2
+                    count: 2,
+                    match_error: None,
                 },
             ]
         );

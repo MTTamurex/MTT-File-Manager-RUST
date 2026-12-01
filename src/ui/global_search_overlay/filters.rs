@@ -128,6 +128,16 @@ pub(crate) fn available_drives(results: &[mtt_search_protocol::SearchResultItem]
     drives
 }
 
+pub(super) fn drive_choices(available: &[char], selected: Option<char>) -> Vec<char> {
+    let mut choices = available.to_vec();
+    if let Some(drive) = selected {
+        if let Err(index) = choices.binary_search(&drive) {
+            choices.insert(index, drive);
+        }
+    }
+    choices
+}
+
 pub(super) fn extract_drive_letter(path: &str) -> Option<char> {
     use std::path::{Component, Path, Prefix};
 
@@ -226,6 +236,16 @@ mod application_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn selected_drive_remains_available_without_matching_rows() {
+        assert_eq!(super::drive_choices(&[], Some('D')), ['D']);
+        assert_eq!(
+            super::drive_choices(&['C', 'E'], Some('D')),
+            ['C', 'D', 'E']
+        );
+        assert_eq!(super::drive_choices(&['C', 'D'], Some('D')), ['C', 'D']);
+    }
+
     use super::{build_filtered_indices, extract_drive_letter};
     use crate::app::global_search_state::{
         CreatedMetadataState, GlobalSearchCategory, GlobalSearchTagFilter,

@@ -14,11 +14,60 @@ fn result(frn: u64, name: &str, parent: &str) -> file_index::SearchResult {
     file_index::SearchResult {
         frn,
         parent_security: None,
+        match_error: None,
         name: name.to_owned(),
         full_path: format!(r"{parent}\{name}"),
         is_dir: false,
         size: 42,
     }
+}
+
+#[test]
+fn a_regex_error_in_a_page_is_reported_only_for_an_authorized_parent() {
+    use mtt_search_protocol::search_pattern::{SearchMode, SearchPattern, REGEX_MATCH_FAILED};
+
+    let mut index = VolumeIndex::empty('C');
+    index.state = IndexState::Ready;
+    assert!(index.insert_record(20, "Data", ROOT_FRN, true, false));
+    assert!(index.insert_record(21, "aa1", 20, false, false));
+    assert!(index.insert_record(22, "Restricted", ROOT_FRN, true, false));
+    let expensive_name = format!("{}x", "a".repeat(64));
+    assert!(index.insert_record(23, &expensive_name, 22, false, false));
+
+    let handles = [handle_from(index)];
+    let pattern = SearchPattern {
+        text: r"(*NO_AUTO_POSSESS)^(a+)+\d$",
+        mode: SearchMode::Regex,
+    };
+    let scan = |allow_restricted| {
+        let mut collector = AuthorizedPageCollector::new(10);
+        let end = file_index::visit_search_batches(
+            &handles,
+            pattern,
+            &RecordFilter::default(),
+            None,
+            BatchLimits {
+                first: 10,
+                candidates: 10,
+            },
+            || Ok(()),
+            |drive, batch| {
+                collector.visit(
+                    drive,
+                    batch,
+                    |dir, _| allow_restricted || dir == r"C:\Data",
+                    |_| false,
+                    |_| Ok(true),
+                )
+            },
+        )?;
+        collector.finish(end, None)
+    };
+    let page = scan(false).unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].name, "aa1");
+    assert!(page.next_cursor.is_none());
+    assert!(matches!(scan(true), Err(error) if error == REGEX_MATCH_FAILED));
 }
 
 /// Run one in-memory batch through the collector, as a scan of drive C

@@ -1,5 +1,6 @@
 use memchr::memmem::Finder;
 use mtt_search_protocol::name_query::NameQuery;
+use mtt_search_protocol::search_pattern::{RegexNameQuery, SearchMode, SearchPattern};
 
 use super::matches_all_tokens;
 
@@ -7,7 +8,12 @@ use super::matches_all_tokens;
 ///
 /// ASCII names are lowercased into a reusable buffer and matched with SIMD
 /// `memmem` finders; other names use the Unicode-safe fallback.
-pub(crate) struct QueryMatcher {
+pub(crate) enum QueryMatcher {
+    Text(TextMatcher),
+    Regex(RegexNameQuery),
+}
+
+pub(crate) struct TextMatcher {
     masks: Option<NameQuery>,
     tokens: Vec<String>,
     finders: Vec<Finder<'static>>,
@@ -16,8 +22,41 @@ pub(crate) struct QueryMatcher {
 }
 
 impl QueryMatcher {
+    pub(crate) fn new(pattern: SearchPattern<'_>) -> Result<Option<Self>, String> {
+        if pattern.is_empty() {
+            return Ok(None);
+        }
+        match pattern.mode {
+            SearchMode::Text => Ok(TextMatcher::new(pattern.text).map(Self::Text)),
+            SearchMode::Regex => RegexNameQuery::new(pattern.text)
+                .map(|regex| Some(Self::Regex(regex)))
+                .map_err(str::to_owned),
+        }
+    }
+
+    pub(crate) fn progress_check_interval(&self, text_interval: usize) -> usize {
+        match self {
+            Self::Text(_) => text_interval,
+            Self::Regex(_) => 128,
+        }
+    }
+
+    pub(crate) fn matches(
+        &mut self,
+        name: &str,
+        passes_filter: impl FnOnce() -> bool,
+    ) -> Result<bool, &'static str> {
+        match self {
+            Self::Text(text) => Ok(text.matches(name) && passes_filter()),
+            Self::Regex(regex) if passes_filter() => regex.matches(name),
+            Self::Regex(_) => Ok(false),
+        }
+    }
+}
+
+impl TextMatcher {
     /// `None` when the query has no search terms.
-    pub(crate) fn new(query: &str) -> Option<Self> {
+    fn new(query: &str) -> Option<Self> {
         let tokens: Vec<String> = query
             .to_lowercase()
             .split_whitespace()
@@ -38,7 +77,7 @@ impl QueryMatcher {
         })
     }
 
-    pub(crate) fn matches(&mut self, name: &str) -> bool {
+    fn matches(&mut self, name: &str) -> bool {
         if !name.is_ascii() {
             return match &self.masks {
                 Some(masks) => masks.matches(name),
