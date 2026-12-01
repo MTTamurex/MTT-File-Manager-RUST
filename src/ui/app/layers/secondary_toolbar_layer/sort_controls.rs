@@ -5,7 +5,7 @@ use eframe::egui;
 use rust_i18n::t;
 
 pub(super) const FOLDERS_POSITION_MENU_WIDTH: f32 =
-    theme::ICON_SIZE_LG + theme::PADDING_SM * 2.0 + 22.0;
+    theme::ICON_SIZE_LG + theme::PADDING_SM * 2.0 + 12.0;
 
 pub(super) fn render_sort_controls(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
     let locked = app.current_folder_locked;
@@ -263,22 +263,13 @@ fn render_folders_position_menu(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
             );
         }
 
-        let chevron_center = egui::pos2(rect.right() - theme::PADDING_SM - 4.0, rect.center().y);
         ui.painter().text(
-            chevron_center - egui::vec2(10.0, 0.0),
+            egui::pos2(rect.right() - theme::PADDING_SM - 5.0, rect.center().y),
             egui::Align2::CENTER_CENTER,
             symbol,
             egui::FontId::proportional(18.0),
             icon_tint,
         );
-        ui.painter().add(egui::Shape::line(
-            vec![
-                chevron_center + egui::vec2(-3.0, -1.0),
-                chevron_center + egui::vec2(0.0, 2.0),
-                chevron_center + egui::vec2(3.0, -1.0),
-            ],
-            egui::Stroke::new(1.0, icon_tint),
-        ));
 
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tooltip.as_ref())
