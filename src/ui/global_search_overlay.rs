@@ -383,6 +383,7 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
 
                 ui.add_space(8.0);
                 render_filter_controls(ui, app);
+                query_dispatch::refilter_if_changed(&mut app.global_search, ctx);
                 ui.add_space(8.0);
 
                 results_panel::render_results_panel(

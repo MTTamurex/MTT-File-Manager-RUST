@@ -5,7 +5,7 @@ use mtt_search_protocol::{SearchCursor, SEARCH_INDEX_BUSY};
 
 use super::page_collector::AuthorizedPageCollector;
 use super::{file_index, parent_dir_of, AuthorizedSearchPage, CLIENT_CONNECTION_CHECK_INTERVAL};
-use crate::file_index::{DirSecurity, IndexState, ScanEnd, VolumeIndex};
+use crate::file_index::{BatchLimits, DirSecurity, IndexState, RecordFilter, ScanEnd, VolumeIndex};
 use crate::volume_indices::{handle_from, VolumeIndexHandle};
 
 const ROOT_FRN: u64 = 5;
@@ -72,9 +72,12 @@ fn scan_page(
     let end = file_index::visit_search_batches(
         handles,
         ".txt",
+        &RecordFilter::default(),
         cursor,
-        1,
-        100,
+        BatchLimits {
+            first: 1,
+            candidates: 100,
+        },
         || Ok(()),
         |drive, batch| {
             collector.visit(
@@ -104,9 +107,12 @@ fn first_page_stops_preparing_candidates_after_its_authorized_lookahead() {
     let end = file_index::visit_search_batches(
         std::slice::from_ref(&handle),
         ".txt",
+        &RecordFilter::default(),
         None,
-        501,
-        32_768,
+        BatchLimits {
+            first: 501,
+            candidates: 32_768,
+        },
         || Ok(()),
         |drive, batch| {
             assert!(
@@ -166,9 +172,12 @@ fn the_parent_directory_check_receives_its_security_id() {
     file_index::visit_search_batches(
         std::slice::from_ref(&handle),
         ".txt",
+        &RecordFilter::default(),
         None,
-        10,
-        100,
+        BatchLimits {
+            first: 10,
+            candidates: 100,
+        },
         || Ok(()),
         |drive, batch| {
             collector.visit(

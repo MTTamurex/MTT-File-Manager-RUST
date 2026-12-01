@@ -13,6 +13,7 @@ use super::restricted_token::without_admin_rights;
 fn query(text: &str) -> SearchRequest {
     SearchRequest::Query {
         text: text.into(),
+        filter: Default::default(),
         cursor: None,
         limit: 10,
     }
@@ -74,7 +75,8 @@ fn simulated_trusted_identity_keeps_all_three_handlers_functional_and_totals_sco
     assert!(matches!(
         fixture.request_with_identity(
             SearchRequest::CountMatches {
-                text: "public.bin".into()
+                text: "public.bin".into(),
+                filter: Default::default(),
             },
             Ok(())
         ),

@@ -6,8 +6,16 @@ fn test_roundtrip_request() {
         drive: 'D',
         after_frn: 50,
     };
+    let filter = SearchFilter {
+        is_dir: Some(false),
+        extensions: vec!["mp4".to_string()],
+        drive: Some('D'),
+        min_size: Some(1),
+        max_size: None,
+    };
     let req = SearchRequest::Query {
         text: "test.txt".to_string(),
+        filter: filter.clone(),
         cursor: Some(cursor),
         limit: 100,
     };
@@ -17,10 +25,12 @@ fn test_roundtrip_request() {
     match decoded {
         SearchRequest::Query {
             text,
+            filter: decoded_filter,
             cursor: decoded_cursor,
             limit,
         } => {
             assert_eq!(text, "test.txt");
+            assert_eq!(decoded_filter, filter);
             assert_eq!(decoded_cursor, Some(cursor));
             assert_eq!(limit, 100);
         }
@@ -56,6 +66,7 @@ fn test_roundtrip_response() {
 fn cursor_with_invalid_drive_is_rejected() {
     let req = SearchRequest::Query {
         text: "a".to_string(),
+        filter: SearchFilter::default(),
         cursor: Some(SearchCursor {
             drive: '7',
             after_frn: 0,
@@ -66,15 +77,38 @@ fn cursor_with_invalid_drive_is_rejected() {
 }
 
 #[test]
+fn oversized_or_invalid_filters_are_rejected() {
+    let with_filter = |filter| SearchRequest::CountMatches {
+        text: "a".to_string(),
+        filter,
+    };
+    assert!(with_filter(SearchFilter {
+        extensions: vec!["x".to_string(); MAX_FILTER_EXTENSIONS + 1],
+        ..Default::default()
+    })
+    .validate()
+    .is_err());
+    assert!(with_filter(SearchFilter {
+        drive: Some('1'),
+        ..Default::default()
+    })
+    .validate()
+    .is_err());
+    assert!(with_filter(SearchFilter::default()).validate().is_ok());
+}
+
+#[test]
 fn test_roundtrip_match_count() {
     let req = SearchRequest::CountMatches {
         text: "report".to_string(),
+        filter: SearchFilter::default(),
     };
     let encoded = encode_message(&req).unwrap();
     let decoded: SearchRequest = decode_message(&encoded[4..]).unwrap();
-    assert!(matches!(decoded, SearchRequest::CountMatches { text } if text == "report"));
+    assert!(matches!(decoded, SearchRequest::CountMatches { text, .. } if text == "report"));
     assert!(SearchRequest::CountMatches {
-        text: "a".repeat(MAX_QUERY_TEXT_LEN + 1)
+        text: "a".repeat(MAX_QUERY_TEXT_LEN + 1),
+        filter: SearchFilter::default(),
     }
     .validate()
     .is_err());
@@ -222,6 +256,10 @@ fn fuzz_decode_and_validate_search_request_never_panics() {
         SearchRequest::WarmIndex,
         SearchRequest::Query {
             text: "a".repeat(300),
+            filter: SearchFilter {
+                extensions: vec!["mkv".to_string(); 4],
+                ..Default::default()
+            },
             cursor: Some(SearchCursor {
                 drive: 'C',
                 after_frn: 123,
@@ -230,6 +268,7 @@ fn fuzz_decode_and_validate_search_request_never_panics() {
         },
         SearchRequest::CountMatches {
             text: "a".repeat(30),
+            filter: SearchFilter::default(),
         },
         SearchRequest::CheckPathsModified {
             paths: vec!["C:/x".to_string(); 8],

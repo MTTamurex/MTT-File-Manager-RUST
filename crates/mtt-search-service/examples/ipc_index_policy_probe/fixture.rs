@@ -53,6 +53,7 @@ impl Fixture {
                 kind: Kind::Query,
                 request: SearchRequest::Query {
                     text: self.marker_name.clone(),
+                    filter: Default::default(),
                     cursor: None,
                     limit: 1,
                 },
@@ -92,6 +93,7 @@ mod tests {
                 text,
                 cursor,
                 limit,
+                ..
             } => {
                 assert_eq!(text, fixture.marker_name);
                 assert!(fixture.root.path().join(text).is_file());

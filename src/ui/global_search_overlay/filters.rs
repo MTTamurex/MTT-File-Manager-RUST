@@ -162,6 +162,10 @@ pub(super) fn extract_drive_letter(path: &str) -> Option<char> {
     None
 }
 
+use crate::app::global_search_state::service_filter::{
+    APPLICATION_EXTENSIONS, AUDIO_EXTENSIONS, DOCUMENT_EXTENSIONS, IMAGE_EXTENSIONS,
+};
+
 fn matches_category(
     result: &mtt_search_protocol::SearchResultItem,
     category: GlobalSearchCategory,
@@ -170,37 +174,16 @@ fn matches_category(
         GlobalSearchCategory::All => true,
         GlobalSearchCategory::Files => !result.is_dir,
         GlobalSearchCategory::Folders => result.is_dir,
-        GlobalSearchCategory::Images => extension_in(
-            &result.full_path,
-            &[
-                "jpg", "jpeg", "png", "gif", "bmp", "webp", "tiff", "tif", "svg", "heic", "avif",
-                "ico",
-            ],
-        ),
+        GlobalSearchCategory::Images => extension_in(&result.full_path, IMAGE_EXTENSIONS),
         GlobalSearchCategory::Videos => extension_matches(
             &result.full_path,
             crate::infrastructure::windows::is_video_extension,
         ),
-        GlobalSearchCategory::Audio => extension_in(
-            &result.full_path,
-            &["mp3", "wav", "flac", "aac", "ogg", "wma", "m4a", "opus"],
-        ),
+        GlobalSearchCategory::Audio => extension_in(&result.full_path, AUDIO_EXTENSIONS),
         GlobalSearchCategory::Applications => {
-            !result.is_dir
-                && extension_in(
-                    &result.full_path,
-                    &[
-                        "exe", "msi", "msix", "appx", "com", "scr", "lnk", "bat", "cmd", "ps1",
-                    ],
-                )
+            !result.is_dir && extension_in(&result.full_path, APPLICATION_EXTENSIONS)
         }
-        GlobalSearchCategory::Documents => extension_in(
-            &result.full_path,
-            &[
-                "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "rtf", "odt",
-                "csv",
-            ],
-        ),
+        GlobalSearchCategory::Documents => extension_in(&result.full_path, DOCUMENT_EXTENSIONS),
     }
 }
 

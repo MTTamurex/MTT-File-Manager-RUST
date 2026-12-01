@@ -401,6 +401,7 @@ pub(super) fn handle_client_with_verifier(
         }
         SearchRequest::Query {
             text,
+            filter,
             cursor,
             limit,
         } => {
@@ -409,12 +410,13 @@ pub(super) fn handle_client_with_verifier(
                 volume_lifecycle,
                 verify,
                 text,
+                filter,
                 cursor,
                 limit,
             );
         }
-        SearchRequest::CountMatches { text } => {
-            super::search_requests::handle_count(pipe, volume_lifecycle, verify, text);
+        SearchRequest::CountMatches { text, filter } => {
+            super::search_requests::handle_count(pipe, volume_lifecycle, verify, text, filter);
         }
         SearchRequest::CheckPathsModified {
             paths,

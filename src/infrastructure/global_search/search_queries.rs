@@ -1,6 +1,8 @@
 //! Paged search and match counting requests.
 
-use mtt_search_protocol::{SearchCursor, SearchRequest, SearchResponse, SearchResultItem};
+use mtt_search_protocol::{
+    SearchCursor, SearchFilter, SearchRequest, SearchResponse, SearchResultItem,
+};
 use windows::Win32::Foundation::CloseHandle;
 
 use super::{
@@ -50,12 +52,14 @@ fn request_cancellable(
 /// Fetch the search page that starts after `cursor` (`None`: the first page).
 pub fn search(
     query: &str,
+    filter: &SearchFilter,
     cursor: Option<SearchCursor>,
     limit: u32,
     is_cancelled: impl Fn() -> bool,
 ) -> Result<Option<SearchPage>, String> {
     let request = SearchRequest::Query {
         text: query.to_string(),
+        filter: filter.clone(),
         cursor,
         limit,
     };
@@ -72,10 +76,12 @@ pub fn search(
 /// Count the service matches the client may see. Returns `(total, complete)`.
 pub fn count_matches(
     query: &str,
+    filter: &SearchFilter,
     is_cancelled: impl Fn() -> bool,
 ) -> Result<Option<(u32, bool)>, String> {
     let request = SearchRequest::CountMatches {
         text: query.to_string(),
+        filter: filter.clone(),
     };
     match request_cancellable(&request, is_cancelled)? {
         None => Ok(None),

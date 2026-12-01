@@ -29,6 +29,7 @@ pub enum SearchRequest {
     /// page and the previous response's `next_cursor` for the following ones.
     Query {
         text: String,
+        filter: SearchFilter,
         cursor: Option<SearchCursor>,
         limit: u32,
     },
@@ -58,7 +59,41 @@ pub enum SearchRequest {
     /// The service copies its in-memory MFT/USN index; no new disk I/O.
     DiskAnalysis { drive_letter: char },
     /// Count every match the client may see, in one pass over the index.
-    CountMatches { text: String },
+    CountMatches { text: String, filter: SearchFilter },
+}
+
+pub const MAX_FILTER_EXTENSIONS: usize = 512;
+const MAX_FILTER_EXTENSION_LEN: usize = 32;
+
+/// Conditions a match must also meet, applied by the service before paging
+/// so every page and the count only hold matches of the filter.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchFilter {
+    /// `Some(true)`: folders only; `Some(false)`: files only.
+    pub is_dir: Option<bool>,
+    /// Lowercase extensions without the dot; empty accepts any name.
+    pub extensions: Vec<String>,
+    pub drive: Option<char>,
+    /// Size bounds in bytes for files; folders always pass.
+    pub min_size: Option<u64>,
+    pub max_size: Option<u64>,
+}
+
+impl SearchFilter {
+    fn validate(&self) -> Result<(), String> {
+        if self.extensions.len() > MAX_FILTER_EXTENSIONS
+            || self
+                .extensions
+                .iter()
+                .any(|extension| extension.len() > MAX_FILTER_EXTENSION_LEN)
+        {
+            return Err("filter extensions too large".to_string());
+        }
+        if self.drive.is_some_and(|drive| !drive.is_ascii_alphabetic()) {
+            return Err("filter drive letter must be an ASCII letter".to_string());
+        }
+        Ok(())
+    }
 }
 
 /// Resume point of a paged search: the scan continues after record
@@ -89,11 +124,13 @@ impl SearchRequest {
     pub fn validate(&self) -> Result<(), String> {
         if let SearchRequest::Query {
             text,
+            filter,
             cursor,
             limit,
         } = self
         {
             validate_query_text(text)?;
+            filter.validate()?;
             if cursor.is_some_and(|cursor| !cursor.drive.is_ascii_alphabetic()) {
                 return Err("cursor drive letter must be an ASCII letter".to_string());
             }
@@ -104,8 +141,9 @@ impl SearchRequest {
                 ));
             }
         }
-        if let SearchRequest::CountMatches { text } = self {
+        if let SearchRequest::CountMatches { text, filter } = self {
             validate_query_text(text)?;
+            filter.validate()?;
         }
         if let SearchRequest::CheckPathsModified { paths, .. } = self {
             if paths.len() > MAX_CHECK_PATHS {

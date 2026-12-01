@@ -1002,9 +1002,11 @@ fn matches_all_tokens<T: AsRef<str>>(haystack: &str, tokens: &[T]) -> bool {
 
 mod match_parents;
 mod query_matcher;
+mod record_filter;
 mod search_batches;
 pub(crate) use match_parents::visit_match_parents;
-pub(crate) use search_batches::{visit_search_batches, ScanEnd};
+pub(crate) use record_filter::RecordFilter;
+pub(crate) use search_batches::{visit_search_batches, BatchLimits, ScanEnd};
 
 /// Scan everything and keep `offset..offset + limit` of the matches.
 #[cfg(test)]
@@ -1020,9 +1022,12 @@ pub fn search_page_cancellable(
     let end = visit_search_batches(
         handles,
         query,
+        &RecordFilter::default(),
         None,
-        limit.max(1),
-        usize::MAX,
+        BatchLimits {
+            first: limit.max(1),
+            candidates: usize::MAX,
+        },
         check_connection,
         |_, batch| {
             for result in batch {

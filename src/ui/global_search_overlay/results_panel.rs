@@ -13,6 +13,9 @@ use super::result_row;
 use super::scrollbar::{self, SCROLLBAR_GAP, SCROLLBAR_WIDTH};
 
 const LOAD_MORE_STEP: u32 = 500;
+/// Fewer visible rows than this, with more pages available, loads the next
+/// page without a click.
+const AUTO_FILL_ROWS: usize = 50;
 const MAX_RESULTS_CAP: u32 = 10_000;
 const SCROLL_SENSITIVITY: f32 = 5.0;
 const RESULTS_FOOTER_HEIGHT: f32 = 32.0;
@@ -62,13 +65,18 @@ pub(super) fn render_results_panel(
     let panel_height = (modal_max_height - 244.0).max(200.0 + footer_height);
     let results_height = (panel_height - footer_height).max(200.0);
 
-    if filtered_indices.is_empty() || app.global_search.query.is_empty() {
-        if shows_load_more && !app.global_search.results.is_empty() {
-            let next_offset = app.global_search.service_results_loaded;
-            let next_limit = LOAD_MORE_STEP.min(MAX_RESULTS_CAP.saturating_sub(next_offset));
-            queue_load_more(app, next_offset, next_limit);
-        }
+    // Filters only the app can apply (created date, tags) may leave few of the
+    // loaded rows on screen: keep loading pages until the list fills up.
+    if shows_load_more
+        && !app.global_search.results.is_empty()
+        && filtered_indices.len() < AUTO_FILL_ROWS
+    {
+        let next_offset = app.global_search.service_results_loaded;
+        let next_limit = LOAD_MORE_STEP.min(MAX_RESULTS_CAP.saturating_sub(next_offset));
+        queue_load_more(app, next_offset, next_limit);
+    }
 
+    if filtered_indices.is_empty() || app.global_search.query.is_empty() {
         let search = &mut app.global_search;
         let empty_query = search.query.is_empty();
         let waiting = !empty_query && (search.loading || search.tagged_results_inflight.is_some());
@@ -578,6 +586,7 @@ fn queue_load_more(app: &mut ImageViewerApp, next_offset: u32, next_limit: u32) 
             offset: next_offset,
             page: Some(page),
             limit: next_limit,
+            filter: app.global_search.dispatched_filter,
             trace: None,
             cancellation: app.global_search.search_cancellation.clone(),
         },

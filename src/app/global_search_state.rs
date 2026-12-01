@@ -146,6 +146,8 @@ pub struct GlobalSearchState {
     pub pending_query_dispatch_at: Option<Instant>,
     pub(crate) empty_results_loading_since: Option<Instant>,
     pub(crate) pending_query_typed_at: Option<Instant>,
+    /// Service-side filters of the search the results belong to.
+    pub(crate) dispatched_filter: service_filter::ServiceFilterSpec,
     pub(crate) first_page_to_render: Option<crate::workers::global_search_worker::FirstPageTrace>,
     pub(crate) search_cancellation: crate::workers::global_search_worker::SearchCancellation,
     pub in_flight_query: Option<String>,
@@ -233,6 +235,7 @@ pub struct GlobalSearchState {
 }
 
 mod result_refinement;
+pub(crate) mod service_filter;
 #[cfg(test)]
 mod tag_cache_tests;
 
@@ -293,6 +296,7 @@ impl GlobalSearchState {
             pending_query_dispatch_at: None,
             empty_results_loading_since: None,
             pending_query_typed_at: None,
+            dispatched_filter: Default::default(),
             first_page_to_render: None,
             search_cancellation: Default::default(),
             in_flight_query: None,

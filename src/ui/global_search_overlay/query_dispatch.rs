@@ -37,6 +37,25 @@ pub(super) fn deadline_reached(ctx: &egui::Context, deadline: Instant, now: Inst
     false
 }
 
+/// A changed category, drive or size filter runs the query again with it:
+/// the service filters before paging, so the new pages only hold matches of
+/// the filter. The rows on screen stay (the app hides those the filter
+/// excludes) until the first filtered page replaces them.
+pub(super) fn refilter_if_changed(search: &mut GlobalSearchState, ctx: &egui::Context) {
+    if search.query.is_empty()
+        || search.pending_query_dispatch_at.is_some()
+        || search.service_filter() == search.dispatched_filter
+    {
+        return;
+    }
+    search.invalidate_search();
+    search.next_page = None;
+    search.total_matches = None;
+    search.loading = true;
+    search.pending_query_dispatch_at = Some(Instant::now());
+    ctx.request_repaint();
+}
+
 pub(super) fn dispatch_if_due(search: &mut GlobalSearchState, ctx: &egui::Context) {
     let Some(deadline) = search.pending_query_dispatch_at else {
         return;
@@ -62,11 +81,13 @@ pub(super) fn dispatch_if_due(search: &mut GlobalSearchState, ctx: &egui::Contex
         .take()
         .and_then(|typed_at| FirstPageTrace::begin(typed_at, dispatched_at));
 
+    search.dispatched_filter = search.service_filter();
     if let Err(error) = search.sender.send(GlobalSearchRequest::Search {
         query: search.query.clone(),
         offset: search.requested_offset,
         page: None,
         limit: search.requested_limit,
+        filter: search.dispatched_filter,
         trace,
         cancellation: search.search_cancellation.clone(),
     }) {

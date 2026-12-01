@@ -40,6 +40,7 @@ pub(super) fn handle_query(
     volume_lifecycle: &VolumeLifecycle,
     verify: impl FnOnce(HANDLE) -> Result<(), ClientIdentityError>,
     text: String,
+    filter: SearchFilter,
     cursor: Option<SearchCursor>,
     limit: u32,
 ) {
@@ -60,11 +61,17 @@ pub(super) fn handle_query(
     }
 
     let volume_access = volume_lifecycle.acquire_search_access();
-    let page =
-        match collect_authorized_search_page(pipe, volume_access.handles(), &text, cursor, limit) {
-            Ok(page) => page,
-            Err(error) => return send_error(pipe, &error),
-        };
+    let page = match collect_authorized_search_page(
+        pipe,
+        volume_access.handles(),
+        &text,
+        &filter,
+        cursor,
+        limit,
+    ) {
+        Ok(page) => page,
+        Err(error) => return send_error(pipe, &error),
+    };
 
     let result_count = page.items.len() as u64;
     let client_pid = page.timings.as_ref().map(|_| {
@@ -101,13 +108,14 @@ pub(super) fn handle_count(
     volume_lifecycle: &VolumeLifecycle,
     verify: impl FnOnce(HANDLE) -> Result<(), ClientIdentityError>,
     text: String,
+    filter: SearchFilter,
 ) {
     if !require_index_client(pipe, "CountMatches", None, verify) {
         return;
     }
     let text = truncated_query(text);
     let volume_access = volume_lifecycle.acquire_search_access();
-    match collect_authorized_match_count(pipe, volume_access.handles(), &text) {
+    match collect_authorized_match_count(pipe, volume_access.handles(), &text, &filter) {
         Ok((total, complete)) => {
             let _ = send_response(pipe, &SearchResponse::MatchCount { total, complete });
         }

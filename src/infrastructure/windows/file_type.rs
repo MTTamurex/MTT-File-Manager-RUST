@@ -18,6 +18,19 @@ use windows::{
 
 pub use super::mpeg_ts::is_mpeg_ts_file;
 
+mod video_extensions;
+pub use video_extensions::video_extensions;
+
+/// Treated as video even when Windows has no perceived type for them.
+const VIDEO_FALLBACK_EXTENSIONS: &[&str] = &[
+    "mp4", "mkv", "avi", "webm", "mov", "wmv", "flv", "ogm", "mts", "m2ts", "vob", "3gp", "vtt",
+    "m4v", "m4a", "m4b", "m4p", "m4r", "3g2", "3gp2", "3gpp", "amv", "asf", "avs", "bik", "divx",
+    "drc", "dvr-ms", "f4v", "gvi", "gxf", "ismv", "ivf", "k3g", "m2v", "m4u", "mj2", "mjp2", "mod",
+    "mp2v", "mp4v", "mpa", "mpe", "mpeg", "mpg", "mpv2", "mqv", "nsv", "nuv", "ogv", "pva", "qt",
+    "rec", "rm", "rmvb", "rpl", "thp", "tod", "trp", "ty", "vid", "vro", "weba", "wm", "wmp",
+    "wvx", "xesc", "y4m",
+];
+
 // PERCEIVED type values from shlwapi.h
 const PERCEIVED_TYPE_IMAGE: i32 = 2;
 const PERCEIVED_TYPE_AUDIO: i32 = 3;
@@ -150,77 +163,7 @@ pub fn get_perceived_type(extension: &str) -> PerceivedType {
     // Fallback for common video extensions if Windows query fails
     if perceived == PerceivedType::Other {
         let clean_ext = ext_with_dot.trim_start_matches('.');
-        if matches!(
-            clean_ext,
-            "mp4"
-                | "mkv"
-                | "avi"
-                | "webm"
-                | "mov"
-                | "wmv"
-                | "flv"
-                | "ogm"
-                | "mts"
-                | "m2ts"
-                | "vob"
-                | "3gp"
-                | "vtt"
-                | "m4v"
-                | "m4a"
-                | "m4b"
-                | "m4p"
-                | "m4r"
-                | "3g2"
-                | "3gp2"
-                | "3gpp"
-                | "amv"
-                | "asf"
-                | "avs"
-                | "bik"
-                | "divx"
-                | "drc"
-                | "dvr-ms"
-                | "f4v"
-                | "gvi"
-                | "gxf"
-                | "ismv"
-                | "ivf"
-                | "k3g"
-                | "m2v"
-                | "m4u"
-                | "mj2"
-                | "mjp2"
-                | "mod"
-                | "mp2v"
-                | "mp4v"
-                | "mpa"
-                | "mpe"
-                | "mpeg"
-                | "mpg"
-                | "mpv2"
-                | "mqv"
-                | "nsv"
-                | "nuv"
-                | "ogv"
-                | "pva"
-                | "qt"
-                | "rec"
-                | "rm"
-                | "rmvb"
-                | "rpl"
-                | "thp"
-                | "tod"
-                | "trp"
-                | "ty"
-                | "vid"
-                | "vro"
-                | "weba"
-                | "wm"
-                | "wmp"
-                | "wvx"
-                | "xesc"
-                | "y4m"
-        ) {
+        if VIDEO_FALLBACK_EXTENSIONS.contains(&clean_ext) {
             perceived = PerceivedType::Video;
         }
     }

@@ -6,6 +6,7 @@ use super::dir_auth_cache::DirAuthorizer;
 use super::{current_client_can_read_path, ensure_client_connected, PipeImpersonationGuard};
 use crate::file_index;
 use crate::volume_indices::VolumeIndexHandle;
+use mtt_search_protocol::SearchFilter;
 
 /// Shorter than the client-side pipe I/O timeout (8 s), like page requests.
 const COUNT_DEADLINE: Duration = Duration::from_secs(5);
@@ -18,6 +19,7 @@ pub fn collect_authorized_match_count(
     pipe: HANDLE,
     handles: &[VolumeIndexHandle],
     query: &str,
+    filter: &SearchFilter,
 ) -> Result<(u32, bool), String> {
     if query.is_empty() {
         return Ok((0, true));
@@ -28,6 +30,7 @@ pub fn collect_authorized_match_count(
     count_with(
         handles,
         query,
+        &file_index::RecordFilter::new(filter),
         deadline,
         || ensure_client_connected(pipe),
         |dir, security| dirs.is_allowed(dir, security, current_client_can_read_path),
@@ -37,6 +40,7 @@ pub fn collect_authorized_match_count(
 fn count_with(
     handles: &[VolumeIndexHandle],
     query: &str,
+    filter: &file_index::RecordFilter,
     deadline: Instant,
     check_connection: impl Fn() -> Result<(), String>,
     mut dir_allowed: impl FnMut(&str, Option<file_index::DirSecurity>) -> bool,
@@ -44,8 +48,13 @@ fn count_with(
     let mut total = 0u32;
     let mut cut_short = false;
     let mut checked = 0usize;
-    let scanned_all =
-        file_index::visit_match_parents(handles, query, deadline, &check_connection, |groups| {
+    let scanned_all = file_index::visit_match_parents(
+        handles,
+        query,
+        filter,
+        deadline,
+        &check_connection,
+        |groups| {
             for group in groups {
                 if checked.is_multiple_of(CLIENT_CONNECTION_CHECK_INTERVAL) {
                     check_connection()?;
@@ -60,7 +69,8 @@ fn count_with(
                 }
             }
             Ok(())
-        })?;
+        },
+    )?;
     Ok((total, scanned_all && !cut_short))
 }
 
@@ -87,6 +97,7 @@ mod tests {
         let count = count_with(
             &[handle_from(index)],
             "file",
+            &file_index::RecordFilter::default(),
             Instant::now() + Duration::from_secs(5),
             || Ok(()),
             |dir, _| {
@@ -110,6 +121,7 @@ mod tests {
         let result = count_with(
             &[handle_from(index)],
             "file",
+            &file_index::RecordFilter::default(),
             Instant::now() + Duration::from_secs(5),
             || Err("Client disconnected".to_owned()),
             |_, _| panic!("no access checks after a disconnect"),

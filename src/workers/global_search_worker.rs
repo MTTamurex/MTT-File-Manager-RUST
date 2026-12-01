@@ -14,6 +14,19 @@ pub use first_page_trace::FirstPageTrace;
 pub use page_fetch::PageCursor;
 pub use search_cancellation::SearchCancellation;
 
+use crate::app::global_search_state::service_filter::{item_matches, ServiceFilterSpec};
+
+/// One page request, from the UI or a prefetch.
+struct SearchJob {
+    query: String,
+    offset: u32,
+    page: Option<PageCursor>,
+    limit: u32,
+    filter: ServiceFilterSpec,
+    trace: Option<FirstPageTrace>,
+    cancellation: SearchCancellation,
+}
+
 /// Requests sent from the UI to the global search worker.
 pub enum GlobalSearchRequest {
     /// Search for files matching the query.
@@ -24,6 +37,7 @@ pub enum GlobalSearchRequest {
         /// `None` for the first page, else the previous page's `next_page`.
         page: Option<PageCursor>,
         limit: u32,
+        filter: ServiceFilterSpec,
         trace: Option<FirstPageTrace>,
         cancellation: SearchCancellation,
     },
@@ -338,10 +352,19 @@ pub fn start_global_search_worker(
                         offset,
                         page,
                         limit,
+                        filter,
                         trace,
                         cancellation,
                     } => {
-                        latest_search = Some((query, offset, page, limit, trace, cancellation));
+                        latest_search = Some(SearchJob {
+                            query,
+                            offset,
+                            page,
+                            limit,
+                            filter,
+                            trace,
+                            cancellation,
+                        });
                     }
                     GlobalSearchRequest::CheckStatus => {
                         pending_status_check = true;
@@ -360,8 +383,15 @@ pub fn start_global_search_worker(
             }
 
             // ── Search always takes priority over status checks ──────────
-            if let Some((query, offset, page, limit, trace, cancellation)) =
-                latest_search.filter(|search| !search.5.is_cancelled())
+            if let Some(SearchJob {
+                query,
+                offset,
+                page,
+                limit,
+                filter,
+                trace,
+                cancellation,
+            }) = latest_search.filter(|job| !job.cancellation.is_cancelled())
             {
                 if let Some(trace) = trace {
                     trace.stage("worker_started");
@@ -423,8 +453,15 @@ pub fn start_global_search_worker(
                 if let Some(trace) = trace {
                     trace.stage("service_query_started");
                 }
-                let fetched =
-                    page_fetch::fetch_page(&session_index, &query, page, limit, &cancellation);
+                let service_filter = filter.to_protocol();
+                let fetched = page_fetch::fetch_page(
+                    &session_index,
+                    &query,
+                    &service_filter,
+                    page,
+                    limit,
+                    &cancellation,
+                );
                 if let Some(trace) = trace {
                     trace.stage("service_query_finished");
                 }
@@ -448,15 +485,14 @@ pub fn start_global_search_worker(
                         pending_prefetch = fetched
                             .next_page
                             .filter(|_| offset == 0 && delivered > 0)
-                            .map(|next| {
-                                (
-                                    query.clone(),
-                                    delivered,
-                                    Some(next),
-                                    FIRST_PAGE_PREFETCH_LIMIT,
-                                    None,
-                                    cancellation.clone(),
-                                )
+                            .map(|next| SearchJob {
+                                query: query.clone(),
+                                offset: delivered,
+                                page: Some(next),
+                                limit: FIRST_PAGE_PREFETCH_LIMIT,
+                                filter,
+                                trace: None,
+                                cancellation: cancellation.clone(),
                             });
                         let _ = sender.send(GlobalSearchResponse::Results {
                             query: query.clone(),
@@ -477,9 +513,18 @@ pub fn start_global_search_worker(
                                 && should_load_exact_total_matches(&query)
                                 && !cancellation.is_cancelled()
                         }) {
-                            let local_total_matches = session_index.count_matches(&query);
+                            let local_total_matches = if service_filter == Default::default() {
+                                session_index.count_matches(&query)
+                            } else {
+                                let (local, _) = session_index.search_page(&query, 0, usize::MAX);
+                                local
+                                    .iter()
+                                    .filter(|item| item_matches(&service_filter, item))
+                                    .count() as u32
+                            };
                             let _ = count_sender.send(total_count::CountRequest::new(
                                 query,
+                                service_filter,
                                 local_total_matches,
                                 cancellation,
                                 trace,

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use super::query_matcher::QueryMatcher;
+use super::record_filter::RecordFilter;
 use super::IndexState;
 use crate::path_resolver;
 use crate::volume_indices::VolumeIndexHandle;
@@ -28,6 +29,7 @@ pub(crate) struct ParentMatches {
 pub(crate) fn visit_match_parents(
     handles: &[VolumeIndexHandle],
     query: &str,
+    filter: &RecordFilter,
     deadline: Instant,
     mut check_connection: impl FnMut() -> Result<(), String>,
     mut visit: impl FnMut(Vec<ParentMatches>) -> Result<(), String>,
@@ -49,7 +51,9 @@ pub(crate) fn visit_match_parents(
                 let Some(index) = handle.try_read_until(deadline) else {
                     return Ok(false);
                 };
-                if !matches!(index.state, IndexState::Ready) {
+                if !matches!(index.state, IndexState::Ready)
+                    || filter.skips_volume(index.drive_letter)
+                {
                     break;
                 }
 
@@ -62,7 +66,11 @@ pub(crate) fn visit_match_parents(
                         break;
                     }
                     after = Some(frn);
-                    if frn == ROOT_FRN || !matcher.matches(index.names.get(record.name_ref())) {
+                    let name = index.names.get(record.name_ref());
+                    if frn == ROOT_FRN
+                        || !matcher.matches(name)
+                        || !filter.accepts(name, record.is_dir(), record.size, index.sizes_loaded)
+                    {
                         continue;
                     }
                     let parent = match record.parent_ref {
@@ -124,6 +132,7 @@ mod tests {
         let complete = visit_match_parents(
             std::slice::from_ref(&handle),
             ".txt",
+            &RecordFilter::default(),
             Instant::now() + std::time::Duration::from_secs(5),
             || Ok(()),
             |matches| {
@@ -161,6 +170,7 @@ mod tests {
         let complete = visit_match_parents(
             &[handle_from(index)],
             ".txt",
+            &RecordFilter::default(),
             Instant::now(),
             || Ok(()),
             |_| panic!("nothing is counted after the deadline"),

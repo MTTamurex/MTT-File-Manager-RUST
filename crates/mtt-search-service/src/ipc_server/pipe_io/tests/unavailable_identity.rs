@@ -55,7 +55,7 @@ fn snapshot_rejects_query_despite_readable_metadata() {
     });
     assert!(matches!(
         fixture.request_with_restricted_contexts(SearchRequest::Query {
-            text: "public.bin".into(), cursor: None, limit: 10,
+            text: "public.bin".into(), filter: Default::default(), cursor: None, limit: 10,
         }),
         SearchResponse::Error(reason) if reason == "Authorization failed"
     ));

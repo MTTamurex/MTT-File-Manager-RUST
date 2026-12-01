@@ -13,7 +13,7 @@ use windows::Win32::System::Pipes::PeekNamedPipe;
 
 use crate::file_index;
 use crate::volume_indices::VolumeIndexHandle;
-use mtt_search_protocol::{SearchCursor, SearchResultItem};
+use mtt_search_protocol::{SearchCursor, SearchFilter, SearchResultItem};
 
 mod client_identity;
 mod dir_auth_cache;
@@ -146,6 +146,7 @@ pub fn collect_authorized_search_page(
     pipe: HANDLE,
     handles: &[VolumeIndexHandle],
     query: &str,
+    filter: &SearchFilter,
     cursor: Option<SearchCursor>,
     limit: usize,
 ) -> Result<AuthorizedSearchPage, String> {
@@ -171,9 +172,12 @@ pub fn collect_authorized_search_page(
     let end = file_index::visit_search_batches(
         handles,
         query,
+        &file_index::RecordFilter::new(filter),
         cursor,
-        first_batch_size,
-        AUTHZ_MAX_RAW_CANDIDATES,
+        file_index::BatchLimits {
+            first: first_batch_size,
+            candidates: AUTHZ_MAX_RAW_CANDIDATES,
+        },
         || ensure_client_connected(pipe),
         |drive, batch| {
             let started = index_started.map(|_| std::time::Instant::now());
@@ -222,6 +226,7 @@ mod tests {
             HANDLE(std::ptr::null_mut()),
             &empty_indices,
             "abc",
+            &SearchFilter::default(),
             None,
             0,
         )
@@ -233,6 +238,7 @@ mod tests {
             HANDLE(std::ptr::null_mut()),
             &empty_indices,
             "",
+            &SearchFilter::default(),
             None,
             10,
         )

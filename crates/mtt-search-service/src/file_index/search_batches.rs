@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use mtt_search_protocol::{SearchCursor, SEARCH_INDEX_BUSY};
 
 use super::query_matcher::QueryMatcher;
+use super::record_filter::RecordFilter;
 use super::{IndexState, SearchResult, VolumeIndex};
 use crate::path_resolver;
 use crate::volume_indices::VolumeIndexHandle;
@@ -12,6 +13,14 @@ use crate::volume_indices::VolumeIndexHandle;
 const CONNECTION_CHECK_INTERVAL: usize = 4_096;
 const MAX_BATCH_SIZE: usize = 8_192;
 const INDEX_TIME_BUDGET: Duration = Duration::from_millis(1_500);
+
+/// Candidates handed to the visitor: in the first batch (later batches
+/// grow), and in the whole scan before it pauses.
+#[derive(Clone, Copy)]
+pub(crate) struct BatchLimits {
+    pub first: usize,
+    pub candidates: usize,
+}
 
 /// How a scan ended.
 #[derive(Debug, PartialEq, Eq)]
@@ -45,22 +54,22 @@ struct Batch {
 pub(crate) fn visit_search_batches(
     handles: &[VolumeIndexHandle],
     query: &str,
+    filter: &RecordFilter,
     start: Option<SearchCursor>,
-    first_batch_size: usize,
-    candidate_limit: usize,
+    limits: BatchLimits,
     mut check_connection: impl FnMut() -> Result<(), String>,
     mut visit: impl FnMut(char, Vec<SearchResult>) -> Result<bool, String>,
 ) -> Result<ScanEnd, String> {
     let Some(mut matcher) = QueryMatcher::new(query) else {
         return Ok(ScanEnd::Exhausted);
     };
-    if candidate_limit == 0 {
+    if limits.candidates == 0 {
         return Ok(ScanEnd::Exhausted);
     }
 
     let _active_operation = crate::memory_trim::begin_active_operation("search");
-    let mut batch_size = first_batch_size.clamp(1, MAX_BATCH_SIZE);
-    let mut candidates_left = candidate_limit;
+    let mut batch_size = limits.first.clamp(1, MAX_BATCH_SIZE);
+    let mut candidates_left = limits.candidates;
     let mut index_time_left = INDEX_TIME_BUDGET;
     let mut position = start;
 
@@ -86,6 +95,7 @@ pub(crate) fn visit_search_batches(
                 let batch = read_batch(
                     &index,
                     &mut matcher,
+                    filter,
                     after,
                     batch_size.min(candidates_left),
                     started + index_time_left,
@@ -138,6 +148,7 @@ fn paused(position: Option<SearchCursor>) -> Result<ScanEnd, String> {
 fn read_batch(
     index: &VolumeIndex,
     matcher: &mut QueryMatcher,
+    filter: &RecordFilter,
     after: Option<u64>,
     limit: usize,
     deadline: Instant,
@@ -148,7 +159,7 @@ fn read_batch(
         end,
         scanned_through,
     };
-    if !matches!(index.state, IndexState::Ready) {
+    if !matches!(index.state, IndexState::Ready) || filter.skips_volume(index.drive_letter) {
         return Ok(batch(Vec::new(), BatchEnd::VolumeComplete, None));
     }
     if Instant::now() >= deadline {
@@ -168,7 +179,9 @@ fn read_batch(
         scanned_through = Some(frn);
 
         let name = index.names.get(record.name_ref());
-        if !matcher.matches(name) {
+        if !matcher.matches(name)
+            || !filter.accepts(name, record.is_dir(), record.size, index.sizes_loaded)
+        {
             continue;
         }
         let Some(full_path) = path_resolver::resolve_path_cached(frn, index, &mut dir_path_cache)
@@ -213,9 +226,12 @@ mod tests {
         let end = visit_search_batches(
             handles,
             ".txt",
+            &RecordFilter::default(),
             start,
-            1,
-            candidate_limit,
+            BatchLimits {
+                first: 1,
+                candidates: candidate_limit,
+            },
             || Ok(()),
             |_, batch| {
                 names.extend(batch.into_iter().map(|result| result.name));
@@ -267,13 +283,50 @@ mod tests {
         let result = visit_search_batches(
             std::slice::from_ref(&handle),
             ".txt",
+            &RecordFilter::default(),
             None,
-            1,
-            100,
+            BatchLimits {
+                first: 1,
+                candidates: 100,
+            },
             || Ok(()),
             |_, _| Ok(true),
         );
 
         assert_eq!(result, Err(SEARCH_INDEX_BUSY.to_owned()));
+    }
+
+    #[test]
+    fn the_filter_applies_before_paging_and_skips_other_drives() {
+        let handles = [
+            volume('C', &["a.txt", "clip.mp4", "b.txt", "movie.MKV"]),
+            volume('D', &["other.mp4"]),
+        ];
+        let videos_on_c = RecordFilter::new(&mtt_search_protocol::SearchFilter {
+            extensions: vec!["mp4".into(), "mkv".into()],
+            drive: Some('C'),
+            ..Default::default()
+        });
+        let mut names = Vec::new();
+
+        let end = visit_search_batches(
+            &handles,
+            ".",
+            &videos_on_c,
+            None,
+            BatchLimits {
+                first: 1,
+                candidates: 100,
+            },
+            || Ok(()),
+            |_, batch| {
+                names.extend(batch.into_iter().map(|result| result.name));
+                Ok(true)
+            },
+        )
+        .unwrap();
+
+        assert_eq!(names, ["clip.mp4", "movie.MKV"]);
+        assert_eq!(end, ScanEnd::Exhausted);
     }
 }

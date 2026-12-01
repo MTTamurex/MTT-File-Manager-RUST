@@ -1,7 +1,7 @@
 //! One page of global search results: service matches first, then matches
 //! from the session index (volumes the service does not index).
 
-use mtt_search_protocol::{SearchCursor, SearchResultItem};
+use mtt_search_protocol::{SearchCursor, SearchFilter, SearchResultItem};
 
 use super::{append_unique_items, is_transient_ipc_error, SearchCancellation};
 use crate::infrastructure::global_search::{self, SearchPage};
@@ -67,13 +67,14 @@ pub(super) fn with_retry<T>(
 /// right away; the service fails instead of returning a page without progress.
 fn service_page(
     query: &str,
+    filter: &SearchFilter,
     mut cursor: Option<SearchCursor>,
     limit: u32,
     cancellation: &SearchCancellation,
 ) -> Result<Option<SearchPage>, String> {
     loop {
         let Some(page) = with_retry(cancellation, |is_cancelled| {
-            global_search::search(query, cursor, limit, is_cancelled)
+            global_search::search(query, filter, cursor, limit, is_cancelled)
         })?
         else {
             return Ok(None);
@@ -88,6 +89,7 @@ fn service_page(
 pub(super) fn fetch_page(
     session_index: &UserSessionSearchIndex,
     query: &str,
+    filter: &SearchFilter,
     page: Option<PageCursor>,
     limit: u32,
     cancellation: &SearchCancellation,
@@ -99,7 +101,7 @@ pub(super) fn fetch_page(
                 Some(PageCursor::Service(cursor)) => Some(cursor),
                 _ => None,
             };
-            let Some(service) = service_page(query, cursor, limit, cancellation)? else {
+            let Some(service) = service_page(query, filter, cursor, limit, cancellation)? else {
                 return Ok(None);
             };
             if let Some(next) = service.next_cursor {
