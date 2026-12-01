@@ -5,12 +5,15 @@ use mtt_search_protocol::{SearchCursor, SEARCH_INDEX_BUSY};
 
 use super::page_collector::AuthorizedPageCollector;
 use super::{file_index, parent_dir_of, AuthorizedSearchPage, CLIENT_CONNECTION_CHECK_INTERVAL};
-use crate::file_index::{IndexState, ScanEnd, VolumeIndex};
+use crate::file_index::{DirSecurity, IndexState, ScanEnd, VolumeIndex};
 use crate::volume_indices::{handle_from, VolumeIndexHandle};
+
+const ROOT_FRN: u64 = 5;
 
 fn result(frn: u64, name: &str, parent: &str) -> file_index::SearchResult {
     file_index::SearchResult {
         frn,
+        parent_security: None,
         name: name.to_owned(),
         full_path: format!(r"{parent}\{name}"),
         is_dir: false,
@@ -23,8 +26,7 @@ fn result(frn: u64, name: &str, parent: &str) -> file_index::SearchResult {
 fn collect(
     items: Vec<file_index::SearchResult>,
     limit: usize,
-    path_exists: impl FnMut(&str) -> bool,
-    parent_authorized: impl FnMut(&str) -> bool,
+    mut parent_authorized: impl FnMut(&str) -> bool,
     path_authorized: impl FnMut(&str) -> bool,
     should_continue: impl FnMut(usize) -> Result<bool, String>,
 ) -> Result<AuthorizedSearchPage, String> {
@@ -32,8 +34,7 @@ fn collect(
     let visited_all = collector.visit(
         'C',
         items,
-        path_exists,
-        parent_authorized,
+        |parent, _| parent_authorized(parent),
         path_authorized,
         should_continue,
     )?;
@@ -45,11 +46,19 @@ fn collect(
     collector.finish(end, None)
 }
 
+/// Files named `skip*` go into a `Hidden` directory, the rest into `Shown`.
 fn volume(drive: char, names: &[&str]) -> VolumeIndexHandle {
     let mut index = VolumeIndex::empty(drive);
     index.state = IndexState::Ready;
+    assert!(index.insert_record(1_000, "Hidden", ROOT_FRN, true, false));
+    assert!(index.insert_record(1_001, "Shown", ROOT_FRN, true, false));
     for (position, name) in names.iter().enumerate() {
-        assert!(index.insert_record(position as u64 + 10, name, 5, false, false));
+        let parent = if name.starts_with("skip") {
+            1_000
+        } else {
+            1_001
+        };
+        assert!(index.insert_record(position as u64 + 10, name, parent, false, false));
     }
     handle_from(index)
 }
@@ -58,7 +67,6 @@ fn scan_page(
     handles: &[VolumeIndexHandle],
     cursor: Option<SearchCursor>,
     limit: usize,
-    visible: impl Fn(&str) -> bool,
 ) -> AuthorizedSearchPage {
     let mut collector = AuthorizedPageCollector::new(limit);
     let end = file_index::visit_search_batches(
@@ -68,7 +76,15 @@ fn scan_page(
         1,
         100,
         || Ok(()),
-        |drive, batch| collector.visit(drive, batch, &visible, |_| true, |_| true, |_| Ok(true)),
+        |drive, batch| {
+            collector.visit(
+                drive,
+                batch,
+                |parent, _| !parent.ends_with("Hidden"),
+                |_| true,
+                |_| Ok(true),
+            )
+        },
     )
     .unwrap();
     collector.finish(end, cursor).unwrap()
@@ -79,7 +95,7 @@ fn first_page_stops_preparing_candidates_after_its_authorized_lookahead() {
     let mut index = VolumeIndex::empty('C');
     index.state = IndexState::Ready;
     for frn in 10..=2_009 {
-        assert!(index.insert_record(frn, &format!("file{frn}.txt"), 5, false, false));
+        assert!(index.insert_record(frn, &format!("file{frn}.txt"), ROOT_FRN, false, false));
     }
     let handle = handle_from(index);
     let mut collector = AuthorizedPageCollector::new(500);
@@ -98,7 +114,7 @@ fn first_page_stops_preparing_candidates_after_its_authorized_lookahead() {
                 "authorization holds the index lock"
             );
             prepared += batch.len();
-            collector.visit(drive, batch, |_| true, |_| true, |_| true, |_| Ok(true))
+            collector.visit(drive, batch, |_, _| true, |_| true, |_| Ok(true))
         },
     )
     .unwrap();
@@ -122,60 +138,60 @@ fn cursor_pages_skip_denied_candidates_across_batches_and_volumes() {
         volume('C', &["skip0.txt", "skip1.txt", "first.txt"]),
         volume('D', &["skip2.txt", "second.txt", "third.txt"]),
     ];
-    let visible = |path: &str| !path.contains("skip");
 
-    let first = scan_page(&volumes, None, 2, visible);
+    let first = scan_page(&volumes, None, 2);
     let names: Vec<_> = first.items.iter().map(|item| item.name.as_str()).collect();
     assert_eq!(names, ["first.txt", "second.txt"]);
     assert!(first.next_cursor.is_some());
 
-    let second = scan_page(&volumes, first.next_cursor, 2, visible);
+    let second = scan_page(&volumes, first.next_cursor, 2);
     let names: Vec<_> = second.items.iter().map(|item| item.name.as_str()).collect();
     assert_eq!(names, ["third.txt"]);
     assert_eq!(second.next_cursor, None);
 }
 
 #[test]
-fn denied_parents_skip_the_existence_check() {
-    let mut checked_paths = Vec::new();
-    let page = collect(
-        vec![
-            result(1, "file.txt", r"C:\Restricted"),
-            result(2, "file.txt", r"C:\Data"),
-        ],
+fn the_parent_directory_check_receives_its_security_id() {
+    let mut index = VolumeIndex::empty('C');
+    index.state = IndexState::Ready;
+    index.volume_serial = 0x1234;
+    assert!(index.insert_record(20, "Data", ROOT_FRN, true, false));
+    assert!(index.insert_record(21, "file.txt", 20, false, false));
+    assert!(index.insert_record(22, "top.txt", ROOT_FRN, false, false));
+    index.dir_security_ids.insert(20, 7);
+    let handle = handle_from(index);
+    let mut seen: Vec<(String, Option<DirSecurity>)> = Vec::new();
+    let mut collector = AuthorizedPageCollector::new(10);
+
+    file_index::visit_search_batches(
+        std::slice::from_ref(&handle),
+        ".txt",
+        None,
         10,
-        |path| {
-            checked_paths.push(path.to_owned());
-            true
+        100,
+        || Ok(()),
+        |drive, batch| {
+            collector.visit(
+                drive,
+                batch,
+                |parent, security| {
+                    seen.push((parent.to_owned(), security));
+                    true
+                },
+                |_| true,
+                |_| Ok(true),
+            )
         },
-        |parent| parent == r"C:\Data",
-        |_| panic!("parent authorization should handle these paths"),
-        |_| Ok(true),
     )
     .unwrap();
 
-    assert_eq!(page.items.len(), 1);
-    assert_eq!(checked_paths, [r"C:\Data\file.txt"]);
-}
-
-#[test]
-fn missing_paths_are_not_shown() {
-    let page = collect(
-        vec![
-            result(1, "file.txt", r"C:\A"),
-            result(2, "file.txt", r"C:\B"),
-        ],
-        10,
-        |path| path != r"C:\A\file.txt",
-        |_| true,
-        |_| true,
-        |_| Ok(true),
-    )
-    .unwrap();
-
-    assert_eq!(page.items.len(), 1);
-    assert_eq!(page.items[0].full_path, r"C:\B\file.txt");
-    assert_eq!(page.next_cursor, None);
+    assert_eq!(
+        seen,
+        [
+            (r"C:\Data".to_owned(), Some((0x1234, 7))),
+            (r"C:\".to_owned(), None),
+        ]
+    );
 }
 
 #[test]
@@ -188,7 +204,6 @@ fn denied_candidates_do_not_consume_page_capacity() {
             result(4, "second.txt", r"C:\Data"),
         ],
         2,
-        |_| true,
         |parent| parent == r"C:\Data",
         |_| panic!("parent authorization should handle these paths"),
         |_| Ok(true),
@@ -209,7 +224,6 @@ fn denied_candidates_after_a_full_page_do_not_claim_another_page() {
             result(2, "file.txt", r"C:\Restricted"),
         ],
         1,
-        |_| true,
         |parent| parent == r"C:\Data",
         |_| false,
         |_| Ok(true),
@@ -228,7 +242,6 @@ fn another_visible_candidate_starts_the_next_page_after_the_last_shown() {
             result(8, "second.txt", r"C:\Data"),
         ],
         1,
-        |_| true,
         |_| true,
         |_| false,
         |_| Ok(true),
@@ -253,8 +266,7 @@ fn a_paused_scan_without_visible_items_still_advances() {
         .visit(
             'C',
             vec![result(3, "file.txt", r"C:\Restricted")],
-            |_| true,
-            |_| false,
+            |_, _| false,
             |_| false,
             |_| Ok(true),
         )
@@ -286,15 +298,10 @@ fn deadline_keeps_collected_results_and_stops_authorization_work() {
     let items = (0..candidate_count)
         .map(|index| result(index as u64, &format!("file{index}.txt"), r"C:\Data"))
         .collect();
-    let mut checked = 0;
     let mut authorized = 0;
     let page = collect(
         items,
         candidate_count,
-        |_| {
-            checked += 1;
-            true
-        },
         |_| {
             authorized += 1;
             true
@@ -304,7 +311,6 @@ fn deadline_keeps_collected_results_and_stops_authorization_work() {
     )
     .unwrap();
 
-    assert_eq!(checked, CLIENT_CONNECTION_CHECK_INTERVAL);
     assert_eq!(authorized, CLIENT_CONNECTION_CHECK_INTERVAL);
     assert_eq!(page.items.len(), CLIENT_CONNECTION_CHECK_INTERVAL);
     assert_eq!(
@@ -321,7 +327,6 @@ fn disconnected_client_stops_before_filesystem_authorization() {
     let response = collect(
         vec![result(1, "file.txt", r"C:\Data")],
         10,
-        |_| panic!("disconnected client must not trigger path checks"),
         |_| panic!("disconnected client must not trigger parent checks"),
         |_| panic!("disconnected client must not trigger access checks"),
         |_| Err("Client disconnected".to_owned()),
@@ -336,15 +341,14 @@ fn disconnected_client_does_not_receive_a_partially_collected_page() {
     let items = (0..candidate_count)
         .map(|index| result(index as u64, &format!("file{index}.txt"), r"C:\Data"))
         .collect();
-    let mut checked = 0;
+    let mut authorized = 0;
     let response = collect(
         items,
         candidate_count,
         |_| {
-            checked += 1;
+            authorized += 1;
             true
         },
-        |_| true,
         |_| false,
         |index| {
             if index == 0 {
@@ -355,7 +359,7 @@ fn disconnected_client_does_not_receive_a_partially_collected_page() {
         },
     );
 
-    assert_eq!(checked, CLIENT_CONNECTION_CHECK_INTERVAL);
+    assert_eq!(authorized, CLIENT_CONNECTION_CHECK_INTERVAL);
     assert!(matches!(response, Err(error) if error == "Client disconnected"));
 }
 
@@ -364,15 +368,8 @@ fn candidate_without_parent_uses_exact_path_authorization() {
     for allowed in [false, true] {
         let mut checked_paths = Vec::new();
         let page = collect(
-            vec![file_index::SearchResult {
-                frn: 1,
-                name: "file.txt".to_owned(),
-                full_path: "file.txt".to_owned(),
-                is_dir: false,
-                size: 42,
-            }],
+            vec![result(1, "file.txt", "")],
             1,
-            |_| true,
             |_| panic!("a path without a parent needs exact-path authorization"),
             |path| {
                 checked_paths.push(path.to_owned());
@@ -382,7 +379,7 @@ fn candidate_without_parent_uses_exact_path_authorization() {
         )
         .unwrap();
 
-        assert_eq!(checked_paths, vec!["file.txt".to_owned()]);
+        assert_eq!(checked_paths, vec![r"\file.txt".to_owned()]);
         assert_eq!(page.items.len(), usize::from(allowed));
         assert_eq!(page.next_cursor, None);
     }

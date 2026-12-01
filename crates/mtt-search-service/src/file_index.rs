@@ -911,10 +911,35 @@ impl VolumeIndex {
     }
 }
 
+/// (volume serial, NTFS security id) of a directory: names its security
+/// descriptor without opening the directory.
+pub type DirSecurity = (u32, u32);
+
+/// Security of the directory that holds a record with `parent_ref`, keyed
+/// like the parent of its resolved path (the root for top-level records).
+pub(crate) fn parent_security(
+    index: &VolumeIndex,
+    frn: u64,
+    parent_ref: u64,
+) -> Option<DirSecurity> {
+    const ROOT_FRN: u64 = 5;
+    let parent = if parent_ref == 0 || parent_ref == frn {
+        ROOT_FRN
+    } else {
+        parent_ref
+    };
+    index
+        .dir_security_ids
+        .get(&parent)
+        .map(|&id| (index.volume_serial, id))
+}
+
 /// Search result item returned from a search query.
 #[derive(Clone, Debug)]
 pub struct SearchResult {
     pub frn: u64,
+    /// Security of the directory the path's parent names, when known.
+    pub parent_security: Option<DirSecurity>,
     pub name: String,
     pub full_path: String,
     pub is_dir: bool,

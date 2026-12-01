@@ -17,6 +17,7 @@ const ROOT_FRN: u64 = 5;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ParentMatches {
     pub path: String,
+    pub security: Option<super::DirSecurity>,
     pub count: u32,
 }
 
@@ -77,7 +78,14 @@ pub(crate) fn visit_match_parents(
                     .into_iter()
                     .filter_map(|(parent, count)| {
                         path_resolver::resolve_parent_dir_cached(parent, &index, &mut dir_paths)
-                            .map(|path| ParentMatches { path, count })
+                            .map(|path| ParentMatches {
+                                path,
+                                security: index
+                                    .dir_security_ids
+                                    .get(&parent)
+                                    .map(|&id| (index.volume_serial, id)),
+                                count,
+                            })
                     })
                     .collect::<Vec<_>>();
                 (matches, volume_done)
@@ -108,6 +116,8 @@ mod tests {
         assert!(index.insert_record(22, "two.txt", 20, false, false));
         assert!(index.insert_record(23, "other.bin", 20, false, false));
         assert!(index.insert_record(24, "root.txt", ROOT_FRN, false, false));
+        index.volume_serial = 0x1234;
+        index.dir_security_ids.insert(20, 7);
         let handle = handle_from(index);
 
         let mut seen = Vec::new();
@@ -130,10 +140,12 @@ mod tests {
             [
                 ParentMatches {
                     path: r"C:\".into(),
+                    security: None,
                     count: 1
                 },
                 ParentMatches {
                     path: r"C:\Data".into(),
+                    security: Some((0x1234, 7)),
                     count: 2
                 },
             ]

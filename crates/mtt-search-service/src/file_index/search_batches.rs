@@ -177,6 +177,7 @@ fn read_batch(
         };
         results.push(SearchResult {
             frn,
+            parent_security: super::parent_security(index, frn, record.parent_ref),
             name: name.to_owned(),
             full_path,
             is_dir: record.is_dir(),

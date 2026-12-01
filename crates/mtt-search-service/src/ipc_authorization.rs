@@ -5,9 +5,8 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Security::RevertToSelf;
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, GetFileAttributesW, FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    INVALID_FILE_ATTRIBUTES, OPEN_EXISTING,
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows::Win32::System::Pipes::ImpersonateNamedPipeClient;
 use windows::Win32::System::Pipes::PeekNamedPipe;
@@ -115,16 +114,6 @@ pub(crate) fn current_client_can_read_path(full_path: &str) -> bool {
     }
 }
 
-#[inline]
-fn exact_path_exists(full_path: &str) -> bool {
-    let wide_path: Vec<u16> = OsStr::new(full_path)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-
-    unsafe { GetFileAttributesW(PCWSTR(wide_path.as_ptr())) != INVALID_FILE_ATTRIBUTES }
-}
-
 /// Check if the impersonated client can read a parent directory.
 /// Uses the same `CreateFileW` approach but with `FILE_FLAG_BACKUP_SEMANTICS`
 /// which is required for opening directories.
@@ -192,8 +181,7 @@ pub fn collect_authorized_search_page(
             let progress = collector.visit(
                 drive,
                 batch,
-                exact_path_exists,
-                |parent| dirs.is_allowed(parent, current_client_can_read_path),
+                |parent, security| dirs.is_allowed(parent, security, current_client_can_read_path),
                 current_client_can_read_path,
                 |_| {
                     ensure_client_connected(pipe)?;

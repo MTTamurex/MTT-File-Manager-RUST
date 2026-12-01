@@ -31,6 +31,7 @@ use windows::Win32::Storage::FileSystem::{
 use crate::file_index::{IndexState, VolumeIndex};
 use crate::volume_indices::VolumeIndexHandle;
 
+pub(crate) use descriptors::cached_read_access;
 pub(crate) use prefetch::prefetch;
 pub(crate) use security_ids::{
     fill_pending as fill_security_ids, progress as security_id_progress,

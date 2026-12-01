@@ -25,12 +25,14 @@ impl AuthorizedPageCollector {
 
     /// Returns `false` to stop the scan: the page is full and another
     /// visible candidate exists, or `should_continue` declined.
+    ///
+    /// Candidates are not checked for existence: the journal keeps the index
+    /// current, so a search touches the disk at most for directory access.
     pub(super) fn visit(
         &mut self,
         drive: char,
         batch: impl IntoIterator<Item = file_index::SearchResult>,
-        mut path_exists: impl FnMut(&str) -> bool,
-        mut parent_authorized: impl FnMut(&str) -> bool,
+        mut parent_authorized: impl FnMut(&str, Option<file_index::DirSecurity>) -> bool,
         mut path_authorized: impl FnMut(&str) -> bool,
         mut should_continue: impl FnMut(usize) -> Result<bool, String>,
     ) -> Result<bool, String> {
@@ -42,13 +44,11 @@ impl AuthorizedPageCollector {
                 return Ok(false);
             }
             self.candidates_checked += 1;
-            // Parent decisions are cached, so they come before the per-file
-            // existence check.
             let authorized = match parent_dir_of(&result.full_path) {
-                Some(parent) => parent_authorized(parent),
+                Some(parent) => parent_authorized(parent, result.parent_security),
                 None => path_authorized(&result.full_path),
             };
-            if authorized && path_exists(&result.full_path) {
+            if authorized {
                 if self.items.len() == self.limit {
                     // Lookahead only: the next page starts with it.
                     return Ok(false);

@@ -12,9 +12,8 @@ const COUNT_DEADLINE: Duration = Duration::from_secs(5);
 const CLIENT_CONNECTION_CHECK_INTERVAL: usize = 64;
 
 /// Matches the client may see, counted in one pass: each match is checked
-/// through its parent directory, like page results. Unlike pages, files are
-/// not checked for existence one by one, so index entries not yet removed by
-/// the journal still count. Returns `(total, complete)`.
+/// through its parent directory, like page results, so the count matches
+/// the pages. Returns `(total, complete)`.
 pub fn collect_authorized_match_count(
     pipe: HANDLE,
     handles: &[VolumeIndexHandle],
@@ -31,7 +30,7 @@ pub fn collect_authorized_match_count(
         query,
         deadline,
         || ensure_client_connected(pipe),
-        |dir| dirs.is_allowed(dir, current_client_can_read_path),
+        |dir, security| dirs.is_allowed(dir, security, current_client_can_read_path),
     )
 }
 
@@ -40,7 +39,7 @@ fn count_with(
     query: &str,
     deadline: Instant,
     check_connection: impl Fn() -> Result<(), String>,
-    mut dir_allowed: impl FnMut(&str) -> bool,
+    mut dir_allowed: impl FnMut(&str, Option<file_index::DirSecurity>) -> bool,
 ) -> Result<(u32, bool), String> {
     let mut total = 0u32;
     let mut cut_short = false;
@@ -56,7 +55,7 @@ fn count_with(
                     }
                 }
                 checked += 1;
-                if dir_allowed(&group.path) {
+                if dir_allowed(&group.path, group.security) {
                     total = total.saturating_add(group.count);
                 }
             }
@@ -90,7 +89,7 @@ mod tests {
             "file",
             Instant::now() + Duration::from_secs(5),
             || Ok(()),
-            |dir| {
+            |dir, _| {
                 checked.push(dir.to_owned());
                 dir == r"C:\Data"
             },
@@ -113,7 +112,7 @@ mod tests {
             "file",
             Instant::now() + Duration::from_secs(5),
             || Err("Client disconnected".to_owned()),
-            |_| panic!("no access checks after a disconnect"),
+            |_, _| panic!("no access checks after a disconnect"),
         );
 
         assert_eq!(result, Err("Client disconnected".to_owned()));

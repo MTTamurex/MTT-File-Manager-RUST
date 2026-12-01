@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HANDLE;
 
 use crate::access_scope::ClientToken;
+use crate::file_index::DirSecurity;
 use crate::volume_indices::VolumeIndexHandle;
 
 const DECISION_TTL: Duration = Duration::from_secs(30);
@@ -89,6 +90,8 @@ pub(super) struct DirAuthorizer {
     client: Option<ClientKey>,
     acl_epochs: HashMap<char, u64>,
     local: HashMap<String, bool>,
+    /// Decides from cached security descriptors, without opening directories.
+    token: Option<ClientToken>,
 }
 
 impl DirAuthorizer {
@@ -97,15 +100,15 @@ impl DirAuthorizer {
             client,
             acl_epochs,
             local: HashMap::with_capacity(64),
+            token: None,
         }
     }
 
     /// Must run before the request impersonates the client: reading the
     /// client identity impersonates and reverts on its own.
     pub(super) fn for_pipe(pipe: HANDLE, handles: &[VolumeIndexHandle]) -> Self {
-        let client = ClientToken::from_pipe(pipe)
-            .map(|token| (token.logon_id, token.sandbox))
-            .ok();
+        let token = ClientToken::from_pipe(pipe).ok();
+        let client = token.as_ref().map(|token| (token.logon_id, token.sandbox));
         let acl_epochs = handles
             .iter()
             .filter_map(|handle| {
@@ -113,12 +116,21 @@ impl DirAuthorizer {
                 Some((index.drive_letter.to_ascii_uppercase(), index.acl_epoch))
             })
             .collect();
-        Self::new(client, acl_epochs)
+        Self {
+            token,
+            ..Self::new(client, acl_epochs)
+        }
     }
 
-    /// Whether the client may read `dir`. `check` runs (as the client) only
-    /// when no fresh decision is known.
-    pub(super) fn is_allowed(&mut self, dir: &str, check: impl FnOnce(&str) -> bool) -> bool {
+    /// Whether the client may read `dir`. Without a fresh decision, the
+    /// cached descriptor of `security` decides; `open_as_client` (opening the
+    /// directory as the client) runs only when that cannot.
+    pub(super) fn is_allowed(
+        &mut self,
+        dir: &str,
+        security: Option<DirSecurity>,
+        open_as_client: impl FnOnce(&str) -> bool,
+    ) -> bool {
         if let Some(&allowed) = self.local.get(dir) {
             return allowed;
         }
@@ -128,7 +140,14 @@ impl DirAuthorizer {
         let allowed = match shared_key.and_then(|(client, epoch)| lookup(client, dir, epoch)) {
             Some(allowed) => allowed,
             None => {
-                let allowed = check(dir);
+                let allowed = self
+                    .token
+                    .as_ref()
+                    .zip(security)
+                    .and_then(|(token, (volume_serial, id))| {
+                        crate::access_scope::cached_read_access(token.handle(), volume_serial, id)
+                    })
+                    .unwrap_or_else(|| open_as_client(dir));
                 if let Some((client, epoch)) = shared_key {
                     store(client, dir, allowed, epoch);
                 }
@@ -151,27 +170,29 @@ mod tests {
     #[test]
     fn a_decision_is_reused_by_the_next_request_of_the_same_client() {
         let client = (0xA11CE, 0);
-        assert!(authorizer(client, 1).is_allowed(r"C:\Data", |_| true));
-        assert!(authorizer(client, 1).is_allowed(r"C:\Data", |_| panic!("decision is cached")));
+        assert!(authorizer(client, 1).is_allowed(r"C:\Data", None, |_| true));
+        assert!(
+            authorizer(client, 1).is_allowed(r"C:\Data", None, |_| panic!("decision is cached"))
+        );
     }
 
     #[test]
     fn an_acl_change_or_another_client_checks_again() {
         let client = (0xB0B, 0);
-        assert!(!authorizer(client, 1).is_allowed(r"C:\Data", |_| false));
+        assert!(!authorizer(client, 1).is_allowed(r"C:\Data", None, |_| false));
 
-        assert!(authorizer(client, 2).is_allowed(r"C:\Data", |_| true));
-        assert!(authorizer((0xB0B, 1), 2).is_allowed(r"C:\Data", |_| true));
+        assert!(authorizer(client, 2).is_allowed(r"C:\Data", None, |_| true));
+        assert!(authorizer((0xB0B, 1), 2).is_allowed(r"C:\Data", None, |_| true));
     }
 
     #[test]
     fn without_a_client_identity_decisions_stay_in_the_request() {
         let mut first = DirAuthorizer::new(None, HashMap::from([('C', 1)]));
-        assert!(first.is_allowed(r"C:\Data", |_| true));
-        assert!(first.is_allowed(r"C:\Data", |_| panic!("request-local decision")));
+        assert!(first.is_allowed(r"C:\Data", None, |_| true));
+        assert!(first.is_allowed(r"C:\Data", None, |_| panic!("request-local decision")));
 
         let mut checks = 0;
-        DirAuthorizer::new(None, HashMap::from([('C', 1)])).is_allowed(r"C:\Data", |_| {
+        DirAuthorizer::new(None, HashMap::from([('C', 1)])).is_allowed(r"C:\Data", None, |_| {
             checks += 1;
             true
         });

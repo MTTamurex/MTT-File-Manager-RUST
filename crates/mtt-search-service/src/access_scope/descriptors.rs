@@ -76,9 +76,27 @@ pub(super) fn descriptor(volume_serial: u32, id: u32, path: &str) -> Descriptor 
     read
 }
 
+/// Whether `token` may read a directory (what `CreateFileW(GENERIC_READ)`
+/// asks) judged by the cached descriptor of its security id, without opening
+/// it. `None` when the descriptor is not cached or unreadable, or the check
+/// failed: callers then open the directory as the client.
+pub(crate) fn cached_read_access(token: HANDLE, volume_serial: u32, id: u32) -> Option<bool> {
+    let descriptor = cache()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .get(&(volume_serial, id))
+        .cloned()
+        .flatten()?;
+    check(&descriptor, token, FILE_GENERIC_READ.0)
+}
+
 /// Whether `token` (an impersonation token) may list a directory protected
 /// by `descriptor`. `None` when the check itself failed.
 pub(super) fn can_list(descriptor: &[u8], token: HANDLE) -> Option<bool> {
+    check(descriptor, token, FILE_LIST_DIRECTORY.0)
+}
+
+fn check(descriptor: &[u8], token: HANDLE, desired_access: u32) -> Option<bool> {
     let mapping = GENERIC_MAPPING {
         GenericRead: FILE_GENERIC_READ.0,
         GenericWrite: FILE_GENERIC_WRITE.0,
@@ -94,7 +112,7 @@ pub(super) fn can_list(descriptor: &[u8], token: HANDLE) -> Option<bool> {
         AccessCheck(
             PSECURITY_DESCRIPTOR(descriptor.as_ptr() as *mut _),
             token,
-            FILE_LIST_DIRECTORY.0,
+            desired_access,
             &mapping,
             Some(privileges.as_mut_ptr().cast::<PRIVILEGE_SET>()),
             &mut privileges_len,
