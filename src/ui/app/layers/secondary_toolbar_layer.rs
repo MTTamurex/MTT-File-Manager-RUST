@@ -98,14 +98,14 @@ pub(crate) fn render_secondary_toolbar_layer(app: &mut ImageViewerApp, root_ui: 
                 let total_item_count =
                     action_button_count + if show_media_play_button { 14.0 } else { 12.0 };
                 let gap_count = total_item_count - 1.0;
-                // Includes action buttons, sort controls, folder-position toggle,
+                // Includes action buttons, sort controls, the folder-position menu,
                 // lock, view buttons, the global-search button, and an optional
                 // standalone media-player button for selected audio/video files.
                 let content_width = action_button_count * 28.0
                     + 30.0
                     + 110.0
                     + 180.0
-                    + 40.0
+                    + sort_controls::FOLDERS_POSITION_MENU_WIDTH
                     + 28.0
                     + 3.0 * 28.0
                     + 28.0

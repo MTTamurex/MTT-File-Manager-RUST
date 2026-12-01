@@ -23,7 +23,7 @@ pub(super) fn from_standard_info(record: &[u8], start: usize, value_len: usize) 
     read_u32_le(record, start + SECURITY_ID_OFFSET).filter(|&id| id != 0)
 }
 
-fn parse_security_id(record: &[u8]) -> Option<u32> {
+pub(super) fn parse_security_id(record: &[u8]) -> Option<u32> {
     let len = record.len();
     if len < 48 || record[0..4] != FILE_SIGNATURE {
         return None;

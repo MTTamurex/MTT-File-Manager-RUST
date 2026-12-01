@@ -4,6 +4,9 @@ use crate::ui::theme;
 use eframe::egui;
 use rust_i18n::t;
 
+pub(super) const FOLDERS_POSITION_MENU_WIDTH: f32 =
+    theme::ICON_SIZE_LG + theme::PADDING_SM * 2.0 + 22.0;
+
 pub(super) fn render_sort_controls(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
     let locked = app.current_folder_locked;
     let sort_symbol = if app.sort_descending {
@@ -182,30 +185,17 @@ pub(super) fn render_sort_controls(ui: &mut egui::Ui, app: &mut ImageViewerApp) 
             });
     });
 
-    render_folders_position_button(ui, app);
+    render_folders_position_menu(ui, app);
     super::group_controls::render(ui, app);
 }
 
-fn render_folders_position_button(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
+fn render_folders_position_menu(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
     let locked = app.current_folder_locked;
-    let current_position = match app.folders_position {
-        FoldersPosition::Last => FoldersPosition::Last,
-        FoldersPosition::First | FoldersPosition::Mixed => FoldersPosition::First,
-    };
-    let next_position = match current_position {
-        FoldersPosition::First => FoldersPosition::Last,
-        FoldersPosition::Last => FoldersPosition::First,
-        FoldersPosition::Mixed => FoldersPosition::First,
-    };
-    let arrow = if current_position == FoldersPosition::First {
-        "↑"
-    } else {
-        "↓"
-    };
-    let tooltip = if current_position == FoldersPosition::First {
-        t!("status_bar.folders_first_hint").to_string()
-    } else {
-        t!("status_bar.folders_last_hint").to_string()
+    let current_position = app.folders_position;
+    let (symbol, tooltip) = match current_position {
+        FoldersPosition::First => ("↑", t!("status_bar.folders_first_hint")),
+        FoldersPosition::Last => ("↓", t!("status_bar.folders_last_hint")),
+        FoldersPosition::Mixed => ("–", t!("status_bar.folders_mixed_hint")),
     };
 
     ui.scope(|ui| {
@@ -219,7 +209,7 @@ fn render_folders_position_button(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
             theme::color_hover()
         };
         let button_size = egui::vec2(
-            theme::ICON_SIZE_LG + theme::PADDING_SM * 2.0 + 12.0,
+            FOLDERS_POSITION_MENU_WIDTH,
             theme::ICON_SIZE_LG + theme::PADDING_SM * 2.0,
         );
         let (rect, response) = ui.allocate_exact_size(button_size, egui::Sense::click());
@@ -273,23 +263,61 @@ fn render_folders_position_button(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
             );
         }
 
+        let chevron_center = egui::pos2(rect.right() - theme::PADDING_SM - 4.0, rect.center().y);
         ui.painter().text(
-            egui::pos2(rect.right() - theme::PADDING_SM - 5.0, rect.center().y),
+            chevron_center - egui::vec2(10.0, 0.0),
             egui::Align2::CENTER_CENTER,
-            arrow,
+            symbol,
             egui::FontId::proportional(18.0),
             icon_tint,
         );
+        ui.painter().add(egui::Shape::line(
+            vec![
+                chevron_center + egui::vec2(-3.0, -1.0),
+                chevron_center + egui::vec2(0.0, 2.0),
+                chevron_center + egui::vec2(3.0, -1.0),
+            ],
+            egui::Stroke::new(1.0, icon_tint),
+        ));
+
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tooltip.as_ref())
+        });
+        let popup_id = ui.make_persistent_id("folders_position_menu");
+        if !ui.is_enabled() {
+            egui::Popup::close_id(ui.ctx(), popup_id);
+            return;
+        }
 
         let response = response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(tooltip);
-
-        if response.clicked() {
-            app.folders_position = next_position;
-            if !app.current_folder_locked {
-                app.folders_position_normal = app.folders_position;
-            }
+        let mut selected = current_position;
+        egui::Popup::menu(&response)
+            .id(popup_id)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+            .show(|ui| {
+                ui.label(t!("status_bar.folders"));
+                ui.selectable_value(
+                    &mut selected,
+                    FoldersPosition::First,
+                    t!("status_bar.folders_first"),
+                );
+                ui.selectable_value(
+                    &mut selected,
+                    FoldersPosition::Last,
+                    t!("status_bar.folders_last"),
+                );
+                ui.selectable_value(
+                    &mut selected,
+                    FoldersPosition::Mixed,
+                    t!("status_bar.folders_mixed"),
+                )
+                .on_hover_text(t!("status_bar.folders_mixed_hint"));
+            });
+        if selected != current_position {
+            app.folders_position = selected;
+            app.folders_position_normal = selected;
             app.sort_items();
             app.save_preferences();
         }

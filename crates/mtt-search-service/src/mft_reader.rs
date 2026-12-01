@@ -16,10 +16,12 @@ use windows::Win32::System::IO::DeviceIoControl;
 use crate::file_index::{FileMetrics, VolumeIndex};
 pub use file_links::{read_file_links, FileLink};
 pub use security_id::read_dir_security_id;
+pub use security_scan::read_dir_security_ids_sequential;
 
 mod file_links;
 mod file_metrics;
 mod security_id;
+mod security_scan;
 #[cfg(test)]
 mod size_scan_tests;
 

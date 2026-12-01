@@ -1,11 +1,29 @@
 //! Directory security ids, read from the MFT as LocalSystem.
 
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::file_index::VolumeIndex;
 use crate::volume_indices::VolumeIndexHandle;
 
 const BATCH: usize = 4_096;
+/// From this many queued directories, one sequential MFT pass is far cheaper
+/// than a seek per directory (hours on large hard disks).
+const SEQUENTIAL_MIN: usize = BATCH;
+
+/// One blocking fill per volume: a second caller waits and then finds the
+/// queue already read instead of starting another pass over the same disk.
+fn fill_lock(drive: char) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<char, Arc<Mutex<()>>>>> = OnceLock::new();
+    LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .entry(drive)
+        .or_default()
+        .clone()
+}
 
 /// Read the security ids of `frns`. Directories whose id cannot be read are
 /// left out; callers check those directly.
@@ -40,8 +58,14 @@ pub(crate) fn seed(vol: &mut VolumeIndex) {
 
 /// (read, total) while a client request waits for ids to be read.
 pub(crate) fn progress(vol: &VolumeIndex) -> Option<(u64, u64)> {
+    if !vol.security_ids_filling {
+        return None;
+    }
+    if let Some(scan) = vol.security_ids_scan {
+        return Some(scan);
+    }
     let pending = vol.pending_security_ids.len();
-    if !vol.security_ids_filling || pending == 0 {
+    if pending == 0 {
         return None;
     }
     let total = vol.security_ids_queued.max(pending);
@@ -72,8 +96,9 @@ fn take_batch(handle: &VolumeIndexHandle, block: bool) -> Vec<u64> {
 
 /// Read queued security ids until the queue is empty or `budget` elapses.
 /// With `block`, waits for the index lock (a client is waiting for the
-/// result, and progress is reported); otherwise yields to other writers.
-/// Returns the ids read.
+/// result, and progress is reported); otherwise yields to other writers and
+/// only reads the few directories queued by later changes. Returns the ids
+/// read.
 pub(crate) fn fill_pending(
     drive: char,
     handle: &VolumeIndexHandle,
@@ -81,18 +106,93 @@ pub(crate) fn fill_pending(
     block: bool,
     stop: impl Fn() -> bool,
 ) -> usize {
-    if block {
+    if !block {
+        let vol = handle.read();
+        if vol.security_ids_filling
+            || !vol.security_ids_seeded
+            || vol.pending_security_ids.len() >= SEQUENTIAL_MIN
+        {
+            return 0;
+        }
+        drop(vol);
+        return fill_batches(drive, handle, budget, false, stop);
+    }
+
+    let lock = fill_lock(drive);
+    let _fill = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+    let queued = {
         let mut vol = handle.write();
         seed(&mut vol);
         vol.security_ids_queued = vol.pending_security_ids.len();
         vol.security_ids_filling = vol.security_ids_queued > 0;
+        vol.security_ids_queued
+    };
+    let mut read = 0;
+    if queued >= SEQUENTIAL_MIN {
+        read += fill_sequential(drive, handle, &stop);
     }
-    let read = fill_batches(drive, handle, budget, block, stop);
-    if block {
-        let mut vol = handle.write();
-        vol.security_ids_filling = false;
-        vol.security_ids_queued = 0;
+    read += fill_batches(drive, handle, budget, true, &stop);
+    let mut vol = handle.write();
+    vol.security_ids_filling = false;
+    vol.security_ids_queued = 0;
+    vol.security_ids_scan = None;
+    read
+}
+
+/// Store ids read for directories taken from the queue. A directory queued
+/// again meanwhile (its security changed, or its FRN was reused) keeps no id
+/// until it is read again; a deleted one gets none.
+fn store_read_ids(vol: &mut VolumeIndex, ids: impl IntoIterator<Item = (u64, u32)>) -> usize {
+    let mut stored = 0;
+    for (frn, id) in ids {
+        if !vol.pending_security_ids.contains(&frn)
+            && vol.records.get(&frn).is_some_and(|record| record.is_dir())
+        {
+            vol.dir_security_ids.insert(frn, id);
+            stored += 1;
+        }
     }
+    stored
+}
+
+/// Read every queued id in one sequential pass over the MFT. Directories the
+/// pass found no id for stay unread (they are checked live); directories
+/// queued during the pass are left for the batch reader.
+fn fill_sequential(drive: char, handle: &VolumeIndexHandle, stop: &impl Fn() -> bool) -> usize {
+    let started = Instant::now();
+    // Taken out of the queue first, so changes during the pass queue again.
+    let queued: HashSet<u64> = std::mem::take(&mut handle.write().pending_security_ids);
+    let scanned = crate::mft_reader::read_dir_security_ids_sequential(
+        drive,
+        |done, total| handle.write().security_ids_scan = Some((done, total)),
+        stop,
+    );
+    let ids = match scanned {
+        Ok(ids) => ids,
+        Err(error) => {
+            eprintln!(
+                "[SCOPE] {drive}:\\ sequential security id read failed: {}",
+                crate::redact_paths(&error)
+            );
+            let mut vol = handle.write();
+            vol.security_ids_scan = None;
+            vol.pending_security_ids.extend(queued);
+            return 0;
+        }
+    };
+    let mut vol = handle.write();
+    vol.security_ids_scan = None;
+    let read = store_read_ids(
+        &mut vol,
+        ids.into_iter().filter(|(frn, _)| queued.contains(frn)),
+    );
+    // Persist the result so the next start restores it.
+    vol.binary_dirty = true;
+    eprintln!(
+        "[SCOPE] {drive}:\\ sequential security id read: queued={} read={read} ms={}",
+        queued.len(),
+        started.elapsed().as_millis()
+    );
     read
 }
 
@@ -112,9 +212,8 @@ fn fill_batches(
         }
         match read_ids(drive, &batch) {
             Ok(ids) => {
-                read += ids.len();
                 let mut vol = handle.write();
-                vol.dir_security_ids.extend(ids);
+                read += store_read_ids(&mut vol, ids);
                 // Persist a completed fill so the next start restores it.
                 if vol.pending_security_ids.is_empty() {
                     vol.binary_dirty = true;
@@ -183,5 +282,56 @@ mod tests {
         assert!(!vol.security_ids_filling);
         assert_eq!(vol.pending_security_ids.len(), 1);
         assert_eq!(progress(&vol), None);
+    }
+
+    fn many_dirs(drive: char) -> VolumeIndexHandle {
+        let mut index = VolumeIndex::empty(drive);
+        assert!(index.insert_record(5, "", 5, true, false));
+        for frn in 100..100 + SEQUENTIAL_MIN as u64 {
+            assert!(index.insert_record(frn, &format!("d{frn}"), 5, true, false));
+        }
+        crate::volume_indices::handle_from(index)
+    }
+
+    #[test]
+    fn background_fill_leaves_large_queues_to_the_sequential_pass() {
+        let handle = many_dirs('#');
+        assert_eq!(fill_pending('#', &handle, None, false, || false), 0);
+        assert!(
+            !handle.read().security_ids_seeded,
+            "the blocking fill seeds"
+        );
+        handle.write().security_ids_seeded = true;
+        seed(&mut handle.write());
+        assert_eq!(fill_pending('#', &handle, None, false, || false), 0);
+    }
+
+    #[test]
+    fn failed_sequential_pass_falls_back_and_clears_progress() {
+        // Drive '#' cannot be opened: both the pass and the batches fail.
+        let handle = many_dirs('#');
+        assert_eq!(fill_pending('#', &handle, None, true, || false), 0);
+        let vol = handle.read();
+        assert!(!vol.security_ids_filling);
+        assert_eq!(vol.security_ids_scan, None);
+        assert_eq!(vol.pending_security_ids.len(), SEQUENTIAL_MIN + 1);
+        assert_eq!(progress(&vol), None);
+    }
+
+    #[test]
+    fn ids_of_requeued_or_deleted_directories_are_not_stored() {
+        let mut index = VolumeIndex::empty('C');
+        assert!(index.insert_record(5, "", 5, true, false));
+        assert!(index.insert_record(10, "read", 5, true, false));
+        assert!(index.insert_record(11, "changed", 5, true, false));
+        assert!(index.insert_record(20, "file.txt", 5, false, false));
+        // Security of 11 changed while it was being read.
+        index.pending_security_ids.insert(11);
+
+        let stored = store_read_ids(&mut index, [(10, 1), (11, 2), (12, 3), (20, 4)]);
+
+        assert_eq!(stored, 1);
+        assert_eq!(index.dir_security_ids, HashMap::from([(10, 1)]));
+        assert!(index.pending_security_ids.contains(&11));
     }
 }

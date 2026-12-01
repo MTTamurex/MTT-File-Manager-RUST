@@ -153,6 +153,8 @@ pub struct VolumeIndex {
     /// A client request is waiting for queued ids to be read; only then is
     /// progress reported (background fills are invisible to the user).
     pub security_ids_filling: bool,
+    /// (MFT records read, total) while a sequential security id pass runs.
+    pub security_ids_scan: Option<(u64, u64)>,
     /// Extra parent FRNs for hardlinked files.  Key: child FRN, Value:
     /// additional parent FRNs beyond the primary one in `FileRecord.parent_ref`.
     /// Populated during MFT enumeration, consumed by `rebuild_children()`.
@@ -203,6 +205,7 @@ impl VolumeIndex {
             security_ids_seeded: false,
             security_ids_queued: 0,
             security_ids_filling: false,
+            security_ids_scan: None,
             hardlink_parents: HashMap::new(),
             reparse_points: HashSet::new(),
             hardlink_data_complete: false,
@@ -240,6 +243,7 @@ impl VolumeIndex {
             security_ids_seeded: false,
             security_ids_queued: 0,
             security_ids_filling: false,
+            security_ids_scan: None,
             hardlink_parents: HashMap::new(),
             reparse_points: HashSet::new(),
             hardlink_data_complete: false,
@@ -277,6 +281,7 @@ impl VolumeIndex {
             security_ids_seeded: false,
             security_ids_queued: 0,
             security_ids_filling: false,
+            security_ids_scan: None,
             hardlink_parents: HashMap::new(),
             reparse_points: HashSet::new(),
             hardlink_data_complete: false,
@@ -668,6 +673,7 @@ impl VolumeIndex {
         self.security_ids_seeded = false;
         self.security_ids_queued = 0;
         self.security_ids_filling = false;
+        self.security_ids_scan = None;
         self.journal_refresh_in_progress = false;
         self.hardlink_parents.clear();
         self.reparse_points.clear();
