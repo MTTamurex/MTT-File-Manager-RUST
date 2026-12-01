@@ -105,22 +105,11 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
         return;
     }
 
-    if app.global_search.loading
-        && app.global_search.pending_query_dispatch_at.is_none()
-        && app
-            .global_search
-            .in_flight_started_at
-            .is_some_and(|started_at| {
-                started_at.elapsed() >= std::time::Duration::from_millis(SEARCH_LOADING_TIMEOUT_MS)
-            })
+    if app
+        .global_search
+        .expire_search_if_due(Duration::from_millis(SEARCH_LOADING_TIMEOUT_MS))
     {
-        app.global_search.invalidate_search();
         log::warn!("[GLOBAL-SEARCH] Search watchdog released stuck loading state");
-        app.global_search.loading = false;
-        app.global_search.in_flight_query = None;
-        app.global_search.in_flight_started_at = None;
-        app.global_search.next_page = None;
-        app.global_search.total_matches = None;
         let _ = app
             .global_search
             .sender
@@ -709,6 +698,10 @@ fn render_filter_controls(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
     ui.add_space(4.0);
 
     // Row 3: created date filters
+    let previous_dates = (
+        app.global_search.created_after,
+        app.global_search.created_before,
+    );
     ui.horizontal(|ui| {
         let label_color = egui::Color32::from_gray(140);
 
@@ -807,6 +800,16 @@ fn render_filter_controls(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
             app.global_search.clear_result_selection();
         }
     });
+    if app.global_search.regex_error == Some(RegexSearchError::MatchFailed)
+        && previous_dates
+            != (
+                app.global_search.created_after,
+                app.global_search.created_before,
+            )
+    {
+        query_dispatch::schedule_typed_query(&mut app.global_search, std::time::Instant::now());
+        ui.ctx().request_repaint();
+    }
 }
 
 /// Fixed width of the tag filter popup (pixels).

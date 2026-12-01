@@ -70,6 +70,9 @@ pub(super) fn refilter_if_changed(search: &mut GlobalSearchState, ctx: &egui::Co
         return;
     }
     search.invalidate_search();
+    if search.search_mode == SearchMode::Regex {
+        search.cancel_tagged_results_request();
+    }
     search.regex_error = None;
     search.next_page = None;
     search.total_matches = None;
@@ -125,6 +128,42 @@ pub(super) fn dispatch_if_due(search: &mut GlobalSearchState, ctx: &egui::Contex
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_regex_filters_cancels_tagged_work_before_dispatching_the_replacement() {
+        use crate::app::global_search_state::GlobalSearchTagFilter;
+        use crate::workers::tagged_results_worker::TaggedResultsCacheKey;
+
+        let (sender, requests) = std::sync::mpsc::channel();
+        let (_, responses) = std::sync::mpsc::channel();
+        let mut search = GlobalSearchState::new(sender, responses);
+        let ctx = egui::Context::default();
+        search.query = r"\.txt$".into();
+        search.search_mode = SearchMode::Regex;
+        let old_key = TaggedResultsCacheKey::new(&search, GlobalSearchTagFilter::Any, 0);
+        let old_request = search.next_tagged_results_request_id();
+        search.tagged_results_inflight = Some((old_request, old_key.clone()));
+
+        search.drive_filter = Some('D');
+        refilter_if_changed(&mut search, &ctx);
+
+        let new_key = TaggedResultsCacheKey::new(&search, GlobalSearchTagFilter::Any, 0);
+        assert_ne!(old_key, new_key);
+        assert!(search.tagged_results_inflight.is_none());
+        assert_ne!(
+            search
+                .tagged_results_active_request_id
+                .load(std::sync::atomic::Ordering::Relaxed),
+            old_request,
+        );
+
+        dispatch_if_due(&mut search, &ctx);
+        assert!(matches!(
+            requests.try_recv().unwrap(),
+            GlobalSearchRequest::Search { filter, mode: SearchMode::Regex, .. }
+                if filter.drive == Some('D')
+        ));
+    }
 
     #[test]
     fn switching_modes_reschedules_the_same_text_and_cancels_the_previous_query() {

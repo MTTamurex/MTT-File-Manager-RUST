@@ -170,12 +170,14 @@ fn read_batch(
     let mut dir_path_cache = HashMap::new();
     let mut scanned_through = None;
     let check_interval = matcher.progress_check_interval(CONNECTION_CHECK_INTERVAL);
+    let regex = matches!(matcher, QueryMatcher::Regex(_));
     for (position, (&frn, record)) in index.records.iter_sorted_after(after).enumerate() {
-        if (position + 1).is_multiple_of(check_interval) {
+        let check_connection_now = (position + 1).is_multiple_of(check_interval);
+        if check_connection_now {
             check_connection()?;
-            if Instant::now() >= deadline {
-                return Ok(batch(results, BatchEnd::BudgetExhausted, scanned_through));
-            }
+        }
+        if (regex || check_connection_now) && Instant::now() >= deadline {
+            return Ok(batch(results, BatchEnd::BudgetExhausted, scanned_through));
         }
         scanned_through = Some(frn);
 

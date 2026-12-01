@@ -661,8 +661,8 @@ fn visit_volume_matching(
             }
         }
         NameMatcher::Regex(regex) => {
-            for (position, item) in volume.items.iter().enumerate() {
-                if position.is_multiple_of(32) && is_cancelled() {
+            for item in &volume.items {
+                if is_cancelled() {
                     break;
                 }
                 if passes_filter(item)

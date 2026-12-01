@@ -1,18 +1,22 @@
 use pcre2_oxide::raw::{
-    compile, match_pattern, Code, CompileContext, MatchContext, MatchData, PCRE2_CASELESS,
-    PCRE2_ERROR_NOMATCH, PCRE2_UCP, PCRE2_UTF,
+    compile, match_pattern, Code, CompileContext, MatchContext, MatchData, PCRE2_AUTO_CALLOUT,
+    PCRE2_CASELESS, PCRE2_ERROR_CALLOUT, PCRE2_ERROR_NOMATCH, PCRE2_UCP, PCRE2_UTF,
 };
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 
 use crate::MAX_QUERY_TEXT_LEN;
 
 pub const INVALID_REGEX: &str = "Invalid regular expression";
 pub const REGEX_MATCH_FAILED: &str = "Regular expression matching did not complete";
+const MAX_CALLOUTS_PER_NAME: u32 = 25_000;
 
 /// One compiled PCRE2 pattern and the scratch space reused for each name.
 pub struct RegexNameQuery {
     code: Code,
     context: MatchContext,
     data: MatchData,
+    callouts: Arc<AtomicU32>,
 }
 
 impl RegexNameQuery {
@@ -27,7 +31,7 @@ impl RegexNameQuery {
         // Everything's filename regex also matches Unicode digits with \d.
         let code = compile(
             pattern.as_bytes(),
-            PCRE2_CASELESS | PCRE2_UTF | PCRE2_UCP,
+            PCRE2_CASELESS | PCRE2_UTF | PCRE2_UCP | PCRE2_AUTO_CALLOUT,
             Some(&compile_context),
         )
         .map_err(|_| INVALID_REGEX)?;
@@ -37,15 +41,28 @@ impl RegexNameQuery {
         context.set_match_limit(10_000);
         context.set_depth_limit(512);
         context.set_heap_limit(1_024); // KiB
+
+        // Unlike the per-start match limit, this counter covers the whole name.
+        let callouts = Arc::new(AtomicU32::new(0));
+        let count = Arc::clone(&callouts);
+        context.set_callout(Some(Arc::new(move |_| {
+            if count.fetch_add(1, Ordering::Relaxed) >= MAX_CALLOUTS_PER_NAME {
+                PCRE2_ERROR_CALLOUT
+            } else {
+                0
+            }
+        })));
         Ok(Self {
             code,
             context,
             // Only the overall match is needed; backreferences still work.
             data: MatchData::new(1),
+            callouts,
         })
     }
 
     pub fn matches(&mut self, name: &str) -> Result<bool, &'static str> {
+        self.callouts.store(0, Ordering::Relaxed);
         match match_pattern(
             &self.code,
             name.as_bytes(),
@@ -109,5 +126,19 @@ mod tests {
         assert_eq!(matcher.matches(&expensive_name), Err(REGEX_MATCH_FAILED));
         assert_eq!(matcher.matches("aa1"), Ok(true));
         assert_eq!(matcher.matches("file.txt"), Ok(false));
+    }
+
+    #[test]
+    fn unanchored_matching_shares_one_budget_across_start_positions() {
+        let name = "a".repeat(245) + ".txt";
+        let anchored = r"(*NO_START_OPT)^(?:a|aa){9}(?=b)";
+        let unanchored = r"(*NO_START_OPT)(?:a|aa){9}(?=b)";
+        assert_eq!(
+            RegexNameQuery::new(anchored).unwrap().matches(&name),
+            Ok(false)
+        );
+        let mut matcher = RegexNameQuery::new(unanchored).unwrap();
+        assert_eq!(matcher.matches(&name), Err(REGEX_MATCH_FAILED));
+        assert_eq!(matcher.matches("aaaaaaaaab.txt"), Ok(true));
     }
 }

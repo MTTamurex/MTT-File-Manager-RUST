@@ -2,7 +2,7 @@
 
 use crate::app::{global_search_state::RegexSearchError, state::ImageViewerApp};
 use crate::workers::global_search_worker::GlobalSearchResponse;
-use crate::workers::tagged_results_worker::TaggedResultsResponse;
+use crate::workers::tagged_results_worker::{TaggedResultsCacheKey, TaggedResultsResponse};
 use eframe::egui;
 use mtt_search_protocol::search_pattern::{
     SearchMode, INVALID_REGEX, REGEX_MATCH_FAILED, REGEX_UNSUPPORTED,
@@ -161,10 +161,17 @@ impl ImageViewerApp {
                                 INVALID_REGEX => Some(RegexSearchError::InvalidPattern),
                                 REGEX_MATCH_FAILED => Some(RegexSearchError::MatchFailed),
                                 REGEX_UNSUPPORTED => Some(RegexSearchError::UnsupportedService),
+                                _ if message.starts_with("Search service timeout ") => {
+                                    Some(RegexSearchError::TimedOut)
+                                }
                                 _ => None,
                             };
-                            if let Some(error) = regex_error {
-                                self.global_search.fail_regex_search(error);
+                            match regex_error {
+                                Some(RegexSearchError::TimedOut) => {
+                                    self.global_search.time_out_search();
+                                }
+                                Some(error) => self.global_search.fail_regex_search(error),
+                                None => {}
                             }
                         }
                     }
@@ -230,22 +237,13 @@ impl ImageViewerApp {
     }
 
     pub(super) fn maintain_global_search_while_backgrounded(&mut self) {
-        if !self.global_search.loading
-            || self.global_search.pending_query_dispatch_at.is_some()
-            || self
-                .global_search
-                .in_flight_started_at
-                .is_none_or(|started_at| started_at.elapsed() < SEARCH_LOADING_TIMEOUT)
+        if !self
+            .global_search
+            .expire_search_if_due(SEARCH_LOADING_TIMEOUT)
         {
             return;
         }
 
-        self.global_search.loading = false;
-        self.global_search.invalidate_search();
-        self.global_search.in_flight_query = None;
-        self.global_search.in_flight_started_at = None;
-        self.global_search.next_page = None;
-        self.global_search.total_matches = None;
         let _ = self
             .global_search
             .sender
@@ -307,15 +305,14 @@ fn apply_tagged_results_response(app: &mut ImageViewerApp, response: TaggedResul
     }
     app.global_search.tagged_results_inflight = None;
 
-    let current_key = (
-        app.global_search.query.clone(),
+    let current_key = TaggedResultsCacheKey::new(
+        &app.global_search,
         app.expanded_global_tag_filter(),
         app.tag_assignments_epoch,
-        app.global_search.search_mode,
     );
     if current_key != response.cache_key
         || matches!(
-            current_key.1,
+            current_key.tag_filter,
             crate::app::global_search_state::GlobalSearchTagFilter::All
         )
     {

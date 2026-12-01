@@ -1,8 +1,37 @@
-use mtt_search_protocol::name_query::NameQuery;
+use std::time::Duration;
 
-use super::GlobalSearchState;
+use mtt_search_protocol::name_query::NameQuery;
+use mtt_search_protocol::search_pattern::SearchMode;
+
+use super::{GlobalSearchState, RegexSearchError};
 
 impl GlobalSearchState {
+    pub(crate) fn expire_search_if_due(&mut self, timeout: Duration) -> bool {
+        if !self.loading
+            || self.pending_query_dispatch_at.is_some()
+            || self
+                .in_flight_started_at
+                .is_none_or(|started_at| started_at.elapsed() < timeout)
+        {
+            return false;
+        }
+        self.time_out_search();
+        true
+    }
+
+    pub(crate) fn time_out_search(&mut self) {
+        self.invalidate_search();
+        self.loading = false;
+        self.in_flight_query = None;
+        self.in_flight_started_at = None;
+        self.next_page = None;
+        self.total_matches = None;
+        if self.search_mode == SearchMode::Regex {
+            self.cancel_tagged_results_request();
+            self.regex_error = Some(RegexSearchError::TimedOut);
+        }
+    }
+
     /// Start a new query from the rows already on screen: rows that also match
     /// `query` stay (they are results of it too), the rest go. The list
     /// narrows on the keystroke instead of blanking until the first page of
@@ -43,7 +72,7 @@ impl GlobalSearchState {
 mod tests {
     use mtt_search_protocol::SearchResultItem;
 
-    use super::GlobalSearchState;
+    use super::{Duration, GlobalSearchState, RegexSearchError, SearchMode};
 
     fn row(name: &str) -> SearchResultItem {
         SearchResultItem {
@@ -75,5 +104,27 @@ mod tests {
         assert_eq!(search.service_results_prefix_len, 1);
         assert_eq!(search.selected_index, None);
         assert!(search.next_page.is_none());
+    }
+
+    #[test]
+    fn regex_timeout_invalidates_pending_responses_and_preserves_partial_results() {
+        let (sender, _) = std::sync::mpsc::channel();
+        let (_, receiver) = std::sync::mpsc::channel();
+        let mut search = GlobalSearchState::new(sender, receiver);
+        search.search_mode = SearchMode::Regex;
+        search.loading = true;
+        search.in_flight_started_at = Some(std::time::Instant::now() - Duration::from_secs(12));
+        search.results = vec![row("file.txt")];
+        search.total_matches = Some(100);
+        search.next_page = Some(crate::workers::global_search_worker::PageCursor::Session(1));
+        let previous = search.search_cancellation.clone();
+        assert!(!search.expire_search_if_due(Duration::from_secs(60)));
+        assert!(search.expire_search_if_due(Duration::from_secs(10)));
+        assert_eq!(search.regex_error, Some(RegexSearchError::TimedOut));
+        assert!(previous.is_cancelled());
+        assert!(!search.loading);
+        assert!(search.next_page.is_none());
+        assert!(search.total_matches.is_none());
+        assert_eq!(search.results.len(), 1);
     }
 }

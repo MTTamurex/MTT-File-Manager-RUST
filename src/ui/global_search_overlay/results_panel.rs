@@ -1,9 +1,11 @@
 use crate::app::global_search_state::{GlobalSearchTagFilter, RegexSearchError};
 use crate::app::shortcuts::ShortcutAction;
 use crate::app::state::ImageViewerApp;
-use crate::workers::tagged_results_worker::{normalize_search_path_key, TaggedResultsRequest};
+use crate::workers::tagged_results_worker::{
+    normalize_search_path_key, TaggedResultsCacheKey, TaggedResultsRequest,
+};
 use eframe::egui;
-use mtt_search_protocol::search_pattern::SearchPattern;
+use mtt_search_protocol::search_pattern::{SearchMode, SearchPattern};
 use rust_i18n::t;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -87,6 +89,7 @@ pub(super) fn render_results_panel(
             Some(match error {
                 RegexSearchError::InvalidPattern => t!("search.regex_invalid"),
                 RegexSearchError::MatchFailed => t!("search.regex_match_failed"),
+                RegexSearchError::TimedOut => t!("search.regex_timed_out"),
                 RegexSearchError::UnsupportedService => t!("search.regex_unsupported"),
             })
         } else if waiting {
@@ -153,7 +156,9 @@ pub(super) fn render_results_panel(
     // Header with count.
     ui.horizontal(|ui| {
         let shown_count = filtered_indices.len() as u64;
-        let header_text = if let Some(total_matches) = app.global_search.total_matches {
+        let header_text = if app.global_search.regex_error == Some(RegexSearchError::TimedOut) {
+            t!("search.regex_timed_out").to_string()
+        } else if let Some(total_matches) = app.global_search.total_matches {
             t!(
                 "search.results_count",
                 shown = shown_count,
@@ -618,6 +623,9 @@ fn ensure_tagged_results_for_active_filter(app: &mut ImageViewerApp) {
         clear_tagged_results(app);
         return;
     }
+    if pattern.mode == SearchMode::Regex && app.global_search.pending_query_dispatch_at.is_some() {
+        return;
+    }
 
     let tag_filter = app.expanded_global_tag_filter();
     if !tag_filter_is_active(&tag_filter) {
@@ -625,12 +633,8 @@ fn ensure_tagged_results_for_active_filter(app: &mut ImageViewerApp) {
         return;
     }
 
-    let cache_key = (
-        app.global_search.query.clone(),
-        tag_filter.clone(),
-        app.tag_assignments_epoch,
-        app.global_search.search_mode,
-    );
+    let cache_key =
+        TaggedResultsCacheKey::new(&app.global_search, tag_filter, app.tag_assignments_epoch);
     if app.global_search.tagged_results_cache_key.as_ref() == Some(&cache_key) {
         return;
     }

@@ -62,15 +62,8 @@ pub(crate) fn build_filtered_indices(
         // Created date filter: pending metadata remains visible until the request resolves.
         if created_after.is_some() || created_before.is_some() {
             if let Some(CreatedMetadataState::Available(cached_ts)) = created_ts_cache.get(idx) {
-                if let Some(after) = created_after {
-                    if *cached_ts < after {
-                        continue;
-                    }
-                }
-                if let Some(before) = created_before {
-                    if *cached_ts > before {
-                        continue;
-                    }
+                if !created_date_matches(*cached_ts, created_after, created_before) {
+                    continue;
                 }
             } else if matches!(
                 created_ts_cache.get(idx),
@@ -118,6 +111,14 @@ pub(crate) fn build_filtered_indices(
     filtered
 }
 
+pub(crate) fn created_date_matches(
+    timestamp: u64,
+    after: Option<u64>,
+    before: Option<u64>,
+) -> bool {
+    after.is_none_or(|after| timestamp >= after) && before.is_none_or(|before| timestamp <= before)
+}
+
 pub(crate) fn available_drives(results: &[mtt_search_protocol::SearchResultItem]) -> Vec<char> {
     let mut drives: Vec<char> = results
         .iter()
@@ -138,7 +139,7 @@ pub(super) fn drive_choices(available: &[char], selected: Option<char>) -> Vec<c
     choices
 }
 
-pub(super) fn extract_drive_letter(path: &str) -> Option<char> {
+pub(crate) fn extract_drive_letter(path: &str) -> Option<char> {
     use std::path::{Component, Path, Prefix};
 
     // Accept regular and verbatim Windows paths:

@@ -108,6 +108,7 @@ pub struct GlobalSearchFilters {
 pub(crate) enum RegexSearchError {
     InvalidPattern,
     MatchFailed,
+    TimedOut,
     UnsupportedService,
 }
 
@@ -259,6 +260,8 @@ impl GlobalSearchState {
         self.invalidate_search();
         self.clear_transient_results();
         self.loading = false;
+        self.pending_query_dispatch_at = None;
+        self.pending_query_typed_at = None;
         self.in_flight_query = None;
         self.in_flight_started_at = None;
         self.regex_error = Some(error);

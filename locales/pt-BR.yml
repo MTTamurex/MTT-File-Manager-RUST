@@ -541,6 +541,7 @@ search:
   regex_hint: "Buscar nomes de arquivos e pastas por expressão regular PCRE2 (ignora maiúsculas e minúsculas por padrão)"
   regex_invalid: "Expressão regular inválida ou complexa demais."
   regex_match_failed: "Não foi possível concluir a busca com a expressão regular. Tente simplificar o padrão."
+  regex_timed_out: "A busca por expressão regular excedeu o tempo limite."
   regex_unsupported: "Esta versão do serviço de busca não oferece suporte a expressões regulares. Atualize o serviço."
   searching: "Buscando..."
   no_results: "Nenhum resultado encontrado"

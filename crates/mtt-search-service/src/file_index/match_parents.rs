@@ -41,6 +41,7 @@ pub(crate) fn visit_match_parents<'a>(
     };
     let _active_operation = crate::memory_trim::begin_active_operation("count");
     let check_interval = matcher.progress_check_interval(PROGRESS_CHECK_INTERVAL);
+    let regex = matches!(matcher, QueryMatcher::Regex(_));
 
     for handle in handles {
         let mut after = None;
@@ -68,11 +69,13 @@ pub(crate) fn visit_match_parents<'a>(
                         volume_done = false;
                         break;
                     }
-                    if examined != 0 && examined.is_multiple_of(check_interval) {
+                    let check_connection_now =
+                        examined != 0 && examined.is_multiple_of(check_interval);
+                    if check_connection_now {
                         check_connection()?;
-                        if Instant::now() >= deadline {
-                            return Ok(false);
-                        }
+                    }
+                    if (regex || check_connection_now) && Instant::now() >= deadline {
+                        return Ok(false);
                     }
                     after = Some(frn);
                     if frn == ROOT_FRN {

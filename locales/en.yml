@@ -541,6 +541,7 @@ search:
   regex_hint: "Match file and folder names with a PCRE2 regular expression (case-insensitive by default)"
   regex_invalid: "Invalid or too complex regular expression."
   regex_match_failed: "The regular expression search could not finish. Try simplifying the pattern."
+  regex_timed_out: "The regular expression search timed out."
   regex_unsupported: "This version of the search service does not support regular expressions. Update the service."
   searching: "Searching..."
   no_results: "No results found"
