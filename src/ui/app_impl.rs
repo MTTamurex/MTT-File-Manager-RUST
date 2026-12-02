@@ -798,6 +798,7 @@ impl eframe::App for ImageViewerApp {
         if self.pending_drag_move_confirmation.is_some() && self.is_item_dragging {
             self.cancel_item_drag();
         }
+        self.cancel_stale_item_drag(ctx);
 
         // Keep drag feedback on top and avoid cursor override by later widgets.
         if self.is_item_dragging

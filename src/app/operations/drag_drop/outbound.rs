@@ -46,7 +46,7 @@ impl ImageViewerApp {
         true
     }
 
-    fn arm_outbound_drag_input_guard(&mut self) {
+    pub(super) fn arm_outbound_drag_input_guard(&mut self) {
         self.outbound_drag_input_guard =
             OutboundDragInputGuard::armed(key_state::is_primary_mouse_button_down());
     }

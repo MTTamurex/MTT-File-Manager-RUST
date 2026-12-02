@@ -1,7 +1,10 @@
 use super::validation::{should_confirm_drag_move, DragDropOperation};
-use crate::app::drag_drop_state::{ItemDragOrigin, PendingDragMoveConfirmation};
+use crate::app::drag_drop_state::{
+    ItemDragOrigin, PendingDragMoveConfirmation, StaleItemDragCheck,
+};
 use crate::app::state::ImageViewerApp;
 use crate::workers::file_operation_worker::FileOperationRequest;
+use eframe::egui;
 
 impl ImageViewerApp {
     /// Uses the modifiers held at release, not those held when the drag started.
@@ -70,5 +73,36 @@ impl ImageViewerApp {
             self.clear_selection_after_drag_file_operation(Some(&source_folder));
         }
         self.ui_ctx.request_repaint();
+    }
+
+    /// Cancels a drag whose primary-button release went to another window.
+    pub(crate) fn cancel_stale_item_drag(&mut self, ctx: &egui::Context) {
+        let dragging =
+            self.is_item_dragging && !self.file_panel_input_blocked_by_drag_move_confirmation();
+        let (primary_pressed, primary_released) = ctx.input(|input| {
+            (
+                input.pointer.primary_pressed(),
+                input.pointer.primary_released(),
+            )
+        });
+        let os_primary_down =
+            dragging && crate::infrastructure::windows::key_state::is_primary_mouse_button_down();
+        match self.stale_item_drag_monitor.update(
+            dragging,
+            primary_pressed,
+            primary_released,
+            os_primary_down,
+        ) {
+            StaleItemDragCheck::Keep => {}
+            StaleItemDragCheck::Recheck => ctx.request_repaint(),
+            StaleItemDragCheck::Cancel => {
+                log::warn!("[DRAG] Cancelling item drag whose button release was lost");
+                self.cancel_item_drag();
+                // egui still reports the button down, so the file view would
+                // restart the drag on the next pass until a fresh press arrives.
+                self.arm_outbound_drag_input_guard();
+                ctx.request_repaint();
+            }
+        }
     }
 }

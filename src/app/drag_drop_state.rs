@@ -36,6 +36,64 @@ impl OutboundDragInputGuard {
     }
 }
 
+/// Frames the physical primary button may read as up before egui delivers the
+/// release event. One frame covers a release that lands mid-pass.
+const STALE_DRAG_BUTTON_UP_FRAMES: u8 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StaleItemDragCheck {
+    Keep,
+    /// The button is physically up but egui has not reported the release yet.
+    Recheck,
+    Cancel,
+}
+
+/// Detects an item drag whose release went to another window (for example the
+/// button was released after Alt+Tab). egui keeps the button down in that case,
+/// so the drag would otherwise complete on the next click wherever it lands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StaleItemDragMonitor {
+    drag_seen: bool,
+    button_up_frames: u8,
+}
+
+impl StaleItemDragMonitor {
+    pub fn update(
+        &mut self,
+        dragging: bool,
+        primary_pressed: bool,
+        primary_released: bool,
+        os_primary_down: bool,
+    ) -> StaleItemDragCheck {
+        if !dragging {
+            *self = Self::default();
+            return StaleItemDragCheck::Keep;
+        }
+        let drag_started_this_pass = !self.drag_seen;
+        self.drag_seen = true;
+        if primary_released {
+            self.button_up_frames = 0;
+            return StaleItemDragCheck::Keep;
+        }
+        // A drag holds the button, so a new press proves the release was missed.
+        if primary_pressed && !drag_started_this_pass {
+            *self = Self::default();
+            return StaleItemDragCheck::Cancel;
+        }
+        if os_primary_down {
+            self.button_up_frames = 0;
+            return StaleItemDragCheck::Keep;
+        }
+        self.button_up_frames = self.button_up_frames.saturating_add(1);
+        if self.button_up_frames >= STALE_DRAG_BUTTON_UP_FRAMES {
+            *self = Self::default();
+            StaleItemDragCheck::Cancel
+        } else {
+            StaleItemDragCheck::Recheck
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PendingDragMoveConfirmation {
     pub paths: Vec<PathBuf>,
@@ -62,7 +120,7 @@ impl PendingDragMoveConfirmation {
 
 #[cfg(test)]
 mod tests {
-    use super::OutboundDragInputGuard;
+    use super::{OutboundDragInputGuard, StaleItemDragCheck, StaleItemDragMonitor};
 
     #[test]
     fn outbound_guard_requires_release_then_a_new_press() {
@@ -114,6 +172,80 @@ mod tests {
         assert_eq!(
             guard.update(false, false),
             OutboundDragInputGuard::WaitingForNewPress
+        );
+    }
+
+    #[test]
+    fn stale_drag_monitor_keeps_a_held_drag() {
+        let mut monitor = StaleItemDragMonitor::default();
+        for _ in 0..5 {
+            assert_eq!(
+                monitor.update(true, false, false, true),
+                StaleItemDragCheck::Keep
+            );
+        }
+    }
+
+    #[test]
+    fn stale_drag_monitor_waits_one_pass_for_a_late_release_event() {
+        let mut monitor = StaleItemDragMonitor::default();
+        assert_eq!(
+            monitor.update(true, false, false, true),
+            StaleItemDragCheck::Keep
+        );
+        assert_eq!(
+            monitor.update(true, false, false, false),
+            StaleItemDragCheck::Recheck
+        );
+        assert_eq!(
+            monitor.update(true, false, true, false),
+            StaleItemDragCheck::Keep
+        );
+    }
+
+    #[test]
+    fn stale_drag_monitor_cancels_when_button_stays_up_without_release() {
+        let mut monitor = StaleItemDragMonitor::default();
+        assert_eq!(
+            monitor.update(true, false, false, false),
+            StaleItemDragCheck::Recheck
+        );
+        assert_eq!(
+            monitor.update(true, false, false, false),
+            StaleItemDragCheck::Cancel
+        );
+    }
+
+    #[test]
+    fn stale_drag_monitor_cancels_on_a_new_press_after_returning() {
+        let mut monitor = StaleItemDragMonitor::default();
+        assert_eq!(
+            monitor.update(true, false, false, true),
+            StaleItemDragCheck::Keep
+        );
+        assert_eq!(
+            monitor.update(true, true, false, true),
+            StaleItemDragCheck::Cancel
+        );
+    }
+
+    #[test]
+    fn stale_drag_monitor_ignores_the_press_of_a_drag_starting_this_pass() {
+        let mut monitor = StaleItemDragMonitor::default();
+        assert_eq!(
+            monitor.update(true, true, false, true),
+            StaleItemDragCheck::Keep
+        );
+    }
+
+    #[test]
+    fn stale_drag_monitor_resets_between_drags() {
+        let mut monitor = StaleItemDragMonitor::default();
+        monitor.update(true, false, false, true);
+        monitor.update(false, false, false, true);
+        assert_eq!(
+            monitor.update(true, true, false, true),
+            StaleItemDragCheck::Keep
         );
     }
 }

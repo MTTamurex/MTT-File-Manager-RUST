@@ -375,8 +375,9 @@ pub struct ImageViewerApp {
     pub is_item_dragging: bool,
     pub item_drag_origin: crate::app::drag_drop_state::ItemDragOrigin,
     /// Prevents stale egui pointer state from restarting a drag after the native
-    /// OLE loop consumes a mouse-release event outside the app.
+    /// OLE loop or another window consumes the mouse-release event.
     pub outbound_drag_input_guard: OutboundDragInputGuard,
+    pub stale_item_drag_monitor: crate::app::drag_drop_state::StaleItemDragMonitor,
     pub drag_payload_paths: Vec<PathBuf>,
     pub drag_payload_is_single_directory: bool,
     pub drag_source_folder: Option<PathBuf>,

@@ -576,6 +576,7 @@ impl ImageViewerApp {
             item_drag_origin: crate::app::drag_drop_state::ItemDragOrigin::FileView,
             outbound_drag_input_guard:
                 crate::app::drag_drop_state::OutboundDragInputGuard::Inactive,
+            stale_item_drag_monitor: Default::default(),
             drag_payload_paths: Vec::new(),
             drag_payload_is_single_directory: false,
             drag_source_folder: None,
