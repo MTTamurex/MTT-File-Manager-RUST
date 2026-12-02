@@ -1,14 +1,24 @@
 //! A non-activating, mouse-transparent native viewport for a picked-up tab.
 use crate::ui::tab_bar::detach::NativePointer;
 use eframe::egui::{self, layers::ShapeIdx};
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 mod native_frame;
+mod tab_region;
 
 // Transparent space only: enough room for the tab-shaped shadow, not a surrounding card.
 const PADDING: egui::Vec2 = egui::vec2(10.0, 10.0);
+
+static CLIP_TO_TAB_SHAPE: AtomicBool = AtomicBool::new(false);
+
+/// Cut the preview window to the tab's shape instead of relying on a
+/// transparent backbuffer (Glow: see `tab_region`). Loses the soft shadow.
+pub(crate) fn clip_to_tab_shape() {
+    CLIP_TO_TAB_SHAPE.store(true, Ordering::Relaxed);
+}
 
 fn viewport_id() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("floating_tab_drag_preview")
@@ -80,9 +90,11 @@ pub(super) fn show(
     for shape in &mut shapes {
         shape.translate(PADDING - rect.min.to_vec2());
     }
+    let corners = tab_corners(rect.size(), &shapes);
+    let clip_to_tab = CLIP_TO_TAB_SHAPE.load(Ordering::Relaxed);
     ui.ctx()
         .show_viewport_deferred(id, builder, move |ui, _class| {
-            native_frame::suppress();
+            let preview = native_frame::suppress();
             // Child repaints can outlive a parent UI pass (occlusion, Alt+Tab, minimize).
             // Hide immediately on native cancellation/release, without taking capture.
             let current = pointer
@@ -108,7 +120,12 @@ pub(super) fn show(
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
             }
-            paint_tab(ui, rect.size(), &shapes);
+            if let Some(hwnd) = preview.filter(|_| clip_to_tab) {
+                let tab = egui::Rect::from_min_size(PADDING.to_pos2(), rect.size());
+                let shape = tab_region::TabShape::new(tab, corners, ui.ctx().pixels_per_point());
+                tab_region::apply(hwnd, shape);
+            }
+            paint_tab(ui, rect.size(), corners, &shapes);
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(16));
         });
@@ -143,15 +160,19 @@ fn preview_size(tab: egui::Vec2) -> egui::Vec2 {
     tab + PADDING * 2.0
 }
 
-fn paint_tab(ui: &egui::Ui, size: egui::Vec2, shapes: &[egui::Shape]) {
+fn tab_corners(size: egui::Vec2, shapes: &[egui::Shape]) -> egui::CornerRadius {
     let tab = egui::Rect::from_min_size(PADDING.to_pos2(), size);
-    let corners = shapes
+    shapes
         .iter()
         .find_map(|shape| match shape {
             egui::Shape::Rect(rect) if rect.rect == tab => Some(rect.corner_radius),
             _ => None,
         })
-        .unwrap_or(egui::CornerRadius::same(8));
+        .unwrap_or(egui::CornerRadius::same(8))
+}
+
+fn paint_tab(ui: &egui::Ui, size: egui::Vec2, corners: egui::CornerRadius, shapes: &[egui::Shape]) {
+    let tab = egui::Rect::from_min_size(PADDING.to_pos2(), size);
     ui.painter().add(
         egui::epaint::Shadow {
             offset: [0, 2],

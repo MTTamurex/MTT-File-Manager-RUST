@@ -1182,6 +1182,8 @@ impl ImageViewerApp {
             }
             #[cfg(target_os = "windows")]
             crate::gpu_backend::make_root_window_opaque(cc, "Glow");
+            // Glow's present path may ignore the preview's alpha (black box).
+            crate::ui::tab_drag_preview::clip_to_tab_shape();
         }
         app.gpu_cross_adapter_display =
             crate::gpu_backend::log_display_adapter_topology(cc, &app.active_gpu_device);

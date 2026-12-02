@@ -231,7 +231,7 @@ fn rendering_contains_only_the_original_tab_and_its_contoured_shadow() {
                     egui::Color32::WHITE,
                 ),
             ];
-            paint_tab(ui, size, &shapes);
+            paint_tab(ui, size, tab_corners(size, &shapes), &shapes);
         },
     );
     assert_eq!(

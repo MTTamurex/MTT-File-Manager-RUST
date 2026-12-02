@@ -16,7 +16,8 @@ pub(super) const WINDOW_TITLE: &str = "MTT Tab Drag Preview";
 const BORDER_STYLES: isize = (WS_CAPTION.0 | WS_BORDER.0 | WS_THICKFRAME.0) as isize;
 const EDGE_STYLES: isize = (WS_EX_WINDOWEDGE.0 | WS_EX_CLIENTEDGE.0 | WS_EX_STATICEDGE.0) as isize;
 
-pub(super) fn suppress() {
+/// Returns the preview window, when found.
+pub(super) fn suppress() -> Option<HWND> {
     // eframe does not expose a child viewport's HWND. Restrict discovery to this
     // UI thread and our exact internal title/mouse-passthrough identity; other instances
     // and the root window are never candidates.
@@ -31,6 +32,7 @@ pub(super) fn suppress() {
     if let Some(hwnd) = preview {
         remove_frame(hwnd);
     }
+    preview
 }
 
 unsafe extern "system" fn find_preview(hwnd: HWND, state: LPARAM) -> BOOL {

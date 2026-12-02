@@ -2,6 +2,8 @@
 
 **MTT File Manager** is a native Windows file manager built in Rust. Browse folders in tabs or side by side, find files with indexed search, and preview images, documents, and media without opening another application. Video thumbnails normally work **without installing additional codecs or codec packs**, using the bundled libmpv decoder. Built-in tools for tags, archives, disk usage analysis, and automatic file organization help keep things in order.
 
+**Featured in [MakeUseOf](https://www.makeuseof.com/mtt-file-manager-alternative-to-windows-file-explorer/)** — The October 2026 article covers MTT File Manager v0.2.5.
+
 <img width="3840" height="2064" alt="main_app" src="https://github.com/user-attachments/assets/a0d6a2e2-798c-4fde-97f9-08bb62381f93" />
 
 ## Download & Install (Windows)

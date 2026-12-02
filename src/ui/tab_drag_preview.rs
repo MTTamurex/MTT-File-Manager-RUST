@@ -6,6 +6,7 @@ mod compositing;
 mod floating;
 
 pub(crate) use compositing::paint_root_background;
+pub(crate) use floating::clip_to_tab_shape;
 
 pub(crate) fn finish_frame(ctx: &egui::Context) {
     floating::finish_frame(ctx);
