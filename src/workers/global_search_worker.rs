@@ -9,6 +9,7 @@ use mtt_search_protocol::search_pattern::{
 };
 use mtt_search_protocol::{IndexStatusInfo, SearchResultItem, VolumeStatus};
 
+mod continuation;
 mod engine;
 mod everything_page;
 mod first_page_trace;
@@ -116,9 +117,6 @@ const OFFLINE_FAILURE_THRESHOLD: u8 = 3;
 const STATUS_RETRY_COUNT: usize = 1;
 const MIN_QUERY_LEN_FOR_EXACT_TOTAL_COUNT: usize = 2;
 const ACTIVE_STATUS_POLL_MS: u64 = 250;
-/// Fetched right after a first page, so the list soon holds as many results
-/// as one larger page did, without delaying the first rows on screen.
-const FIRST_PAGE_PREFETCH_LIMIT: u32 = 400;
 const IDLE_STATUS_POLL_MS: u64 = 1_000;
 
 fn is_transient_ipc_error(message: &str) -> bool {
@@ -330,7 +328,7 @@ fn start_mtt_search_worker(
         );
         ctx.request_repaint();
 
-        // Continuation of a small first page, fetched unless the UI sends a
+        // Next page of the current search, fetched unless the UI sends a
         // newer search first.
         let mut pending_prefetch = None;
         loop {
@@ -500,22 +498,16 @@ fn start_mtt_search_worker(
                             trace.stage("page_ready");
                         }
                         let delivered = fetched.items.len() as u32;
-                        pending_prefetch = fetched
-                            .next_page
-                            .as_ref()
-                            .filter(|_| offset == 0 && delivered > 0)
-                            .map(|next| SearchJob {
-                                query: query.clone(),
-                                mode,
-                                source,
-                                offset: delivered,
-                                page: Some(next.clone()),
-                                limit: FIRST_PAGE_PREFETCH_LIMIT,
-                                filter,
-                                everything_tags: None,
-                                trace: None,
-                                cancellation: cancellation.clone(),
-                            });
+                        pending_prefetch = continuation::next_job(continuation::Delivered {
+                            query: &query,
+                            mode,
+                            source,
+                            filter,
+                            cancellation: &cancellation,
+                            offset,
+                            delivered,
+                            next_page: fetched.next_page.as_ref(),
+                        });
                         let _ = sender.send(GlobalSearchResponse::Results {
                             query: query.clone(),
                             source,
@@ -630,6 +622,16 @@ fn start_mtt_search_worker(
                             if let Some(trace) = trace {
                                 trace.stage("session_fallback_page_ready");
                             }
+                            pending_prefetch = continuation::next_job(continuation::Delivered {
+                                query: &query,
+                                mode,
+                                source,
+                                filter,
+                                cancellation: &cancellation,
+                                offset,
+                                delivered: local.items.len() as u32,
+                                next_page: local.next_page.as_ref(),
+                            });
                             let _ = sender.send(GlobalSearchResponse::Results {
                                 total_matches: Some(local_total_matches),
                                 query,
@@ -638,7 +640,7 @@ fn start_mtt_search_worker(
                                 offset,
                                 limit,
                                 next_page: local.next_page,
-                                prefetching: false,
+                                prefetching: pending_prefetch.is_some(),
                                 trace,
                                 cancellation,
                             });

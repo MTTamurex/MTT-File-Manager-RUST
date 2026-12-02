@@ -107,10 +107,11 @@ impl ImageViewerApp {
                             continue;
                         }
 
-                        // While the worker prefetches the continuation the
-                        // search stays in flight (and watched), so "load more"
-                        // cannot request the same page twice.
+                        // While the worker loads the next page the search stays
+                        // in flight; each page counts as progress for the
+                        // loading watchdog.
                         self.global_search.loading = prefetching;
+                        self.global_search.last_search_progress_at = Some(Instant::now());
                         if !prefetching {
                             self.global_search.in_flight_query = None;
                             self.global_search.in_flight_started_at = None;

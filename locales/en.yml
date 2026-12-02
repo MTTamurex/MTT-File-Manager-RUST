@@ -556,8 +556,6 @@ search:
   results_count: "%{shown} results (of %{total})"
   results_count_partial: "%{shown} results shown"
   results_loaded: "%{count} results loaded"
-  load_more: "Load more (+%{count})"
-  load_more_hint: "Search the next page of results"
   max_reached: "Maximum limit reached (%{count} results). Refine your search for more precision."
   service_starting: "Starting search service..."
   service_offline: "Service offline"

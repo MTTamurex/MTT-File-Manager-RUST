@@ -16,10 +16,6 @@ use super::query_dispatch::deadline_reached;
 use super::result_row;
 use super::scrollbar::{self, SCROLLBAR_GAP, SCROLLBAR_WIDTH};
 
-const LOAD_MORE_STEP: u32 = 500;
-/// Fewer visible rows than this, with more pages available, loads the next
-/// page without a click.
-const AUTO_FILL_ROWS: usize = 50;
 const SCROLL_SENSITIVITY: f32 = 5.0;
 const RESULTS_FOOTER_HEIGHT: f32 = 32.0;
 const ACTIVE_SCROLL_WINDOW_MS: u64 = 80;
@@ -54,17 +50,12 @@ pub(super) fn render_results_panel(
     let context_menu_open = app.context_menu.is_open;
     let refreshing = app.global_search.refreshing_everything_results();
 
-    let shows_load_more = !app.global_search.query.is_empty()
-        && app.global_search.next_page.is_some()
-        && !app.global_search.loading
-        && app.global_search.pending_query_dispatch_at.is_none()
-        && app.global_search.service_results_loaded < MAX_SEARCH_RESULTS;
     let shows_max_reached = app.global_search.service_results_loaded >= MAX_SEARCH_RESULTS
         && (app.global_search.next_page.is_some()
             || app.global_search.result_source
                 == Some(crate::workers::global_search_worker::SearchSource::Everything));
     let loading_more = app.global_search.loading && app.global_search.requested_offset > 0;
-    let footer_height = if shows_load_more || shows_max_reached || loading_more {
+    let footer_height = if shows_max_reached || loading_more {
         RESULTS_FOOTER_HEIGHT
     } else {
         0.0
@@ -72,17 +63,6 @@ pub(super) fn render_results_panel(
     // Use modal_max_height as hard cap. 244 accounts for header+input+filters+sort+spacing above.
     let panel_height = (modal_max_height - 244.0).max(200.0 + footer_height);
     let results_height = (panel_height - footer_height).max(200.0);
-
-    // Filters only the app can apply (created date, tags) may leave few of the
-    // loaded rows on screen: keep loading pages until the list fills up.
-    if shows_load_more
-        && !app.global_search.results.is_empty()
-        && filtered_indices.len() < AUTO_FILL_ROWS
-    {
-        let next_offset = app.global_search.service_results_loaded;
-        let next_limit = LOAD_MORE_STEP.min(MAX_SEARCH_RESULTS.saturating_sub(next_offset));
-        queue_load_more(app, next_offset, next_limit);
-    }
 
     if filtered_indices.is_empty() || app.global_search.query.is_empty() {
         let search = &mut app.global_search;
@@ -411,13 +391,9 @@ pub(super) fn render_results_panel(
         );
     }
 
-    // Real pagination: request next page using offset/limit.
+    // The worker loads every page up to the cap; the footer shows progress.
     if !app.global_search.query.is_empty() {
-        if shows_load_more {
-            let current_loaded = app.global_search.service_results_loaded;
-            let next_offset = current_loaded;
-            let next_limit = LOAD_MORE_STEP.min(MAX_SEARCH_RESULTS.saturating_sub(current_loaded));
-
+        if loading_more {
             let footer_rect = egui::Rect::from_min_max(
                 egui::pos2(panel_rect.min.x, panel_rect.max.y - footer_height),
                 panel_rect.max,
@@ -428,22 +404,17 @@ pub(super) fn render_results_panel(
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
             );
             footer_ui.add_space(6.0);
-            footer_ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(
-                        t!("search.results_loaded", count = current_loaded).to_string(),
+            footer_ui.label(
+                egui::RichText::new(
+                    t!(
+                        "search.results_loaded",
+                        count = app.global_search.service_results_loaded
                     )
-                    .size(10.0)
-                    .color(egui::Color32::from_gray(120)),
-                );
-                if ui
-                    .button(t!("search.load_more", count = next_limit).to_string())
-                    .on_hover_text(t!("search.load_more_hint"))
-                    .clicked()
-                {
-                    queue_load_more(app, next_offset, next_limit);
-                }
-            });
+                    .to_string(),
+                )
+                .size(10.0)
+                .color(egui::Color32::from_gray(120)),
+            );
         } else if shows_max_reached {
             let footer_rect = egui::Rect::from_min_max(
                 egui::pos2(panel_rect.min.x, panel_rect.max.y - footer_height),
@@ -596,46 +567,6 @@ fn scroll_to_keep_row_visible(
         (item_bottom - viewport_height).clamp(0.0, max_scroll)
     } else {
         current_scroll
-    }
-}
-
-fn queue_load_more(app: &mut ImageViewerApp, next_offset: u32, next_limit: u32) {
-    if app.global_search.pending_query_dispatch_at.is_some() {
-        return;
-    }
-    let Some(page) = app.global_search.next_page.take() else {
-        return;
-    };
-    app.global_search.loading = true;
-    app.global_search.in_flight_query = Some(app.global_search.query.clone());
-    app.global_search.in_flight_started_at = Some(std::time::Instant::now());
-    app.global_search.requested_offset = next_offset;
-    app.global_search.requested_limit = next_limit;
-
-    if let Err(std::sync::mpsc::SendError(
-        crate::workers::global_search_worker::GlobalSearchRequest::Search { page, .. },
-    )) = app.global_search.sender.send(
-        crate::workers::global_search_worker::GlobalSearchRequest::Search {
-            query: app.global_search.query.clone(),
-            mode: app.global_search.search_mode,
-            source: app
-                .global_search
-                .result_source
-                .unwrap_or_else(|| app.global_search.engine.into()),
-            offset: next_offset,
-            page: Some(page),
-            limit: next_limit,
-            filter: app.global_search.dispatched_filter,
-            everything_tags: app.global_search.everything_tags.clone(),
-            trace: None,
-            cancellation: app.global_search.search_cancellation.clone(),
-        },
-    ) {
-        app.global_search.next_page = page;
-        app.global_search.loading = false;
-        app.global_search.in_flight_query = None;
-        app.global_search.in_flight_started_at = None;
-        log::error!("[GLOBAL-SEARCH] Failed to queue load-more request: worker disconnected");
     }
 }
 

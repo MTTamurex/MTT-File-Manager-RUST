@@ -556,8 +556,6 @@ search:
   results_count: "共%{total}条结果，显示%{shown}条"
   results_count_partial: "已显示%{shown}条结果"
   results_loaded: "已加载%{count}条结果"
-  load_more: "加载更多（+%{count}）"
-  load_more_hint: "加载下一页搜索结果"
   max_reached: "已达到结果上限（%{count}条）。请缩小搜索范围以提高精确度。"
   service_starting: "正在启动搜索服务..."
   service_offline: "搜索服务已离线"

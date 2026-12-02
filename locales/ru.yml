@@ -556,8 +556,6 @@ search:
   results_count: "Результаты: %{shown} из %{total}"
   results_count_partial: "Показано результатов: %{shown}"
   results_loaded: "Загружено результатов: %{count}"
-  load_more: "Загрузить ещё (+%{count})"
-  load_more_hint: "Загрузить следующую страницу результатов"
   max_reached: "Достигнут предел результатов: %{count}. Уточните поиск для большей точности."
   service_starting: "Запуск службы поиска..."
   service_offline: "Служба недоступна"
