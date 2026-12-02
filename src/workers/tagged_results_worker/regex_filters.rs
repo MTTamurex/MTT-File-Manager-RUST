@@ -24,6 +24,14 @@ impl RegexFilters {
         }
     }
 
+    pub(super) fn from_service_filter(service: ServiceFilterSpec) -> Self {
+        Self {
+            service,
+            created_after: service.created.0,
+            created_before: service.created.1,
+        }
+    }
+
     pub(super) fn file_filter(self) -> SearchFilter {
         self.service.to_protocol()
     }

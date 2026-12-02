@@ -154,16 +154,18 @@ pub(super) fn render_result_row(
         egui::Sense::click_and_drag(),
     );
 
-    interactions::handle_selection_and_context_menu(
-        app,
-        ctx,
-        &row_resp,
-        source_idx,
-        ordered_indices,
-        row_rect,
-        &full_path,
-        is_dir,
-    );
+    if ui.is_enabled() {
+        interactions::handle_selection_and_context_menu(
+            app,
+            ctx,
+            &row_resp,
+            source_idx,
+            ordered_indices,
+            row_rect,
+            &full_path,
+            is_dir,
+        );
+    }
 
     let is_selected = app.global_search.selected_indices.contains(&source_idx);
     let is_renaming = app
@@ -254,18 +256,20 @@ pub(super) fn render_result_row(
         button_size,
     );
 
-    interactions::maybe_start_drag(
-        app,
-        ctx,
-        &row_resp,
-        source_idx,
-        ordered_indices,
-        is_dir,
-        is_renaming,
-        folder_button_rect,
-        open_button_rect,
-        icon_tex.clone(),
-    );
+    if ui.is_enabled() {
+        interactions::maybe_start_drag(
+            app,
+            ctx,
+            &row_resp,
+            source_idx,
+            ordered_indices,
+            is_dir,
+            is_renaming,
+            folder_button_rect,
+            open_button_rect,
+            icon_tex.clone(),
+        );
+    }
 
     if !is_renaming {
         let folder_button_resp = paint_action_button(

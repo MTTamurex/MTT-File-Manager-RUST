@@ -1,7 +1,7 @@
 //! Processes responses from the global search worker.
 
 use crate::app::{global_search_state::RegexSearchError, state::ImageViewerApp};
-use crate::workers::global_search_worker::GlobalSearchResponse;
+use crate::workers::global_search_worker::{GlobalSearchResponse, SearchSource};
 use crate::workers::tagged_results_worker::{TaggedResultsCacheKey, TaggedResultsResponse};
 use eframe::egui;
 use mtt_search_protocol::search_pattern::{
@@ -45,6 +45,7 @@ impl ImageViewerApp {
             match response {
                 GlobalSearchResponse::Results {
                     query,
+                    source,
                     items,
                     offset,
                     limit,
@@ -56,7 +57,17 @@ impl ImageViewerApp {
                 } => {
                     // Only apply if the query still matches (user may have typed more)
                     if !cancellation.is_cancelled() && query == self.global_search.query {
+                        if source == SearchSource::Everything
+                            && self.global_search.search_mode == SearchMode::Regex
+                        {
+                            self.global_search.cancel_tagged_results_request();
+                            self.global_search.truncate_tagged_results();
+                        }
                         if offset == 0 {
+                            if self.global_search.refreshing_everything_results() {
+                                self.global_search.scroll_offset_y = 0.0;
+                                self.global_search.last_scroll_offset_y = 0.0;
+                            }
                             let trace = trace.filter(|trace| {
                                 trace.matches_dispatch(self.global_search.in_flight_started_at)
                             });
@@ -107,6 +118,7 @@ impl ImageViewerApp {
                         self.global_search.requested_offset = offset;
                         self.global_search.requested_limit = limit;
                         self.global_search.next_page = next_page;
+                        self.global_search.result_source = Some(source);
                     }
                 }
                 GlobalSearchResponse::TotalCount {
@@ -116,6 +128,26 @@ impl ImageViewerApp {
                 } => {
                     if !cancellation.is_cancelled() && query == self.global_search.query {
                         self.global_search.total_matches = Some(u64::from(total_matches));
+                    }
+                }
+                GlobalSearchResponse::EverythingProgress {
+                    query,
+                    cancellation,
+                } => {
+                    if !cancellation.is_cancelled() && query == self.global_search.query {
+                        self.global_search.last_search_progress_at = Some(Instant::now());
+                    }
+                }
+                GlobalSearchResponse::EverythingFallback {
+                    query,
+                    reason,
+                    cancellation,
+                } => {
+                    if !cancellation.is_cancelled() && query == self.global_search.query {
+                        if self.global_search.result_source == Some(SearchSource::Everything) {
+                            self.global_search.clear_transient_results();
+                        }
+                        self.global_search.result_source = Some(SearchSource::MttFallback(reason));
                     }
                 }
                 GlobalSearchResponse::Status {
@@ -144,6 +176,7 @@ impl ImageViewerApp {
                 }
                 GlobalSearchResponse::Error {
                     query,
+                    source,
                     message,
                     cancellation,
                 } => {
@@ -151,6 +184,10 @@ impl ImageViewerApp {
                         continue;
                     }
                     if query == self.global_search.query {
+                        if self.global_search.refreshing_everything_results() {
+                            self.global_search.clear_transient_results();
+                        }
+                        self.global_search.result_source = Some(source);
                         self.global_search.loading = false;
                         self.global_search.in_flight_query = None;
                         self.global_search.in_flight_started_at = None;
@@ -293,6 +330,9 @@ fn drain_tagged_results_responses(app: &mut ImageViewerApp) {
 }
 
 fn apply_tagged_results_response(app: &mut ImageViewerApp, response: TaggedResultsResponse) {
+    if !app.global_search.allows_tagged_supplement() {
+        return;
+    }
     let expected = app
         .global_search
         .tagged_results_inflight

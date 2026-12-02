@@ -11,13 +11,15 @@ use crate::infrastructure::user_session_search::UserSessionSearchIndex;
 const SEARCH_RETRY_COUNT: usize = 2;
 
 /// Where the next page of a search starts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PageCursor {
     /// Resume the service index scan.
     Service(SearchCursor),
     /// The service is exhausted: continue with this many session matches
     /// already consumed.
     Session(usize),
+    /// Continue from a checked position in the Everything index.
+    Everything(crate::infrastructure::everything_search::Cursor),
 }
 
 pub(super) struct FetchedPage {

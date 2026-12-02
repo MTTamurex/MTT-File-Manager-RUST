@@ -34,13 +34,17 @@ impl PreferenceWriter {
             .name("preferences-writer".into())
             .spawn(move || {
                 let _lifetime = lifetime;
-                while let Ok((id, snapshot, queued)) = rx.recv() {
+                let mut retry = Vec::new();
+                while let Ok((id, mut snapshot, queued)) = rx.recv() {
                     let started = Instant::now();
                     let queue_wait = started.saturating_duration_since(queued);
+                    // A following snapshot may omit a one-time edit.
+                    merge_omitted_preferences(std::mem::take(&mut retry), &mut snapshot);
                     let result = db.set_preferences_batch(&snapshot);
                     if result.is_ok() {
                         success.store(id, Ordering::Release);
                     } else {
+                        retry = snapshot;
                         failure.store(id, Ordering::Release);
                     }
                     let _ = done.try_send(());
@@ -136,8 +140,10 @@ fn merge_omitted_preferences(
     previous: Vec<(&'static str, String)>,
     latest: &mut Vec<(&'static str, String)>,
 ) {
-    let keys: std::collections::HashSet<_> = latest.iter().map(|(key, _)| *key).collect();
-    latest.extend(previous.into_iter().filter(|(key, _)| !keys.contains(key)));
+    if !previous.is_empty() {
+        let keys: std::collections::HashSet<_> = latest.iter().map(|(key, _)| *key).collect();
+        latest.extend(previous.into_iter().filter(|(key, _)| !keys.contains(key)));
+    }
 }
 
 #[cfg(test)]
@@ -166,7 +172,12 @@ mod tests {
         let db = Arc::new(AppStateDb::new_in_memory().unwrap());
         db.test_hold_writer().execute_batch("CREATE TRIGGER fail_preference BEFORE INSERT ON user_preferences BEGIN SELECT RAISE(FAIL, 'test failure'); END;").unwrap();
         let mut writer = PreferenceWriter::new(db.clone()).unwrap();
-        let failed = writer.submit(vec![("key", "old".into())]).unwrap();
+        let failed = writer
+            .submit(vec![
+                ("key", "old".into()),
+                ("one_time_edit", "saved".into()),
+            ])
+            .unwrap();
         assert!(!writer.wait(failed, Duration::from_secs(2)));
         assert!(writer.take_failure());
         assert!(!writer.take_failure());
@@ -178,6 +189,7 @@ mod tests {
         let latest = writer.submit(vec![("key", "latest".into())]).unwrap();
         assert!(writer.wait(latest, Duration::from_secs(2)));
         assert_eq!(db.get_preference("key").as_deref(), Some("latest"));
+        assert_eq!(db.get_preference("one_time_edit").as_deref(), Some("saved"));
     }
 
     #[test]

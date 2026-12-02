@@ -266,6 +266,7 @@ impl ImageViewerApp {
             startup_custom_path,
             date_format,
             tab_preferences,
+            global_search_engine,
         } = startup_preferences;
 
         copy_runtime.enabled.store(
@@ -879,6 +880,7 @@ impl ImageViewerApp {
 
             // PREFERENCES DEBOUNCE
             preferences_dirty: false,
+            global_search_engine_dirty: false,
             preferences_last_save: Instant::now(),
 
             session_volume,
@@ -967,7 +969,11 @@ impl ImageViewerApp {
             scroll_request: crate::app::state::ScrollRequest::None,
 
             // GLOBAL SEARCH
-            global_search: GlobalSearchState::new(global_search_tx, global_search_res_rx),
+            global_search: {
+                let mut search = GlobalSearchState::new(global_search_tx, global_search_res_rx);
+                search.engine = global_search_engine;
+                search
+            },
             initial_indexing_notice:
                 crate::app::initial_indexing_notice::InitialIndexingNotice::new(
                     initial_indexing_notice_generation,

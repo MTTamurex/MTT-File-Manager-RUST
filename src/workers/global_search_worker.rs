@@ -9,24 +9,35 @@ use mtt_search_protocol::search_pattern::{
 };
 use mtt_search_protocol::{IndexStatusInfo, SearchResultItem, VolumeStatus};
 
+mod engine;
+mod everything_page;
 mod first_page_trace;
 mod page_fetch;
+mod routing;
 mod search_cancellation;
 mod total_count;
+pub use engine::SearchSource;
+pub(crate) use engine::{SearchEngine, ENGINE_PREFERENCE};
 pub use first_page_trace::FirstPageTrace;
 pub use page_fetch::PageCursor;
+pub use routing::start_global_search_worker;
 pub use search_cancellation::SearchCancellation;
 
 use crate::app::global_search_state::service_filter::ServiceFilterSpec;
+use crate::infrastructure::everything_search::TagFilter;
+
+pub(crate) const MAX_SEARCH_RESULTS: u32 = 10_000;
 
 /// One page request, from the UI or a prefetch.
 struct SearchJob {
     query: String,
     mode: SearchMode,
+    source: SearchSource,
     offset: u32,
     page: Option<PageCursor>,
     limit: u32,
     filter: ServiceFilterSpec,
+    everything_tags: Option<TagFilter>,
     trace: Option<FirstPageTrace>,
     cancellation: SearchCancellation,
 }
@@ -37,12 +48,14 @@ pub enum GlobalSearchRequest {
     Search {
         query: String,
         mode: SearchMode,
+        source: SearchSource,
         /// Results the UI already holds for this search.
         offset: u32,
         /// `None` for the first page, else the previous page's `next_page`.
         page: Option<PageCursor>,
         limit: u32,
         filter: ServiceFilterSpec,
+        everything_tags: Option<TagFilter>,
         trace: Option<FirstPageTrace>,
         cancellation: SearchCancellation,
     },
@@ -57,6 +70,7 @@ pub enum GlobalSearchResponse {
     /// Search results for a given query.
     Results {
         query: String,
+        source: SearchSource,
         items: Vec<SearchResultItem>,
         offset: u32,
         limit: u32,
@@ -72,6 +86,15 @@ pub enum GlobalSearchResponse {
         total_matches: u32,
         cancellation: SearchCancellation,
     },
+    EverythingProgress {
+        query: String,
+        cancellation: SearchCancellation,
+    },
+    EverythingFallback {
+        query: String,
+        reason: crate::infrastructure::everything_search::Unavailable,
+        cancellation: SearchCancellation,
+    },
     /// Service availability status.
     Status {
         available: bool,
@@ -83,6 +106,7 @@ pub enum GlobalSearchResponse {
     /// Error message.
     Error {
         query: String,
+        source: SearchSource,
         message: String,
         cancellation: SearchCancellation,
     },
@@ -278,8 +302,7 @@ fn refresh_and_send_status(
     });
 }
 
-/// Starts the global search worker thread.
-pub fn start_global_search_worker(
+fn start_mtt_search_worker(
     receiver: Receiver<GlobalSearchRequest>,
     sender: Sender<GlobalSearchResponse>,
     ctx: eframe::egui::Context,
@@ -350,26 +373,15 @@ pub fn start_global_search_worker(
 
             for request in initial_request.into_iter().chain(receiver.try_iter()) {
                 match request {
-                    GlobalSearchRequest::Search {
-                        query,
-                        mode,
-                        offset,
-                        page,
-                        limit,
-                        filter,
-                        trace,
-                        cancellation,
-                    } => {
-                        latest_search = Some(SearchJob {
-                            query,
-                            mode,
-                            offset,
-                            page,
-                            limit,
-                            filter,
-                            trace,
-                            cancellation,
-                        });
+                    search @ GlobalSearchRequest::Search { .. } => {
+                        // A cancelled Everything fallback may arrive from the
+                        // other queue after a newer MTT search.
+                        if let Some(job) = search
+                            .into_search_job()
+                            .filter(|job| !job.cancellation.is_cancelled())
+                        {
+                            latest_search = Some(job);
+                        }
                     }
                     GlobalSearchRequest::CheckStatus => {
                         pending_status_check = true;
@@ -388,17 +400,19 @@ pub fn start_global_search_worker(
             }
 
             // ── Search always takes priority over status checks ──────────
-            if let Some(SearchJob {
-                query,
-                mode,
-                offset,
-                page,
-                limit,
-                filter,
-                trace,
-                cancellation,
-            }) = latest_search.filter(|job| !job.cancellation.is_cancelled())
-            {
+            if let Some(job) = latest_search.filter(|job| !job.cancellation.is_cancelled()) {
+                let SearchJob {
+                    query,
+                    mode,
+                    source,
+                    offset,
+                    page,
+                    limit,
+                    filter,
+                    everything_tags: _,
+                    trace,
+                    cancellation,
+                } = job;
                 if let Some(trace) = trace {
                     trace.stage("worker_started");
                 }
@@ -412,6 +426,7 @@ pub fn start_global_search_worker(
                 if pattern.is_empty() || limit == 0 {
                     let _ = sender.send(GlobalSearchResponse::Results {
                         query,
+                        source,
                         items: Vec::new(),
                         offset,
                         limit,
@@ -429,6 +444,7 @@ pub fn start_global_search_worker(
                 let send_error = |query, message, cancellation| {
                     let _ = sender.send(GlobalSearchResponse::Error {
                         query,
+                        source,
                         message,
                         cancellation,
                     });
@@ -486,19 +502,23 @@ pub fn start_global_search_worker(
                         let delivered = fetched.items.len() as u32;
                         pending_prefetch = fetched
                             .next_page
+                            .as_ref()
                             .filter(|_| offset == 0 && delivered > 0)
                             .map(|next| SearchJob {
                                 query: query.clone(),
                                 mode,
+                                source,
                                 offset: delivered,
-                                page: Some(next),
+                                page: Some(next.clone()),
                                 limit: FIRST_PAGE_PREFETCH_LIMIT,
                                 filter,
+                                everything_tags: None,
                                 trace: None,
                                 cancellation: cancellation.clone(),
                             });
                         let _ = sender.send(GlobalSearchResponse::Results {
                             query: query.clone(),
+                            source,
                             items: fetched.items,
                             offset,
                             limit,
@@ -534,6 +554,7 @@ pub fn start_global_search_worker(
                                 mode,
                                 service_filter,
                                 local_total_matches,
+                                source,
                                 cancellation,
                                 trace,
                             ));
@@ -612,6 +633,7 @@ pub fn start_global_search_worker(
                             let _ = sender.send(GlobalSearchResponse::Results {
                                 total_matches: Some(local_total_matches),
                                 query,
+                                source,
                                 items: local.items,
                                 offset,
                                 limit,

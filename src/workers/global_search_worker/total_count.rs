@@ -15,6 +15,7 @@ pub(super) struct CountRequest {
     mode: SearchMode,
     filter: SearchFilter,
     local_total_matches: u32,
+    source: super::SearchSource,
     cancellation: SearchCancellation,
     due_at: Instant,
     trace: Option<FirstPageTrace>,
@@ -26,6 +27,7 @@ impl CountRequest {
         mode: SearchMode,
         filter: SearchFilter,
         local_total_matches: u32,
+        source: super::SearchSource,
         cancellation: SearchCancellation,
         trace: Option<FirstPageTrace>,
     ) -> Self {
@@ -34,6 +36,7 @@ impl CountRequest {
             mode,
             filter,
             local_total_matches,
+            source,
             cancellation,
             due_at: Instant::now() + COUNT_DELAY,
             trace,
@@ -94,6 +97,7 @@ pub(super) fn start_worker(
                 },
                 Err(message) if message == REGEX_MATCH_FAILED => GlobalSearchResponse::Error {
                     query: request.query,
+                    source: request.source,
                     message,
                     cancellation: request.cancellation,
                 },
@@ -146,6 +150,7 @@ mod tests {
             SearchMode::Text,
             SearchFilter::default(),
             0,
+            super::super::SearchSource::Mtt,
             SearchCancellation::default(),
             None,
         );
@@ -155,6 +160,7 @@ mod tests {
             SearchMode::Text,
             SearchFilter::default(),
             0,
+            super::super::SearchSource::Mtt,
             SearchCancellation::default(),
             None,
         );
@@ -173,6 +179,7 @@ mod tests {
             SearchMode::Text,
             SearchFilter::default(),
             0,
+            super::super::SearchSource::Mtt,
             SearchCancellation::default(),
             None,
         );

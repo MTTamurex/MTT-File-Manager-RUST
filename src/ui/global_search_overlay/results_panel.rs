@@ -1,6 +1,7 @@
 use crate::app::global_search_state::{GlobalSearchTagFilter, RegexSearchError};
 use crate::app::shortcuts::ShortcutAction;
 use crate::app::state::ImageViewerApp;
+use crate::workers::global_search_worker::MAX_SEARCH_RESULTS;
 use crate::workers::tagged_results_worker::{
     normalize_search_path_key, TaggedResultsCacheKey, TaggedResultsRequest,
 };
@@ -19,7 +20,6 @@ const LOAD_MORE_STEP: u32 = 500;
 /// Fewer visible rows than this, with more pages available, loads the next
 /// page without a click.
 const AUTO_FILL_ROWS: usize = 50;
-const MAX_RESULTS_CAP: u32 = 10_000;
 const SCROLL_SENSITIVITY: f32 = 5.0;
 const RESULTS_FOOTER_HEIGHT: f32 = 32.0;
 const ACTIVE_SCROLL_WINDOW_MS: u64 = 80;
@@ -52,14 +52,17 @@ pub(super) fn render_results_panel(
     );
     let filtered_indices = std::mem::take(&mut app.global_search.cached_sorted_indices);
     let context_menu_open = app.context_menu.is_open;
+    let refreshing = app.global_search.refreshing_everything_results();
 
     let shows_load_more = !app.global_search.query.is_empty()
         && app.global_search.next_page.is_some()
         && !app.global_search.loading
         && app.global_search.pending_query_dispatch_at.is_none()
-        && app.global_search.service_results_loaded < MAX_RESULTS_CAP;
-    let shows_max_reached = app.global_search.next_page.is_some()
-        && app.global_search.service_results_loaded >= MAX_RESULTS_CAP;
+        && app.global_search.service_results_loaded < MAX_SEARCH_RESULTS;
+    let shows_max_reached = app.global_search.service_results_loaded >= MAX_SEARCH_RESULTS
+        && (app.global_search.next_page.is_some()
+            || app.global_search.result_source
+                == Some(crate::workers::global_search_worker::SearchSource::Everything));
     let loading_more = app.global_search.loading && app.global_search.requested_offset > 0;
     let footer_height = if shows_load_more || shows_max_reached || loading_more {
         RESULTS_FOOTER_HEIGHT
@@ -77,7 +80,7 @@ pub(super) fn render_results_panel(
         && filtered_indices.len() < AUTO_FILL_ROWS
     {
         let next_offset = app.global_search.service_results_loaded;
-        let next_limit = LOAD_MORE_STEP.min(MAX_RESULTS_CAP.saturating_sub(next_offset));
+        let next_limit = LOAD_MORE_STEP.min(MAX_SEARCH_RESULTS.saturating_sub(next_offset));
         queue_load_more(app, next_offset, next_limit);
     }
 
@@ -156,7 +159,9 @@ pub(super) fn render_results_panel(
     // Header with count.
     ui.horizontal(|ui| {
         let shown_count = filtered_indices.len() as u64;
-        let header_text = if app.global_search.regex_error == Some(RegexSearchError::TimedOut) {
+        let header_text = if refreshing {
+            t!("search.searching").to_string()
+        } else if app.global_search.regex_error == Some(RegexSearchError::TimedOut) {
             t!("search.regex_timed_out").to_string()
         } else if let Some(total_matches) = app.global_search.total_matches {
             t!(
@@ -189,10 +194,12 @@ pub(super) fn render_results_panel(
         let page_down = ctx.input(|i| i.key_pressed(egui::Key::PageDown));
         let page_up = ctx.input(|i| i.key_pressed(egui::Key::PageUp));
 
-        if keyboard_actions_allowed(
-            context_menu_open,
-            rename_active_at_frame_start || app.global_search.rename_state.is_some(),
-        ) && (arrow_down || arrow_up || page_down || page_up)
+        if !refreshing
+            && keyboard_actions_allowed(
+                context_menu_open,
+                rename_active_at_frame_start || app.global_search.rename_state.is_some(),
+            )
+            && (arrow_down || arrow_up || page_down || page_up)
             && !filtered_indices.is_empty()
         {
             let current_filtered_pos = app
@@ -349,6 +356,12 @@ pub(super) fn render_results_panel(
     // Clip child UI to viewport.
     let mut child_ui = ui.new_child(egui::UiBuilder::new().max_rect(viewport_rect));
     child_ui.set_clip_rect(viewport_rect);
+    if refreshing {
+        // Old rows are a visual snapshot, not action targets for the new query.
+        let opacity = child_ui.opacity();
+        child_ui.disable();
+        child_ui.set_opacity(opacity);
+    }
 
     let content_min = viewport_rect.min;
 
@@ -403,7 +416,7 @@ pub(super) fn render_results_panel(
         if shows_load_more {
             let current_loaded = app.global_search.service_results_loaded;
             let next_offset = current_loaded;
-            let next_limit = LOAD_MORE_STEP.min(MAX_RESULTS_CAP.saturating_sub(current_loaded));
+            let next_limit = LOAD_MORE_STEP.min(MAX_SEARCH_RESULTS.saturating_sub(current_loaded));
 
             let footer_rect = egui::Rect::from_min_max(
                 egui::pos2(panel_rect.min.x, panel_rect.max.y - footer_height),
@@ -443,14 +456,17 @@ pub(super) fn render_results_panel(
             );
             footer_ui.add_space(6.0);
             footer_ui.label(
-                egui::RichText::new(t!("search.max_reached", count = MAX_RESULTS_CAP).to_string())
-                    .size(10.0)
-                    .color(egui::Color32::from_gray(120)),
+                egui::RichText::new(
+                    t!("search.max_reached", count = MAX_SEARCH_RESULTS).to_string(),
+                )
+                .size(10.0)
+                .color(egui::Color32::from_gray(120)),
             );
         }
     }
 
     if activate_result.is_none()
+        && !refreshing
         && keyboard_actions_allowed(
             context_menu_open,
             rename_active_at_frame_start || app.global_search.rename_state.is_some(),
@@ -468,6 +484,7 @@ pub(super) fn render_results_panel(
 
     // Preview shortcut (Space by default) opens the file with the internal viewer.
     if activate_result.is_none()
+        && !refreshing
         && keyboard_actions_allowed(
             context_menu_open,
             rename_active_at_frame_start || app.global_search.rename_state.is_some(),
@@ -499,6 +516,7 @@ pub(super) fn render_results_panel(
 
     // Enter opens selected result (or the first visible one when none is selected).
     if activate_result.is_none()
+        && !refreshing
         && keyboard_actions_allowed(
             context_menu_open,
             rename_active_at_frame_start || app.global_search.rename_state.is_some(),
@@ -526,7 +544,7 @@ pub(super) fn render_results_panel(
     // Restore the taken Vec so the cache is valid for the next frame.
     app.global_search.cached_sorted_indices = filtered_indices;
 
-    if let Some(action) = activate_result {
+    if let Some(action) = activate_result.filter(|_| !refreshing) {
         match action {
             ResultAction::OpenFile(full_path, is_dir) => {
                 actions::open_file_with_default(app, &full_path, is_dir);
@@ -594,23 +612,30 @@ fn queue_load_more(app: &mut ImageViewerApp, next_offset: u32, next_limit: u32) 
     app.global_search.requested_offset = next_offset;
     app.global_search.requested_limit = next_limit;
 
-    if let Err(e) = app.global_search.sender.send(
+    if let Err(std::sync::mpsc::SendError(
+        crate::workers::global_search_worker::GlobalSearchRequest::Search { page, .. },
+    )) = app.global_search.sender.send(
         crate::workers::global_search_worker::GlobalSearchRequest::Search {
             query: app.global_search.query.clone(),
             mode: app.global_search.search_mode,
+            source: app
+                .global_search
+                .result_source
+                .unwrap_or_else(|| app.global_search.engine.into()),
             offset: next_offset,
             page: Some(page),
             limit: next_limit,
             filter: app.global_search.dispatched_filter,
+            everything_tags: app.global_search.everything_tags.clone(),
             trace: None,
             cancellation: app.global_search.search_cancellation.clone(),
         },
     ) {
-        app.global_search.next_page = Some(page);
+        app.global_search.next_page = page;
         app.global_search.loading = false;
         app.global_search.in_flight_query = None;
         app.global_search.in_flight_started_at = None;
-        log::error!("[GLOBAL-SEARCH] Failed to queue load-more request: {}", e);
+        log::error!("[GLOBAL-SEARCH] Failed to queue load-more request: worker disconnected");
     }
 }
 
@@ -619,7 +644,7 @@ fn ensure_tagged_results_for_active_filter(app: &mut ImageViewerApp) {
         text: &app.global_search.query,
         mode: app.global_search.search_mode,
     };
-    if pattern.is_empty() {
+    if pattern.is_empty() || !app.global_search.allows_tagged_supplement() {
         clear_tagged_results(app);
         return;
     }

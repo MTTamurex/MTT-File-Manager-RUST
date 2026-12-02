@@ -117,6 +117,8 @@ pub struct GlobalSearchState {
     pub receiver: Receiver<crate::workers::global_search_worker::GlobalSearchResponse>,
     pub query: String,
     pub(crate) search_mode: mtt_search_protocol::search_pattern::SearchMode,
+    pub(crate) engine: crate::workers::global_search_worker::SearchEngine,
+    pub(crate) result_source: Option<crate::workers::global_search_worker::SearchSource>,
     pub(crate) regex_error: Option<RegexSearchError>,
     pub results: Vec<mtt_search_protocol::SearchResultItem>,
     pub selected_index: Option<usize>,
@@ -158,10 +160,12 @@ pub struct GlobalSearchState {
     pub(crate) pending_query_typed_at: Option<Instant>,
     /// Service-side filters of the search the results belong to.
     pub(crate) dispatched_filter: service_filter::ServiceFilterSpec,
+    pub(crate) everything_tags: Option<crate::infrastructure::everything_search::TagFilter>,
     pub(crate) first_page_to_render: Option<crate::workers::global_search_worker::FirstPageTrace>,
     pub(crate) search_cancellation: crate::workers::global_search_worker::SearchCancellation,
     pub in_flight_query: Option<String>,
     pub in_flight_started_at: Option<Instant>,
+    pub(crate) last_search_progress_at: Option<Instant>,
     pub requested_offset: u32,
     pub requested_limit: u32,
     /// Where the next page starts; `None` once every result is loaded.
@@ -254,6 +258,7 @@ impl GlobalSearchState {
         self.search_cancellation.cancel();
         self.search_cancellation = Default::default();
         self.first_page_to_render = None;
+        self.last_search_progress_at = None;
     }
 
     pub(crate) fn fail_regex_search(&mut self, error: RegexSearchError) {
@@ -281,6 +286,8 @@ impl GlobalSearchState {
             receiver,
             query: String::new(),
             search_mode: Default::default(),
+            engine: Default::default(),
+            result_source: None,
             regex_error: None,
             results: Vec::new(),
             selected_index: None,
@@ -320,10 +327,12 @@ impl GlobalSearchState {
             empty_results_loading_since: None,
             pending_query_typed_at: None,
             dispatched_filter: Default::default(),
+            everything_tags: None,
             first_page_to_render: None,
             search_cancellation: Default::default(),
             in_flight_query: None,
             in_flight_started_at: None,
+            last_search_progress_at: None,
             requested_offset: 0,
             requested_limit: 500,
             next_page: None,
@@ -848,6 +857,13 @@ impl GlobalSearchState {
         if self.filter_cache_key != key {
             let min_size_bytes = self.min_size_mb.map(|mb| mb * 1024 * 1024);
             let max_size_bytes = self.max_size_mb.map(|mb| mb * 1024 * 1024);
+            let (created_after, created_before) = if self.result_source
+                == Some(crate::workers::global_search_worker::SearchSource::Everything)
+            {
+                (None, None)
+            } else {
+                (self.created_after, self.created_before)
+            };
             self.cached_filtered_indices =
                 crate::ui::global_search_overlay::filters::build_filtered_indices(
                     &self.results,
@@ -855,8 +871,8 @@ impl GlobalSearchState {
                     self.drive_filter,
                     min_size_bytes,
                     max_size_bytes,
-                    self.created_after,
-                    self.created_before,
+                    created_after,
+                    created_before,
                     &self.created_ts_cache,
                     tag_filter,
                     tag_assignments,
@@ -865,7 +881,7 @@ impl GlobalSearchState {
                 crate::ui::global_search_overlay::filters::available_drives(&self.results);
 
             // Queue metadata for created-date filtering when active.
-            if self.created_after.is_some() || self.created_before.is_some() {
+            if created_after.is_some() || created_before.is_some() {
                 let filtered = self.cached_filtered_indices.clone();
                 self.queue_missing_created_metadata(&filtered);
             }

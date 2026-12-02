@@ -18,6 +18,7 @@ use std::time::Duration;
 
 pub(crate) mod actions;
 pub(crate) mod date_filter;
+mod engine_picker;
 pub(crate) mod filters;
 mod keyboard;
 mod layout;
@@ -172,6 +173,9 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
                     );
                     ui.add_space(10.0);
 
+                    if !engine_picker::render(ui, app) {
+                        return;
+                    }
                     if !app.global_search.available {
                         let service_starting = app.global_search.opened_at.elapsed()
                             < Duration::from_secs(SERVICE_STARTUP_GRACE_SECS);
@@ -302,7 +306,7 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
                             egui::RichText::new(".*").monospace(),
                         ),
                     )
-                    .on_hover_text(t!("search.regex_hint").to_string())
+                    .on_hover_text(engine_picker::regex_hint(&app.global_search))
                     .clicked();
                 if regex_changed {
                     app.global_search.search_mode = if regex_enabled {
@@ -377,6 +381,7 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
                         app.global_search.invalidate_search();
                     }
                     app.global_search.regex_error = None;
+                    app.global_search.result_source = None;
                     app.global_search.release_transient_results();
                     app.global_search.clear_transient_caches();
                     app.global_search.loading = false;
@@ -397,12 +402,12 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
                     app.global_search.created_before_text.clear();
                 }
 
-                // Process this frame's edits before sending a pending query.
-                query_dispatch::dispatch_if_due(&mut app.global_search, ctx);
-
                 ui.add_space(8.0);
                 render_filter_controls(ui, app);
+                query_dispatch::sync_everything_tags(app);
                 query_dispatch::refilter_if_changed(&mut app.global_search, ctx);
+                // Process this frame's edits and filters before dispatch.
+                query_dispatch::dispatch_if_due(&mut app.global_search, ctx);
                 ui.add_space(8.0);
 
                 results_panel::render_results_panel(

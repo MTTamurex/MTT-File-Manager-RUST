@@ -5,40 +5,89 @@ use mtt_search_protocol::name_query::NameQuery;
 use mtt_search_protocol::search_pattern::SearchMode;
 
 use super::INITIAL_PAGE_LIMIT;
-use crate::app::global_search_state::{GlobalSearchState, RegexSearchError};
-use crate::workers::global_search_worker::{FirstPageTrace, GlobalSearchRequest};
+use crate::app::global_search_state::{GlobalSearchState, GlobalSearchTagFilter, RegexSearchError};
+use crate::app::state::ImageViewerApp;
+use crate::infrastructure::everything_search::TagFilter;
+use crate::workers::global_search_worker::{
+    FirstPageTrace, GlobalSearchRequest, SearchEngine, SearchSource,
+};
 
 /// Dispatched on the frame of the edit: each keystroke cancels the previous
 /// search end to end, so waiting for typing to pause would only add latency.
 pub(super) fn schedule_typed_query(search: &mut GlobalSearchState, typed_at: Instant) {
     search.invalidate_search();
     search.regex_error = None;
-    match search.search_mode {
-        SearchMode::Text => {
-            let matcher = NameQuery::new(&search.query);
-            search.retain_results_matching(&matcher);
-        }
-        SearchMode::Regex => {
-            // The worker compiles regexes. Previous rows cannot be considered
-            // matches until the new expression is checked.
-            let loading_since = if search.results.is_empty() {
-                search.empty_results_loading_since
-            } else {
-                None
-            };
-            search.clear_transient_results();
-            search.empty_results_loading_since = loading_since;
-        }
+    let keep_previous_results = search.engine == SearchEngine::Everything
+        && search.result_source == Some(SearchSource::Everything)
+        && !search.results.is_empty()
+        && !search.query.is_empty();
+    if keep_previous_results {
+        // Keep the completed list intact until the replacement is ready.
+        search.next_page = None;
+        search.total_matches = None;
+    } else if search.engine == SearchEngine::Mtt && search.search_mode == SearchMode::Text {
+        let matcher = NameQuery::new(&search.query);
+        search.retain_results_matching(&matcher);
+    } else {
+        let loading_since = if search.results.is_empty() {
+            search.empty_results_loading_since
+        } else {
+            None
+        };
+        search.clear_transient_results();
+        search.empty_results_loading_since = loading_since;
+    }
+    if search.results.is_empty() {
+        search.result_source = None;
     }
     search.loading = true;
     search.requested_offset = 0;
     search.requested_limit = INITIAL_PAGE_LIMIT;
-    search.scroll_offset_y = 0.0;
-    search.last_scroll_offset_y = 0.0;
+    if !keep_previous_results {
+        search.scroll_offset_y = 0.0;
+        search.last_scroll_offset_y = 0.0;
+    }
     search.in_flight_query = None;
     search.in_flight_started_at = None;
     search.pending_query_typed_at = Some(typed_at);
     search.pending_query_dispatch_at = Some(typed_at);
+}
+
+pub(super) fn sync_everything_tags(app: &mut ImageViewerApp) {
+    let selection = if app.global_search.engine == SearchEngine::Everything
+        && !app.global_search.query.is_empty()
+        && app.global_search.tag_filter != GlobalSearchTagFilter::All
+    {
+        app.expanded_global_tag_filter()
+    } else {
+        GlobalSearchTagFilter::All
+    };
+    let search = &mut app.global_search;
+    let changed = match &search.everything_tags {
+        Some(tags) => tags.selection != selection || tags.epoch != app.tag_assignments_epoch,
+        None => selection != GlobalSearchTagFilter::All,
+    };
+    if !changed {
+        return;
+    }
+    search.everything_tags = (selection != GlobalSearchTagFilter::All).then(|| TagFilter {
+        selection,
+        assignments: app.tag_assignments_normalized.clone(),
+        epoch: app.tag_assignments_epoch,
+        paths: app.tag_assignments.clone(),
+    });
+    if search.engine == SearchEngine::Everything
+        && !search.query.is_empty()
+        && search.pending_query_dispatch_at.is_none()
+    {
+        search.invalidate_search();
+        search.clear_transient_results();
+        search.result_source = None;
+        search.regex_error = None;
+        search.next_page = None;
+        search.loading = true;
+        search.pending_query_dispatch_at = Some(Instant::now());
+    }
 }
 
 pub(super) fn deadline_reached(ctx: &egui::Context, deadline: Instant, now: Instant) -> bool {
@@ -55,9 +104,8 @@ pub(super) fn deadline_reached(ctx: &egui::Context, deadline: Instant, now: Inst
 }
 
 /// A changed category, drive or size filter runs the query again with it:
-/// the service filters before paging, so the new pages only hold matches of
-/// the filter. The rows on screen stay (the app hides those the filter
-/// excludes) until the first filtered page replaces them.
+/// the engine filters before paging. MTT keeps the old rows while waiting;
+/// Everything replaces the list with the complete filtered set.
 pub(super) fn refilter_if_changed(search: &mut GlobalSearchState, ctx: &egui::Context) {
     if search.query.is_empty()
         || matches!(
@@ -70,7 +118,10 @@ pub(super) fn refilter_if_changed(search: &mut GlobalSearchState, ctx: &egui::Co
         return;
     }
     search.invalidate_search();
-    if search.search_mode == SearchMode::Regex {
+    if search.engine == SearchEngine::Everything {
+        search.clear_transient_results();
+        search.result_source = None;
+    } else if search.search_mode == SearchMode::Regex {
         search.cancel_tagged_results_request();
     }
     search.regex_error = None;
@@ -94,6 +145,12 @@ pub(super) fn dispatch_if_due(search: &mut GlobalSearchState, ctx: &egui::Contex
     }
 
     search.clear_result_selection();
+    if search.uses_everything_regex()
+        && matches!(search.result_source, Some(SearchSource::MttFallback(_)))
+    {
+        search.clear_transient_results();
+        search.result_source = None;
+    }
     search.loading = true;
     search.requested_offset = 0;
     search.requested_limit = INITIAL_PAGE_LIMIT;
@@ -111,13 +168,18 @@ pub(super) fn dispatch_if_due(search: &mut GlobalSearchState, ctx: &egui::Contex
     if let Err(error) = search.sender.send(GlobalSearchRequest::Search {
         query: search.query.clone(),
         mode: search.search_mode,
+        source: search.engine.into(),
         offset: search.requested_offset,
         page: None,
         limit: search.requested_limit,
         filter: search.dispatched_filter,
+        everything_tags: search.everything_tags.clone(),
         trace,
         cancellation: search.search_cancellation.clone(),
     }) {
+        if search.refreshing_everything_results() {
+            search.clear_transient_results();
+        }
         search.loading = false;
         search.in_flight_query = None;
         search.in_flight_started_at = None;
@@ -128,6 +190,41 @@ pub(super) fn dispatch_if_due(search: &mut GlobalSearchState, ctx: &egui::Contex
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn everything_edits_keep_the_completed_list_until_the_replacement_arrives() {
+        let (sender, requests) = std::sync::mpsc::channel();
+        let (_, responses) = std::sync::mpsc::channel();
+        let mut search = GlobalSearchState::new(sender, responses);
+        search.engine = SearchEngine::Everything;
+        search.query = "different".into();
+        search.result_source = Some(SearchSource::Everything);
+        search.scroll_offset_y = 120.0;
+        search.results.push(mtt_search_protocol::SearchResultItem {
+            name: "report.txt".into(),
+            full_path: r"C:\Data\report.txt".into(),
+            is_dir: false,
+            size: 0,
+        });
+        let previous = search.search_cancellation.clone();
+
+        schedule_typed_query(&mut search, Instant::now());
+        dispatch_if_due(&mut search, &egui::Context::default());
+
+        assert!(previous.is_cancelled());
+        assert!(search.refreshing_everything_results());
+        assert_eq!(search.results[0].name, "report.txt");
+        assert_eq!(search.scroll_offset_y, 120.0);
+        assert!(matches!(
+            requests.try_recv().unwrap(),
+            GlobalSearchRequest::Search { query, offset: 0, page: None, .. }
+                if query == "different"
+        ));
+
+        search.time_out_search();
+        assert!(search.results.is_empty());
+        assert!(!search.refreshing_everything_results());
+    }
 
     #[test]
     fn changing_regex_filters_cancels_tagged_work_before_dispatching_the_replacement() {

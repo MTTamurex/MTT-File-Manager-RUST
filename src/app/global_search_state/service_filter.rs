@@ -1,6 +1,6 @@
 //! The search filters the service applies before paging, so every page and
 //! the total only hold matches of the chosen category, drive and size.
-//! Created-date and tag filters stay in the app: the index has neither.
+//! The MTT wire format does not include creation dates or tags.
 
 use mtt_search_protocol::SearchFilter;
 
@@ -26,6 +26,7 @@ pub struct ServiceFilterSpec {
     pub drive: Option<char>,
     pub min_size_bytes: Option<u64>,
     pub max_size_bytes: Option<u64>,
+    pub(crate) created: (Option<u64>, Option<u64>),
 }
 
 impl Default for ServiceFilterSpec {
@@ -35,6 +36,7 @@ impl Default for ServiceFilterSpec {
             drive: None,
             min_size_bytes: None,
             max_size_bytes: None,
+            created: (None, None),
         }
     }
 }
@@ -78,6 +80,13 @@ impl GlobalSearchState {
             drive: self.drive_filter,
             min_size_bytes: self.min_size_mb.map(|mb| mb * 1024 * 1024),
             max_size_bytes: self.max_size_mb.map(|mb| mb * 1024 * 1024),
+            created: if self.engine
+                == crate::workers::global_search_worker::SearchEngine::Everything
+            {
+                (self.created_after, self.created_before)
+            } else {
+                (None, None)
+            },
         }
     }
 }

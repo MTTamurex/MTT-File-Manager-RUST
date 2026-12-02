@@ -65,6 +65,7 @@ pub(super) struct StartupPreferences {
     pub(super) startup_custom_path: String,
     pub(super) tab_preferences: crate::app::tab_preferences::TabPreferences,
     pub(super) date_format: crate::domain::date_format::DateFormat,
+    pub(super) global_search_engine: crate::workers::global_search_worker::SearchEngine,
 }
 
 impl StartupPreferences {
@@ -382,6 +383,12 @@ impl StartupPreferences {
                 .cloned()
                 .unwrap_or_default(),
             tab_preferences: crate::app::tab_preferences::TabPreferences::load(&prefs),
+            global_search_engine:
+                crate::workers::global_search_worker::SearchEngine::from_preference(
+                    prefs
+                        .get(crate::workers::global_search_worker::ENGINE_PREFERENCE)
+                        .map(String::as_str),
+                ),
             date_format: crate::domain::date_format::DateFormat::from_preference(
                 prefs
                     .get("date_format")

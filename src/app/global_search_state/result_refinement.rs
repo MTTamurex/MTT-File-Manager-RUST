@@ -4,14 +4,35 @@ use mtt_search_protocol::name_query::NameQuery;
 use mtt_search_protocol::search_pattern::SearchMode;
 
 use super::{GlobalSearchState, RegexSearchError};
+use crate::workers::global_search_worker::{SearchEngine, SearchSource};
 
 impl GlobalSearchState {
+    pub(crate) fn uses_everything_regex(&self) -> bool {
+        self.engine == SearchEngine::Everything && self.search_mode == SearchMode::Regex
+    }
+
+    pub(crate) fn allows_tagged_supplement(&self) -> bool {
+        self.engine != SearchEngine::Everything
+            || matches!(self.result_source, Some(SearchSource::MttFallback(_)))
+    }
+
+    pub(crate) fn refreshing_everything_results(&self) -> bool {
+        self.engine == SearchEngine::Everything
+            && self.result_source == Some(SearchSource::Everything)
+            && self.loading
+            && self.requested_offset == 0
+            && !self.results.is_empty()
+    }
+
     pub(crate) fn expire_search_if_due(&mut self, timeout: Duration) -> bool {
         if !self.loading
             || self.pending_query_dispatch_at.is_some()
-            || self
-                .in_flight_started_at
-                .is_none_or(|started_at| started_at.elapsed() < timeout)
+            || self.in_flight_started_at.is_none_or(|started_at| {
+                started_at
+                    .max(self.last_search_progress_at.unwrap_or(started_at))
+                    .elapsed()
+                    < timeout
+            })
         {
             return false;
         }
@@ -20,6 +41,9 @@ impl GlobalSearchState {
     }
 
     pub(crate) fn time_out_search(&mut self) {
+        if self.refreshing_everything_results() {
+            self.clear_transient_results();
+        }
         self.invalidate_search();
         self.loading = false;
         self.in_flight_query = None;
@@ -119,6 +143,9 @@ mod tests {
         search.next_page = Some(crate::workers::global_search_worker::PageCursor::Session(1));
         let previous = search.search_cancellation.clone();
         assert!(!search.expire_search_if_due(Duration::from_secs(60)));
+        search.last_search_progress_at = Some(std::time::Instant::now());
+        assert!(!search.expire_search_if_due(Duration::from_secs(10)));
+        search.last_search_progress_at = None;
         assert!(search.expire_search_if_due(Duration::from_secs(10)));
         assert_eq!(search.regex_error, Some(RegexSearchError::TimedOut));
         assert!(previous.is_cancelled());

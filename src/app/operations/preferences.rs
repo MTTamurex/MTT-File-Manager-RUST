@@ -88,6 +88,11 @@ impl ImageViewerApp {
         self.enqueue_preferences();
     }
 
+    pub(crate) fn save_global_search_engine_preference(&mut self) {
+        self.global_search_engine_dirty = true;
+        self.save_preferences_async();
+    }
+
     fn enqueue_preferences(&mut self) -> Option<u64> {
         self.sync_to_tab();
         self.preferences_last_save = std::time::Instant::now();
@@ -105,9 +110,18 @@ impl ImageViewerApp {
                 Err(_) => return None,
             }
         }
-        let snapshot = self.collect_preferences();
+        let mut snapshot = self.collect_preferences();
+        // A different window may have changed this preference since startup.
+        // Only an explicit selection in this window should write the key.
+        if self.global_search_engine_dirty {
+            snapshot.push((
+                crate::workers::global_search_worker::ENGINE_PREFERENCE,
+                self.global_search.engine.preference_value().to_owned(),
+            ));
+        }
         let id = self.preference_writer.as_mut()?.submit(snapshot)?;
         self.preferences_dirty = false;
+        self.global_search_engine_dirty = false;
         Some(id)
     }
 

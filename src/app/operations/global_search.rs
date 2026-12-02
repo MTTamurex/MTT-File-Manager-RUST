@@ -41,6 +41,7 @@ impl ImageViewerApp {
         self.global_search.shell_refresh_request_id = None;
         self.global_search.query.clear();
         self.global_search.search_mode = Default::default();
+        self.global_search.result_source = None;
         self.global_search.regex_error = None;
         self.global_search.clear_transient_results();
         self.global_search.clear_transient_caches();
@@ -80,8 +81,10 @@ impl ImageViewerApp {
             self.context_menu.close();
         }
         self.global_search.active = false;
+        self.global_search.result_source = None;
         self.global_search.invalidate_search();
         self.global_search.release_transient_results();
+        self.global_search.everything_tags = None;
         self.global_search.clear_transient_caches();
         self.global_search.focus_request = false;
         self.global_search.rename_state = None;

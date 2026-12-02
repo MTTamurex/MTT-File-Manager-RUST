@@ -790,6 +790,7 @@ pub struct ImageViewerApp {
     // state change (which blocks the UI thread with disk I/O), we set a dirty flag
     // and flush no more than once per second.
     pub preferences_dirty: bool,
+    pub(crate) global_search_engine_dirty: bool,
     pub preferences_last_save: Instant,
 
     // Media player volume â€” session-level (updated on slider/keyboard changes, saved to disk on exit)

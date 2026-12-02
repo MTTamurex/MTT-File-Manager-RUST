@@ -91,7 +91,44 @@ fn build_tagged_results(
     request: TaggedResultsRequest,
     active_request_id: &AtomicU64,
 ) -> Option<TaggedResultsResponse> {
-    if active_request_id.load(Ordering::Relaxed) != request.request_id {
+    let request_id = request.request_id;
+    scan_tagged_results(request, || {
+        active_request_id.load(Ordering::Relaxed) != request_id
+    })
+}
+
+pub(super) fn supplement_everything_text(
+    query: &str,
+    tags: &crate::infrastructure::everything_search::TagFilter,
+    filter: crate::app::global_search_state::service_filter::ServiceFilterSpec,
+    paths: HashSet<String>,
+    limit: usize,
+    cancelled: impl Fn() -> bool,
+) -> Option<Vec<SearchResultItem>> {
+    scan_tagged_results(
+        TaggedResultsRequest {
+            request_id: 0,
+            cache_key: TaggedResultsCacheKey {
+                query: query.into(),
+                tag_filter: tags.selection.clone(),
+                tag_assignments_epoch: tags.epoch,
+                mode: SearchMode::Text,
+                regex_filters: Some(RegexFilters::from_service_filter(filter)),
+            },
+            tag_assignments: tags.paths.clone(),
+            excluded_paths: paths,
+            limit,
+        },
+        cancelled,
+    )
+    .map(|response| response.items)
+}
+
+fn scan_tagged_results(
+    request: TaggedResultsRequest,
+    cancelled: impl Fn() -> bool,
+) -> Option<TaggedResultsResponse> {
+    if cancelled() {
         return None;
     }
 
@@ -123,7 +160,7 @@ fn build_tagged_results(
     let mut items = Vec::new();
 
     for (path, tag_ids) in request.tag_assignments.iter() {
-        if active_request_id.load(Ordering::Relaxed) != request.request_id {
+        if cancelled() {
             return None;
         }
         if items.len() >= request.limit {
@@ -151,7 +188,7 @@ fn build_tagged_results(
         let Ok(metadata) = std::fs::metadata(path) else {
             continue;
         };
-        if active_request_id.load(Ordering::Relaxed) != request.request_id {
+        if cancelled() {
             return None;
         }
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
