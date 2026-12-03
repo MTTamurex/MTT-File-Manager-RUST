@@ -247,7 +247,7 @@ fn read_directory_impl(
 }
 
 /// Extract filename from wide character array
-fn extract_filename(wide_name: &[u16]) -> Result<String, String> {
+pub(crate) fn extract_filename(wide_name: &[u16]) -> Result<String, String> {
     let len = wide_name
         .iter()
         .position(|&c| c == 0)
@@ -261,7 +261,7 @@ fn extract_filename(wide_name: &[u16]) -> Result<String, String> {
 }
 
 /// Create FileEntry from WIN32_FIND_DATAW in one pass
-fn create_file_entry(
+pub(crate) fn create_file_entry(
     find_data: &WIN32_FIND_DATAW,
     base_path: &Path,
     filename: &str,

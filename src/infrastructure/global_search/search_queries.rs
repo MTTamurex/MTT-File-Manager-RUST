@@ -87,6 +87,33 @@ pub fn search(
     }
 }
 
+/// Fetch a page of text matches inside `root` and its subfolders. An older
+/// service answers "Invalid request"; callers treat every error other than
+/// [`mtt_search_protocol::SEARCH_INDEX_BUSY`] as "enumerate the folder instead".
+pub fn subtree_search(
+    text: &str,
+    root: &str,
+    cursor: Option<SearchCursor>,
+    limit: u32,
+    is_cancelled: impl Fn() -> bool,
+) -> Result<Option<SearchPage>, String> {
+    let request = SearchRequest::SubtreeQuery {
+        text: text.to_owned(),
+        root: root.to_owned(),
+        filter: SearchFilter::default(),
+        cursor,
+        limit,
+    };
+    match request_cancellable(&request, is_cancelled)? {
+        None => Ok(None),
+        Some(SearchResponse::Results { items, next_cursor }) => {
+            Ok(Some(SearchPage { items, next_cursor }))
+        }
+        Some(SearchResponse::Error(error)) => Err(error),
+        Some(_) => Err("Unexpected response type".into()),
+    }
+}
+
 /// Count the service matches the client may see. Returns `(total, complete)`.
 pub fn count_matches(
     pattern: SearchPattern<'_>,

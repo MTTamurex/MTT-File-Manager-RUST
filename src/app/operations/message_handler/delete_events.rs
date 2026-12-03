@@ -102,9 +102,12 @@ impl ImageViewerApp {
         timing.lap("delete_tab_snapshots");
         self.invalidate_panel_tab_snapshots_for_paths(&deleted_paths);
         timing.lap("delete_directory_lookup");
-        let affects_current_listing = parent_folders
-            .iter()
-            .any(|parent| Self::normalize_for_match(parent) == current_path_norm);
+        // A search view lists items of many folders.
+        let affects_current_listing =
+            crate::domain::special_paths::is_search_view_path(&self.navigation_state.current_path)
+                || parent_folders
+                    .iter()
+                    .any(|parent| Self::normalize_for_match(parent) == current_path_norm);
         let known_directories: std::collections::HashSet<_> = if affects_current_listing {
             self.all_items
                 .iter()

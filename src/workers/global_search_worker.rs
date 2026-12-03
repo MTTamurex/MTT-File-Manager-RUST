@@ -64,6 +64,17 @@ pub enum GlobalSearchRequest {
     CheckStatus,
     /// Enable or disable proactive status polling while the overlay is open.
     SetStatusTracking { active: bool },
+    /// Folder search in the session index: answers `None` when no session
+    /// volume covers the folder.
+    FolderSearch(FolderSearchRequest),
+}
+
+pub struct FolderSearchRequest {
+    pub query: String,
+    pub root: String,
+    pub limit: usize,
+    pub cancelled: Box<dyn Fn() -> bool + Send>,
+    pub reply: Sender<Option<(Vec<SearchResultItem>, bool)>>,
 }
 
 /// Responses sent from the global search worker to the UI.
@@ -386,6 +397,16 @@ fn start_mtt_search_worker(
                     }
                     GlobalSearchRequest::SetStatusTracking { active } => {
                         next_tracking_state = Some(active);
+                    }
+                    GlobalSearchRequest::FolderSearch(request) => {
+                        session_index.drain_completed_rescans();
+                        let result = session_index.search_in_folder(
+                            &request.query,
+                            &request.root,
+                            request.limit,
+                            &request.cancelled,
+                        );
+                        let _ = request.reply.send(result);
                     }
                 }
             }

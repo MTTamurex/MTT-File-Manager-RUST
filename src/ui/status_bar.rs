@@ -50,6 +50,7 @@ pub fn render_status_bar(
     show_hidden_files: &mut bool,
     video_preview_active: bool,
     active_tag_filter_name: Option<&str>,
+    search_truncated: bool,
     compact_layout: bool,
     shortcuts: &crate::app::shortcuts::ShortcutBindings,
 ) -> StatusBarAction {
@@ -187,6 +188,16 @@ pub fn render_status_bar(
                         t!("status_bar.item_many", count = total_items).to_string()
                     };
                     ui.label(item_text);
+                    if search_truncated {
+                        ui.separator();
+                        ui.label(
+                            egui::RichText::new(t!(
+                                "search_view.truncated",
+                                count = crate::workers::subtree_search_worker::SUBTREE_SEARCH_LIMIT
+                            ))
+                            .color(ui.visuals().warn_fg_color),
+                        );
+                    }
                 }
                 if let Some(tag_name) = active_tag_filter_name {
                     ui.separator();

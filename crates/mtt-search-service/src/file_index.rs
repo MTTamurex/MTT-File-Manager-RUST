@@ -1019,9 +1019,11 @@ mod match_parents;
 mod query_matcher;
 mod record_filter;
 mod search_batches;
+mod subtree_scope;
 pub(crate) use match_parents::visit_match_parents;
 pub(crate) use record_filter::RecordFilter;
 pub(crate) use search_batches::{visit_search_batches, BatchLimits, ScanEnd};
+pub(crate) use subtree_scope::SubtreeScope;
 
 /// Scan everything and keep `offset..offset + limit` of the matches.
 #[cfg(test)]

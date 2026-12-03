@@ -7,6 +7,7 @@ pub(crate) fn label(id: ColumnId, catalog: &[PropertyColumn]) -> String {
     match id {
         ColumnId::Tags => rust_i18n::t!("column_headers.app_tags").to_string(),
         ColumnId::OriginalLocation => rust_i18n::t!("column_headers.original_location").to_string(),
+        ColumnId::Location => rust_i18n::t!("column_headers.location").to_string(),
         _ => catalog
             .iter()
             .find(|column| column.id == id)
@@ -23,7 +24,10 @@ fn additional(layout: &ColumnLayout, catalog: &[PropertyColumn]) -> Vec<(ColumnI
         .filter(|column| {
             matches!(
                 column.id,
-                ColumnId::Property(_) | ColumnId::Tags | ColumnId::OriginalLocation
+                ColumnId::Property(_)
+                    | ColumnId::Tags
+                    | ColumnId::OriginalLocation
+                    | ColumnId::Location
             )
         })
         .map(|column| (column.id, label(column.id, catalog)))
@@ -34,6 +38,7 @@ pub(crate) fn for_app(app: &ImageViewerApp) -> Vec<(ColumnId, String)> {
     let scope = ColumnScope::from_view(
         app.navigation_state.is_computer_view,
         app.navigation_state.is_recycle_bin_view,
+        crate::domain::special_paths::is_search_view_path(&app.navigation_state.current_path),
     );
     additional(app.columns.preferences.layout(scope), &app.columns.catalog)
 }

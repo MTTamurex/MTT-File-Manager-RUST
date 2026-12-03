@@ -36,6 +36,7 @@ pub(super) struct StartupPreferences {
     pub(super) theme_mode: ThemeMode,
     pub(super) folder_appearance: crate::domain::folder_appearance::FolderAppearance,
     pub(super) list_stripes_enabled: bool,
+    pub(super) local_search_include_subfolders: bool,
     pub(super) clipboard_highlights: crate::ui::clipboard_feedback::HighlightPreferences,
     pub(super) interface_scale: f32,
     pub(super) gpu_backend_preference: String,
@@ -430,6 +431,11 @@ impl StartupPreferences {
             list_stripes_enabled: crate::ui::list_stripes::from_preference(
                 prefs
                     .get(crate::ui::list_stripes::PREFERENCE_KEY)
+                    .map(String::as_str),
+            ),
+            local_search_include_subfolders: crate::app::subtree_search_state::from_preference(
+                prefs
+                    .get(crate::app::subtree_search_state::PREFERENCE_KEY)
                     .map(String::as_str),
             ),
             interface_scale,

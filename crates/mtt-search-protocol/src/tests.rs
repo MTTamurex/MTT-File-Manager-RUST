@@ -256,6 +256,16 @@ fn regex_requests_leave_existing_wire_discriminants_unchanged() {
                 filter: SearchFilter::default(),
             },
         ),
+        (
+            11,
+            SearchRequest::SubtreeQuery {
+                text: "file".into(),
+                root: r"C:\Users\user\Documents".into(),
+                filter: SearchFilter::default(),
+                cursor: None,
+                limit: 10,
+            },
+        ),
     ];
     for (discriminant, request) in requests {
         let frame = encode_message(&request).unwrap();
@@ -389,4 +399,23 @@ fn fuzz_decode_and_validate_search_request_never_panics() {
             }
         }
     }
+}
+
+#[test]
+fn subtree_query_validates_root_and_limit() {
+    let request = |root: String, limit: u32| SearchRequest::SubtreeQuery {
+        text: "file".into(),
+        root,
+        filter: SearchFilter::default(),
+        cursor: None,
+        limit,
+    };
+    assert!(request(r"C:\Folder".into(), 10).validate().is_ok());
+    assert!(request(String::new(), 10).validate().is_err());
+    assert!(request("x".repeat(MAX_QUERY_TEXT_LEN + 1), 10)
+        .validate()
+        .is_err());
+    assert!(request(r"C:\Folder".into(), MAX_RESULT_ITEMS as u32 + 1)
+        .validate()
+        .is_err());
 }

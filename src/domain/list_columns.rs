@@ -20,6 +20,8 @@ pub enum ColumnId {
     OriginalLocation,
     Tags,
     Property(PropertyId),
+    /// Folder of a folder-search result, relative to the searched folder.
+    Location,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -27,14 +29,17 @@ pub enum ColumnScope {
     Files,
     Computer,
     RecycleBin,
+    SearchResults,
 }
 
 impl ColumnScope {
-    pub fn from_view(computer: bool, recycle: bool) -> Self {
+    pub fn from_view(computer: bool, recycle: bool, search: bool) -> Self {
         if computer {
             Self::Computer
         } else if recycle {
             Self::RecycleBin
+        } else if search {
+            Self::SearchResults
         } else {
             Self::Files
         }
@@ -60,6 +65,7 @@ impl ColumnLayout {
             ColumnScope::Files => &[Name, Date, Type, Size, Status],
             ColumnScope::Computer => &[Name, TotalSpace, FreeSpace],
             ColumnScope::RecycleBin => &[Name, Date, Type, Size],
+            ColumnScope::SearchResults => &[Name, Location, Date, Size],
         };
         Self {
             columns: ids
@@ -136,6 +142,12 @@ pub struct ColumnPreferences {
     pub files: ColumnLayout,
     pub computer: ColumnLayout,
     pub recycle_bin: ColumnLayout,
+    #[serde(default = "search_results_defaults")]
+    pub search_results: ColumnLayout,
+}
+
+fn search_results_defaults() -> ColumnLayout {
+    ColumnLayout::defaults(ColumnScope::SearchResults)
 }
 
 impl Default for ColumnPreferences {
@@ -144,6 +156,7 @@ impl Default for ColumnPreferences {
             files: ColumnLayout::defaults(ColumnScope::Files),
             computer: ColumnLayout::defaults(ColumnScope::Computer),
             recycle_bin: ColumnLayout::defaults(ColumnScope::RecycleBin),
+            search_results: search_results_defaults(),
         }
     }
 }
@@ -156,6 +169,7 @@ impl ColumnPreferences {
         result.files.normalize();
         result.computer.normalize();
         result.recycle_bin.normalize();
+        result.search_results.normalize();
         result
     }
 
@@ -164,6 +178,7 @@ impl ColumnPreferences {
             ColumnScope::Files => &self.files,
             ColumnScope::Computer => &self.computer,
             ColumnScope::RecycleBin => &self.recycle_bin,
+            ColumnScope::SearchResults => &self.search_results,
         }
     }
 
@@ -172,6 +187,7 @@ impl ColumnPreferences {
             ColumnScope::Files => &mut self.files,
             ColumnScope::Computer => &mut self.computer,
             ColumnScope::RecycleBin => &mut self.recycle_bin,
+            ColumnScope::SearchResults => &mut self.search_results,
         }
     }
 }

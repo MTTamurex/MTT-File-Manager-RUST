@@ -45,7 +45,7 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
             };
             use crate::ui::toolbar::{render_toolbar, ToolbarAction};
             let current_path_display_override =
-                app.tag_view_display_name_for_path(&app.navigation_state.current_path);
+                app.virtual_view_display_name_for_path(&app.navigation_state.current_path);
 
             let recent_paths_displayed: Vec<(String, String)> = app
                 .navigation_state
@@ -59,8 +59,10 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                     } else if path == RECYCLE_BIN_VIEW_ID {
                         t!("nav.recycle_bin").to_string()
                     } else if path.starts_with(TAG_VIEW_PREFIX) {
-                        app.tag_view_display_name_for_path(&path)
+                        app.virtual_view_display_name_for_path(&path)
                             .unwrap_or_else(|| t!("nav.tag").to_string())
+                    } else if let Some(title) = app.search_view_display_name(&path) {
+                        title
                     } else {
                         path.clone()
                     };
@@ -71,6 +73,7 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
             let can_go_back = app.can_go_back();
             let can_go_forward = app.can_go_forward();
             let can_go_up = app.can_go_up();
+            app.poll_subtree_search();
             let had_search_query = !app.search_query.is_empty();
             let action = render_toolbar(
                 ui,
@@ -83,6 +86,7 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                 &mut app.show_address_history_menu,
                 &mut app.address_bar_focus_request,
                 &mut app.search_query,
+                app.local_search_include_subfolders,
                 &recent_paths_displayed,
                 can_go_back,
                 can_go_forward,
@@ -102,6 +106,8 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                 if !matches!(
                     act,
                     ToolbarAction::Search(_)
+                        | ToolbarAction::SubmitSearch
+                        | ToolbarAction::ToggleSearchSubfolders
                         | ToolbarAction::ChangeSortMode(_)
                         | ToolbarAction::ToggleSortDescending
                         | ToolbarAction::ToggleViewMode
@@ -159,8 +165,13 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                     ToolbarAction::ToggleSortDescending => {
                         app.change_sort_direction(!app.sort_descending);
                     }
+                    ToolbarAction::SubmitSearch => app.submit_local_search(),
+                    ToolbarAction::ToggleSearchSubfolders => {
+                        app.toggle_local_search_subfolders();
+                    }
                     ToolbarAction::Search(query) => {
                         app.filter_items();
+                        app.on_local_search_changed();
                         // Resolve the selection in the restored listing before asking
                         // the view to reveal it at its new position.
                         if should_reveal_search_selection(

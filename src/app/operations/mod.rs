@@ -67,6 +67,7 @@ pub mod selection;
 mod selection_size;
 pub mod shutdown;
 mod sidebar_tree;
+mod subtree_search;
 pub(crate) mod system_tray;
 mod tab_actions;
 pub mod tabs;

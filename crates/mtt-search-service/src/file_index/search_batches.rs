@@ -168,6 +168,7 @@ fn read_batch(
 
     let mut results = Vec::with_capacity(limit.min(1_024));
     let mut dir_path_cache = HashMap::new();
+    let mut subtree_cache = HashMap::new();
     let mut scanned_through = None;
     let check_interval = matcher.progress_check_interval(CONNECTION_CHECK_INTERVAL);
     let regex = matches!(matcher, QueryMatcher::Regex(_));
@@ -188,6 +189,11 @@ fn read_batch(
             Ok(false) => continue,
             result => result.err(),
         };
+        if filter.subtree().is_some_and(|scope| {
+            !scope.contains_parent(index, record.parent_ref, &mut subtree_cache)
+        }) {
+            continue;
+        }
         let Some(full_path) = path_resolver::resolve_path_cached(frn, index, &mut dir_path_cache)
         else {
             continue;
@@ -332,6 +338,50 @@ mod tests {
         .unwrap();
 
         assert_eq!(names, ["clip.mp4", "movie.MKV"]);
+        assert_eq!(end, ScanEnd::Exhausted);
+    }
+
+    #[test]
+    fn a_subtree_filter_keeps_only_its_folder_and_resumes_inside_it() {
+        let mut index = VolumeIndex::empty('C');
+        index.state = IndexState::Ready;
+        assert!(index.insert_record(10, "Projects", 5, true, false));
+        assert!(index.insert_record(11, "Nested", 10, true, false));
+        assert!(index.insert_record(12, "a.txt", 10, false, false));
+        assert!(index.insert_record(13, "outside.txt", 5, false, false));
+        assert!(index.insert_record(14, "b.txt", 11, false, false));
+        let scope = super::super::SubtreeScope::resolve(&index, r"C:\Projects").unwrap();
+        let handles = [handle_from(index), volume('D', &["other.txt"])];
+        let filter = RecordFilter::default().within(scope);
+
+        let scan = |start, candidates| {
+            let mut names = Vec::new();
+            let end = visit_search_batches(
+                &handles,
+                ".txt",
+                &filter,
+                start,
+                BatchLimits {
+                    first: 1,
+                    candidates,
+                },
+                || Ok(()),
+                |_, batch| {
+                    names.extend(batch.into_iter().map(|result| result.name));
+                    Ok(true)
+                },
+            )
+            .unwrap();
+            (names, end)
+        };
+
+        let (first, end) = scan(None, 1);
+        assert_eq!(first, ["a.txt"]);
+        let ScanEnd::Paused(cursor) = end else {
+            panic!("the candidate cap pauses the scan");
+        };
+        let (rest, end) = scan(Some(cursor), 100);
+        assert_eq!(rest, ["b.txt"]);
         assert_eq!(end, ScanEnd::Exhausted);
     }
 }

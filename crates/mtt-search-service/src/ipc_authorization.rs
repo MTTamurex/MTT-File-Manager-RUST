@@ -13,7 +13,7 @@ use windows::Win32::System::Pipes::PeekNamedPipe;
 
 use crate::file_index;
 use crate::volume_indices::VolumeIndexHandle;
-use mtt_search_protocol::{SearchCursor, SearchFilter, SearchResultItem};
+use mtt_search_protocol::{SearchCursor, SearchResultItem};
 
 mod client_identity;
 mod dir_auth_cache;
@@ -146,7 +146,7 @@ pub fn collect_authorized_search_page<'a>(
     pipe: HANDLE,
     handles: &[VolumeIndexHandle],
     query: impl Into<mtt_search_protocol::search_pattern::SearchPattern<'a>>,
-    filter: &SearchFilter,
+    filter: &file_index::RecordFilter,
     cursor: Option<SearchCursor>,
     limit: usize,
 ) -> Result<AuthorizedSearchPage, String> {
@@ -173,7 +173,7 @@ pub fn collect_authorized_search_page<'a>(
     let end = file_index::visit_search_batches(
         handles,
         query,
-        &file_index::RecordFilter::new(filter),
+        filter,
         cursor,
         file_index::BatchLimits {
             first: first_batch_size,
@@ -219,6 +219,7 @@ mod regression_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mtt_search_protocol::SearchFilter;
 
     #[test]
     fn returns_empty_for_zero_limit_or_empty_query() {
@@ -227,7 +228,7 @@ mod tests {
             HANDLE(std::ptr::null_mut()),
             &empty_indices,
             "abc",
-            &SearchFilter::default(),
+            &file_index::RecordFilter::new(&SearchFilter::default()),
             None,
             0,
         )
@@ -239,7 +240,7 @@ mod tests {
             HANDLE(std::ptr::null_mut()),
             &empty_indices,
             "",
-            &SearchFilter::default(),
+            &file_index::RecordFilter::new(&SearchFilter::default()),
             None,
             10,
         )

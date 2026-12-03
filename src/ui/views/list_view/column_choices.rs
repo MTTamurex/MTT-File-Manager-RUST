@@ -50,9 +50,17 @@ pub(super) fn choices(
         })
         .collect();
     let mut seen: HashSet<_> = result.iter().map(|(id, _, _)| *id).collect();
-    for id in [ColumnId::Tags, ColumnId::OriginalLocation] {
-        if (id != ColumnId::OriginalLocation || scope == ColumnScope::RecycleBin) && seen.insert(id)
-        {
+    for id in [
+        ColumnId::Tags,
+        ColumnId::OriginalLocation,
+        ColumnId::Location,
+    ] {
+        let offered = match id {
+            ColumnId::OriginalLocation => scope == ColumnScope::RecycleBin,
+            ColumnId::Location => scope == ColumnScope::SearchResults,
+            _ => true,
+        };
+        if offered && seen.insert(id) {
             let canonical = catalog
                 .iter()
                 .find(|column| scoped_id(column, scope) == id)

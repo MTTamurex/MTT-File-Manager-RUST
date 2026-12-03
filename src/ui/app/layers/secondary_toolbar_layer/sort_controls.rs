@@ -93,6 +93,9 @@ pub(super) fn render_sort_controls(ui: &mut egui::Ui, app: &mut ImageViewerApp) 
                 SortMode::Column(crate::domain::list_columns::ColumnId::OriginalLocation) => {
                     t!("column_headers.original_location")
                 }
+                SortMode::Column(crate::domain::list_columns::ColumnId::Location) => {
+                    t!("column_headers.location")
+                }
                 SortMode::Column(id) => app
                     .columns
                     .catalog

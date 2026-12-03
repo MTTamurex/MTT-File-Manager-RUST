@@ -126,3 +126,39 @@ fn unavailable_geometry_does_not_produce_a_panel_fit() {
     }
     assert!(allocate_fit_to_panel(900.0, &[]).is_none());
 }
+
+fn search_results() -> Vec<ColumnMeasurement> {
+    vec![
+        measurement(ColumnId::Name, 280.0, 250.0),
+        measurement(ColumnId::Location, 900.0, 884.0),
+        measurement(ColumnId::Date, 112.0, 96.0),
+        measurement(ColumnId::Size, 71.0, 55.0),
+    ]
+}
+
+#[test]
+fn the_folder_column_gives_way_before_the_name_column() {
+    // 1008 - 8 = 1000 for 1363 of content: the folder column absorbs all 363.
+    let (widths, overflow) = allocate_fit_to_panel(1008.0, &search_results()).unwrap();
+    assert!(!overflow);
+    assert_eq!(width_of(&widths, ColumnId::Name), 280.0);
+    assert_eq!(width_of(&widths, ColumnId::Location), 537.0);
+    assert_eq!(width_of(&widths, ColumnId::Date), 112.0);
+    assert_eq!(width_of(&widths, ColumnId::Size), 71.0);
+}
+
+#[test]
+fn the_name_column_shrinks_once_the_folder_column_reaches_its_minimum() {
+    // 600 - 8 = 592: the folder column stops at 150, the name column takes the rest.
+    let (widths, overflow) = allocate_fit_to_panel(600.0, &search_results()).unwrap();
+    assert!(!overflow);
+    assert_eq!(width_of(&widths, ColumnId::Location), 150.0);
+    assert_eq!(width_of(&widths, ColumnId::Name), 259.0);
+}
+
+#[test]
+fn spare_space_still_goes_to_the_name_column_with_a_folder_column() {
+    let (widths, _) = allocate_fit_to_panel(1508.0, &search_results()).unwrap();
+    assert_eq!(width_of(&widths, ColumnId::Location), 900.0);
+    assert_eq!(width_of(&widths, ColumnId::Name), 417.0);
+}

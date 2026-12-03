@@ -75,6 +75,7 @@ impl ToolbarTestState {
                     show_address_history_menu,
                     address_bar_focus_request,
                     search_query,
+                    false,
                     recent_paths,
                     false,
                     false,

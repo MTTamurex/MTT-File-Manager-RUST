@@ -160,6 +160,7 @@ pub(crate) fn render_status_bar_layer(app: &mut ImageViewerApp, root_ui: &mut eg
                 &mut app.thumbnail_size,
                 &mut app.interface_scale,
             );
+            let search_truncated = app.search_view_truncated();
             let action = render_status_bar(
                 &mut status_ui,
                 &mut app.svg_icon_manager,
@@ -175,6 +176,7 @@ pub(crate) fn render_status_bar_layer(app: &mut ImageViewerApp, root_ui: &mut eg
                 &mut app.show_hidden_files,
                 video_preview_active,
                 active_tag_filter_name.as_deref(),
+                search_truncated,
                 compact_status_layout,
                 &app.shortcuts,
             );

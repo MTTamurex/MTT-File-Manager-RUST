@@ -27,6 +27,10 @@ impl ImageViewerApp {
         .is_some()
         {
             self.reload_visible_tag_views();
+        } else if crate::domain::special_paths::is_search_view_path(
+            &self.navigation_state.current_path,
+        ) {
+            self.setup_search_view();
         } else {
             let current = std::path::PathBuf::from(&self.navigation_state.current_path);
             self.queue_folder_timestamp_refresh(

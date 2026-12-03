@@ -27,6 +27,9 @@ pub enum ToolbarAction {
     ToggleSortDescending,
     ChangeZoom(f32),
     Search(String),
+    /// Enter in the search box.
+    SubmitSearch,
+    ToggleSearchSubfolders,
     OpenSettings,
     StartAddressEdit,
     StartAddressEditWithHistory,
@@ -48,6 +51,7 @@ pub fn render_toolbar(
     show_address_history_menu: &mut bool,
     address_bar_focus_request: &mut bool,
     search_query: &mut String,
+    search_includes_subfolders: bool,
     recent_paths: &[(String, String)],
     can_go_back: bool,
     can_go_forward: bool,
@@ -127,6 +131,18 @@ pub fn render_toolbar(
 
             ui.separator();
 
+            if widgets::toggle_icon_button(
+                ui,
+                svg_manager,
+                "folder",
+                search_includes_subfolders,
+                &t!("toolbar.include_subfolders"),
+            )
+            .clicked()
+            {
+                action = Some(ToolbarAction::ToggleSearchSubfolders);
+            }
+
             // Search
             let input_height = 26.0;
             let search_width = (ui.available_width() * 0.45).clamp(120.0, 250.0);
@@ -164,11 +180,16 @@ pub fn render_toolbar(
             search_ui.add_space(4.0);
 
             let has_text = !search_query.is_empty();
-            // Text width logic: Total - Icons - Paddings
-            // Total (250) - Icon(14) - Pad(6+4) - ClearBtn(18 if present) - Pad(4) - RightPad(4)
-            // Previously RightPad was missing from the calculation and addition.
-            let text_available_w =
-                search_ui.available_width() - if has_text { 22.0 + 4.0 } else { 4.0 };
+            // The text field leaves room for the clear button, the item spacing
+            // egui inserts before it, and a right padding matching the left one.
+            const CLEAR_BUTTON_WIDTH: f32 = 22.0;
+            const RIGHT_PADDING: f32 = 6.0;
+            let clear_reserve = if has_text {
+                search_ui.spacing().item_spacing.x + CLEAR_BUTTON_WIDTH
+            } else {
+                0.0
+            };
+            let text_available_w = search_ui.available_width() - clear_reserve - RIGHT_PADDING;
 
             let hint = egui::RichText::new(t!("toolbar.search_placeholder"))
                 .color(egui::Color32::from_gray(120));
@@ -192,6 +213,9 @@ pub fn render_toolbar(
 
             if text_resp.changed() {
                 action = Some(ToolbarAction::Search(search_query.clone()));
+            } else if text_resp.lost_focus() && search_ui.input(|i| i.key_pressed(egui::Key::Enter))
+            {
+                action = Some(ToolbarAction::SubmitSearch);
             }
 
             let search_escape_pressed = search_ui.input(|i| i.key_pressed(egui::Key::Escape));
@@ -205,19 +229,21 @@ pub fn render_toolbar(
 
             // Clear Button (X)
             if has_text {
-                if search_ui
-                    .add(
-                        egui::Button::new("✕")
-                            .frame(false)
-                            .min_size(egui::vec2(18.0, 18.0)),
-                    )
-                    .on_hover_text(t!("toolbar.clear_search"))
-                    .clicked()
+                let (clear_rect, _) = search_ui.allocate_exact_size(
+                    egui::vec2(CLEAR_BUTTON_WIDTH, search_rect.height() - 2.0),
+                    egui::Sense::hover(),
+                );
+                if address_bar::render_centered_clear_button(
+                    &mut search_ui,
+                    clear_rect,
+                    "clear_search",
+                    &t!("toolbar.clear_search"),
+                )
+                .clicked()
                 {
                     search_query.clear();
                     action = Some(ToolbarAction::Search(String::new()));
                 }
-                search_ui.add_space(4.0);
             }
 
             // Focus input when clicking empty container
@@ -281,6 +307,7 @@ pub fn render_toolbar(
                     let close_history_response = address_bar::render_centered_clear_button(
                         &mut addr_ui,
                         close_rect,
+                        "close_address_history",
                         &t!("toolbar.close_history"),
                     );
 

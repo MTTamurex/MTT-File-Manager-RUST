@@ -384,7 +384,7 @@ pub fn handle_input(app: &mut ImageViewerApp, ctx: &egui::Context) {
             .is_triggered(ShortcutAction::FocusAddressBar, ctx)
         {
             let display_override =
-                app.tag_view_display_name_for_path(&app.navigation_state.current_path);
+                app.virtual_view_display_name_for_path(&app.navigation_state.current_path);
             app.navigation_state.path_input = address_bar::editable_path(
                 &app.navigation_state.current_path,
                 display_override.as_deref(),

@@ -21,13 +21,10 @@ pub(super) fn edit_rects(
 pub(super) fn render_centered_clear_button(
     ui: &mut egui::Ui,
     rect: egui::Rect,
+    id_salt: &str,
     tooltip: &str,
 ) -> egui::Response {
-    let response = ui.interact(
-        rect,
-        ui.id().with("close_address_history"),
-        egui::Sense::click(),
-    );
+    let response = ui.interact(rect, ui.id().with(id_salt), egui::Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tooltip)
     });

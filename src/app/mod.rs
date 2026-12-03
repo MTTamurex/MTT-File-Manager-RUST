@@ -53,6 +53,7 @@ pub mod startup_location;
 mod startup_preferences_tests;
 pub mod startup_timeline;
 pub mod state;
+pub(crate) mod subtree_search_state;
 pub mod tab_preferences;
 pub mod tab_transfer;
 pub mod ui_state;

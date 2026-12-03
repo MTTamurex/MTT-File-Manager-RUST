@@ -9,6 +9,7 @@
 
 mod db;
 mod discovery;
+mod folder_search;
 mod scanner;
 mod trigram;
 mod watcher_retry;

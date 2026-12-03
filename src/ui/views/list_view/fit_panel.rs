@@ -11,22 +11,34 @@
 //! their own content (nothing truncates while any slack remains in the name column),
 //! and only in the extreme case do they compress to the fixed minimums, where the
 //! existing horizontal scrollbar takes over.
+//!
+//! The folder column of search results holds long paths: it gives way first,
+//! down to its own minimum, so the name column keeps its content whenever
+//! possible.
 
 use super::autofit::ColumnMeasurement;
 use crate::domain::list_columns::ColumnId;
 
 pub(super) fn min_width(id: ColumnId) -> f32 {
-    if id == ColumnId::Name {
-        100.0
-    } else {
-        64.0
+    match id {
+        ColumnId::Name => 100.0,
+        ColumnId::Location => 150.0,
+        _ => 64.0,
     }
+}
+
+/// Columns that truncate with an ellipsis instead of keeping their content.
+fn truncates(id: ColumnId) -> bool {
+    matches!(id, ColumnId::Name | ColumnId::Location)
 }
 
 /// Smallest width that still shows the measured cell text in full: the render
 /// budget is `cell.width - 8.0` (`cell_content::render`), so the floor keeps the
 /// exact text width inside the budget. Only used for columns other than the name.
 pub(super) fn content_floor(measurement: &ColumnMeasurement) -> f32 {
+    if measurement.id == ColumnId::Location {
+        return min_width(measurement.id);
+    }
     min_width(measurement.id).max(measurement.content + 8.0)
 }
 
@@ -34,7 +46,7 @@ pub(super) fn content_floor(measurement: &ColumnMeasurement) -> f32 {
 /// stays the absorber down to its fixed minimum, while the other columns keep
 /// their content complete.
 pub(super) fn shrink_floor(measurement: &ColumnMeasurement) -> f32 {
-    if measurement.id == ColumnId::Name {
+    if truncates(measurement.id) {
         min_width(measurement.id)
     } else {
         content_floor(measurement)
@@ -146,6 +158,19 @@ pub(super) fn allocate_fit_to_panel(
     }
     let budget = available - 8.0;
     let natural_total = measured.iter().map(|column| column.width).sum::<f32>();
+    if let Some(location) = measured
+        .iter()
+        .position(|column| column.id == ColumnId::Location)
+    {
+        let slack = (measured[location].width - min_width(ColumnId::Location)).max(0.0);
+        let given = (natural_total - budget).min(slack);
+        if given > 0.0 {
+            // Phase 0: the folder column gives way before the name column.
+            let mut narrowed = measured.to_vec();
+            narrowed[location].width -= given;
+            return allocate_fit_to_panel(available, &narrowed);
+        }
+    }
     if natural_total <= budget {
         // Spare space goes to the name column, exactly like the automatic mode.
         let spare = budget - natural_total;

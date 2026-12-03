@@ -27,7 +27,7 @@ impl ImageViewerApp {
 
     fn tray_snapshot(&self) -> Snapshot {
         let display_path =
-            |path: &str| display_path(path, self.tag_view_display_name_for_path(path));
+            |path: &str| display_path(path, self.virtual_view_display_name_for_path(path));
         let active = self.tab_manager.active().id;
         let workspaces = self
             .tab_manager

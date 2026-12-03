@@ -85,6 +85,11 @@ pub(super) fn run(request: &SortRequest) -> Option<SortResult> {
                 .and_then(|path| path.parent())
                 .map(|path| Value::Text(path.to_string_lossy().into_owned()))
                 .unwrap_or(Value::Missing),
+            ColumnId::Location => item
+                .path
+                .parent()
+                .map(|path| Value::Text(path.to_string_lossy().into_owned()))
+                .unwrap_or(Value::Missing),
             ColumnId::Tags => {
                 let names = crate::domain::file_tag::tag_ids_for_path(&request.tags, &item.path)
                     .into_iter()

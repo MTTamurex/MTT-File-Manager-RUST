@@ -433,9 +433,12 @@ pub struct ImageViewerApp {
     // Search & Navigation (NEW)
     pub all_items: Arc<Vec<FileEntry>>, // Master cache for search
     pub items_revision: u64,
-    pub search_query: String,                 // Search text
-    pub last_grid_cols: usize,                // Memory for vertical navigation (keyboard)
-    pub generation: usize,                    // Local counter (Main Thread)
+    pub search_query: String, // Search text
+    /// The toolbar search also covers subfolders (a search view).
+    pub local_search_include_subfolders: bool,
+    pub(crate) subtree_search: crate::app::subtree_search_state::SubtreeSearchState,
+    pub last_grid_cols: usize, // Memory for vertical navigation (keyboard)
+    pub generation: usize,     // Local counter (Main Thread)
     pub current_generation: Arc<AtomicUsize>, // Active folder/preload generation
     /// Worker gate allowing requests from both currently visible physical panes.
     pub thumbnail_generation_gate: Arc<crate::workers::thumbnail::ThumbnailGenerationGate>,

@@ -6,6 +6,8 @@ use std::path::Path;
 
 use mtt_search_protocol::SearchFilter;
 
+use super::SubtreeScope;
+
 #[derive(Default)]
 pub(crate) struct RecordFilter {
     is_dir: Option<bool>,
@@ -13,6 +15,7 @@ pub(crate) struct RecordFilter {
     drive: Option<char>,
     min_size: Option<u64>,
     max_size: Option<u64>,
+    subtree: Option<SubtreeScope>,
 }
 
 impl RecordFilter {
@@ -27,12 +30,24 @@ impl RecordFilter {
             drive: filter.drive.map(|drive| drive.to_ascii_uppercase()),
             min_size: filter.min_size,
             max_size: filter.max_size,
+            subtree: None,
         }
     }
 
+    /// Limits matches to `scope`'s folder and the volume it is on.
+    pub(crate) fn within(mut self, scope: SubtreeScope) -> Self {
+        self.subtree = Some(scope);
+        self
+    }
+
+    pub(crate) fn subtree(&self) -> Option<&SubtreeScope> {
+        self.subtree.as_ref()
+    }
+
     pub(crate) fn skips_volume(&self, drive: char) -> bool {
-        self.drive
-            .is_some_and(|wanted| wanted != drive.to_ascii_uppercase())
+        let drive = drive.to_ascii_uppercase();
+        self.drive.is_some_and(|wanted| wanted != drive)
+            || self.subtree.is_some_and(|scope| scope.drive != drive)
     }
 
     /// Size bounds only apply once the volume's sizes are loaded: before

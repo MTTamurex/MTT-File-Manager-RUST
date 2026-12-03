@@ -32,7 +32,7 @@ impl ImageViewerApp {
             Command::Refresh => self.trigger_manual_refresh(),
             Command::Address => {
                 let display =
-                    self.tag_view_display_name_for_path(&self.navigation_state.current_path);
+                    self.virtual_view_display_name_for_path(&self.navigation_state.current_path);
                 self.navigation_state.path_input = crate::ui::address_bar::editable_path(
                     &self.navigation_state.current_path,
                     display.as_deref(),

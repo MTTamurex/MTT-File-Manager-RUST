@@ -38,6 +38,7 @@ pub struct ListViewContext<'a> {
     pub scroll_interpolation_enabled: bool,
     pub is_computer_view: bool,
     pub is_recycle_bin_view: bool,
+    pub is_search_view: bool,
     pub is_onedrive_folder: bool,
     pub global_search_active: bool,
     pub column_size_mode: crate::app::explorer_preferences::ListColumnSizeMode,

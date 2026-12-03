@@ -432,6 +432,10 @@ impl ImageViewerApp {
             self.list_stripes_enabled.to_string(),
         ));
         prefs.push((
+            crate::app::subtree_search_state::PREFERENCE_KEY,
+            self.local_search_include_subfolders.to_string(),
+        ));
+        prefs.push((
             crate::domain::folder_appearance::FolderAppearance::PREFERENCE_KEY,
             self.folder_appearance.preference().to_string(),
         ));

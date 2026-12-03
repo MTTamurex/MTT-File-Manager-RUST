@@ -163,6 +163,7 @@ export_listing:
 column_headers:
   app_tags: "MTT 标签"
   original_location: "原始位置"
+  location: "文件夹"
   status: "状态"
   more_columns: "更多列…"
   choose_columns: "选择列"
@@ -292,6 +293,7 @@ toolbar:
   reload: "刷新"
   home: "此电脑"
   search_placeholder: "在当前文件夹中搜索..."
+  include_subfolders: "包括子文件夹"
   clear_search: "清除搜索"
   path_placeholder: "路径..."
   close_history: "关闭最近访问记录"
@@ -361,6 +363,7 @@ file_info:
   tag: "标签："
   tags: "多个标签："
   tag_view_type: "标签"
+  search_view_type: "搜索结果"
   size: "大小："
   subfolders: "子文件夹："
   files: "文件数："
@@ -1713,3 +1716,6 @@ copy_engine:
   failed: "复制结束，发生 %{count} 个错误。"
   conflict: "拒绝复制：目标已存在或所选名称冲突。未替换任何现有数据。"
   error: "MTT 复制失败"
+search_view:
+  title: "在 %{folder} 中的搜索结果"
+  truncated: "仅显示前 %{count} 个结果。请细化搜索以缩小范围。"

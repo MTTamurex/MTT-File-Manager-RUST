@@ -20,7 +20,7 @@ const PIPE_POLL_INTERVAL_MS: u64 = 15;
 
 mod search_queries;
 mod server_verification;
-pub use search_queries::{count_matches, search, SearchPage};
+pub use search_queries::{count_matches, search, subtree_search, SearchPage};
 
 /// Ask the service to warm its in-memory index, bringing paged-out memory back to RAM.
 /// Fire-and-forget: the service responds immediately and warms in the background.

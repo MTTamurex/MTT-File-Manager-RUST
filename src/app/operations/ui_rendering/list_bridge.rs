@@ -480,6 +480,9 @@ impl ImageViewerApp {
             scroll_interpolation_enabled,
             is_computer_view: self.navigation_state.is_computer_view,
             is_recycle_bin_view: self.navigation_state.is_recycle_bin_view,
+            is_search_view: crate::domain::special_paths::is_search_view_path(
+                &self.navigation_state.current_path,
+            ),
             is_onedrive_folder,
             global_search_active: self.global_search.active,
             column_size_mode: self.explorer_preferences.column_size_mode,

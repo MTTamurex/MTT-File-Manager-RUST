@@ -163,6 +163,7 @@ export_listing:
 column_headers:
   app_tags: "MTT Tags"
   original_location: "Original location"
+  location: "Folder"
   status: "Status"
   more_columns: "More columns…"
   choose_columns: "Choose columns"
@@ -292,6 +293,7 @@ toolbar:
   reload: "Reload"
   home: "This PC"
   search_placeholder: "Search in current folder..."
+  include_subfolders: "Include subfolders"
   clear_search: "Clear search"
   path_placeholder: "Path..."
   close_history: "Close recent history"
@@ -361,6 +363,7 @@ file_info:
   tag: "Tag:"
   tags: "Tags:"
   tag_view_type: "Tag"
+  search_view_type: "Search results"
   size: "Size:"
   subfolders: "Subfolders:"
   files: "Files:"
@@ -1722,3 +1725,6 @@ copy_engine:
   failed: "Copy finished with %{count} errors."
   conflict: "Copy refused: a destination already exists or selected names conflict. No existing data was replaced."
   error: "MTT copy failed"
+search_view:
+  title: "Search results in %{folder}"
+  truncated: "Showing the first %{count} results. Refine the search to narrow them down."

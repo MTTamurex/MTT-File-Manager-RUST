@@ -81,6 +81,15 @@ pub enum SearchRequest {
         text: String,
         filter: SearchFilter,
     },
+    /// `Query` restricted to the folder `root` and everything below it.
+    /// Appended to preserve the bincode discriminants of older requests.
+    SubtreeQuery {
+        text: String,
+        root: String,
+        filter: SearchFilter,
+        cursor: Option<SearchCursor>,
+        limit: u32,
+    },
 }
 
 pub const MAX_FILTER_EXTENSIONS: usize = 512;
@@ -129,6 +138,11 @@ pub struct SearchCursor {
 /// busy). Clients retry it.
 pub const SEARCH_INDEX_BUSY: &str = "Search index busy";
 
+/// Error text for a `SubtreeQuery` whose root folder the index cannot serve
+/// (volume not indexed or not ready, or folder unknown). Clients fall back to
+/// enumerating the folder themselves.
+pub const SUBTREE_ROOT_UNAVAILABLE: &str = "Subtree root unavailable";
+
 fn validate_query_text(text: &str) -> Result<(), String> {
     if text.len() > MAX_QUERY_TEXT_LEN {
         return Err(format!(
@@ -154,6 +168,13 @@ impl SearchRequest {
             filter,
             cursor,
             limit,
+        }
+        | SearchRequest::SubtreeQuery {
+            text,
+            filter,
+            cursor,
+            limit,
+            ..
         } = self
         {
             validate_query_text(text)?;
@@ -183,14 +204,16 @@ impl SearchRequest {
                 ));
             }
         }
-        if let SearchRequest::FolderSize { path } = self {
-            if path.is_empty() {
-                return Err("folder size path is empty".to_string());
+        if let SearchRequest::FolderSize { path: root } | SearchRequest::SubtreeQuery { root, .. } =
+            self
+        {
+            if root.is_empty() {
+                return Err("folder path is empty".to_string());
             }
-            if path.len() > MAX_QUERY_TEXT_LEN {
+            if root.len() > MAX_QUERY_TEXT_LEN {
                 return Err(format!(
-                    "folder size path too long ({} bytes, max {})",
-                    path.len(),
+                    "folder path too long ({} bytes, max {})",
+                    root.len(),
                     MAX_QUERY_TEXT_LEN
                 ));
             }

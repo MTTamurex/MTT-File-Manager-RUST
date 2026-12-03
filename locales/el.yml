@@ -163,6 +163,7 @@ export_listing:
 column_headers:
   app_tags: "Ετικέτες MTT"
   original_location: "Αρχική τοποθεσία"
+  location: "Φάκελος"
   status: "Κατάσταση"
   more_columns: "Περισσότερες στήλες…"
   choose_columns: "Επιλογή στηλών"
@@ -292,6 +293,7 @@ toolbar:
   reload: "Επαναφόρτωση"
   home: "Αυτός ο υπολογιστής"
   search_placeholder: "Αναζήτηση στον τρέχοντα φάκελο..."
+  include_subfolders: "Συμπερίληψη υποφακέλων"
   clear_search: "Εκκαθάριση αναζήτησης"
   path_placeholder: "Διαδρομή..."
   close_history: "Κλείσιμο πρόσφατου ιστορικού"
@@ -361,6 +363,7 @@ file_info:
   tag: "Ετικέτα:"
   tags: "Ετικέτες:"
   tag_view_type: "Ετικέτα"
+  search_view_type: "Αποτελέσματα αναζήτησης"
   size: "Μέγεθος:"
   subfolders: "Υποφάκελοι:"
   files: "Αρχεία:"
@@ -1712,3 +1715,6 @@ copy_engine:
   failed: "Η αντιγραφή ολοκληρώθηκε με %{count} σφάλματα."
   conflict: "Η αντιγραφή απορρίφθηκε: ο προορισμός υπάρχει ήδη ή τα ονόματα συγκρούονται. Τα υπάρχοντα δεδομένα δεν αντικαταστάθηκαν."
   error: "Αποτυχία αντιγραφής MTT"
+search_view:
+  title: "Αποτελέσματα αναζήτησης σε %{folder}"
+  truncated: "Εμφανίζονται τα πρώτα %{count} αποτελέσματα. Βελτιώστε την αναζήτηση για να τα περιορίσετε."

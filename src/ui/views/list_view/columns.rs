@@ -12,7 +12,11 @@ pub(crate) struct ColumnCell {
 }
 
 pub(super) fn scope(ctx: &ListViewContext) -> ColumnScope {
-    ColumnScope::from_view(ctx.is_computer_view, ctx.is_recycle_bin_view)
+    ColumnScope::from_view(
+        ctx.is_computer_view,
+        ctx.is_recycle_bin_view,
+        ctx.is_search_view,
+    )
 }
 
 pub(super) fn cells(ctx: &ListViewContext) -> Vec<ColumnCell> {
@@ -140,6 +144,7 @@ pub(super) fn label(ctx: &ListViewContext, id: ColumnId) -> String {
         ColumnId::FreeSpace => t!("list_view.free_space").to_string(),
         ColumnId::Tags => t!("column_headers.app_tags").to_string(),
         ColumnId::OriginalLocation => t!("column_headers.original_location").to_string(),
+        ColumnId::Location => t!("column_headers.location").to_string(),
         ColumnId::Status => t!("column_headers.status").to_string(),
         ColumnId::Property(key) => ctx
             .columns

@@ -336,7 +336,7 @@ fn is_dot_or_dotdot(name: &[u16]) -> bool {
 
 /// Check if a reparse point is a junction or symlink (should be skipped).
 #[inline(always)]
-fn is_junction_or_symlink(attrs: u32, reparse_tag: u32) -> bool {
+pub(crate) fn is_junction_or_symlink(attrs: u32, reparse_tag: u32) -> bool {
     if (attrs & FILE_ATTRIBUTE_REPARSE_POINT.0) == 0 {
         return false;
     }

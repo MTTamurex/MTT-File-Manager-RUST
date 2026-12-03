@@ -97,6 +97,11 @@ pub fn render_file_info_table(
             let is_tag_view =
                 crate::domain::special_paths::tag_id_from_view_path(&file.path.to_string_lossy())
                     .is_some();
+            // The searched folder of a search results view.
+            let search_base = crate::domain::special_paths::search_base_from_view_path(
+                &file.path.to_string_lossy(),
+            )
+            .map(std::path::PathBuf::from);
             // 1. Filename Header (matches Explorer style)
             ui.add_space(10.0);
             ui.horizontal(|ui| {
@@ -170,7 +175,9 @@ pub fn render_file_info_table(
             // Skipped for virtual views (Computer / Recycle Bin root / Tag view)
             // and for archive-inside virtual paths. For Recycle Bin items we
             // show the parent of the original location.
-            let path_for_breadcrumb: Option<std::path::PathBuf> = if is_tag_view
+            let path_for_breadcrumb: Option<std::path::PathBuf> = if search_base.is_some() {
+                search_base.clone()
+            } else if is_tag_view
                 || file.name == COMPUTER_VIEW_ID
                 || file.name == RECYCLE_BIN_VIEW_ID
                 || file.drive_info.is_some()
@@ -237,12 +244,13 @@ pub fn render_file_info_table(
 
             // 2. Type (General)
             // `is_tag_view` is computed once at the top of this layout closure.
-            if is_tag_view {
-                add_detail(
-                    ui,
-                    &t!("file_info.type"),
-                    t!("file_info.tag_view_type").to_string(),
-                );
+            if is_tag_view || search_base.is_some() {
+                let view_type = if is_tag_view {
+                    t!("file_info.tag_view_type")
+                } else {
+                    t!("file_info.search_view_type")
+                };
+                add_detail(ui, &t!("file_info.type"), view_type.to_string());
                 if let (Some(folders), Some(files)) = (tag_folder_count, tag_file_count) {
                     add_detail(ui, &t!("file_info.subfolders"), folders.to_string());
                     add_detail(ui, &t!("file_info.files"), files.to_string());
@@ -381,6 +389,7 @@ pub fn render_file_info_table(
                 && file.name != COMPUTER_VIEW_ID
                 && file.name != RECYCLE_BIN_VIEW_ID
                 && !is_tag_view
+                && search_base.is_none()
             {
                 let is_recycle_item = file.is_recycle_item();
                 // Virtual folders inside archives are not real filesystem directories,

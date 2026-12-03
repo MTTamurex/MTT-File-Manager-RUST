@@ -163,6 +163,7 @@ export_listing:
 column_headers:
   app_tags: "Теги MTT"
   original_location: "Исходное расположение"
+  location: "Папка"
   status: "Состояние"
   more_columns: "Другие столбцы…"
   choose_columns: "Выбор столбцов"
@@ -292,6 +293,7 @@ toolbar:
   reload: "Обновить"
   home: "Этот компьютер"
   search_placeholder: "Поиск в текущей папке..."
+  include_subfolders: "Включая вложенные папки"
   clear_search: "Очистить поиск"
   path_placeholder: "Путь..."
   close_history: "Закрыть недавнюю историю"
@@ -361,6 +363,7 @@ file_info:
   tag: "Тег:"
   tags: "Теги:"
   tag_view_type: "Тег"
+  search_view_type: "Результаты поиска"
   size: "Размер:"
   subfolders: "Подпапки:"
   files: "Файлы:"
@@ -1713,3 +1716,6 @@ copy_engine:
   failed: "Копирование завершено с ошибками: %{count}."
   conflict: "Копирование отклонено: объект назначения уже существует или имена конфликтуют. Существующие данные не заменены."
   error: "Ошибка копирования MTT"
+search_view:
+  title: "Результаты поиска в %{folder}"
+  truncated: "Показаны первые %{count} результатов. Уточните запрос, чтобы сузить их."

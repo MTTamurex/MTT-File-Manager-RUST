@@ -8,7 +8,7 @@ use std::sync::Arc;
 impl ImageViewerApp {
     pub fn sync_to_tab(&mut self) {
         let current_tag_title =
-            self.tag_view_display_name_for_path(&self.navigation_state.current_path);
+            self.virtual_view_display_name_for_path(&self.navigation_state.current_path);
         let panel_tab_snapshots = if self.dual_panel_enabled {
             self.dual_panel_inactive_state.as_ref().map(|inactive| {
                 let mut active = PanelSnapshot::from_app(self);

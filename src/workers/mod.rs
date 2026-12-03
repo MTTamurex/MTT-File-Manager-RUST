@@ -8,5 +8,6 @@ pub mod global_search_worker;
 pub mod idle_warmup;
 pub mod image_conversion_worker;
 pub mod prefetch_worker;
+pub mod subtree_search_worker;
 pub mod tagged_results_worker;
 pub mod thumbnail;

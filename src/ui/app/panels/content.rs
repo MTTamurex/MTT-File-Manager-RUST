@@ -115,7 +115,10 @@ pub(super) fn render_preview_panel_layout(
                                 None
                             };
 
-                            let (folder_summary, is_folder_size_loading, is_folder_size_failed) = if is_tag_view {
+                            // Tag and search views list items of many folders.
+                            let is_listing_view = is_tag_view
+                                || crate::domain::special_paths::is_search_view_path(&file.path.to_string_lossy());
+                            let (folder_summary, is_folder_size_loading, is_folder_size_failed) = if is_listing_view {
                                 // Tag view: skip folder_size_state, use pre-computed tag counts
                                 (None, false, false)
                             } else if file.is_dir {
@@ -134,7 +137,7 @@ pub(super) fn render_preview_panel_layout(
                             let tag_color = tag_id
                                 .and_then(|id| app.tag_definitions.get(&id))
                                 .map(|tag| tag.color.to_color32());
-                            let (tag_folder_count, tag_file_count) = if is_tag_view {
+                            let (tag_folder_count, tag_file_count) = if is_listing_view {
                                 let mut folders = 0usize;
                                 let mut files = 0usize;
                                 for entry in app.all_items.iter() {
@@ -424,7 +427,7 @@ fn calculate_effective_file(app: &ImageViewerApp) -> Option<FileEntry> {
             recycle_bin: None,
         })
     } else if let Some(tag_name) =
-        app.tag_view_display_name_for_path(&app.navigation_state.current_path)
+        app.virtual_view_display_name_for_path(&app.navigation_state.current_path)
     {
         Some(FileEntry {
             path: PathBuf::from(&app.navigation_state.current_path),
@@ -727,7 +730,7 @@ fn render_dual_panel(app: &mut ImageViewerApp, ui: &mut egui::Ui) {
             t!("nav.computer").to_string()
         } else if path == RECYCLE_BIN_VIEW_ID {
             t!("nav.recycle_bin").to_string()
-        } else if let Some(display) = app.tag_view_display_name_for_path(path) {
+        } else if let Some(display) = app.virtual_view_display_name_for_path(path) {
             display
         } else {
             Path::new(path)

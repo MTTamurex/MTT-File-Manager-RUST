@@ -59,6 +59,10 @@ impl ImageViewerApp {
             self.setup_tag_view(tag_id);
             return;
         }
+        if crate::domain::special_paths::is_search_view_path(&self.navigation_state.current_path) {
+            self.setup_search_view();
+            return;
+        }
         if self.should_skip_folder_load(force_refresh) {
             return;
         }
@@ -99,6 +103,10 @@ impl ImageViewerApp {
             crate::domain::special_paths::tag_id_from_view_path(&self.navigation_state.current_path)
         {
             self.setup_tag_view(tag_id);
+            return;
+        }
+        if crate::domain::special_paths::is_search_view_path(&self.navigation_state.current_path) {
+            self.setup_search_view();
             return;
         }
         if self.should_skip_folder_load(false) {

@@ -163,6 +163,7 @@ export_listing:
 column_headers:
   app_tags: "Tags do MTT"
   original_location: "Local original"
+  location: "Pasta"
   status: "Status"
   more_columns: "Mais colunas…"
   choose_columns: "Escolher colunas"
@@ -292,6 +293,7 @@ toolbar:
   reload: "Recarregar"
   home: "Este Computador"
   search_placeholder: "Buscar na pasta atual..."
+  include_subfolders: "Incluir subpastas"
   clear_search: "Limpar busca"
   path_placeholder: "Caminho..."
   close_history: "Fechar histórico recente"
@@ -361,6 +363,7 @@ file_info:
   tag: "Tag:"
   tags: "Tags:"
   tag_view_type: "Etiqueta"
+  search_view_type: "Resultados da busca"
   size: "Tamanho:"
   subfolders: "Subpastas:"
   files: "Arquivos:"
@@ -1722,3 +1725,6 @@ copy_engine:
   failed: "Cópia finalizada com %{count} erros."
   conflict: "Cópia recusada: um destino já existe ou os nomes selecionados conflitam. Nenhum dado existente foi substituído."
   error: "Falha na cópia MTT"
+search_view:
+  title: "Resultados da busca em %{folder}"
+  truncated: "Mostrando os primeiros %{count} resultados. Refine a busca para restringi-los."

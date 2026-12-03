@@ -63,6 +63,11 @@ pub(super) fn text(
             .and_then(|path| path.parent())
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_default(),
+        ColumnId::Location => item
+            .path
+            .parent()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         ColumnId::Tags => {
             crate::domain::file_tag::tag_ids_for_path(ctx.tag_assignments, &item.path)
                 .into_iter()

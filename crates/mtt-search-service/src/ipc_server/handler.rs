@@ -427,6 +427,25 @@ pub(super) fn handle_client_with_verifier(
                 verify,
                 SearchPattern { text: &text, mode },
                 filter,
+                None,
+                cursor,
+                limit,
+            );
+        }
+        SearchRequest::SubtreeQuery {
+            text,
+            root,
+            filter,
+            cursor,
+            limit,
+        } => {
+            super::search_requests::handle_query(
+                pipe,
+                volume_lifecycle,
+                verify,
+                SearchPattern { text: &text, mode },
+                filter,
+                Some(&root),
                 cursor,
                 limit,
             );

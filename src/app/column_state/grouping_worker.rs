@@ -152,6 +152,10 @@ pub(super) fn run(request: &GroupRequest) -> Option<ColumnGroups> {
                 .recycle_original_path()
                 .and_then(|path| path.parent())
                 .and_then(|path| text_key(request.column, path.to_string_lossy().into_owned())),
+            ColumnId::Location => item
+                .path
+                .parent()
+                .and_then(|path| text_key(request.column, path.to_string_lossy().into_owned())),
             _ => None,
         };
         if let Some((key, order)) = classified {
