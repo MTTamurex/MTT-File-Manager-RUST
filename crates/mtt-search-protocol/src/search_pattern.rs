@@ -35,14 +35,16 @@ impl SearchPattern<'_> {
     pub fn compile(self) -> Result<NameMatcher, &'static str> {
         match self.mode {
             SearchMode::Text => Ok(NameMatcher::Text(NameQuery::new(self.text))),
-            SearchMode::Regex => RegexNameQuery::new(self.text).map(NameMatcher::Regex),
+            SearchMode::Regex => {
+                RegexNameQuery::new(self.text).map(|regex| NameMatcher::Regex(Box::new(regex)))
+            }
         }
     }
 }
 
 pub enum NameMatcher {
     Text(NameQuery),
-    Regex(RegexNameQuery),
+    Regex(Box<RegexNameQuery>),
 }
 
 impl NameMatcher {

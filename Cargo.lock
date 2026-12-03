@@ -3964,6 +3964,7 @@ dependencies = [
  "mimalloc",
  "mtt-search-protocol",
  "parking_lot",
+ "rayon",
  "rusqlite",
  "serde",
  "tempfile",

@@ -1016,6 +1016,7 @@ fn matches_all_tokens<T: AsRef<str>>(haystack: &str, tokens: &[T]) -> bool {
 }
 
 mod match_parents;
+mod parallel_scan;
 mod query_matcher;
 mod record_filter;
 mod search_batches;
@@ -1087,8 +1088,17 @@ mod tests {
     fn index_scan_stops_when_the_client_disconnects() {
         let mut index = VolumeIndex::empty('C');
         index.state = IndexState::Ready;
-        for frn in 10..4_200 {
-            assert!(index.insert_record(frn, "item.txt", 5, false, false));
+        // More than one wave of the parallel scan (8 threads x 16k records);
+        // the single-threaded scan checks every 4k records.
+        for frn in 10..300_000 {
+            assert!(index.insert_sorted_record_untracked(
+                frn,
+                "item.txt",
+                1_000_000 + frn / 64,
+                false,
+                false,
+                FileMetrics::default()
+            ));
         }
 
         let mut checks = 0;

@@ -4,11 +4,13 @@ use std::time::{Duration, Instant};
 
 use mtt_search_protocol::{SearchCursor, SEARCH_INDEX_BUSY};
 
+use super::parallel_scan::{ParallelEnd, ParallelText};
 use super::query_matcher::QueryMatcher;
 use super::record_filter::RecordFilter;
-use super::{IndexState, SearchResult, VolumeIndex};
+use super::{FileRecord, IndexState, SearchResult, VolumeIndex};
 use crate::path_resolver;
 use crate::volume_indices::VolumeIndexHandle;
+use mtt_search_protocol::search_pattern::SearchMode;
 
 const CONNECTION_CHECK_INTERVAL: usize = 4_096;
 const MAX_BATCH_SIZE: usize = 8_192;
@@ -40,6 +42,12 @@ enum BatchEnd {
     BudgetExhausted,
 }
 
+/// The single-threaded matcher, and the parallel one when the query allows.
+struct Matchers {
+    sequential: QueryMatcher,
+    parallel: Option<ParallelText>,
+}
+
 struct Batch {
     results: Vec<SearchResult>,
     end: BatchEnd,
@@ -60,8 +68,15 @@ pub(crate) fn visit_search_batches<'a>(
     mut check_connection: impl FnMut() -> Result<(), String>,
     mut visit: impl FnMut(char, Vec<SearchResult>) -> Result<bool, String>,
 ) -> Result<ScanEnd, String> {
-    let Some(mut matcher) = QueryMatcher::new(query.into())? else {
+    let pattern = query.into();
+    let Some(sequential) = QueryMatcher::new(pattern)? else {
         return Ok(ScanEnd::Exhausted);
+    };
+    let mut matchers = Matchers {
+        sequential,
+        parallel: (pattern.mode == SearchMode::Text)
+            .then(|| ParallelText::new(pattern.text))
+            .flatten(),
     };
     if limits.candidates == 0 {
         return Ok(ScanEnd::Exhausted);
@@ -94,7 +109,7 @@ pub(crate) fn visit_search_batches<'a>(
                 }
                 let batch = read_batch(
                     &index,
-                    &mut matcher,
+                    &mut matchers,
                     filter,
                     after,
                     batch_size.min(candidates_left),
@@ -147,7 +162,7 @@ fn paused(position: Option<SearchCursor>) -> Result<ScanEnd, String> {
 
 fn read_batch(
     index: &VolumeIndex,
-    matcher: &mut QueryMatcher,
+    matchers: &mut Matchers,
     filter: &RecordFilter,
     after: Option<u64>,
     limit: usize,
@@ -167,11 +182,48 @@ fn read_batch(
     }
 
     let mut results = Vec::with_capacity(limit.min(1_024));
-    let mut dir_path_cache = HashMap::new();
-    let mut subtree_cache = HashMap::new();
+    let mut caches = Caches::default();
     let mut scanned_through = None;
+
+    if let Some(parallel) = matchers.parallel.as_mut() {
+        let mut full = false;
+        let end = parallel.scan(
+            index,
+            filter,
+            after,
+            || {
+                check_connection()?;
+                Ok(Instant::now() < deadline)
+            },
+            |found, last| {
+                for (frn, record) in found {
+                    scanned_through = Some(frn);
+                    let name = index.names.get(record.name_ref());
+                    if let Some(result) =
+                        candidate(index, filter, frn, record, name, None, &mut caches)
+                    {
+                        results.push(result);
+                        if results.len() == limit {
+                            full = true;
+                            return Ok(false);
+                        }
+                    }
+                }
+                scanned_through = last.or(scanned_through);
+                Ok(true)
+            },
+        )?;
+        let end = match end {
+            ParallelEnd::Completed => BatchEnd::VolumeComplete,
+            ParallelEnd::Stopped if full => BatchEnd::BatchFull,
+            ParallelEnd::Stopped | ParallelEnd::Interrupted => BatchEnd::BudgetExhausted,
+        };
+        return Ok(batch(results, end, scanned_through));
+    }
+
+    let matcher = &mut matchers.sequential;
     let check_interval = matcher.progress_check_interval(CONNECTION_CHECK_INTERVAL);
-    let regex = matches!(matcher, QueryMatcher::Regex(_));
+    let regex = matches!(*matcher, QueryMatcher::Regex(_));
     for (position, (&frn, record)) in index.records.iter_sorted_after(after).enumerate() {
         let check_connection_now = (position + 1).is_multiple_of(check_interval);
         if check_connection_now {
@@ -189,29 +241,51 @@ fn read_batch(
             Ok(false) => continue,
             result => result.err(),
         };
-        if filter.subtree().is_some_and(|scope| {
-            !scope.contains_parent(index, record.parent_ref, &mut subtree_cache)
-        }) {
-            continue;
-        }
-        let Some(full_path) = path_resolver::resolve_path_cached(frn, index, &mut dir_path_cache)
+        let Some(result) = candidate(index, filter, frn, record, name, match_error, &mut caches)
         else {
             continue;
         };
-        results.push(SearchResult {
-            frn,
-            parent_security: super::parent_security(index, frn, record.parent_ref),
-            match_error,
-            name: name.to_owned(),
-            full_path,
-            is_dir: record.is_dir(),
-            size: record.size,
-        });
+        results.push(result);
         if results.len() == limit {
             return Ok(batch(results, BatchEnd::BatchFull, scanned_through));
         }
     }
     Ok(batch(results, BatchEnd::VolumeComplete, scanned_through))
+}
+
+#[derive(Default)]
+struct Caches {
+    dir_paths: HashMap<u64, String>,
+    subtree: HashMap<u64, bool>,
+}
+
+/// The result for a record whose name and filter matched, unless it lies
+/// outside the subtree scope or its path cannot be resolved.
+fn candidate(
+    index: &VolumeIndex,
+    filter: &RecordFilter,
+    frn: u64,
+    record: &FileRecord,
+    name: &str,
+    match_error: Option<&'static str>,
+    caches: &mut Caches,
+) -> Option<SearchResult> {
+    if filter
+        .subtree()
+        .is_some_and(|scope| !scope.contains_parent(index, record.parent_ref, &mut caches.subtree))
+    {
+        return None;
+    }
+    let full_path = path_resolver::resolve_path_cached(frn, index, &mut caches.dir_paths)?;
+    Some(SearchResult {
+        frn,
+        parent_security: super::parent_security(index, frn, record.parent_ref),
+        match_error,
+        name: name.to_owned(),
+        full_path,
+        is_dir: record.is_dir(),
+        size: record.size,
+    })
 }
 
 #[cfg(test)]

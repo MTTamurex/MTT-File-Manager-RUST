@@ -10,7 +10,7 @@ use super::matches_all_tokens;
 /// `memmem` finders; other names use the Unicode-safe fallback.
 pub(crate) enum QueryMatcher {
     Text(TextMatcher),
-    Regex(RegexNameQuery),
+    Regex(Box<RegexNameQuery>),
 }
 
 pub(crate) struct TextMatcher {
@@ -29,7 +29,7 @@ impl QueryMatcher {
         match pattern.mode {
             SearchMode::Text => Ok(TextMatcher::new(pattern.text).map(Self::Text)),
             SearchMode::Regex => RegexNameQuery::new(pattern.text)
-                .map(|regex| Some(Self::Regex(regex)))
+                .map(|regex| Some(Self::Regex(Box::new(regex))))
                 .map_err(str::to_owned),
         }
     }
@@ -56,7 +56,7 @@ impl QueryMatcher {
 
 impl TextMatcher {
     /// `None` when the query has no search terms.
-    fn new(query: &str) -> Option<Self> {
+    pub(crate) fn new(query: &str) -> Option<Self> {
         let tokens: Vec<String> = query
             .to_lowercase()
             .split_whitespace()
@@ -77,7 +77,7 @@ impl TextMatcher {
         })
     }
 
-    fn matches(&mut self, name: &str) -> bool {
+    pub(crate) fn matches(&mut self, name: &str) -> bool {
         if !name.is_ascii() {
             return match &self.masks {
                 Some(masks) => masks.matches(name),

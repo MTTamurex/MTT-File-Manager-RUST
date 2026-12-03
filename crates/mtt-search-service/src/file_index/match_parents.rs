@@ -4,16 +4,28 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
+use super::parallel_scan::{ParallelEnd, ParallelText};
 use super::query_matcher::QueryMatcher;
 use super::record_filter::RecordFilter;
 use super::IndexState;
 use crate::path_resolver;
 use crate::volume_indices::VolumeIndexHandle;
+use mtt_search_protocol::search_pattern::SearchMode;
 
 /// Records examined per read-lock hold.
 const CHUNK_RECORDS: usize = 131_072;
 const PROGRESS_CHECK_INTERVAL: usize = 4_096;
 const ROOT_FRN: u64 = 5;
+
+/// The directory a record's path shows as its parent (the root for
+/// top-level records).
+fn parent_key(frn: u64, parent_ref: u64) -> u64 {
+    match parent_ref {
+        0 => ROOT_FRN,
+        parent if parent == frn => ROOT_FRN,
+        parent => parent,
+    }
+}
 
 /// Matches whose primary parent is the directory at `path`.
 #[derive(Debug, PartialEq, Eq)]
@@ -36,9 +48,13 @@ pub(crate) fn visit_match_parents<'a>(
     mut check_connection: impl FnMut() -> Result<(), String>,
     mut visit: impl FnMut(Vec<ParentMatches>) -> Result<(), String>,
 ) -> Result<bool, String> {
-    let Some(mut matcher) = QueryMatcher::new(query.into())? else {
+    let pattern = query.into();
+    let Some(mut matcher) = QueryMatcher::new(pattern)? else {
         return Ok(true);
     };
+    let mut parallel = (pattern.mode == SearchMode::Text)
+        .then(|| ParallelText::new(pattern.text))
+        .flatten();
     let _active_operation = crate::memory_trim::begin_active_operation("count");
     let check_interval = matcher.progress_check_interval(PROGRESS_CHECK_INTERVAL);
     let regex = matches!(matcher, QueryMatcher::Regex(_));
@@ -63,40 +79,61 @@ pub(crate) fn visit_match_parents<'a>(
 
                 let mut counts: HashMap<u64, (u32, Option<&'static str>)> = HashMap::new();
                 let mut volume_done = true;
-                for (examined, (&frn, record)) in index.records.iter_sorted_after(after).enumerate()
-                {
-                    if examined == CHUNK_RECORDS {
-                        volume_done = false;
-                        break;
-                    }
-                    let check_connection_now =
-                        examined != 0 && examined.is_multiple_of(check_interval);
-                    if check_connection_now {
-                        check_connection()?;
-                    }
-                    if (regex || check_connection_now) && Instant::now() >= deadline {
-                        return Ok(false);
-                    }
-                    after = Some(frn);
-                    if frn == ROOT_FRN {
-                        continue;
-                    }
-                    let name = index.names.get(record.name_ref());
-                    let result = matcher.matches(name, || {
-                        filter.accepts(name, record.is_dir(), record.size, index.sizes_loaded)
-                    });
-                    if result == Ok(false) {
-                        continue;
-                    }
-                    let parent = match record.parent_ref {
-                        0 => ROOT_FRN,
-                        parent if parent == frn => ROOT_FRN,
-                        parent => parent,
-                    };
-                    let (count, match_error) = counts.entry(parent).or_default();
-                    match result {
-                        Ok(_) => *count = count.saturating_add(1),
-                        Err(error) => *match_error = Some(error),
+                if let Some(parallel) = parallel.as_mut() {
+                    // One wave per lock hold.
+                    let end = parallel.scan(
+                        &index,
+                        filter,
+                        after,
+                        || Ok(false),
+                        |found, last| {
+                            for (frn, record) in found {
+                                if frn != ROOT_FRN {
+                                    let (count, _) = counts
+                                        .entry(parent_key(frn, record.parent_ref))
+                                        .or_default();
+                                    *count = count.saturating_add(1);
+                                }
+                            }
+                            after = last.or(after);
+                            Ok(true)
+                        },
+                    )?;
+                    volume_done = end == ParallelEnd::Completed;
+                } else {
+                    for (examined, (&frn, record)) in
+                        index.records.iter_sorted_after(after).enumerate()
+                    {
+                        if examined == CHUNK_RECORDS {
+                            volume_done = false;
+                            break;
+                        }
+                        let check_connection_now =
+                            examined != 0 && examined.is_multiple_of(check_interval);
+                        if check_connection_now {
+                            check_connection()?;
+                        }
+                        if (regex || check_connection_now) && Instant::now() >= deadline {
+                            return Ok(false);
+                        }
+                        after = Some(frn);
+                        if frn == ROOT_FRN {
+                            continue;
+                        }
+                        let name = index.names.get(record.name_ref());
+                        let result = matcher.matches(name, || {
+                            filter.accepts(name, record.is_dir(), record.size, index.sizes_loaded)
+                        });
+                        if result == Ok(false) {
+                            continue;
+                        }
+                        let (count, match_error) = counts
+                            .entry(parent_key(frn, record.parent_ref))
+                            .or_default();
+                        match result {
+                            Ok(_) => *count = count.saturating_add(1),
+                            Err(error) => *match_error = Some(error),
+                        }
                     }
                 }
 

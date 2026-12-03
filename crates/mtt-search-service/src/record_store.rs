@@ -638,6 +638,8 @@ impl<'a> Iterator for SortedRecordIter<'a> {
     }
 }
 
+mod sorted_runs;
+
 #[cfg(test)]
 mod tests {
     use super::{RecordEntry, RecordStore};
