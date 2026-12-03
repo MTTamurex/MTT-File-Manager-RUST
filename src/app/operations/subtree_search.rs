@@ -122,6 +122,15 @@ impl ImageViewerApp {
         }
     }
 
+    /// Opens the folder that holds a search result, with the result selected.
+    pub(crate) fn open_item_location(&mut self, path: &Path) {
+        let Some(parent) = path.parent() else {
+            return;
+        };
+        self.pending_select_path = Some(path.to_path_buf());
+        self.navigate_to(&parent.to_string_lossy());
+    }
+
     /// Searches again after items moved, so results show their new paths.
     pub(crate) fn rerun_search_view(&mut self) {
         if search_id_from_view_path(&self.navigation_state.current_path).is_some() {

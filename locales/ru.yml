@@ -510,6 +510,7 @@ context_menu:
   extract_all_unavailable: "Извлечение всего недоступно для этого файла"
   choose_another_app: "Выбрать другое приложение"
   open_new_tab: "Открыть в новой вкладке"
+  open_item_location: "Открыть расположение элемента"
   cut: "Вырезать"
   copy: "Копировать"
   paste: "Вставить"

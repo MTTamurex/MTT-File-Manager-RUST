@@ -443,7 +443,10 @@ impl ImageViewerApp {
                     || crate::domain::special_paths::tag_id_from_view_path(
                         &self.navigation_state.current_path,
                     )
-                    .is_some()))
+                    .is_some()
+                    || crate::domain::special_paths::is_search_view_path(
+                        &self.navigation_state.current_path,
+                    )))
         {
             if !sidebar_computer {
                 items.extend(background::view_items(self));
@@ -1107,6 +1110,22 @@ impl ImageViewerApp {
             }
         }
 
+        let in_search_view = uses_file_view_location
+            && crate::domain::special_paths::is_search_view_path(
+                &self.navigation_state.current_path,
+            );
+        if (in_search_view || is_global_search) && !is_empty_area && paths.len() == 1 {
+            // Explorer's "Open file location" for search results.
+            let after_open = items
+                .iter()
+                .position(|item| item.id == -20)
+                .map_or(0, |index| index + 1);
+            items.insert(
+                after_open,
+                ContextMenuItem::new(-22, t!("context_menu.open_item_location"))
+                    .with_svg_icon("folder"),
+            );
+        }
         self.context_menu.items = items;
         local_open::ensure_more_options_item(&mut self.context_menu, ctx);
         self.context_menu.partition_items(); // M-5

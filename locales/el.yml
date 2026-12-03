@@ -510,6 +510,7 @@ context_menu:
   extract_all_unavailable: "Η «Εξαγωγή όλων» δεν είναι διαθέσιμη για αυτό το αρχείο"
   choose_another_app: "Επιλογή άλλης εφαρμογής"
   open_new_tab: "Άνοιγμα σε νέα καρτέλα"
+  open_item_location: "Άνοιγμα θέσης στοιχείου"
   cut: "Αποκοπή"
   copy: "Αντιγραφή"
   paste: "Επικόλληση"

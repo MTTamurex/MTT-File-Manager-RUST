@@ -510,6 +510,7 @@ context_menu:
   extract_all_unavailable: "该文件不支持全部提取"
   choose_another_app: "选择其他应用"
   open_new_tab: "在新标签页打开"
+  open_item_location: "打开项目所在位置"
   cut: "剪切"
   copy: "复制"
   paste: "粘贴"

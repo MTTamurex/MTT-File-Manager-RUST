@@ -866,6 +866,23 @@ pub fn handle_context_menu(app: &mut ImageViewerApp, ctx: &egui::Context) {
                 -21 => {
                     folder_tabs::open(app, &context_menu, ctx.input(|input| input.modifiers.ctrl));
                 }
+                -22 => {
+                    if let Some(path) = context_menu.target_paths.first().cloned() {
+                        if app.global_search.active {
+                            // Closes the overlay and selects the item in its folder.
+                            crate::ui::global_search_overlay::actions::activate_search_result(
+                                app,
+                                &path.to_string_lossy(),
+                                false,
+                            );
+                        } else {
+                            let origin_panel = context_menu.origin_panel_is_left;
+                            run_in_context_panel(app, origin_panel, move |app| {
+                                app.open_item_location(&path);
+                            });
+                        }
+                    }
+                }
                 -24 => app.copy_paths_as_text_to_clipboard(&context_menu.target_paths),
                 -26 => {
                     if let Some(path) = context_menu.target_paths.first() {

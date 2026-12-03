@@ -510,6 +510,7 @@ context_menu:
   extract_all_unavailable: "Extrair tudo não está disponível para este arquivo"
   choose_another_app: "Escolher outro aplicativo"
   open_new_tab: "Abrir em nova guia"
+  open_item_location: "Abrir local do item"
   cut: "Recortar"
   copy: "Copiar"
   paste: "Colar"
