@@ -20,13 +20,13 @@ macro_rules! debug_log {
     }};
 }
 
+mod cloud_status_events;
 mod delete_events;
 mod dual_panel_events;
 mod file_op_events;
 mod file_op_sizes;
 mod folder_timestamps;
 mod global_search_events;
-mod google_drive_events;
 mod helpers;
 mod panel_tab_cache;
 mod probe_paths;
@@ -246,7 +246,7 @@ impl ImageViewerApp {
         self.apply_ready_tag_view_hides();
 
         diagnostic_stage.lap("messages_cloud_and_search");
-        self.process_google_drive_statuses(ctx);
+        self.process_cloud_status_badges(ctx);
 
         // GLOBAL SEARCH: Process search results from worker
         self.process_global_search_events(true);

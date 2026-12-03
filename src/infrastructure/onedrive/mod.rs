@@ -18,6 +18,8 @@ mod google_drive_shell;
 mod google_drive_status;
 mod path_detection;
 mod pin_state;
+mod provider_state;
+mod status_cache;
 mod timeout_ops;
 
 // Base worker count for timeout-protected OneDrive I/O.
@@ -492,6 +494,16 @@ pub fn sync_status_for_path(path: &Path) -> Option<SyncStatus> {
 
 pub fn google_drive_cached_sync_status(path: &Path, ctx: &eframe::egui::Context) -> SyncStatus {
     google_drive_status::cached_status(path, ctx)
+}
+
+/// The badge a Cloud Files provider (OneDrive, Proton Drive, ...) reports for
+/// `path`, which also shows pending uploads; `None` until it has been read.
+/// Read on a worker thread: no Shell or filesystem call on the caller's thread.
+pub fn cloud_provider_cached_sync_status(
+    path: &Path,
+    ctx: &eframe::egui::Context,
+) -> Option<SyncStatus> {
+    provider_state::cached_status(path, ctx)
 }
 
 /// Check if a file is available locally (not cloud-only).
