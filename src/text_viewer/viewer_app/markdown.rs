@@ -13,7 +13,6 @@ impl TextViewerApp {
             for font_id in style.text_styles.values_mut() {
                 font_id.size *= font_scale;
             }
-            style.wrap_mode = Some(egui::TextWrapMode::Wrap);
             style.url_in_tooltip = true;
             self.markdown_document
                 .show(ui, &mut self.markdown_cache, &self.content, scroll_id);
@@ -147,7 +146,9 @@ impl MarkdownDocument {
                 }
                 let height = self.offsets.last().copied().unwrap_or(0.0);
                 ui.set_min_size(egui::vec2(self.width, height));
-                self.layout = Some(layout);
+                // A new table grid discards its first (sizing) pass, so heights
+                // measured during it are not final: measure again next pass.
+                self.layout = (!ui.ctx().will_discard()).then_some(layout);
             })
             .id
     }
@@ -195,6 +196,32 @@ mod tests {
         let source = "# Title\n\nA note[^id].\n\n[^id]: Definition\n";
         let document = MarkdownDocument::new(source);
         assert_eq!(document.blocks, vec![0..source.len()]);
+    }
+
+    #[test]
+    fn table_cells_keep_their_text_on_one_line() {
+        let source = "| Configuration | Memory growth |\n|---|---|\n| Default settings | about 115 KB |\n| Feature disabled, or the application excluded from detection | none |\n";
+        let mut document = MarkdownDocument::new(source);
+        let mut cache = egui_commonmark::CommonMarkCache::default();
+        let context = egui::Context::default();
+        let id = egui::Id::new("synthetic_table");
+        for _ in 0..3 {
+            let _ = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    document.show(ui, &mut cache, source, id);
+                },
+            );
+        }
+        assert!(document.layout.is_some());
+        assert!(document.offsets[1] < 150.0, "{:?}", document.offsets);
+        assert!(document.width > 300.0, "{}", document.width);
     }
 
     #[test]
