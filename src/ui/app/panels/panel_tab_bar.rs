@@ -36,6 +36,9 @@ pub(super) enum PanelTabAction {
     },
     /// Dragged items released on a tab: drop them into its folder.
     DropItemsTo(String),
+    /// Dragged items released on the empty part of the strip: open the
+    /// folders among them as new tabs of this panel.
+    OpenDraggedFolders(ActivePanel),
 }
 
 fn tab_tooltip_text<'a>(path: &'a str, title: &'a str) -> &'a str {
@@ -404,6 +407,32 @@ pub(super) fn render_panel_tab_bar(
             action = Some(PanelTabAction::Add(panel));
         }
         add_response.on_hover_text(rust_i18n::t!("tabs.panel_new"));
+
+        if is_item_dragging {
+            let empty_strip = egui::Rect::from_min_max(
+                egui::pos2(scroll_rect.right(), tab_row_rect.top()),
+                tab_row_rect.max,
+            );
+            let (over_empty_strip, released) = ui.input(|input| {
+                (
+                    input
+                        .pointer
+                        .hover_pos()
+                        .is_some_and(|position| empty_strip.contains(position)),
+                    input.pointer.primary_released(),
+                )
+            });
+            if over_empty_strip {
+                ui.painter().rect_filled(
+                    empty_strip,
+                    0.0,
+                    egui::Color32::from_rgba_unmultiplied(60, 130, 220, 60),
+                );
+                if released {
+                    action = Some(PanelTabAction::OpenDraggedFolders(panel));
+                }
+            }
+        }
     });
     action
 }

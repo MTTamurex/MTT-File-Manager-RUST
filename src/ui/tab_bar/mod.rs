@@ -49,6 +49,9 @@ pub enum TabBarAction {
     ToggleMute(usize), // Tab index
     /// Dragged items released on a tab: drop them into its folder.
     DropItemsTo(String),
+    /// Dragged items released on the empty part of the strip: open the
+    /// folders among them as new tabs.
+    OpenDraggedFolders,
 }
 
 /// Render the tab bar with custom title bar (Windows 11 style)
@@ -154,6 +157,28 @@ pub fn render_tab_bar(
     );
     if !matches!(tabs_action, TabBarAction::None) {
         action = tabs_action;
+    }
+
+    if is_item_dragging {
+        let (over_empty_strip, released) = ui.input(|input| {
+            (
+                input
+                    .pointer
+                    .hover_pos()
+                    .is_some_and(|position| layout.new_tab_and_drag.contains(position)),
+                input.pointer.primary_released(),
+            )
+        });
+        if over_empty_strip {
+            ui.painter().rect_filled(
+                layout.new_tab_and_drag,
+                0.0,
+                Color32::from_rgba_unmultiplied(60, 130, 220, 60),
+            );
+            if released {
+                action = TabBarAction::OpenDraggedFolders;
+            }
+        }
     }
 
     ui.scope_builder(

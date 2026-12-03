@@ -861,11 +861,29 @@ fn render_dual_panel(app: &mut ImageViewerApp, ui: &mut egui::Ui) {
         && !app.navigation_state.show_settings_window
         && !app.context_menu.is_open
     {
-        if let Some(PanelTabAction::Select(panel, index)) = panel_tab_action.take() {
+        // Take only a tab switch: drops on the strip are handled below.
+        if let Some(PanelTabAction::Select(panel, index)) = panel_tab_action {
+            panel_tab_action = None;
             app.dual_panel_select_tab(panel, index);
             active = app.dual_panel_active;
             ui.ctx().request_repaint();
         }
+    }
+
+    // A drop on a pane's tab strip must complete before the panes render: on
+    // the same release their list views would otherwise finish the drag
+    // themselves (cancel it, or move into the other pane's folder).
+    match panel_tab_action.take() {
+        Some(PanelTabAction::DropItemsTo(folder)) => {
+            app.drop_dragged_items_into(&folder);
+            ui.ctx().request_repaint();
+        }
+        Some(PanelTabAction::OpenDraggedFolders(panel)) => {
+            app.open_dragged_folders_in_new_tabs(Some(panel));
+            active = app.dual_panel_active;
+            ui.ctx().request_repaint();
+        }
+        other => panel_tab_action = other,
     }
 
     let active_rect = match active {
@@ -1032,7 +1050,8 @@ fn render_dual_panel(app: &mut ImageViewerApp, ui: &mut egui::Ui) {
             PanelTabAction::Move { panel, from, gap } => {
                 app.dual_panel_move_tab(panel, from, gap);
             }
-            PanelTabAction::DropItemsTo(folder) => app.drop_dragged_items_into(&folder),
+            // Completed before the panes render, above.
+            PanelTabAction::DropItemsTo(_) | PanelTabAction::OpenDraggedFolders(_) => {}
         }
     }
 }

@@ -37,6 +37,45 @@ impl ImageViewerApp {
         }
     }
 
+    /// Dragged folders released on the empty part of a tab strip open as new
+    /// tabs, like links dropped on a browser's tab strip: `None` for the main
+    /// strip, `Some(panel)` for a dual-panel strip. Files are ignored.
+    pub(crate) fn open_dragged_folders_in_new_tabs(&mut self, panel: Option<ActivePanel>) {
+        let single_folder =
+            self.drag_payload_paths.len() == 1 && self.drag_payload_is_single_directory;
+        let folders: Vec<String> = self
+            .drag_payload_paths
+            .iter()
+            .filter(|path| !crate::domain::file_entry::is_path_inside_archive(path))
+            .filter(|path| {
+                if single_folder {
+                    return true;
+                }
+                // Items dragged from the other pane are not in this listing:
+                // ask the filesystem once, on release.
+                match self.items.iter().find(|item| &item.path == *path) {
+                    Some(item) => item.is_dir && !item.is_archive(),
+                    None => path.is_dir(),
+                }
+            })
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        let ctrl = self.ui_ctx.input(|input| input.modifiers.ctrl);
+        // Tab navigation is blocked while a drag is active.
+        self.cancel_item_drag();
+        if folders.is_empty() {
+            return;
+        }
+        match panel {
+            Some(panel) => {
+                self.open_locations_in_new_tabs(panel, &folders, ctrl);
+            }
+            None => {
+                self.open_main_tabs(&folders, ctrl);
+            }
+        }
+    }
+
     pub(super) fn open_main_tabs(&mut self, paths: &[String], ctrl: bool) -> bool {
         self.sync_to_tab();
         let view_mode = self.new_tab_view_mode();
