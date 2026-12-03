@@ -37,13 +37,18 @@ pub enum TabBarAction {
     SwitchTab(usize),
     CloseTab(usize),
     Context(usize, crate::tabs::TabAction),
-    MoveTab { from: usize, gap: usize },
+    MoveTab {
+        from: usize,
+        gap: usize,
+    },
     DetachTab(usize),
     NewTab,
     CloseApp,
     ToggleMaximize,
     Minimize,
     ToggleMute(usize), // Tab index
+    /// Dragged items released on a tab: drop them into its folder.
+    DropItemsTo(String),
 }
 
 /// Render the tab bar with custom title bar (Windows 11 style)

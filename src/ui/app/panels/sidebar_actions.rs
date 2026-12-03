@@ -110,23 +110,7 @@ pub(super) fn handle(app: &mut ImageViewerApp, action: SidebarAction) {
             }
             app.save_preferences();
         }
-        SidebarAction::DropItemsTo(path) => {
-            if app.is_item_dragging && !app.file_panel_input_blocked_by_drag_move_confirmation() {
-                let target = std::path::PathBuf::from(&path);
-                if app.is_valid_drop_target(&target) {
-                    app.drag_target_folder = Some(target);
-                    let (ctrl, shift) = app.ui_ctx.input(|inp| {
-                        (
-                            inp.modifiers.ctrl || inp.modifiers.command,
-                            inp.modifiers.shift,
-                        )
-                    });
-                    app.complete_item_drag(ctrl, shift);
-                } else {
-                    app.cancel_item_drag();
-                }
-            }
-        }
+        SidebarAction::DropItemsTo(path) => app.drop_dragged_items_into(&path),
         SidebarAction::DropItemsToRecycleBin => {
             if app.can_drop_drag_payload_to_recycle_bin() {
                 app.complete_item_drag_to_recycle_bin();

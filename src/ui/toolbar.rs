@@ -30,6 +30,8 @@ pub enum ToolbarAction {
     /// Enter in the search box.
     SubmitSearch,
     ToggleSearchSubfolders,
+    /// Dragged items released on a path segment: drop them into its folder.
+    DropItemsTo(String),
     OpenSettings,
     StartAddressEdit,
     StartAddressEditWithHistory,
@@ -52,6 +54,7 @@ pub fn render_toolbar(
     address_bar_focus_request: &mut bool,
     search_query: &mut String,
     search_includes_subfolders: bool,
+    is_item_dragging: bool,
     recent_paths: &[(String, String)],
     can_go_back: bool,
     can_go_forward: bool,
@@ -457,7 +460,9 @@ pub fn render_toolbar(
                         cloud_roots,
                         disks,
                     );
-                    if let Some(navigation) = breadcrumb_view::render(&mut addr_ui, &segments) {
+                    if let Some(navigation) =
+                        breadcrumb_view::render(&mut addr_ui, &segments, is_item_dragging)
+                    {
                         action = Some(navigation);
                     }
                 }

@@ -1032,6 +1032,7 @@ fn render_dual_panel(app: &mut ImageViewerApp, ui: &mut egui::Ui) {
             PanelTabAction::Move { panel, from, gap } => {
                 app.dual_panel_move_tab(panel, from, gap);
             }
+            PanelTabAction::DropItemsTo(folder) => app.drop_dragged_items_into(&folder),
         }
     }
 }

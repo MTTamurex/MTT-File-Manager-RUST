@@ -97,6 +97,16 @@ pub(super) fn render_tabs(
         ) {
             action = TabBarAction::SwitchTab(idx);
         }
+        if is_item_dragging && primary_released && response.contains_pointer() {
+            let folder = if is_active {
+                live_path
+            } else {
+                tab.path.as_str()
+            };
+            if !crate::domain::special_paths::is_virtual_path(folder) {
+                action = TabBarAction::DropItemsTo(folder.to_owned());
+            }
+        }
 
         let drag_hovering = is_item_dragging && !is_active && response.contains_pointer();
         let bg_color = if is_active {

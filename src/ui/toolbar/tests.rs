@@ -76,6 +76,7 @@ impl ToolbarTestState {
                     address_bar_focus_request,
                     search_query,
                     false,
+                    false,
                     recent_paths,
                     false,
                     false,

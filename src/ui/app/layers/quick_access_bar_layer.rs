@@ -187,6 +187,8 @@ pub(crate) fn render_quick_access_bar_layer(app: &mut ImageViewerApp, root_ui: &
                             recycle_bin_rect.is_some_and(|rect| rect.contains(position))
                         });
                         let mut item_rects = Vec::with_capacity(quick_access_items.len());
+                        // Pinned folder chips that accept dragged items.
+                        let mut folder_chips: Vec<(Rect, String)> = Vec::new();
                         let mut source_owns_drag = false;
                         let mut preview = crate::ui::tab_drag_preview::TabDragPreview::default();
 
@@ -282,6 +284,7 @@ pub(crate) fn render_quick_access_bar_layer(app: &mut ImageViewerApp, root_ui: &
                                     );
                                     preview.record(ui, rect, paint_start);
                                     item_rects.push(rect);
+                                    folder_chips.push((rect, path.clone()));
 
                                     if item_response.clicked()
                                         && !item_response.dragged()
@@ -429,8 +432,41 @@ pub(crate) fn render_quick_access_bar_layer(app: &mut ImageViewerApp, root_ui: &
 
                         if app.is_item_dragging {
                             let pointer_pos = ui.ctx().input(|input| input.pointer.hover_pos());
-                            if pointer_pos.is_some_and(|position| bar_rect.contains(position)) {
-                                let is_folder_drop = app.drag_payload_is_single_directory;
+                            let is_folder_drop = app.drag_payload_is_single_directory;
+                            let target_chip = pointer_pos
+                                .filter(|position| viewport.contains(*position))
+                                .and_then(|position| {
+                                    folder_chips.iter().find(|(chip, _)| {
+                                        crate::ui::sidebar::item_drop::drops_into_chip(
+                                            *chip,
+                                            position,
+                                            is_folder_drop,
+                                        )
+                                    })
+                                });
+                            if let Some(position) = pointer_pos.filter(|position| {
+                                viewport.y_range().contains(position.y)
+                                    && (position.x < viewport.left() + 28.0
+                                        || position.x > viewport.right() - 28.0)
+                            }) {
+                                // Reveal chips beyond the visible part of the bar.
+                                let target_x = if position.x < viewport.center().x {
+                                    viewport.left() - 12.0
+                                } else {
+                                    viewport.right() + 12.0
+                                };
+                                let target = Pos2::new(target_x, viewport.center().y);
+                                ui.scroll_to_rect(Rect::from_min_max(target, target), None);
+                                ui.ctx().request_repaint();
+                            }
+                            if let Some((chip, path)) = target_chip {
+                                crate::ui::sidebar::item_drop::paint_target(ui, *chip);
+                                if ui.ctx().input(|input| input.pointer.primary_released()) {
+                                    deferred.drop_into_path = Some(path.clone());
+                                }
+                            } else if pointer_pos
+                                .is_some_and(|position| bar_rect.contains(position))
+                            {
                                 if is_folder_drop {
                                     ui.painter().rect_filled(
                                         bar_rect,

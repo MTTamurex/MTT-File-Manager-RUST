@@ -34,6 +34,8 @@ pub(super) enum PanelTabAction {
         from: usize,
         gap: usize,
     },
+    /// Dragged items released on a tab: drop them into its folder.
+    DropItemsTo(String),
 }
 
 fn tab_tooltip_text<'a>(path: &'a str, title: &'a str) -> &'a str {
@@ -188,6 +190,14 @@ pub(super) fn render_panel_tab_bar(
                                 paint_tab_background(ui, tab_rect, fill);
                                 if tab_response.clicked() || activate_on_drag {
                                     action = Some(PanelTabAction::Select(panel, index));
+                                }
+                                let released = ui.input(|input| input.pointer.primary_released());
+                                if is_item_dragging
+                                    && released
+                                    && tab_response.contains_pointer()
+                                    && !crate::domain::special_paths::is_virtual_path(path)
+                                {
+                                    action = Some(PanelTabAction::DropItemsTo(path.to_owned()));
                                 }
 
                                 let content_rect = tab_rect.shrink2(egui::vec2(8.0, 4.0));

@@ -12,6 +12,8 @@ pub(super) struct DeferredActions {
     pub open_group_id: Option<i64>,
     pub delete_group_id: Option<i64>,
     pub cancel_drag_on_bar: bool,
+    /// Dragged items released on a pinned folder chip.
+    pub drop_into_path: Option<String>,
     pub drop_to_recycle_bin: bool,
 }
 
@@ -22,6 +24,9 @@ pub(super) fn apply(
 ) {
     if actions.drop_to_recycle_bin {
         app.complete_item_drag_to_recycle_bin();
+    }
+    if let Some(path) = actions.drop_into_path {
+        app.drop_dragged_items_into(&path);
     }
     if actions.cancel_drag_on_bar {
         app.cancel_item_drag();

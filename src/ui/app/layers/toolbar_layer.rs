@@ -87,6 +87,7 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                 &mut app.address_bar_focus_request,
                 &mut app.search_query,
                 app.local_search_include_subfolders,
+                app.is_item_dragging,
                 &recent_paths_displayed,
                 can_go_back,
                 can_go_forward,
@@ -108,6 +109,7 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                     ToolbarAction::Search(_)
                         | ToolbarAction::SubmitSearch
                         | ToolbarAction::ToggleSearchSubfolders
+                        | ToolbarAction::DropItemsTo(_)
                         | ToolbarAction::ChangeSortMode(_)
                         | ToolbarAction::ToggleSortDescending
                         | ToolbarAction::ToggleViewMode
@@ -166,6 +168,7 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                         app.change_sort_direction(!app.sort_descending);
                     }
                     ToolbarAction::SubmitSearch => app.submit_local_search(),
+                    ToolbarAction::DropItemsTo(folder) => app.drop_dragged_items_into(&folder),
                     ToolbarAction::ToggleSearchSubfolders => {
                         app.toggle_local_search_subfolders();
                     }

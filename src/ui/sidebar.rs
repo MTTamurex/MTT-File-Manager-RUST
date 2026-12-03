@@ -11,6 +11,7 @@ use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 
 mod folder_groups;
+pub(crate) mod item_drop;
 #[cfg(test)]
 mod middle_click_tests;
 mod quick_access_items;

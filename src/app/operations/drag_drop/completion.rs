@@ -75,6 +75,27 @@ impl ImageViewerApp {
         self.ui_ctx.request_repaint();
     }
 
+    /// Drops the dragged items into `folder` (a sidebar folder, a tab or a path
+    /// segment), with the modifiers held at release.
+    pub(crate) fn drop_dragged_items_into(&mut self, folder: &str) {
+        if !self.is_item_dragging || self.file_panel_input_blocked_by_drag_move_confirmation() {
+            return;
+        }
+        let target = std::path::PathBuf::from(folder);
+        if !self.is_valid_drop_target(&target) {
+            self.cancel_item_drag();
+            return;
+        }
+        self.drag_target_folder = Some(target);
+        let (ctrl, shift) = self.ui_ctx.input(|input| {
+            (
+                input.modifiers.ctrl || input.modifiers.command,
+                input.modifiers.shift,
+            )
+        });
+        self.complete_item_drag(ctrl, shift);
+    }
+
     /// Cancels a drag whose primary-button release went to another window.
     pub(crate) fn cancel_stale_item_drag(&mut self, ctx: &egui::Context) {
         let dragging =

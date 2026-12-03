@@ -51,7 +51,13 @@ fn fit_segments(widths: &[f32], available: f32, link: f32, overflow: f32) -> Vec
     }
 }
 
-pub(super) fn render(ui: &mut egui::Ui, segments: &[(String, String)]) -> Option<ToolbarAction> {
+/// `item_dragging`: file-view items are being dragged; releasing them over a
+/// segment drops them into that folder.
+pub(super) fn render(
+    ui: &mut egui::Ui,
+    segments: &[(String, String)],
+    item_dragging: bool,
+) -> Option<ToolbarAction> {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let sep_font = egui::FontId::proportional(14.0);
     let measure = |text: &str, font: &egui::FontId| {
@@ -92,8 +98,14 @@ pub(super) fn render(ui: &mut egui::Ui, segments: &[(String, String)]) -> Option
                 } else {
                     theme::secondary_text_color(ui.ctx())
                 };
-                if button(ui, name, widths[*index], &font, color).clicked() {
+                let response = button(ui, name, widths[*index], &font, color);
+                if response.clicked() {
                     action = Some(navigation_action(target));
+                }
+                if item_dragging {
+                    if let Some(drop) = drop_on_segment(ui, response.rect, target) {
+                        action = Some(drop);
+                    }
                 }
             }
             Item::Overflow(hidden) => {
@@ -119,6 +131,33 @@ pub(super) fn render(ui: &mut egui::Ui, segments: &[(String, String)]) -> Option
         }
     }
     action
+}
+
+/// Outlines a real folder segment under the dragged items and drops them into
+/// it on release.
+fn drop_on_segment(ui: &egui::Ui, rect: egui::Rect, target: &str) -> Option<ToolbarAction> {
+    if crate::domain::special_paths::is_virtual_path(target) {
+        return None;
+    }
+    let (pointer_over, released) = ui.input(|input| {
+        (
+            input
+                .pointer
+                .hover_pos()
+                .is_some_and(|position| rect.contains(position)),
+            input.pointer.primary_released(),
+        )
+    });
+    if !pointer_over {
+        return None;
+    }
+    ui.painter().rect_stroke(
+        rect,
+        3.0,
+        egui::Stroke::new(2.0, egui::Color32::from_rgb(24, 122, 255)),
+        egui::StrokeKind::Inside,
+    );
+    released.then(|| ToolbarAction::DropItemsTo(target.to_owned()))
 }
 
 fn navigation_action(target: &str) -> ToolbarAction {
@@ -199,7 +238,7 @@ mod tests {
                 );
                 trail.spacing_mut().item_spacing.x = 2.0;
                 trail.set_clip_rect(bounds);
-                action = render(&mut trail, segments);
+                action = render(&mut trail, segments, false);
                 assert!(trail.min_rect().right() <= bounds.right() + 0.01);
                 assert!(trail.min_rect().bottom() <= bounds.bottom() + 0.01);
             },

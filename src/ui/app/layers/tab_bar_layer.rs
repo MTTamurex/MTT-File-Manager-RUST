@@ -79,6 +79,7 @@ pub(crate) fn render_tab_bar_layer(
                     app.close_main_tab(idx);
                 }
                 TabBarAction::DetachTab(idx) => app.detach_main_tab(idx),
+                TabBarAction::DropItemsTo(folder) => app.drop_dragged_items_into(&folder),
                 TabBarAction::Context(index, action) => app.main_tab_action(index, action),
                 TabBarAction::CloseApp => {
                     app.request_window_close(&ctx);

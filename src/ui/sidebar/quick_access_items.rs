@@ -167,6 +167,18 @@ pub(super) fn render(
                 preview.record(ui, rect, paint_start);
                 item_rects.push(rect);
 
+                if ctx.is_item_dragging && action.is_none() {
+                    let drops_into = pointer_in_viewport.is_some_and(|pointer| {
+                        super::item_drop::drops_into(rect, pointer, ctx.is_folder_dragging)
+                    });
+                    if drops_into {
+                        super::item_drop::paint_target(ui, rect);
+                        if primary_released {
+                            *action = Some(SidebarAction::DropItemsTo(pinned.path.clone()));
+                        }
+                    }
+                }
+
                 if response.middle_clicked() && !ctx.is_renaming && action.is_none() {
                     *action = Some(SidebarAction::OpenInNewTab(pinned.path.clone()));
                 }
@@ -215,6 +227,12 @@ pub(super) fn render(
         insertion_gap,
         drag_state.map(|(_, grab_offset_y)| grab_offset_y),
     );
+
+    if ctx.is_item_dragging && drag_src.is_none() {
+        // File-view items dragged toward a pinned folder scroll the list at its edges.
+        let delta_seconds = ui.ctx().input(|input| input.stable_dt);
+        auto_scroll_during_drag(ui, pointer_pos, viewport, delta_seconds);
+    }
 
     if let Some(source) = drag_src {
         if cancel_drag || primary_released {
