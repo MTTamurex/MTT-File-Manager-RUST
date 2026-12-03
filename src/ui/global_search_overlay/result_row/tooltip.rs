@@ -22,7 +22,12 @@ pub(super) fn render(
     enabled: bool,
 ) {
     let hover_id = egui::Id::new("global_search_hover_start").with(full_path);
-    if !response.hovered() || !enabled || !app.explorer_preferences.hover_preview {
+    // Like the file views: no tooltip while the context menu is open.
+    if !response.hovered()
+        || !enabled
+        || !app.explorer_preferences.hover_preview
+        || crate::ui::context_menu::should_suppress_tooltips(ui.ctx())
+    {
         ui.ctx().data_mut(|data| data.remove::<f64>(hover_id));
         return;
     }
