@@ -198,8 +198,11 @@ impl ImageViewerApp {
 
             // After rebuild: if a pending selection was requested (e.g., after rename),
             // find the item and select + scroll to it.
-            if let Some(target_path) = self.pending_select_path.take() {
-                let _ = self.select_item_by_path(&target_path);
+            // While the folder streams in, the target may be in a later batch.
+            if let Some(target_path) = self.pending_select_path.clone() {
+                if self.select_item_by_path(&target_path) || !self.is_loading_folder {
+                    self.pending_select_path = None;
+                }
             } else {
                 self.reconcile_visible_selection_index();
             }

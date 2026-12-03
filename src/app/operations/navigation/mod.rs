@@ -475,10 +475,11 @@ impl ImageViewerApp {
         }
 
         // If we're at the root of a drive (C:\, D:\), going up navigates to "This PC"
-        if let Some(server) = crate::domain::network_path::unc_share_server_path(
-            std::path::Path::new(&self.navigation_state.current_path),
-        ) {
+        // Select the folder we came from, as File Explorer does.
+        let came_from = PathBuf::from(&self.navigation_state.current_path);
+        if let Some(server) = crate::domain::network_path::unc_share_server_path(&came_from) {
             self.navigate_to(&server.to_string_lossy());
+            self.pending_select_path = Some(came_from);
             return;
         }
         let parent = std::path::Path::new(&self.navigation_state.current_path)
@@ -495,6 +496,7 @@ impl ImageViewerApp {
             } else {
                 let target = parent_path.to_string_lossy();
                 self.navigate_to(target.as_ref());
+                self.pending_select_path = Some(came_from);
             }
         } else {
             self.navigate_to_computer();
