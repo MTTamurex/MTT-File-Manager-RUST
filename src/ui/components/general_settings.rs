@@ -95,6 +95,12 @@ pub fn render_general_settings_section(
         output.minimize_to_tray_changed = true;
     }
     ui.add_space(12.0);
+    if settings_ui::toggle_row(ui, &t!("settings.always_on_top"), &mut app.always_on_top) {
+        crate::ui::always_on_top::apply(ui.ctx(), app.always_on_top);
+        app.save_preferences();
+        app.save_preferences_async();
+    }
+    ui.add_space(12.0);
     super::instance_settings::render(ui, app);
     ui.add_space(20.0);
     let default_file_manager_settings =

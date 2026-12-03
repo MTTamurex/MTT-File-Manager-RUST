@@ -55,10 +55,28 @@ pub(crate) fn truncate_text_for_column(
     font: &FontId,
     ui: &Ui,
 ) -> String {
+    truncate(text, max_width, font, ui, Ellipsis::End)
+}
+
+/// Like [`truncate_text_for_column`], but keeps both the start and the end of
+/// the text (numbering, extension, the last folders of a path) and elides the
+/// middle.
+pub(crate) fn truncate_text_middle(text: &str, max_width: f32, font: &FontId, ui: &Ui) -> String {
+    truncate(text, max_width, font, ui, Ellipsis::Middle)
+}
+
+#[derive(Clone, Copy, Hash)]
+enum Ellipsis {
+    End,
+    Middle,
+}
+
+fn truncate(text: &str, max_width: f32, font: &FontId, ui: &Ui, ellipsis: Ellipsis) -> String {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut hash);
     max_width.to_bits().hash(&mut hash);
     font.size.to_bits().hash(&mut hash);
+    ellipsis.hash(&mut hash);
     let key = hash.finish();
     if let Some(value) = TRUNCATION_CACHE.with(|cache| cache.borrow_mut().get(&key).cloned()) {
         return value;
@@ -72,21 +90,54 @@ pub(crate) fn truncate_text_for_column(
             .map(|(index, _)| index)
             .chain(std::iter::once(text.len()))
             .collect();
-        let (mut left, mut right) = (0, boundaries.len() - 1);
-        while left < right {
-            let middle = (left + right).div_ceil(2);
-            if get_cached_text_width(&text[..boundaries[middle]], font, Color32::WHITE, ui)
-                <= available
-            {
-                left = middle;
-            } else {
-                right = middle - 1;
+        let char_count = boundaries.len() - 1;
+        let width = |part: &str| get_cached_text_width(part, font, Color32::WHITE, ui);
+        match ellipsis {
+            Ellipsis::End => {
+                let kept = longest_fit(char_count, |kept| {
+                    width(&text[..boundaries[kept]]) <= available
+                });
+                format!("{}...", &text[..boundaries[kept]])
+            }
+            Ellipsis::Middle => {
+                let parts = |kept| {
+                    let (head, tail) = middle_split(kept);
+                    (
+                        &text[..boundaries[head]],
+                        &text[boundaries[char_count - tail]..],
+                    )
+                };
+                let kept = longest_fit(char_count, |kept| {
+                    let (head, tail) = parts(kept);
+                    width(head) + width(tail) <= available
+                });
+                let (head, tail) = parts(kept);
+                format!("{head}...{tail}")
             }
         }
-        format!("{}...", &text[..boundaries[left]])
     };
     TRUNCATION_CACHE.with(|cache| cache.borrow_mut().put(key, result.clone()));
     result
+}
+
+/// The most characters, up to `max`, that still satisfy `fits` (which holds
+/// for 0 and stops holding past some count).
+fn longest_fit(max: usize, fits: impl Fn(usize) -> bool) -> usize {
+    let (mut low, mut high) = (0, max);
+    while low < high {
+        let middle = (low + high).div_ceil(2);
+        if fits(middle) {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    low
+}
+
+/// Characters kept before and after the ellipsis; the start gets the odd one.
+fn middle_split(kept: usize) -> (usize, usize) {
+    (kept.div_ceil(2), kept / 2)
 }
 
 #[cfg(test)]

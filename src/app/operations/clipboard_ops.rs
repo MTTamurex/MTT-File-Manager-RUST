@@ -430,7 +430,11 @@ impl ImageViewerApp {
     }
 
     pub(crate) fn copy_paths_as_text_to_clipboard(&mut self, paths: &[PathBuf]) {
-        if let Err(error) = file_operations::copy_paths_as_text_to_clipboard(paths) {
+        let format = file_operations::PathTextFormat {
+            quotes: self.explorer_preferences.copy_path_quotes,
+            forward_slashes: self.explorer_preferences.copy_path_forward_slashes,
+        };
+        if let Err(error) = file_operations::copy_paths_as_text_to_clipboard(paths, format) {
             self.notifications.warning(error);
         }
     }

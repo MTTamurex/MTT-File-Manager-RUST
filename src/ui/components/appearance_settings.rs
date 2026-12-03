@@ -24,6 +24,15 @@ pub fn render_appearance_page(ui: &mut egui::Ui, app: &mut crate::app::ImageView
         app.save_preferences();
         app.save_preferences_async();
     }
+    if settings_ui::toggle_row(
+        ui,
+        &t!("settings.date_age_colors"),
+        &mut app.date_age_colors_enabled,
+    ) {
+        crate::ui::date_age_colors::remember(ui.ctx(), app.date_age_colors_enabled);
+        app.save_preferences();
+        app.save_preferences_async();
+    }
     clipboard_highlights::render(ui, app);
     let previous = app.folder_appearance;
     render_folder_appearance(ui, &mut app.folder_appearance);

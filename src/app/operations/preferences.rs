@@ -432,6 +432,14 @@ impl ImageViewerApp {
             self.list_stripes_enabled.to_string(),
         ));
         prefs.push((
+            crate::ui::always_on_top::PREFERENCE_KEY,
+            self.always_on_top.to_string(),
+        ));
+        prefs.push((
+            crate::ui::date_age_colors::PREFERENCE_KEY,
+            self.date_age_colors_enabled.to_string(),
+        ));
+        prefs.push((
             crate::app::subtree_search_state::PREFERENCE_KEY,
             self.local_search_include_subfolders.to_string(),
         ));

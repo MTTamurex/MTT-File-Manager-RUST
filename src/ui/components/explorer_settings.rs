@@ -66,6 +66,19 @@ pub(super) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
         &mut app.explorer_preferences.sidebar_unified_scroll,
     );
     ui.label(t!("settings.sidebar_unified_scroll_description"));
+    ui.add_space(10.0);
+    let mut copy_path_changed = settings_ui::toggle_row(
+        ui,
+        &t!("settings.copy_path_quotes"),
+        &mut app.explorer_preferences.copy_path_quotes,
+    );
+    ui.add_space(6.0);
+    copy_path_changed |= settings_ui::toggle_row(
+        ui,
+        &t!("settings.copy_path_forward_slashes"),
+        &mut app.explorer_preferences.copy_path_forward_slashes,
+    );
+    ui.label(t!("settings.copy_path_description"));
     if sidebar_changed {
         ui.ctx().request_repaint();
     }
@@ -75,7 +88,7 @@ pub(super) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
             panel.pending_list_column_autofit = true;
         }
     }
-    if mode_changed || preview_changed || sidebar_changed {
+    if mode_changed || preview_changed || sidebar_changed || copy_path_changed {
         app.explorer_preferences.column_size_mode = mode;
         app.save_preferences();
         app.save_preferences_async();

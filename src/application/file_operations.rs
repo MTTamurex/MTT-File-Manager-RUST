@@ -18,7 +18,7 @@ use crate::infrastructure::windows::recycle_bin;
 use crate::infrastructure::windows::shell_operations;
 
 mod path_clipboard;
-pub use path_clipboard::{copy_path_to_clipboard, copy_paths_as_text_to_clipboard};
+pub use path_clipboard::{copy_path_to_clipboard, copy_paths_as_text_to_clipboard, PathTextFormat};
 
 /// Error type for file operations.
 type OpResult<T> = Result<T, String>;

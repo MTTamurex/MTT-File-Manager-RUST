@@ -799,6 +799,7 @@ impl eframe::App for ImageViewerApp {
             self.cancel_item_drag();
         }
         self.cancel_stale_item_drag(ctx);
+        self.apply_group_header_bulk_request(ctx);
 
         // Keep drag feedback on top and avoid cursor override by later widgets.
         if self.is_item_dragging

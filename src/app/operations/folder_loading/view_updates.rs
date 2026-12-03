@@ -164,6 +164,42 @@ impl ImageViewerApp {
         self.scroll_offset_x = self.scroll_offset_x.max(0.0);
     }
 
+    /// Collapses or expands every group in `keys` of one grouping context.
+    pub(crate) fn set_groups_collapsed(
+        &mut self,
+        context: String,
+        keys: impl IntoIterator<Item = crate::application::grouping::GroupKey>,
+        collapse: bool,
+    ) {
+        let groups = self.collapsed_groups_by_context.entry(context).or_default();
+        for key in keys {
+            if collapse {
+                groups.insert(key);
+            } else {
+                groups.remove(&key);
+            }
+        }
+        self.scroll_offset_y = self.scroll_offset_y.max(0.0);
+        self.scroll_offset_x = self.scroll_offset_x.max(0.0);
+    }
+
+    /// Applies "collapse/expand all groups" chosen on a group header of the
+    /// list, grid or column-list view (Miller columns handle their own).
+    pub(crate) fn apply_group_header_bulk_request(&mut self, ctx: &eframe::egui::Context) {
+        let Some(collapse) = crate::ui::views::group_header::take_bulk_collapse_request(ctx) else {
+            return;
+        };
+        let context = self.grouping_context_key();
+        let keys: Vec<_> = self
+            .group_projection
+            .sections
+            .iter()
+            .map(|section| section.key.clone())
+            .collect();
+        self.set_groups_collapsed(context, keys, collapse);
+        ctx.request_repaint();
+    }
+
     pub fn visible_group_item_indices(&self) -> Vec<usize> {
         let collapsed = self
             .collapsed_groups_by_context

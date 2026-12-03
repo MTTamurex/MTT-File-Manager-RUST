@@ -21,7 +21,9 @@ use crate::domain::list_columns::ColumnId;
 pub(crate) use context::ColumnWidths;
 pub use context::{ListViewAction, ListViewContext, ListViewOperations};
 use eframe::egui::Ui;
-pub(crate) use text_layout::{clear_font_metrics_cache, truncate_text_for_column};
+pub(crate) use text_layout::{
+    clear_font_metrics_cache, truncate_text_for_column, truncate_text_middle,
+};
 
 pub fn render_list_view(
     ui: &mut Ui,

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use crate::domain::file_entry::FileEntry;
 use crate::ui::icon_loader::IconLoader;
 use crate::ui::theme;
-use crate::ui::views::list_view::truncate_text_for_column;
+use crate::ui::views::list_view::truncate_text_middle;
 use crate::ui::views::rectangle_selection::{RectangleSelectionFrame, RectangleSelectionState};
 
 use super::layout::COL_ROW_HEIGHT;
@@ -33,6 +33,9 @@ pub enum MillerColumnAction {
 pub struct MillerColumnOutput {
     pub action: Option<MillerColumnAction>,
     pub toggled_group: Option<crate::application::grouping::GroupKey>,
+    /// "Collapse/expand all groups" chosen on one of this column's headers:
+    /// whether to collapse, and every group key of the column.
+    pub all_groups_collapsed: Option<(bool, Vec<crate::application::grouping::GroupKey>)>,
     pub rectangle_selection_frame: RectangleSelectionFrame,
     pub rename_update: Option<MillerRenameUpdate>,
 }
@@ -251,7 +254,7 @@ pub(super) fn render_row(
     .gamma_multiply(dim);
     let font = FontId::proportional(13.0);
     let max_text_w = (row_rect.right() - text_x - CHEVRON_W - 4.0).max(0.0);
-    let display = truncate_text_for_column(&item.name, max_text_w, &font, ui);
+    let display = truncate_text_middle(&item.name, max_text_w, &font, ui);
     let name_rect = Rect::from_min_size(
         egui::pos2(text_x, row_rect.top() + 3.0),
         egui::vec2(max_text_w, row_rect.height() - 6.0),
@@ -382,7 +385,7 @@ fn row_content_contains_pointer(
     let text_x = icon_x + ICON_SIZE + 6.0;
     let font = FontId::proportional(13.0);
     let max_text_w = (row_rect.right() - text_x - CHEVRON_W - 4.0).max(0.0);
-    let display = truncate_text_for_column(&item.name, max_text_w, &font, ui);
+    let display = truncate_text_middle(&item.name, max_text_w, &font, ui);
     let text_width = ui
         .painter()
         .layout_no_wrap(display, font, Color32::WHITE)

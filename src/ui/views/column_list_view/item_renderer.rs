@@ -4,7 +4,7 @@ use super::geometry::COLUMN_WIDTH;
 use crate::domain::file_entry::FileEntry;
 use crate::ui::views::list_view::item_renderer::prepare_list_item_resources;
 use crate::ui::views::list_view::item_renderer_details::{render_item_icon, render_item_tooltip};
-use crate::ui::views::list_view::{truncate_text_for_column, ListViewContext, ListViewOperations};
+use crate::ui::views::list_view::{truncate_text_middle, ListViewContext, ListViewOperations};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_visible_columns(
@@ -323,7 +323,7 @@ fn column_item_content_contains_pointer(
     let max_width = COLUMN_WIDTH - 32.0 - tag_offset;
     let font = FontId::proportional(12.0);
     let name = crate::ui::components::item_slot::display_name_for_item(item);
-    let display_name = truncate_text_for_column(name.as_ref(), max_width, &font, ui);
+    let display_name = truncate_text_middle(name.as_ref(), max_width, &font, ui);
     let text_width = ui
         .painter()
         .layout_no_wrap(display_name, font, Color32::WHITE)
@@ -424,7 +424,7 @@ fn render_column_item_name(
     let font = FontId::proportional(12.0);
     let name = crate::ui::components::item_slot::display_name_for_item(item);
     let display_name =
-        truncate_text_for_column(name.as_ref(), COLUMN_WIDTH - 32.0 - tag_offset, &font, ui);
+        truncate_text_middle(name.as_ref(), COLUMN_WIDTH - 32.0 - tag_offset, &font, ui);
     let color = if is_selected {
         crate::ui::theme::selection_text_color(ui.ctx())
     } else {

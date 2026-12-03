@@ -25,6 +25,14 @@ pub(super) fn apply_ancestor_interactions(
         let Some(listing) = ancestor_data[*column_index].0.as_ref() else {
             continue;
         };
+        if let Some((collapse, keys)) = output.all_groups_collapsed.take() {
+            app.cancel_rectangle_selection();
+            let context =
+                app.grouping_context_key_for_path(&chain[*column_index].to_string_lossy());
+            app.set_groups_collapsed(context, keys, collapse);
+            ui.ctx().request_repaint();
+            continue;
+        }
         if let Some(key) = output.toggled_group.take() {
             app.cancel_rectangle_selection();
             let context =

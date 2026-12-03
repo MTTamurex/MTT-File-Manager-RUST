@@ -40,6 +40,10 @@ pub struct ExplorerPreferences {
     pub auto_dismiss_successful_transfers: bool,
     pub confirm_recycle_delete: bool,
     pub auto_dismiss_successful_deletions: bool,
+    /// "Copy path" wraps each path in quotes, as File Explorer does.
+    pub copy_path_quotes: bool,
+    /// "Copy path" writes `/` instead of `\`.
+    pub copy_path_forward_slashes: bool,
 }
 
 impl Default for ExplorerPreferences {
@@ -52,6 +56,8 @@ impl Default for ExplorerPreferences {
             auto_dismiss_successful_transfers: false,
             confirm_recycle_delete: true,
             auto_dismiss_successful_deletions: false,
+            copy_path_quotes: true,
+            copy_path_forward_slashes: false,
         }
     }
 }
@@ -100,10 +106,18 @@ impl ExplorerPreferences {
                 .get("auto_dismiss_successful_deletions")
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(false),
+            copy_path_quotes: prefs
+                .get("copy_path_quotes")
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(true),
+            copy_path_forward_slashes: prefs
+                .get("copy_path_forward_slashes")
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(false),
         }
     }
 
-    pub(crate) fn preferences(self) -> [(&'static str, String); 7] {
+    pub(crate) fn preferences(self) -> [(&'static str, String); 9] {
         [
             (
                 "list_column_size_mode",
@@ -126,6 +140,11 @@ impl ExplorerPreferences {
             (
                 "sidebar_unified_scroll",
                 self.sidebar_unified_scroll.to_string(),
+            ),
+            ("copy_path_quotes", self.copy_path_quotes.to_string()),
+            (
+                "copy_path_forward_slashes",
+                self.copy_path_forward_slashes.to_string(),
             ),
         ]
     }
@@ -207,6 +226,8 @@ mod tests {
                             auto_dismiss_successful_transfers,
                             confirm_recycle_delete: !auto_dismiss_successful_transfers,
                             auto_dismiss_successful_deletions: auto_dismiss_successful_transfers,
+                            copy_path_quotes: !hover_preview,
+                            copy_path_forward_slashes: sidebar_unified_scroll,
                         };
                         let prefs = options
                             .preferences()
@@ -238,6 +259,8 @@ mod tests {
             auto_dismiss_successful_transfers: true,
             confirm_recycle_delete: false,
             auto_dismiss_successful_deletions: true,
+            copy_path_quotes: false,
+            copy_path_forward_slashes: true,
         };
         for (key, value) in options.preferences() {
             db.set_preference(key, &value).unwrap();

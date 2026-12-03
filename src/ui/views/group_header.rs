@@ -4,6 +4,29 @@ use eframe::egui::{self, Color32, Rect, Sense, Stroke, Ui};
 pub const GROUP_HEADER_HEIGHT: f32 = 30.0;
 pub const GROUP_GAP: f32 = 6.0;
 
+fn bulk_request_id() -> egui::Id {
+    egui::Id::new("group_header_bulk_collapse")
+}
+
+/// Takes the "collapse/expand all groups" choice made this frame in a group
+/// header's context menu: `Some(true)` collapses every group.
+pub fn take_bulk_collapse_request(ctx: &egui::Context) -> Option<bool> {
+    ctx.data_mut(|data| data.remove_temp::<bool>(bulk_request_id()))
+}
+
+fn bulk_menu(ui: &mut Ui) {
+    for (label, collapse) in [
+        (rust_i18n::t!("grouping.collapse_all"), true),
+        (rust_i18n::t!("grouping.expand_all"), false),
+    ] {
+        if ui.button(label.as_ref()).clicked() {
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(bulk_request_id(), collapse));
+            ui.close();
+        }
+    }
+}
+
 pub fn render_group_header(
     ui: &mut Ui,
     rect: Rect,
@@ -72,6 +95,7 @@ pub fn render_group_header(
             Stroke::new(1.0, secondary.gamma_multiply(0.35)),
         );
     }
+    response.context_menu(bulk_menu);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 

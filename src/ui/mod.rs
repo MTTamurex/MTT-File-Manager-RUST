@@ -17,6 +17,8 @@ pub mod fonts;
 pub(crate) mod frame_timing;
 pub mod global_search_overlay;
 
+pub(crate) mod always_on_top;
+pub(crate) mod date_age_colors;
 pub mod icon_loader;
 pub(crate) mod interface_scale;
 pub(crate) mod list_stripes;

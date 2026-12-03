@@ -1,5 +1,5 @@
 //! Cell values, painting and content hit testing use the same column rectangles.
-use super::{truncate_text_for_column, ColumnWidths, ListViewContext};
+use super::{truncate_text_for_column, truncate_text_middle, ColumnWidths, ListViewContext};
 use crate::domain::file_entry::FileEntry;
 use crate::domain::list_columns::ColumnId;
 use crate::infrastructure::windows::{format_date, format_size};
@@ -159,7 +159,17 @@ pub(super) fn render(
         } else {
             let value = text(ui, item, ctx, cell.id, true);
             let font = FontId::proportional(12.0);
-            let display = truncate_text_for_column(&value, cell.width - 8.0, &font, ui);
+            let color = if cell.id == ColumnId::Date && !ctx.is_recycle_bin_view {
+                crate::ui::date_age_colors::date_color(ui.ctx(), item.modified, color)
+            } else {
+                color
+            };
+            // Paths keep their drive and their last folders.
+            let display = if cell.id == ColumnId::Location {
+                truncate_text_middle(&value, cell.width - 8.0, &font, ui)
+            } else {
+                truncate_text_for_column(&value, cell.width - 8.0, &font, ui)
+            };
             ui.painter().text(
                 rect.min + egui::vec2(0.0, 5.0),
                 egui::Align2::LEFT_TOP,

@@ -237,6 +237,8 @@ impl ImageViewerApp {
             theme_mode,
             folder_appearance,
             list_stripes_enabled,
+            date_age_colors_enabled,
+            always_on_top,
             local_search_include_subfolders,
             clipboard_highlights,
             interface_scale,
@@ -892,6 +894,8 @@ impl ImageViewerApp {
             theme_mode,
             folder_appearance,
             list_stripes_enabled,
+            date_age_colors_enabled,
+            always_on_top,
             clipboard_highlights,
             interface_scale,
             system_theme_dark: theme_mode.resolve_dark(),
@@ -1045,6 +1049,10 @@ impl ImageViewerApp {
             app.apply_folder_appearance(&ctx);
         }
         crate::ui::list_stripes::remember(&ctx, list_stripes_enabled);
+        crate::ui::date_age_colors::remember(&ctx, date_age_colors_enabled);
+        if always_on_top {
+            crate::ui::always_on_top::apply(&ctx, true);
+        }
         crate::ui::clipboard_feedback::remember(&ctx, clipboard_highlights);
 
         // Apply folder lock for the initial folder (if it has one saved)

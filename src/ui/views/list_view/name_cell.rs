@@ -1,5 +1,5 @@
 //! Name-column painting and inline rename, at the column's actual position.
-use super::{truncate_text_for_column, ColumnWidths, ListViewContext, ListViewOperations};
+use super::{truncate_text_middle, ColumnWidths, ListViewContext, ListViewOperations};
 use crate::domain::file_entry::FileEntry;
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Ui};
 
@@ -120,7 +120,7 @@ pub(super) fn render(
     } else {
         let font = FontId::proportional(12.0);
         let name = crate::ui::components::item_slot::display_name_for_item(item);
-        let display = truncate_text_for_column(&name, name_rect.width(), &font, ui);
+        let display = truncate_text_middle(&name, name_rect.width(), &font, ui);
         ui.painter().text(
             rect.min + egui::vec2(24.0 + tag_offset, 5.0),
             egui::Align2::LEFT_TOP,

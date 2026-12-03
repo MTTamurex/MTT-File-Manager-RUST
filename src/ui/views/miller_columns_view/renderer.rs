@@ -64,6 +64,7 @@ pub fn render_miller_column(
         return MillerColumnOutput {
             action: background_action(&background_response, ui),
             toggled_group: None,
+            all_groups_collapsed: None,
             rectangle_selection_frame: RectangleSelectionFrame::default(),
             rename_update: None,
         };
@@ -231,6 +232,16 @@ pub fn render_miller_column(
     if let Some(state) = ctx.rectangle_selection_state {
         paint_overlay(ui, state, scroll_output.inner_rect, 0.0, current_scroll_y);
     }
+    let all_groups_collapsed = groups.as_ref().and_then(|groups| {
+        crate::ui::views::group_header::take_bulk_collapse_request(ui.ctx()).map(|collapse| {
+            let keys = groups
+                .sections
+                .iter()
+                .map(|section| section.key.clone())
+                .collect();
+            (collapse, keys)
+        })
+    });
     MillerColumnOutput {
         action: action.or_else(|| {
             if toggled_group.is_none() {
@@ -240,6 +251,7 @@ pub fn render_miller_column(
             }
         }),
         toggled_group,
+        all_groups_collapsed,
         rectangle_selection_frame,
         rename_update,
     }
