@@ -16,24 +16,15 @@ pub(crate) struct ScopeDir {
     /// Index of the parent in the same list; `None` for the walk root.
     pub(crate) parent: Option<usize>,
     pub(crate) depth: u16,
-    pub(crate) path: String,
-}
-
-fn join(parent: &str, name: &str) -> String {
-    if parent.ends_with('\\') {
-        format!("{parent}{name}")
-    } else {
-        format!("{parent}\\{name}")
-    }
 }
 
 /// Every directory under `root_frn` (inclusive), parents before children.
-pub(crate) fn collect_dirs(vol: &VolumeIndex, root_frn: u64, root_path: &str) -> Vec<ScopeDir> {
+/// Paths are built only for the few directories that need one ([`path_of`]).
+pub(crate) fn collect_dirs(vol: &VolumeIndex, root_frn: u64) -> Vec<ScopeDir> {
     let mut dirs = vec![ScopeDir {
         frn: root_frn,
         parent: None,
         depth: 0,
-        path: root_path.to_string(),
     }];
     let mut seen = HashSet::from([root_frn]);
     let mut next = 0usize;
@@ -43,20 +34,38 @@ pub(crate) fn collect_dirs(vol: &VolumeIndex, root_frn: u64, root_path: &str) ->
             if !record.is_dir() || !seen.insert(child) {
                 continue;
             }
-            let Some(name) = vol.names.try_get(record.name_ref()) else {
-                continue;
-            };
-            let path = join(&dirs[next].path, name);
             dirs.push(ScopeDir {
                 frn: child,
                 parent: Some(next),
                 depth: depth.saturating_add(1),
-                path,
             });
         }
         next += 1;
     }
     dirs
+}
+
+/// Full path of `dirs[i]`, where `dirs[0]` is at `root_path`.
+pub(crate) fn path_of(vol: &VolumeIndex, dirs: &[ScopeDir], root_path: &str, i: usize) -> String {
+    let mut names = Vec::new();
+    let mut current = i;
+    while let Some(parent) = dirs[current].parent {
+        let name = vol
+            .records
+            .get(&dirs[current].frn)
+            .and_then(|record| vol.names.try_get(record.name_ref()))
+            .unwrap_or_default();
+        names.push(name);
+        current = parent;
+    }
+    let mut path = root_path.to_string();
+    for name in names.iter().rev() {
+        if !path.ends_with('\\') {
+            path.push('\\');
+        }
+        path.push_str(name);
+    }
+    path
 }
 
 fn check_level<C, R>(level: &[usize], can_list: &C, run_worker: &R) -> Vec<usize>

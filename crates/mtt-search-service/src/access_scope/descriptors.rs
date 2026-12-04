@@ -57,9 +57,19 @@ fn read_descriptor(path: &str) -> Descriptor {
     ok.as_bool().then(|| Arc::from(buffer))
 }
 
+/// Whether the descriptor of security id `id` was already read (or found
+/// unreadable), so no directory path is needed to get it.
+pub(super) fn is_cached(volume_serial: u32, id: u32) -> bool {
+    cache()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .contains_key(&(volume_serial, id))
+}
+
 /// Descriptor of security id `id`, read from `path` (a directory that has
-/// that id) on first use. Must run as LocalSystem, not impersonating.
-pub(super) fn descriptor(volume_serial: u32, id: u32, path: &str) -> Descriptor {
+/// that id) on first use; `None` if it is not cached and no path is given.
+/// Must run as LocalSystem, not impersonating.
+pub(super) fn descriptor(volume_serial: u32, id: u32, path: Option<&str>) -> Descriptor {
     let key = (volume_serial, id);
     if let Some(found) = cache()
         .lock()
@@ -68,7 +78,7 @@ pub(super) fn descriptor(volume_serial: u32, id: u32, path: &str) -> Descriptor 
     {
         return found.clone();
     }
-    let read = read_descriptor(path);
+    let read = read_descriptor(path?);
     cache()
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())

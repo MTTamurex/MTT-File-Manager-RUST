@@ -45,6 +45,7 @@ impl VolumeIndex {
             }
         };
 
+        self.invalidate_totals(frn);
         let bucket = |parent: u64| Self::normalized_parent_bucket(frn, parent);
         let old_buckets: Vec<u64> = std::iter::once(record.parent_ref)
             .chain(old_extras.iter().copied())
@@ -79,6 +80,7 @@ impl VolumeIndex {
             self.hardlink_parents.insert(frn, extras);
         }
 
+        self.invalidate_totals(frn);
         self.pending_removals.remove(&frn);
         self.pending_additions.insert(frn);
         self.binary_dirty = true;

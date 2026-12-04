@@ -37,6 +37,13 @@ pub(super) fn publish_and_run(
         if let Err(error) = std::thread::Builder::new()
             .name(format!("scope-prefetch-{drive_letter}"))
             .spawn(move || {
+                // Folder totals first: folder sizes are requested first.
+                {
+                    let vol = handle.read();
+                    if vol.sizes_loaded {
+                        vol.warm_totals();
+                    }
+                }
                 crate::access_scope::prefetch(drive_letter, &handle, || shutdown.is_stopped())
             })
         {

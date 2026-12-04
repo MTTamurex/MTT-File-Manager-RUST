@@ -528,6 +528,18 @@ pub fn parse_usn_records(
                         index.acl_epoch = crate::file_index::next_acl_epoch();
                     }
                 }
+                // New, moved or re-secured directories are checked again for
+                // each client scope (a moved one may leave a hidden subtree).
+                if is_dir
+                    && reason & USN_REASON_FILE_DELETE == 0
+                    && reason
+                        & (USN_REASON_SECURITY_CHANGE
+                            | USN_REASON_FILE_CREATE
+                            | USN_REASON_RENAME_NEW_NAME)
+                        != 0
+                {
+                    index.note_scope_change(frn);
+                }
             } else {
                 // Initial enumeration: just insert
                 let is_dir = (file_attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;

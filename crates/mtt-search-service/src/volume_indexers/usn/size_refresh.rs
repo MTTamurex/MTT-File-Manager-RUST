@@ -12,6 +12,9 @@ fn apply_sizes(
 ) -> Option<u64> {
     let mut applied = 0;
     let now = std::time::Instant::now();
+    // Every size changes: dropping all cached totals once is cheaper than
+    // invalidating each file's ancestors.
+    index.clear_totals();
     for (position, (frn, metrics)) in updates.iter().enumerate() {
         if position.is_multiple_of(1024) && should_stop() {
             return None;
@@ -128,6 +131,7 @@ pub(super) fn spawn_background_size_refresh(
                     return;
                 }
                 super::persistence::flush_binary_snapshot_if_dirty(&bg_handle, drive_letter);
+                bg_handle.read().warm_totals();
                 crate::startup_trace::event(
                     Some(drive_letter),
                     "full_size_pass_finished",

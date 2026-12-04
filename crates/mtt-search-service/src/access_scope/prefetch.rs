@@ -15,29 +15,32 @@ pub(crate) fn prefetch(drive: char, handle: &VolumeIndexHandle, stop: impl Fn() 
     if stop() {
         return;
     }
-    let (dirs, ids, volume_serial) = {
+    // One directory per security id whose descriptor is not read yet.
+    let (to_read, volume_serial) = {
         let vol = handle.read();
-        let dirs = walk::collect_dirs(&vol, ROOT_FRN, &format!("{drive}:\\"));
-        let ids: Vec<Option<u32>> = dirs
+        let dirs = walk::collect_dirs(&vol, ROOT_FRN);
+        let root_path = format!("{drive}:\\");
+        let mut seen = HashSet::new();
+        let to_read: Vec<(u32, String)> = dirs
             .iter()
-            .map(|dir| vol.dir_security_ids.get(&dir.frn).copied())
+            .enumerate()
+            .filter_map(|(i, dir)| {
+                let id = *vol.dir_security_ids.get(&dir.frn)?;
+                (seen.insert(id) && !descriptors::is_cached(vol.volume_serial, id))
+                    .then(|| (id, walk::path_of(&vol, &dirs, &root_path, i)))
+            })
             .collect();
-        (dirs, ids, vol.volume_serial)
+        (to_read, vol.volume_serial)
     };
-    let mut seen = HashSet::new();
-    for (dir, id) in dirs.iter().zip(&ids) {
-        let Some(id) = *id else { continue };
-        if !seen.insert(id) {
-            continue;
-        }
+    for (id, path) in &to_read {
         if stop() {
             return;
         }
-        descriptors::descriptor(volume_serial, id, &dir.path);
+        descriptors::descriptor(volume_serial, *id, Some(path));
     }
     eprintln!(
         "[SCOPE] {drive}:\\ prefetched security ids_read={ids_read} descriptors={} ms={}",
-        seen.len(),
+        to_read.len(),
         started.elapsed().as_millis()
     );
 }

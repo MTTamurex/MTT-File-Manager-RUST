@@ -7,6 +7,8 @@ use crate::record_store::RecordStore;
 
 mod links;
 mod metrics;
+mod scope_log;
+mod totals;
 mod tree;
 
 /// Globally unique ACL generation: a fresh index or any directory ACL change
@@ -144,8 +146,8 @@ pub struct VolumeIndex {
     /// descriptor may have changed, so per-client access scopes built from
     /// the old ACLs are rebuilt.
     pub acl_epoch: u64,
-    /// NTFS security id per directory, read from the MFT in the background.
-    /// Not persisted: rebuilt after each start.
+    /// NTFS security id per directory: read during a full MFT scan or in the
+    /// background, and saved beside the binary snapshot.
     pub dir_security_ids: HashMap<u64, u32>,
     /// Directories whose security id must be (re)read.
     pub pending_security_ids: HashSet<u64>,
@@ -173,6 +175,10 @@ pub struct VolumeIndex {
     pub hardlink_data_complete: bool,
     /// Whether reparse-point data was captured and loaded completely.
     pub reparse_data_complete: bool,
+    /// Cached folder totals of large subtrees (see `totals`).
+    subtree_totals: parking_lot::Mutex<HashMap<u64, totals::Totals>>,
+    /// Directories whose client visibility may have changed (see `scope_log`).
+    scope_log: scope_log::ScopeLog,
 }
 
 impl VolumeIndex {
@@ -214,6 +220,8 @@ impl VolumeIndex {
             reparse_points: HashSet::new(),
             hardlink_data_complete: false,
             reparse_data_complete: false,
+            subtree_totals: Default::default(),
+            scope_log: scope_log::ScopeLog::new(),
         }
     }
 
@@ -253,6 +261,8 @@ impl VolumeIndex {
             reparse_points: HashSet::new(),
             hardlink_data_complete: false,
             reparse_data_complete: false,
+            subtree_totals: Default::default(),
+            scope_log: scope_log::ScopeLog::new(),
         }
     }
 
@@ -292,6 +302,8 @@ impl VolumeIndex {
             reparse_points: HashSet::new(),
             hardlink_data_complete: false,
             reparse_data_complete: false,
+            subtree_totals: Default::default(),
+            scope_log: scope_log::ScopeLog::new(),
         }
     }
 
@@ -319,12 +331,14 @@ impl VolumeIndex {
     fn add_child_edge(&mut self, parent_ref: u64, child_frn: u64) {
         let bucket = Self::normalized_parent_bucket(child_frn, parent_ref);
         self.children.add_child(bucket, child_frn);
+        self.invalidate_totals_from(bucket);
     }
 
     #[inline]
     fn remove_child_edge(&mut self, parent_ref: u64, child_frn: u64) {
         let bucket = Self::normalized_parent_bucket(child_frn, parent_ref);
         self.children.remove_child(bucket, child_frn);
+        self.invalidate_totals_from(bucket);
     }
 
     fn sanitize_hardlink_entry(&mut self, frn: u64) {
@@ -418,6 +432,7 @@ impl VolumeIndex {
                 None => return false,
             }
         };
+        self.invalidate_totals(frn);
 
         let preserved_size = old.map_or(0, |record| record.size);
         let preserved_allocated_size = old.map_or(0, |record| record.allocated_size);
@@ -463,6 +478,7 @@ impl VolumeIndex {
             }
         }
 
+        self.invalidate_totals(frn);
         if track_pending {
             // Track for incremental SQLite persistence.
             self.pending_removals.remove(&frn);
@@ -534,6 +550,7 @@ impl VolumeIndex {
                     .records
                     .get(&frn)
                     .map(|r| (r.parent_ref, r.size, r.allocated_size));
+                self.invalidate_totals(frn);
                 let mut record = record;
                 if record.size == 0 {
                     record.size = old.map_or(0, |(_, old_size, _)| old_size);
@@ -557,6 +574,7 @@ impl VolumeIndex {
                     }
                     None => self.add_child_edge(parent_ref, frn),
                 }
+                self.invalidate_totals(frn);
                 true
             }
         }
@@ -565,6 +583,7 @@ impl VolumeIndex {
     /// Remove a file record from the index.
     /// The name bytes remain in the arena as dead space (reclaimed on persist+reload).
     pub fn remove_record(&mut self, frn: u64) {
+        self.invalidate_totals(frn);
         let Some(record) = self.records.remove(&frn) else {
             return;
         };
@@ -627,6 +646,7 @@ impl VolumeIndex {
 
         let (preserved_size, preserved_allocated_size) =
             old.map_or((0, 0), |record| (record.size, record.allocated_size));
+        self.invalidate_totals(frn);
 
         // Remove from old primary parent's children (true move, not hardlink).
         if let Some(old_record) = old {
@@ -653,6 +673,7 @@ impl VolumeIndex {
         // Add to new parent's children if not already there.
         self.sanitize_hardlink_entry(frn);
         self.add_child_edge(new_parent, frn);
+        self.invalidate_totals(frn);
 
         self.pending_removals.remove(&frn);
         self.pending_additions.insert(frn);
@@ -662,6 +683,8 @@ impl VolumeIndex {
 
     /// Clear all records and arena data (for full re-scan).
     pub fn clear(&mut self) {
+        self.clear_totals();
+        self.scope_log = scope_log::ScopeLog::new();
         self.records.clear();
         self.children.clear();
         self.names.clear();
@@ -726,6 +749,7 @@ impl VolumeIndex {
     /// Call after bulk operations (load from DB, compaction) to ensure consistency.
     /// Produces a compact CSR base (see [`ChildIndex`]) with an empty overlay.
     pub fn rebuild_children(&mut self) {
+        self.clear_totals();
         self.sanitize_hardlink_parents();
 
         let mut edges: Vec<(u64, u64)> =
@@ -756,68 +780,6 @@ impl VolumeIndex {
         // `from_edges` sorts + de-duplicates, so each parent's children end up
         // sorted and unique (matching the previous per-`Vec` sort/dedup).
         self.children = ChildIndex::from_edges(edges);
-    }
-
-    /// Compute recursive subtree totals for a directory using the `children`
-    /// reverse index for O(subtree) traversal.
-    ///
-    /// Returns `(total_size, file_count, folder_count, zero_size_count)` where
-    /// `folder_count` excludes the queried root directory itself. Like
-    /// Explorer, a hardlinked file is counted once per name: under its primary
-    /// parent and under every extra parent recorded in `hardlink_parents`.
-    /// The Disk Analyzer keeps its own one-record-per-FRN tree instead.
-    ///
-    /// All directories are traversed, including reparse-point directories.
-    /// Junction/symlink FRNs have zero children in the MFT (their content
-    /// lives under the *target* FRN) so they add nothing.  Cloud-reparse
-    /// folders (OneDrive) DO have real children and must be counted to
-    /// match Explorer.  `visited_dirs` prevents cycles.
-    pub fn folder_tree_summary(&self, dir_frn: u64) -> (u64, u64, u64, u64) {
-        self.summarize_tree(dir_frn, |_| false)
-    }
-
-    fn summarize_tree(
-        &self,
-        dir_frn: u64,
-        skip_contents: impl Fn(u64) -> bool,
-    ) -> (u64, u64, u64, u64) {
-        let mut total_size: u64 = 0;
-        let mut file_count: u64 = 0;
-        let mut folder_count: u64 = 0;
-        let mut zero_size_count: u64 = 0;
-        let mut stack = vec![dir_frn];
-        let mut visited_dirs = HashSet::with_capacity(256);
-        while let Some(frn) = stack.pop() {
-            if !visited_dirs.insert(frn) {
-                continue;
-            }
-            if let Some(child_frns) = self.children.get(frn) {
-                for &child_frn in child_frns {
-                    if let Some(record) = self.records.get(&child_frn) {
-                        // Only edges backed by a current name count; stale
-                        // edges from removed links are ignored.
-                        let is_primary_name =
-                            Self::normalized_parent_bucket(child_frn, record.parent_ref) == frn;
-                        if record.is_dir() {
-                            if is_primary_name {
-                                folder_count += 1;
-                                if !skip_contents(child_frn) {
-                                    stack.push(child_frn);
-                                }
-                            }
-                        } else if is_primary_name || self.has_extra_hardlink_name(child_frn, frn) {
-                            total_size = total_size.saturating_add(record.size);
-                            file_count += 1;
-                            if record.size == 0 {
-                                zero_size_count += 1;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        (total_size, file_count, folder_count, zero_size_count)
     }
 
     /// Collect up to `limit` unique file FRNs under `dir_frn` whose recorded

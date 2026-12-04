@@ -57,8 +57,14 @@ fn access_check_follows_the_descriptor() {
 fn reads_and_caches_a_directory_descriptor() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_str().unwrap();
-    let first = descriptor(0xFFFF_FFF0, 77, path).expect("own temp dir is readable");
-    let cached = descriptor(0xFFFF_FFF0, 77, r"C:\missing\path").expect("cached by id");
+    assert!(!is_cached(0xFFFF_FFF0, 77));
+    assert!(
+        descriptor(0xFFFF_FFF0, 77, None).is_none(),
+        "no path, not cached"
+    );
+    let first = descriptor(0xFFFF_FFF0, 77, Some(path)).expect("own temp dir is readable");
+    assert!(is_cached(0xFFFF_FFF0, 77));
+    let cached = descriptor(0xFFFF_FFF0, 77, None).expect("cached by id, no path needed");
     assert_eq!(first, cached);
     own_token(|token| assert_eq!(can_list(&first, token), Some(true)));
 }

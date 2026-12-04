@@ -28,10 +28,18 @@ fn always(work: &mut dyn FnMut()) -> bool {
     true
 }
 
+fn paths(index: &VolumeIndex, dirs: &[ScopeDir], root_path: &str) -> Vec<String> {
+    (0..dirs.len())
+        .map(|i| path_of(index, dirs, root_path, i))
+        .collect()
+}
+
 #[test]
 fn collects_directories_parents_first_with_paths() {
-    let dirs = collect_dirs(&sample(), ROOT, r"C:\");
-    let paths: Vec<_> = dirs.iter().map(|dir| dir.path.as_str()).collect();
+    let index = sample();
+    let dirs = collect_dirs(&index, ROOT);
+    let paths = paths(&index, &dirs, r"C:\");
+    let paths: Vec<_> = paths.iter().map(String::as_str).collect();
     assert_eq!(paths.len(), 6);
     assert_eq!(paths[0], r"C:\");
     assert!(paths.contains(&r"C:\private\inner\deep"));
@@ -43,13 +51,15 @@ fn collects_directories_parents_first_with_paths() {
 
 #[test]
 fn denied_directory_hides_its_subtree_without_checking_it() {
-    let dirs = collect_dirs(&sample(), ROOT, r"C:\");
+    let index = sample();
+    let dirs = collect_dirs(&index, ROOT);
+    let paths = paths(&index, &dirs, r"C:\");
     let checked = Mutex::new(Vec::new());
     let restricted = build_restricted(
         &dirs,
         |i| {
-            checked.lock().unwrap().push(dirs[i].path.clone());
-            dirs[i].path != r"C:\private"
+            checked.lock().unwrap().push(paths[i].clone());
+            paths[i] != r"C:\private"
         },
         always,
     );
@@ -62,15 +72,18 @@ fn denied_directory_hides_its_subtree_without_checking_it() {
 
 #[test]
 fn walk_rooted_below_a_denied_ancestor_checks_only_that_subtree() {
-    let dirs = collect_dirs(&sample(), 13, r"C:\private\inner");
+    let index = sample();
+    let dirs = collect_dirs(&index, 13);
     assert_eq!(dirs.len(), 2);
-    let restricted = build_restricted(&dirs, |i| !dirs[i].path.ends_with("deep"), always);
+    let paths = paths(&index, &dirs, r"C:\private\inner");
+    assert_eq!(paths[1], r"C:\private\inner\deep");
+    let restricted = build_restricted(&dirs, |i| !paths[i].ends_with("deep"), always);
     assert_eq!(restricted, HashSet::from([14]));
 }
 
 #[test]
 fn failed_impersonation_fails_closed() {
-    let dirs = collect_dirs(&sample(), ROOT, r"C:\");
+    let dirs = collect_dirs(&sample(), ROOT);
     let restricted = build_restricted(&dirs, |_| true, |_| false);
     assert_eq!(restricted, HashSet::from([ROOT]));
 }
@@ -82,8 +95,9 @@ fn large_levels_are_checked_in_parallel_with_the_same_result() {
     for frn in 100..1_100u64 {
         assert!(index.insert_record(frn, &format!("d{frn}"), ROOT, true, false));
     }
-    let dirs = collect_dirs(&index, ROOT, r"C:\");
-    let restricted = build_restricted(&dirs, |i| !dirs[i].path.ends_with('7'), always);
+    let dirs = collect_dirs(&index, ROOT);
+    let paths = paths(&index, &dirs, r"C:\");
+    let restricted = build_restricted(&dirs, |i| !paths[i].ends_with('7'), always);
     let expected: HashSet<u64> = (100..1_100u64).filter(|frn| frn % 10 == 7).collect();
     assert_eq!(restricted, expected);
 }

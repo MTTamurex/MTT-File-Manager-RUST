@@ -23,6 +23,10 @@ impl VolumeIndex {
             return false;
         }
         (record.size, record.allocated_size) = (metrics.logical_size, metrics.allocated_size);
+        self.invalidate_totals(frn);
+        let Some(record) = self.records.get(&frn) else {
+            return true;
+        };
         let mut parent = Self::normalized_parent_bucket(frn, record.parent_ref);
         self.binary_dirty = true;
         // A shared batch timestamp also avoids rewalking common ancestors and

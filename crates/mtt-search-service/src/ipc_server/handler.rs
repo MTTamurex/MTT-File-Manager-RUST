@@ -189,6 +189,7 @@ fn repair_suspicious_zero_folder_size(
                         record.size = size;
                         changed += 1;
                         binary_dirty = true;
+                        vol.invalidate_totals(frn);
                     }
                 }
             }
