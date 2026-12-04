@@ -1654,7 +1654,7 @@ delete_engine:
   mode: "Mode:"
   recycled_count: "Items sent to Recycle Bin"
   permanent_count: "Items permanently deleted"
-  unknown_total: "Processing… total not yet known"
+  processing: "Processing…"
   cancelled: "Deletion cancelled. Items already removed are not restored."
   failed: "Deletion errors: %{count}. Some items may remain."
   interrupted: "Deletion interrupted. Items already removed are not restored."

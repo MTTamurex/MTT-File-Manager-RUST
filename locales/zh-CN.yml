@@ -1645,7 +1645,7 @@ delete_engine:
   mode: "模式："
   recycled_count: "已移至回收站的项目"
   permanent_count: "已永久删除的项目"
-  unknown_total: "正在处理…总数尚未知"
+  processing: "正在处理…"
   cancelled: "删除已取消。已移除的项目不会恢复。"
   failed: "删除错误：%{count}。部分项目可能仍然存在。"
   interrupted: "删除已中断。已移除的项目不会恢复。"

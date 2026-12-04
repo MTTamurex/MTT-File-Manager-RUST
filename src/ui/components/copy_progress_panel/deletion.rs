@@ -142,7 +142,7 @@ pub(super) fn card(ui: &mut egui::Ui, operation: &CopyOperation, paths: &[PathBu
         } else if active {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.weak(t!("delete_engine.unknown_total"));
+                ui.weak(t!("delete_engine.processing"));
             });
         } else if !outcome
             .as_ref()

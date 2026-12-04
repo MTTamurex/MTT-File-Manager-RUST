@@ -1654,7 +1654,7 @@ delete_engine:
   mode: "Modo:"
   recycled_count: "Itens enviados à Lixeira"
   permanent_count: "Itens excluídos definitivamente"
-  unknown_total: "Processando… total ainda desconhecido"
+  processing: "Processando…"
   cancelled: "Exclusão cancelada. Os itens já removidos não são restaurados."
   failed: "Erros de exclusão: %{count}. Alguns itens podem permanecer."
   interrupted: "Exclusão interrompida. Os itens já removidos não são restaurados."
