@@ -1,6 +1,6 @@
 # MTT File Manager
 
-**MTT File Manager** is a native Windows file manager built in Rust. Browse folders in tabs or side by side, find files with indexed search, and preview images, documents, and media without opening another application. Video thumbnails normally work **without installing additional codecs or codec packs**, using the bundled libmpv decoder. Built-in tools for tags, archives, disk usage analysis, and automatic file organization help keep things in order.
+**MTT File Manager** is a native Windows file manager built in Rust. Browse folders in tabs or side by side, find files with indexed search, and preview images, documents, and media without opening another application. Video thumbnails normally work **without installing additional codecs or codec packs**, using the bundled libmpv decoder. Built-in tools cover tags, archives, disk usage analysis, file cleanup, and automatic file organization.
 
 **Featured in [MakeUseOf](https://www.makeuseof.com/mtt-file-manager-alternative-to-windows-file-explorer/)** — The October 2026 article covers MTT File Manager v0.2.5.
 
@@ -34,18 +34,21 @@
 - **Saved tab groups** — Choose **Save all tabs as a group** from a main tab's context menu to save a named workspace in Quick Access, including locations, view modes, active tabs, and dual-panel tab layouts and split positions. Opening a group adds its tabs without replacing existing ones; current folder locks take precedence over saved view modes
 - **Tab detaching and drag previews** — Drag a main or dual-panel tab outside the window to move it into a new window when multiple instances are enabled; animated previews show tab movement while dragging
 - **Session restoration and startup location** — Continue the previous session with saved tabs, pane layouts, and view preferences, or start at This PC, Documents, the user profile, or a custom folder; restored Tag tabs display their names immediately. With previous-session startup and multiple instances enabled, exiting all instances together preserves their separate tab sessions for the next launch
-- **New-tab preferences** — Choose the current location, This PC, Documents, the user profile, or a custom folder for new tabs, and optionally open archives in a new tab. Choose whether new tabs become active, with Ctrl reversing that preference for supported opening actions; open multiple selected folders in separate tabs, or middle-click supported sidebar locations to open them in a new tab
+- **New-tab preferences** — Choose the current location, This PC, Documents, the user profile, or a custom folder for new tabs, and optionally open archives in a new tab. Choose whether new tabs become active, with Ctrl reversing that preference for supported opening actions. Open multiple selected folders in separate tabs, drag folders from the file view onto an empty area of a main or dual-panel tab strip, or middle-click supported sidebar locations
 - **System tray** — Optionally send the main window to the notification area when closing it. A shared icon with an instance-count badge provides a menu organized by instance, tab, and panel; restore a specific location, restore all instances, or exit all instances
 - **Single or multiple instances** — Choose whether to allow multiple application instances in **Settings > General**. When disabled, launching MTT again restores the existing window, including from the system tray
+- **Always on top** — Enable **Keep the window on top of other windows** in **Settings > General**
 - **Grid, Details, Column List, and Miller's Columns views** — Switch between thumbnail, detailed table, horizontally scrolling list, and Finder-style hierarchical layouts. Miller's Columns keeps the folder hierarchy visible in side-by-side columns and supports keyboard navigation, multi-selection, rectangle selection, inline renaming, context menus, and drag-and-drop; click a selected item's name to enter rename
-- **File grouping** — Group items by name, date, type, or size, including in Miller's Columns; reverse the group order, collapse individual sections, and preserve grouping preferences between sessions. Enabled additional property and tag columns are also available as sorting and grouping criteria
+- **File grouping** — Group items by name, date, type, or size, including in Miller's Columns; reverse the group order, collapse individual sections, or use **Collapse all groups** and **Expand all groups** from a group header's context menu. Grouping preferences are saved between sessions. Enabled additional property and tag columns are also available as sorting and grouping criteria
+- **Folder placement** — Choose **First**, **Last**, or **Mixed** from the toolbar. **Mixed** sorts files and folders together by the selected criterion
 - **Command palette** — Press Ctrl+Shift+P by default to search commands for navigation, tabs, views, selection, file operations, settings, and disk analysis. Navigate with the keyboard, inspect command explanations and current shortcuts, and execute actions available in the current context; its opening shortcut is customizable
-- **Configurable shortcuts and view controls** — Customize keyboard and mouse-wheel shortcuts in Settings, including Back, Forward, and Up navigation with support for assigning Backspace. Defaults also include Ctrl+, for Settings, Ctrl+I for Invert selection, Alt+P for the preview panel, and Ctrl+B for the left sidebar. Existing custom assignments take priority over newly introduced defaults. Ctrl+mouse wheel cycles view modes by default, while Ctrl+Shift+mouse wheel adjusts thumbnail size in Grid view
+- **Configurable shortcuts and view controls** — Customize keyboard and mouse-wheel shortcuts in Settings, including Back, Forward, and Up navigation with support for assigning Backspace. Defaults also include Ctrl+, for Settings, Ctrl+I for Invert selection, Alt+P for the preview panel, and Ctrl+B for the left sidebar. Custom assignments take priority over defaults. Ctrl+mouse wheel cycles view modes by default, while Ctrl+Shift+mouse wheel adjusts thumbnail size in Grid view
 - **Customizable columns** — Drag List view headers to reorder columns, right-click to show or hide columns, or use the searchable picker to add Windows file properties and tags; active columns appear first in the menu and picker without changing the saved layout. Column layouts are saved separately for regular folders, This PC, and the Recycle Bin
-- **File-list preferences** — In **Settings > General**, choose automatic content sizing, manual column widths remembered per folder, or **Fit columns to panel**; wider layouts support horizontal scrolling. Hover previews can be disabled independently. Enable optional alternating row colors in **Settings > Appearance**
+- **File-list preferences** — In **Settings > General**, choose automatic content sizing, manual column widths remembered per folder, or **Fit columns to panel**; wider layouts support horizontal scrolling. Long names shorten in the middle in List, Column List, and Miller's Columns to keep both ends visible. Hover previews can be disabled independently. Enable alternating row colors or color modified dates by age in **Settings > Appearance**
 - **Date formats** — Choose DD/MM/YYYY, MM/DD/YYYY, or YYYY-MM-DD for displayed dates and Global Search date filters
 - **Per-folder view locks** — Preserve the view mode, sorting, and folder position for one folder or for that folder and all of its subfolders; inherited locks identify their source folder
 - **Smart address bar** — Direct path input with breadcrumbs; activating path editing selects the full path for copying or replacement. Local drives start with a **This PC** segment and show the drive's volume label, parent folders are dimmed so the current folder stands out, recognized Windows folders use shorter breadcrumb labels, and supported cloud roots show provider and account labels while editing retains the filesystem path
+- **Folder navigation and search** — **Up** selects the folder you just left. The toolbar search filters the current folder by default; enable **Include subfolders** to search nested folders too. The results show a **Folder** column in List view, and **Open item location** opens the containing folder and selects the item
 - **Sidebar** — Quick access to drives, libraries, Cloud Drives, and Recycle Bin; sections reclaim space when collapsed, with an adjustable drives area and a separate collapsible Network Locations section. Choose independent section scrolling or an optional unified scrollbar in **Settings > General**. Right-click empty space or section headers to collapse or expand all sections. Enable **Synchronize folder tree with current location** from a tab context menu to follow navigation and active-tab or panel changes; manual tree expansion and collapse remain available when synchronization is disabled
 - **Sidebar renaming** — Rename folders directly in the sidebar tree
 - **Settings window** — Remembers its size and position between launches, stays within the application window, and provides scrollable content at smaller sizes
@@ -112,35 +115,36 @@
 Deletion validation and the native, path-based Windows operation are not an atomic filesystem transaction. The surviving file is held against writes and deletion during the operation, but unrelated software can still rename or replace the selected path between validation and Windows processing it.
 
 ### Global Search
-- **Instant search** — Query an in-memory index supporting millions of files, with trigram acceleration for eligible volumes and fallback matching for short queries and very large indexes
-- **Filename patterns** — Use case-insensitive `*` and `?` wildcards and semicolon-separated alternatives, such as `*.jpg;*.png`, in global search, local filtering, and tagged results
+- **Built-in indexed search** — Searches as you type, prioritizes the current query, and can display matches before the total count is available. Additional results load automatically up to the 10,000-result limit
+- **Optional Everything engine** — Choose [Everything](https://www.voidtools.com/) in the Global Search engine selector to query its local index. MTT remains the default and takes over with an explanation if Everything is unavailable or its index is still loading. Everything results can include indexed items Windows does not let you open
+- **Filename patterns and regex** — Use case-insensitive `*` and `?` wildcards and semicolon-separated alternatives, such as `*.jpg;*.png`, for regular searches. In Global Search, enable **`.*`** to match file and folder names with regular expressions. MTT uses PCRE2 with case-insensitive matching by default; Everything's regex syntax depends on the Everything version
 - **Hybrid volume indexing** — NTFS/ReFS via USN Journal; non-USN volumes via full-tree scan
 - **Cached startup** — Reuse saved indexes after service restarts and installer upgrades. NTFS journal catch-up processes pending changes through the startup checkpoint before marking the index ready; non-USN volumes with a saved index defer rescanning until a change notification or scheduled refresh, keeping cached results available meanwhile
-- **Live NTFS size updates** — Refresh logical size and stream allocation using complete NTFS file references, including after growth or truncation. Older binary caches retain their records and receive a one-time background size refresh after upgrading; no manual index deletion is required
+- **Live NTFS size updates** — Refresh logical size and stream allocation using complete NTFS file references, including after growth or truncation. Failed size loads are retried in the background
 - **Background service** — Dedicated Windows Service for continuous indexing
 - **Spotlight-style overlay** — Activated by Ctrl+Shift+F
-- **Paginated results** — Offset/limit pagination with incremental loading
 - **Category filters** — Show all results or narrow them to files, folders, images, videos, audio, documents, or applications; Applications includes executables, installers, application shortcuts, and scripts
 - **Drive, size, and date filters** — Narrow results to a drive, set minimum and maximum file sizes, or specify a creation-date range
 - **Tag filters** — Narrow global search results to any tagged item or to specific tags and their sub-tags
-- **File interactions** — Select multiple results, use range selection, copy or cut files, rename inline, use **Move to** to choose a destination for eligible items from multiple folders, or drag results to folders or other applications. Context menus combine MTT actions with native Windows entries where the selection supports them
+- **File interactions** — Select multiple results, use range selection, copy or cut files, rename inline, use **Move to** to choose a destination for eligible items from multiple folders, or drag results to folders or other applications. **Open item location** opens the containing folder and selects the result. Context menus combine MTT actions with native Windows entries where the selection supports them
 - **Selected-result deletion** — Delete selected visible results with Delete or Shift+Delete, or through their context menu. The default Windows-based mechanism shows a consolidated confirmation for selections spanning multiple folders; the optional MTT engine uses its in-app confirmation
 - **Responsive tagged search** — Tagged results are resolved asynchronously and stale requests are cancelled when the query or filters change
 - **Initial indexing feedback** — When a full initial scan is observed, a persistent notification reports progress and live item counts until every indexed volume is ready; reusing an existing ready cache does not trigger this notification
 
-> **Disclaimer:** Global Search reads the NTFS/ReFS USN Journal and MFT, and drive health queries access physical storage devices. Because Windows restricts these operations, the installer registers a dedicated Windows Service that runs with administrative rights.
+> **Windows service:** MTT's built-in indexing and drive health queries require access to filesystem metadata and physical storage devices. The installer registers a dedicated service with the required privileges. Selecting Everything only changes the engine used by Global Search; indexed folder sizes and Disk Analysis still use the MTT service.
 
 ### File Operations
 - **Core operations** — Copy, cut, paste, rename, delete
-- **Move to and Copy path** — Choose **Move to** from an eligible item context menu to move a selection to a chosen folder without changing the clipboard, including selections spanning multiple source folders. **Copy path** copies every selected path as text, quoted and separated by line breaks
+- **Move to and Copy path** — Choose **Move to** from an eligible item context menu to move a selection to a chosen folder without changing the clipboard, including selections spanning multiple source folders. **Copy path** (`Ctrl+Shift+C`) copies one path per line, with quotes and backslashes by default. **Settings > General** lets you omit quotes or use forward slashes
 - **Optional MTT operation engine (experimental)** — Enable **Use MTT copy, move and deletion engine (experimental)** in **Settings > General > Copy, move and deletion engine**. It is off by default and handles filesystem copies, manual moves, deletions, and themed Recycle Bin emptying; organizer jobs, archive extraction, and other virtual Shell items retain their existing mechanisms. Copy/move conflicts offer replace, skip, keep both, or folder merge as appropriate
 - **Operation window** — The optional MTT engine provides a themed window with active filenames, retained results, cancellation, and separate recycled/permanently deleted counts. Copies and moves also show byte progress, transfer-rate graphs, and pause/resume controls. Dismiss completed operations individually, or enable **Automatically dismiss successful copies and moves** and **Automatically dismiss successful deletions** in **Settings > General**; errors and cancellations remain for manual review. Minimize keeps work running and leaves a status-bar entry to restore the window; closing cancels active jobs. Cancellation stops remaining work, not completed copies, moves, or deletions
-- **Fast folder moves** — The MTT engine can move a single folder to an unused same-volume destination without enumerating its contents first; cross-volume moves and existing destination folders retain normal preparation and conflict handling
+- **Same-volume folder moves** — The MTT engine can move a single folder to an unused same-volume destination without enumerating its contents first; cross-volume moves and existing destination folders retain normal preparation and conflict handling
 - **Windows Shell recycling** — Sending files and folders to the Recycle Bin uses Windows Shell APIs, without manually creating Recycle Bin metadata or moving files into its storage. The optional MTT engine retains its themed confirmation, progress, cancellation, and results around the Shell operation
 - **MTT engine safeguards and limits** — Delete asks for recycling confirmation unless **Ask before sending items to the Recycle Bin** is disabled; if recycling is unavailable, permanent deletion requires separate consent, with an optional operation-local **Apply to all** choice. Shift+Delete also requires confirmation. Selected symlink/reparse paths are refused. Copy/move support does not provide automatic elevation, persistent resume, filesystem snapshots, or crash recovery; it is not a backup or undo system. See the [engine documentation](crates/mtt-copy-engine/README.md) for supported scope and limitations
 - **TeraCopy / FastCopy integration** — With the optional MTT engine disabled, eligible manual clipboard and drag-and-drop transfers are handed to Windows Shell when TeraCopy's copy handler is registered. FastCopy also works indirectly through this handoff. Configure only one application as the default copy/move handler: enabling both TeraCopy and FastCopy as defaults can launch both for the same operation. Organizer jobs and archive extraction are not redirected
 - **Clipboard feedback** — Distinct markers identify copied and cut files and folders, with faded icons for items marked for moving; choose separate copy/cut highlight colors or disable both highlights and cut-icon fading in **Settings > Appearance**
-- **Internal drag-and-drop** — Move items between folders, hold Ctrl to copy, or hold Alt to create shortcuts. Copies and shortcuts can also be dropped into the source folder, with copies receiving a separate name
+- **Internal drag-and-drop** — Move items between folders, hold Ctrl to copy, or hold Alt to create shortcuts. Drop items from the file view onto address bar breadcrumbs, pinned Quick Access folders, or existing folder tabs. Copies and shortcuts can also be dropped into the source folder, with copies receiving a separate name
+- **Basic file cleanup** — Choose **Clean up files…** from the context menu of a drive with supported cleanup locations. The tool scans only predefined locations for temporary files, caches, error reports, and crash dumps. Filter items by age and review the selection before removal. Cleanup deletes selected items permanently by default or sends them to the Recycle Bin if you choose that option. The operations panel shows progress and lets you cancel remaining work; the completion details list skipped items
 - **Permanent deletion** — Use Shift+Delete or hold Shift while clicking Delete in the context menu or toolbar to bypass the Recycle Bin
 - **Selection controls** — Select all, clear selection, or invert selection from the status bar
 - **Folder access assistance** — For access-denied folders, request permanent full control for your Windows account through an administrator-authorized helper; the main file manager stays unelevated. A warning explains that the grant also applies to inheriting files/subfolders and can be used by other programs running under your account
@@ -170,7 +174,7 @@ Deletion validation and the native, path-based Windows operation are not an atom
 
 ### Performance & Cache
 - **Multi-level cache** — Memory, disk (SQLite), and GPU textures
-- **Cached folder previews** — Display cached artwork before background source validation, reuse decoded previews within a bounded memory budget, and decode cached previews concurrently. Older composed folder previews are regenerated as needed for the current cache format; valid individual video thumbnails are preserved
+- **Cached folder previews** — Display cached artwork before background source validation and decode cached previews concurrently within a bounded memory budget. Regenerate composed previews when their cache format is incompatible while reusing valid individual video thumbnails
 - **Tag view cache** — Persistent metadata cache and paged loading make large Tag views appear quickly without preloading thumbnails or increasing GPU texture cache limits
 - **Async workers** — Background processing keeps UI responsive
 - **UI virtualization** — Efficient rendering of large directories
@@ -185,7 +189,7 @@ Deletion validation and the native, path-based Windows operation are not an atom
 
 These options are available in **Settings > General**. They modify the current user's Registry settings without requiring administrator privileges or UAC confirmation.
 
-Windows Explorer integration uses classic context-menu entries; the optional Windows 11 compact-menu package is no longer included.
+Windows Explorer integration uses classic context-menu entries.
 
 > **Warning:** Both options are experimental. Some antivirus software may detect this Registry-modifying behavior as malware and report a false positive.
 
@@ -260,7 +264,7 @@ AMD integrated GPUs were not tested; they are expected to behave the same, becau
 ## Prerequisites
 
 - **Windows 10 or newer, 64-bit** — The installer targets x64-compatible Windows systems.
-- **Rust 1.99 or newer for source builds** — Required by the workspace. The application packages remain edition 2021; the pinned BetterOffice DOCX and XLSX crates use edition 2024.
+- **Rust 1.99 or newer for source builds** — Required by the workspace. The application packages use Rust edition 2021; the pinned BetterOffice DOCX and XLSX crates use edition 2024.
 - **Microsoft Visual C++ Redistributable 2015-2022 (x64)** — Required by the native runtime dependencies. The official Microsoft installer is available at: https://aka.ms/vs/17/release/vc_redist.x64.exe
 - **Administrator permission during installation** — Required to install and start the Global Search and drive telemetry Windows Service (`mtt-search-service.exe`).
 - **No additional video codec pack is needed for the primary thumbnail extractor** — It uses the bundled libmpv runtime. Windows fallback support depends on installed providers/codecs. See [Video Thumbnails](#video-thumbnails).
@@ -270,7 +274,7 @@ The main file manager does not need to run as administrator for normal file brow
 ### Search-service security
 
 - **Connection permissions** — Ordinary local processes can connect as clients but cannot create additional server endpoints on the service's communication channel; remote clients are rejected.
-- **Client verification** — Search, folder-size, and change-check requests reject clients identified as using an unexpected executable or installation directory. When identity inspection is unavailable, existing caller-permission checks remain in effect; this is not a guarantee that only MTT can access these requests. Previously strict endpoints continue to reject unverifiable clients.
+- **Client verification** — Search, folder-size, and change-check requests reject clients identified as using an unexpected executable or installation directory. When client identity cannot be inspected, these requests are subject to the caller's filesystem permissions. Index warm-up, service status, drive health, and Disk Analysis requests require verified clients.
 - **Permission-scoped results** — Disk Analysis and indexed folder sizes only reveal folders the current user can open. Contents of other folders, such as another account's profile, are withheld: those folders appear by name, their combined size is shown as **Restricted items**, and folder size totals exclude them. Elevated administrators see the complete volume.
 - **Bounded connections** — Connection limits, timeouts, and bounded rejection handling prevent clients that stop reading responses from blocking new connections or indefinitely occupying connection slots.
 
@@ -327,9 +331,8 @@ Startup checks are enabled by default and can be disabled in **Settings > About*
 ## Video Thumbnails
 
 **Additional video codecs or codec packs are normally not required.** MTT generates
-video thumbnails through the **bundled libmpv**, replacing its previous reliance
-on Windows thumbnail providers as the primary extraction path. No separate FFmpeg
-executable is needed either. H.264, HEVC/H.265, VP9, and AV1 have been tested;
+video thumbnails primarily through the **bundled libmpv**. No separate FFmpeg
+executable is needed. H.264, HEVC/H.265, VP9, and AV1 have been tested;
 actual format support depends on the bundled runtime and the file.
 
 If libmpv cannot extract a thumbnail, MTT can fall back to Windows thumbnail
@@ -356,10 +359,9 @@ for the primary extractor.
   unsafe-to-read files, and requests that only time out waiting for the shared
   extractor do not trigger fallback. Windows providers retain their own blocking behavior;
   the libmpv helper deadline does not impose a hard timeout on those APIs.
-- **Existing cache preserved:** valid thumbnails already in the normal cache
-  remain in use, even if generated by Windows. The update does not rebuild them
-  merely because the extractor changed; new/uncached extractions use libmpv first.
-  Experimental POC caches are not read, imported, or deleted.
+- **Thumbnail cache:** MTT reuses valid cached thumbnails, including those
+  generated by Windows. When a thumbnail needs to be generated, MTT tries libmpv
+  first.
 
 The same extraction path serves folder browsing, folder previews, and bulk
 thumbnail generation. Source builds use normal `cargo build --release` or
@@ -393,6 +395,7 @@ This repository also contains or redistributes third-party components that remai
 - `target\release\pdfium.dll`, which carries upstream PDFium licensing and notice obligations independent of the Rust bindings.
 - `mpv_ui/portable_config/fonts/Material-Design-Iconic-Font.ttf`, which has its own upstream asset license.
 - `unrar`, whose Rust wrapper is permissive but whose embedded UnRAR sources retain the upstream UnRAR license.
+- `pcre2-oxide`, used by the built-in search engine under BSD-3-Clause with the PCRE2 exception; its Unicode tables use Unicode License V3. Both license texts are in `third_party_licenses/`.
 - `crates/mtt-copy-engine/`, which includes BetterCopy-derived code under MIT; its license is preserved in the crate and in `third_party_licenses/BetterCopy-MIT.txt`.
 - BetterOffice's DOCX and XLSX engines, under Apache-2.0, and the shared Yrs
   0.27.3 dependency, under MIT. The upstream attribution notice and applicable
