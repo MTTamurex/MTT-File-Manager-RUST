@@ -17,4 +17,11 @@ impl VolumeIndex {
                     .then_some((child, record))
             })
     }
+
+    /// Directory that lists `frn` under its primary name, the one
+    /// [`Self::primary_children`] yields it from. `None` for the root.
+    pub(crate) fn primary_parent(frn: u64, record: &FileRecord) -> Option<u64> {
+        let parent = Self::normalized_parent_bucket(frn, record.parent_ref);
+        (parent != frn).then_some(parent)
+    }
 }
