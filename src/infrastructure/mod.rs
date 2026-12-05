@@ -21,6 +21,7 @@ pub(crate) mod everything_search;
 pub mod folder_compose;
 pub mod global_search;
 pub mod icon_disk_cache;
+pub mod indexing_drives;
 pub mod io_priority;
 pub mod io_trace;
 pub mod media;

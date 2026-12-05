@@ -18,8 +18,10 @@ const CONTROL_PIPE_IO_TIMEOUT_MS: u64 = 5_000;
 const DRIVE_HEALTH_PIPE_IO_TIMEOUT_MS: u64 = 22_000;
 const PIPE_POLL_INTERVAL_MS: u64 = 15;
 
+mod indexing_drives;
 mod search_queries;
 mod server_verification;
+pub use indexing_drives::{get_indexing_drives, set_indexing_drives};
 pub use search_queries::{count_matches, search, subtree_search, SearchPage};
 
 /// Ask the service to warm its in-memory index, bringing paged-out memory back to RAM.

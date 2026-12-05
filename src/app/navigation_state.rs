@@ -57,6 +57,7 @@ pub enum SettingsSection {
     Shortcuts,
     Tags,
     Organizer,
+    Indexing,
     VirtualDrives,
     About,
 }

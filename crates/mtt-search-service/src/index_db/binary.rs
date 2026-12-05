@@ -217,6 +217,20 @@ pub fn index_path(drive_letter: char) -> PathBuf {
     super::data_dir().join(format!("index_{}.bin", drive_letter))
 }
 
+/// Deletes the binary index files of a drive. Missing files are not errors.
+/// Returns whether any file was deleted.
+pub fn delete_files(drive_letter: char) -> Result<bool, String> {
+    let mut deleted = false;
+    for path in [index_path(drive_letter), security_ids::path(drive_letter)] {
+        match std::fs::remove_file(&path) {
+            Ok(()) => deleted = true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("Delete index file: {error}")),
+        }
+    }
+    Ok(deleted)
+}
+
 fn write_authenticated_chunk<W: Write>(
     writer: &mut W,
     hmac: &mut integrity::HmacSha256,

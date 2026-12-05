@@ -267,6 +267,15 @@ fn regex_requests_leave_existing_wire_discriminants_unchanged() {
             },
         ),
     ];
+    let requests = requests.into_iter().chain([
+        (12, SearchRequest::GetIndexingDrives),
+        (
+            13,
+            SearchRequest::SetIndexingDrives {
+                disabled: vec!['D', 'E'],
+            },
+        ),
+    ]);
     for (discriminant, request) in requests {
         let frame = encode_message(&request).unwrap();
         assert_eq!(&frame[4..8], &discriminant.to_le_bytes());
@@ -418,4 +427,27 @@ fn subtree_query_validates_root_and_limit() {
     assert!(request(r"C:\Folder".into(), MAX_RESULT_ITEMS as u32 + 1)
         .validate()
         .is_err());
+}
+
+#[test]
+fn indexing_drives_messages_round_trip_and_validate_letters() {
+    let response = SearchResponse::IndexingDrives {
+        disabled: vec!['D', 'E'],
+    };
+    let frame = encode_message(&response).unwrap();
+    let decoded: SearchResponse = decode_message(&frame[4..]).unwrap();
+    decoded.validate().unwrap();
+    let SearchResponse::IndexingDrives { disabled } = decoded else {
+        panic!("unexpected variant");
+    };
+    assert_eq!(disabled, vec!['D', 'E']);
+
+    let bad_request = SearchRequest::SetIndexingDrives {
+        disabled: vec!['1'],
+    };
+    assert!(bad_request.validate().is_err());
+    let bad_response = SearchResponse::IndexingDrives {
+        disabled: vec!['A'; DRIVE_LETTER_COUNT + 1],
+    };
+    assert!(bad_response.validate().is_err());
 }

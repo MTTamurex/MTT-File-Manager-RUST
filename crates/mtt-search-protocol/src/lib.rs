@@ -2,12 +2,14 @@ use serde::{Deserialize, Serialize};
 
 mod disk_analysis;
 mod drive_health;
+mod indexing_drives;
 pub mod name_query;
 mod pipe_access;
 mod regex_name_query;
 pub mod search_pattern;
 pub use disk_analysis::*;
 pub use drive_health::*;
+pub use indexing_drives::*;
 pub use pipe_access::PIPE_CLIENT_ACCESS;
 
 /// Named pipe path for IPC between the search service and the file manager app.
@@ -89,6 +91,14 @@ pub enum SearchRequest {
         filter: SearchFilter,
         cursor: Option<SearchCursor>,
         limit: u32,
+    },
+    /// Drive letters whose indexing the user turned off.
+    /// Appended to preserve the bincode discriminants of older requests.
+    GetIndexingDrives,
+    /// Replace the set of drive letters whose indexing is turned off. The
+    /// service stops those indexers and deletes their saved index.
+    SetIndexingDrives {
+        disabled: Vec<char>,
     },
 }
 
@@ -228,6 +238,9 @@ impl SearchRequest {
                 return Err("drive letter must be an ASCII letter".to_string());
             }
         }
+        if let SearchRequest::SetIndexingDrives { disabled } = self {
+            validate_drive_letters(disabled)?;
+        }
         Ok(())
     }
 }
@@ -266,6 +279,8 @@ pub enum SearchResponse {
     /// Matches the client may see. `complete` is false when the count stopped
     /// at its time budget, so `total` is only a lower bound.
     MatchCount { total: u32, complete: bool },
+    /// Drive letters whose indexing is turned off (uppercase, sorted).
+    IndexingDrives { disabled: Vec<char> },
 }
 
 impl SearchResponse {
@@ -285,6 +300,9 @@ impl SearchResponse {
         }
         if let SearchResponse::DiskAnalysis(snapshot) = self {
             snapshot.validate()?;
+        }
+        if let SearchResponse::IndexingDrives { disabled } = self {
+            validate_drive_letters(disabled)?;
         }
         Ok(())
     }

@@ -1,6 +1,7 @@
 use crate::app::folder_size_notice::FolderSizeNoticeEvent;
 use crate::app::global_search_state::{GlobalSearchInteractionTarget, GlobalSearchTagFilter};
 use crate::app::initial_indexing_notice::InitialIndexingNoticeEvent;
+use crate::app::navigation_state::SettingsSection;
 use crate::app::state::ImageViewerApp;
 use crate::infrastructure::app_state_db::PreferenceWriteOutcome;
 use crate::workers::global_search_worker::GlobalSearchRequest;
@@ -232,8 +233,24 @@ impl ImageViewerApp {
         }
     }
 
+    /// Keeps the service status (and the list of drives with indexing off)
+    /// refreshing while the Indexing settings page is open.
+    pub(crate) fn sync_indexing_settings_status_tracking(&mut self) {
+        let open = self.navigation_state.show_settings_window
+            && self.navigation_state.active_settings_section == SettingsSection::Indexing;
+        if open != self.global_search.indexing_settings_open {
+            self.global_search.indexing_settings_open = open;
+            if open {
+                // A failure from an earlier visit is no longer news.
+                self.global_search.indexing_save.lock().error = None;
+            }
+            self.sync_global_search_status_tracking();
+        }
+    }
+
     fn sync_global_search_status_tracking(&self) {
         let active = self.global_search.active
+            || self.global_search.indexing_settings_open
             || self.initial_indexing_notice.is_tracking()
             || self.folder_size_notice.is_tracking();
         if let Err(error) = self

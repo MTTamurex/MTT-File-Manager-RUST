@@ -178,7 +178,13 @@ pub struct GlobalSearchState {
     pub session_total_indexed: u64,
     pub total_matches: Option<u64>,
     pub status_volumes: Vec<mtt_search_protocol::VolumeStatus>,
+    /// Drives indexed by this app because the service cannot see them.
+    pub(crate) session_status_volumes:
+        Vec<crate::infrastructure::user_session_search::SessionVolumeStatus>,
     pub indexing_in_progress: bool,
+    /// The Indexing settings page is open and needs live status.
+    pub(crate) indexing_settings_open: bool,
+    pub(crate) indexing_save: crate::app::indexing_settings_state::SharedIndexingSaveState,
     /// Manual scroll offset for virtualized results list.
     pub scroll_offset_y: f32,
     /// Previous target scroll offset used to detect active scroll updates.
@@ -344,7 +350,10 @@ impl GlobalSearchState {
             session_total_indexed: 0,
             total_matches: None,
             status_volumes: Vec::new(),
+            session_status_volumes: Vec::new(),
             indexing_in_progress: false,
+            indexing_settings_open: false,
+            indexing_save: Default::default(),
             scroll_offset_y: 0.0,
             last_scroll_offset_y: 0.0,
             last_scroll_time: Instant::now(),

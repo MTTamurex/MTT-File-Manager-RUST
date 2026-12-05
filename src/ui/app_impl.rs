@@ -702,6 +702,7 @@ impl eframe::App for ImageViewerApp {
         // app::input::handle_resize_borders(self, ctx);
 
         // 12. Settings window
+        self.sync_indexing_settings_status_tracking();
         if self.navigation_state.show_settings_window {
             let output = crate::ui::components::settings_window::render_settings_window(
                 ctx,

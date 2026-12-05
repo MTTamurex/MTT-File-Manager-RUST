@@ -261,7 +261,9 @@ fn render_drives(state: &mut DiskAnalysisState, ui: &mut egui::Ui) {
     let drives = state.drives.clone();
 
     for drive in drives {
-        if !drive.file_system.eq_ignore_ascii_case("NTFS") {
+        if !drive.file_system.eq_ignore_ascii_case("NTFS")
+            || crate::infrastructure::indexing_drives::is_disabled(drive.letter)
+        {
             continue;
         }
         let used = drive.total_space.saturating_sub(drive.free_space);

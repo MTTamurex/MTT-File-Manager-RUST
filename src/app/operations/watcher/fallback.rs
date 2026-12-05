@@ -41,7 +41,11 @@ impl ImageViewerApp {
             );
             return (fs_probe_ms, fs_probe_cache_hit, drive_letter);
         }
-        if is_usn {
+        // Drives whose indexing is off lose the service's USN-backed checks,
+        // so they get the same consistency probing as other filesystems.
+        let indexing_disabled =
+            drive_letter.is_some_and(crate::infrastructure::indexing_drives::is_disabled);
+        if is_usn && !indexing_disabled {
             self.watcher_fallback_polling = false;
             return (fs_probe_ms, fs_probe_cache_hit, drive_letter);
         }

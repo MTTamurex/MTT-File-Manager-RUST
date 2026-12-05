@@ -11,8 +11,11 @@ mod db;
 mod discovery;
 mod folder_search;
 mod scanner;
+mod status;
 mod trigram;
 mod watcher_retry;
+
+pub use status::SessionVolumeStatus;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -104,6 +107,8 @@ pub struct UserSessionSearchIndex {
     /// Watcher events applied while a scan is in flight. They are replayed on
     /// the completed snapshot before it replaces the live index.
     rescan_event_journals: HashMap<char, RescanEventJournal>,
+    /// Drives whose last scan failed, until one succeeds or the drive leaves.
+    failed_scans: HashSet<char>,
 }
 
 impl UserSessionSearchIndex {
@@ -140,6 +145,7 @@ impl UserSessionSearchIndex {
             live_rescan_count: 0,
             next_rescan_id: 0,
             rescan_event_journals: HashMap::new(),
+            failed_scans: HashSet::new(),
         }
     }
 
@@ -233,6 +239,7 @@ impl UserSessionSearchIndex {
                     }
 
                     self.volumes.insert(delivery.drive_letter, volume);
+                    self.failed_scans.remove(&delivery.drive_letter);
                     log::debug!(
                         "[SESSION-SEARCH] {}:\\ indexed {} entries in {:.2}s (dirs: {}, errors: {}) [background]",
                         delivery.drive_letter,
@@ -243,6 +250,7 @@ impl UserSessionSearchIndex {
                     );
                 }
                 Err(error) => {
+                    self.failed_scans.insert(delivery.drive_letter);
                     log::warn!(
                         "[SESSION-SEARCH] {}:\\ background scan failed: {}",
                         delivery.drive_letter,
@@ -394,6 +402,8 @@ impl UserSessionSearchIndex {
             .retain(|letter, _| active_letters.contains(letter));
         self.rescan_event_journals
             .retain(|letter, _| active_letters.contains(letter));
+        self.failed_scans
+            .retain(|letter| active_letters.contains(letter));
         self.active_letters = active_letters;
     }
 
@@ -502,22 +512,32 @@ impl UserSessionSearchIndex {
         filter: &SearchFilter,
     ) -> impl Iterator<Item = &'a IndexedVolume> + 'a {
         let wanted = filter.drive.map(|letter| letter.to_ascii_uppercase());
-        self.volumes.iter().filter_map(move |(drive, volume)| {
-            wanted
-                .is_none_or(|wanted| drive.eq_ignore_ascii_case(&wanted))
-                .then_some(volume)
-        })
+        self.searchable_volumes()
+            .filter_map(move |(drive, volume)| {
+                wanted
+                    .is_none_or(|wanted| drive.eq_ignore_ascii_case(&wanted))
+                    .then_some(volume)
+            })
+    }
+
+    /// Volumes whose indexing is on. A drive turned off stays in `volumes`
+    /// until the next discovery removes it, but leaves searches and totals
+    /// at once.
+    fn searchable_volumes(&self) -> impl Iterator<Item = (&char, &IndexedVolume)> {
+        self.volumes
+            .iter()
+            .filter(|(drive, _)| !crate::infrastructure::indexing_drives::is_disabled(**drive))
     }
 
     pub fn total_indexed(&self) -> u64 {
-        self.volumes
-            .values()
-            .map(|v| v.live_paths.len() as u64)
+        self.searchable_volumes()
+            .map(|(_, v)| v.live_paths.len() as u64)
             .sum::<u64>()
     }
 
     pub fn has_indexed_items(&self) -> bool {
-        self.volumes.values().any(|v| !v.live_paths.is_empty())
+        self.searchable_volumes()
+            .any(|(_, v)| !v.live_paths.is_empty())
     }
 
     fn sync_watchers(&mut self, active_letters: &HashSet<char>) {
@@ -799,6 +819,7 @@ mod tests {
             live_rescan_count: 0,
             next_rescan_id: 0,
             rescan_event_journals: HashMap::new(),
+            failed_scans: HashSet::new(),
         }
     }
 

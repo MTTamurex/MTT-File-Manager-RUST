@@ -466,8 +466,12 @@ pub(in crate::app) fn spawn_folder_size_worker(
             };
 
             // NTFS fast path: use the service's indexed subtree total.
-            if is_ntfs_volume(&folder_path) {
-                match query_ntfs_folder_size_with_retry(&folder_path, &folder_size_cancel_worker) {
+            if is_indexed_ntfs_volume(&folder_path) {
+                match super::folder_size_indexing::query(
+                    &folder_path,
+                    &folder_size_cancel_worker,
+                    query_ntfs_folder_size_with_retry,
+                ) {
                     Ok((total_size, file_count, folder_count)) => {
                         log::info!(
                             "[FOLDER-SIZE] IPC complete path={} total_gb={:.2} files={} folders={}",
@@ -488,6 +492,9 @@ pub(in crate::app) fn spawn_folder_size_worker(
                         });
                         folder_size_ctx.request_repaint();
                         continue;
+                    }
+                    Err(e) if e == super::folder_size_indexing::USE_LOCAL_SCAN => {
+                        // The index cannot serve this drive: local scan below.
                     }
                     Err(e) => {
                         if e == "cancelled" {
@@ -711,8 +718,12 @@ pub(in crate::app) fn spawn_folder_size_batch_worker(
                 };
 
                 // NTFS fast path: use the service index instead of local recursion.
-                if is_ntfs_volume(&path) {
-                    match query_ntfs_folder_size_with_retry(&path, &cancel_worker) {
+                if is_indexed_ntfs_volume(&path) {
+                    match super::folder_size_indexing::query(
+                        &path,
+                        &cancel_worker,
+                        query_ntfs_folder_size_with_retry,
+                    ) {
                         Ok((total_size, file_count, folder_count)) => {
                             acknowledge_cancel.acknowledged = true;
                             let _ = res_tx.send(BatchSizeResult {
@@ -733,6 +744,9 @@ pub(in crate::app) fn spawn_folder_size_batch_worker(
                         }
                         Err(error) if error == "cancelled" => {
                             continue;
+                        }
+                        Err(error) if error == super::folder_size_indexing::USE_LOCAL_SCAN => {
+                            // The index cannot serve this drive: local scan below.
                         }
                         Err(error) => {
                             if is_cloud_sync_folder_size_service_lookup_error(&path, &error) {
@@ -877,6 +891,12 @@ pub(in crate::app) fn spawn_folder_size_batch_worker(
     }
 
     (batch_tx, res_rx, cancel, generation)
+}
+
+/// NTFS volumes whose indexing is on get folder sizes from the service; the
+/// others use the local recursive scan.
+fn is_indexed_ntfs_volume(path: &std::path::Path) -> bool {
+    !crate::infrastructure::indexing_drives::is_disabled_for_path(path) && is_ntfs_volume(path)
 }
 
 /// Check if a path resides on an NTFS filesystem.

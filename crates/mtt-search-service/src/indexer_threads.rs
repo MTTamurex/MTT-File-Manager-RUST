@@ -34,6 +34,15 @@ impl IndexerThreads {
         Ok(())
     }
 
+    /// Whether a thread spawned under `name` is still running.
+    pub(crate) fn is_running(&self, name: &str) -> bool {
+        let state = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        state
+            .handles
+            .iter()
+            .any(|handle| !handle.is_finished() && handle.thread().name() == Some(name))
+    }
+
     /// Called once by the service coordinator after signalling global shutdown.
     /// Closing admission under the spawn lock also covers discovery/spawn races.
     pub(crate) fn shutdown(&self, mut report_pending: impl FnMut()) {

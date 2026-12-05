@@ -18,6 +18,9 @@ impl UserSessionSearchIndex {
         is_cancelled: impl Fn() -> bool,
     ) -> Option<(Vec<SearchResultItem>, bool)> {
         let drive = root.chars().next()?;
+        if crate::infrastructure::indexing_drives::is_disabled(drive) {
+            return None;
+        }
         let volume = self
             .volumes
             .iter()

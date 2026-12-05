@@ -12,8 +12,10 @@ mod body_scroll;
 mod content_scroll;
 mod geometry;
 mod keyboard;
+mod sidebar;
 mod title_bar;
 use keyboard::settings_escape_closes_window;
+use sidebar::render_settings_sidebar;
 use title_bar::render_settings_title_bar;
 #[cfg(test)]
 mod tests;
@@ -270,6 +272,9 @@ pub fn render_settings_window(
                                         SettingsSection::Organizer => {
                                             crate::ui::components::organizer_settings::render_organizer_settings_section(ui, app);
                                         }
+                                        SettingsSection::Indexing => {
+                                            crate::ui::components::indexing_settings::render_indexing_settings_section(ui, app);
+                                        }
                                         SettingsSection::VirtualDrives => {
                                             crate::ui::components::virtual_drive_settings::render_virtual_drive_settings_section(ui);
                                         }
@@ -320,74 +325,5 @@ pub fn render_settings_window(
         open_diagnostic_folder,
         default_file_manager_action,
         win_e_action,
-    }
-}
-
-fn render_settings_sidebar(ui: &mut egui::Ui, active_section: &mut SettingsSection) {
-    ui.spacing_mut().item_spacing.y = 4.0;
-    ui.add_space(8.0);
-
-    if settings_ui::nav_item(
-        ui,
-        &t!("settings.general"),
-        *active_section == SettingsSection::General,
-    ) {
-        *active_section = SettingsSection::General;
-    }
-    if settings_ui::nav_item(
-        ui,
-        &t!("settings.appearance"),
-        *active_section == SettingsSection::Appearance,
-    ) {
-        *active_section = SettingsSection::Appearance;
-    }
-    if settings_ui::nav_item(
-        ui,
-        &t!("settings.diagnostics"),
-        *active_section == SettingsSection::Diagnostics,
-    ) {
-        *active_section = SettingsSection::Diagnostics;
-    }
-    if settings_ui::nav_item(
-        ui,
-        &t!("settings.graphics"),
-        *active_section == SettingsSection::Graphics,
-    ) {
-        *active_section = SettingsSection::Graphics;
-    }
-    if settings_ui::nav_item(
-        ui,
-        &t!("settings.shortcuts"),
-        *active_section == SettingsSection::Shortcuts,
-    ) {
-        *active_section = SettingsSection::Shortcuts;
-    }
-    if settings_ui::nav_item(
-        ui,
-        &t!("settings.tags"),
-        *active_section == SettingsSection::Tags,
-    ) {
-        *active_section = SettingsSection::Tags;
-    }
-    if settings_ui::nav_item(
-        ui,
-        &t!("settings.organizer"),
-        *active_section == SettingsSection::Organizer,
-    ) {
-        *active_section = SettingsSection::Organizer;
-    }
-    if settings_ui::nav_item(
-        ui,
-        &t!("settings.virtual_drives"),
-        *active_section == SettingsSection::VirtualDrives,
-    ) {
-        *active_section = SettingsSection::VirtualDrives;
-    }
-    if settings_ui::nav_item(
-        ui,
-        &t!("settings.about"),
-        *active_section == SettingsSection::About,
-    ) {
-        *active_section = SettingsSection::About;
     }
 }

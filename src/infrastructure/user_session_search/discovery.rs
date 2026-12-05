@@ -14,6 +14,9 @@ pub(super) fn discover_candidate_volumes(
         let Some(letter) = parse_drive_letter(&path) else {
             continue;
         };
+        if crate::infrastructure::indexing_drives::is_disabled(letter) {
+            continue;
+        }
 
         let volume = crate::infrastructure::windows::get_volume_info(&path);
         let file_system = volume.file_system;

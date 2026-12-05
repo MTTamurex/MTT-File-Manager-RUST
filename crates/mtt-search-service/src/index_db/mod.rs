@@ -535,8 +535,9 @@ impl IndexDb {
 
     /// Remove all file_records and hardlink_parents rows for a drive. Used when
     /// `MTT_SEARCH_SKIP_SQLITE_DATA` is enabled and the binary index has taken
-    /// over as the authoritative store for an NTFS volume.
-    pub fn purge_volume_data(&self, drive_letter: char) {
+    /// over as the authoritative store for an NTFS volume. Returns whether
+    /// any row was removed.
+    pub fn purge_volume_data(&self, drive_letter: char) -> bool {
         let conn = self.conn.lock();
         let drive = drive_letter.to_string();
 
@@ -565,6 +566,24 @@ impl IndexDb {
                 eprintln!("[DB] VACUUM after purge completed");
             }
         }
+        deleted_records > 0 || deleted_hardlinks > 0
+    }
+
+    /// Removes every persisted trace of a drive's index: its SQLite rows,
+    /// its volume state and its binary index files. Returns whether anything
+    /// was there to remove.
+    pub fn delete_volume(&self, drive_letter: char) -> Result<bool, String> {
+        let purged_rows = self.purge_volume_data(drive_letter);
+        let deleted_state = self
+            .conn
+            .lock()
+            .execute(
+                "DELETE FROM volume_state WHERE drive_letter = ?1",
+                params![drive_letter.to_string()],
+            )
+            .map_err(|e| format!("Delete volume_state error: {}", e))?;
+        let deleted_files = binary::delete_files(drive_letter)?;
+        Ok(purged_rows || deleted_state > 0 || deleted_files)
     }
 
     fn open_read_connection(&self) -> Result<Connection, String> {
@@ -908,6 +927,25 @@ mod tests {
         assert_eq!(saved.volume_serial, 0x1234_abcd);
         assert_eq!(saved.journal_id, 11);
         assert!(saved.has_hardlink_parent_data);
+
+        drop(db);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn delete_volume_reports_whether_anything_was_removed() {
+        // 'L' is used by no other test that writes binary index files.
+        init_data_dir_for_tests();
+        let directory = unique_test_directory();
+        std::fs::create_dir_all(&directory).unwrap();
+        let db = IndexDb::open(&directory.join("search-index.db")).unwrap();
+
+        assert_eq!(db.delete_volume('L'), Ok(false));
+
+        std::fs::write(binary::index_path('L'), b"index").unwrap();
+        assert_eq!(db.delete_volume('L'), Ok(true));
+        assert!(!binary::index_path('L').exists());
+        assert_eq!(db.delete_volume('L'), Ok(false));
 
         drop(db);
         std::fs::remove_dir_all(directory).unwrap();

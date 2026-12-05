@@ -18,6 +18,11 @@ impl ImageViewerApp {
                 .unwrap_or(true);
             return (false, is_stale, false);
         }
+        if crate::infrastructure::indexing_drives::is_disabled_for_path(path) {
+            // Without an index the service cannot tell whether the folder
+            // changed while the tab was inactive, so reload it.
+            return (false, true, false);
+        }
         if self.global_search.available {
             let path_string = path.to_string_lossy().into_owned();
             return match crate::infrastructure::global_search::check_paths_modified(

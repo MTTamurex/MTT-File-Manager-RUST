@@ -777,6 +777,11 @@ fn worker_loop(
         if is_cancelled() {
             continue;
         }
+        // The analyzer runs in its own process: read which drives have
+        // indexing off here, off the UI thread. The drive list hides them.
+        if let Err(error) = crate::infrastructure::indexing_drives::refresh_from_service() {
+            log::warn!("[DISK-ANALYZER] Indexing drive list unavailable: {error}");
+        }
         let started = std::time::Instant::now();
         let snapshot = loop {
             match crate::infrastructure::global_search::fetch_disk_analysis_cancellable(
@@ -801,6 +806,11 @@ fn worker_loop(
                 }
                 Err(error) => {
                     if !is_cancelled() {
+                        let error = if error == mtt_search_protocol::DRIVE_INDEXING_DISABLED {
+                            rust_i18n::t!("disk_analysis.indexing_disabled").to_string()
+                        } else {
+                            error
+                        };
                         let _ = res_sender.send(DiskAnalysisMessage::Failed { request_id, error });
                     }
                     continue 'requests;

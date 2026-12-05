@@ -157,6 +157,7 @@ impl ImageViewerApp {
                     session_total_indexed,
                     indexing_in_progress,
                     volumes,
+                    session_volumes,
                 } => {
                     let now = Instant::now();
                     let progress_changed = total_indexed != self.global_search.total_indexed
@@ -168,6 +169,7 @@ impl ImageViewerApp {
                     self.global_search.session_total_indexed = session_total_indexed;
                     self.global_search.indexing_in_progress = indexing_in_progress;
                     self.global_search.status_volumes = volumes;
+                    self.global_search.session_status_volumes = session_volumes;
                     self.global_search.last_status_received_at = now;
                     if progress_changed {
                         self.global_search.last_progress_advance_at = now;

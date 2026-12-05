@@ -15,7 +15,24 @@ pub(crate) fn supports_disk_analysis(
     drive_type: DriveType,
     file_system: &str,
 ) -> bool {
-    normalize_drive_root_path(path).is_some()
+    supports_disk_analysis_when(
+        path,
+        drive_type,
+        file_system,
+        crate::infrastructure::indexing_drives::is_disabled_for_path(path),
+    )
+}
+
+/// The analyzer reads the service index, so drives whose indexing is off
+/// cannot be analyzed.
+fn supports_disk_analysis_when(
+    path: &Path,
+    drive_type: DriveType,
+    file_system: &str,
+    indexing_disabled: bool,
+) -> bool {
+    !indexing_disabled
+        && normalize_drive_root_path(path).is_some()
         && is_local_volume(drive_type)
         && file_system.eq_ignore_ascii_case("NTFS")
 }
@@ -41,6 +58,23 @@ mod tests {
             assert!(!supports_disk_analysis(root, drive_type, "exFAT"));
             assert!(!supports_disk_analysis(root, drive_type, ""));
         }
+    }
+
+    #[test]
+    fn disk_analysis_rejects_drives_whose_indexing_is_off() {
+        let root = Path::new("C:\\");
+        assert!(supports_disk_analysis_when(
+            root,
+            DriveType::Fixed,
+            "NTFS",
+            false
+        ));
+        assert!(!supports_disk_analysis_when(
+            root,
+            DriveType::Fixed,
+            "NTFS",
+            true
+        ));
     }
 
     #[test]

@@ -4,6 +4,7 @@ mod connection_rejection;
 mod folder_size_scope;
 mod folder_size_snapshot;
 mod handler;
+mod indexing_drives;
 mod live_directory;
 mod pipe_io;
 mod search_requests;

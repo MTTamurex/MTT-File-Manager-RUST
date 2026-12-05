@@ -6,9 +6,14 @@ pub(super) fn query(
     cloud: bool,
     threshold: u32,
 ) -> Result<Vec<PathBuf>, String> {
+    // The probed folders share one drive; without its index there is nothing
+    // to ask the service.
+    let indexing_disabled = states.first().is_some_and(|(path, _)| {
+        crate::infrastructure::indexing_drives::is_disabled_for_path(path)
+    });
     query_with(
         states,
-        cloud,
+        cloud || indexing_disabled,
         threshold,
         crate::infrastructure::global_search::check_paths_modified,
     )

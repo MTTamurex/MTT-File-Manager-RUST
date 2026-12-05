@@ -30,6 +30,7 @@ pub(crate) mod folder_size_notice;
 pub mod folder_size_state;
 pub(crate) mod folder_timestamp_state;
 pub mod global_search_state;
+pub(crate) mod indexing_settings_state;
 pub mod init;
 mod init_bootstrap;
 mod init_post_startup;

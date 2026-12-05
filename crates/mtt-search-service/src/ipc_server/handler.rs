@@ -322,6 +322,12 @@ pub(super) fn handle_client_with_verifier(
         SearchRequest::Ping => {
             let _ = send_response(pipe, &SearchResponse::Pong);
         }
+        SearchRequest::GetIndexingDrives => {
+            super::indexing_drives::handle_get(pipe, volume_lifecycle);
+        }
+        SearchRequest::SetIndexingDrives { disabled } => {
+            super::indexing_drives::handle_set(pipe, volume_lifecycle, &disabled);
+        }
         SearchRequest::WarmIndex => {
             if !require_trusted_metadata_client(pipe, "WarmIndex") {
                 return;
@@ -558,6 +564,11 @@ pub(super) fn handle_client_with_verifier(
                 return;
             };
             if !require_index_client(pipe, "FolderSize", Some(&path), verify) {
+                return;
+            }
+            // After authorization, so unauthorized clients learn nothing about
+            // which drives are indexed.
+            if super::indexing_drives::reject_if_disabled(pipe, volume_lifecycle, drive_letter) {
                 return;
             }
             let _active_operation =
@@ -803,6 +814,9 @@ pub(super) fn handle_client_with_verifier(
         SearchRequest::DiskAnalysis { drive_letter } => {
             let drive_letter = drive_letter.to_ascii_uppercase();
             if !require_trusted_metadata_client(pipe, "DiskAnalysis") {
+                return;
+            }
+            if super::indexing_drives::reject_if_disabled(pipe, volume_lifecycle, drive_letter) {
                 return;
             }
             let Some(_volume_use) =

@@ -3,6 +3,7 @@ mod child_index;
 mod device_notifications;
 mod disk_analysis;
 mod drive_health;
+mod drive_selection;
 mod file_index;
 mod fs_walker;
 mod index_db;
@@ -26,7 +27,7 @@ mod volume_lifecycle;
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 
@@ -199,6 +200,9 @@ pub fn run_indexer(shutdown: Arc<AtomicBool>, mut report_stopping: impl FnMut())
         }
     };
     eprintln!("[SERVICE] Index database ready: {}", db_path.display());
+    volume_lifecycle
+        .drive_selection()
+        .load(index_db::data_dir());
     startup_trace::init();
     let db = match index_db::IndexDb::open(&db_path) {
         Ok(db) => Arc::new(db),
@@ -238,7 +242,7 @@ pub fn run_indexer(shutdown: Arc<AtomicBool>, mut report_stopping: impl FnMut())
             let mut handle_notifications =
                 device_notifications::VolumeHandleNotifications::default();
             let discovered =
-                usn_journal::discover_volumes(|letter| lifecycle.is_drive_suspended(letter));
+                usn_journal::discover_volumes(|letter| lifecycle.is_drive_excluded(letter));
             log_discovered_volumes(&discovered);
             spawn_indexers_for_discovered_volumes(
                 discovered,
@@ -264,7 +268,7 @@ pub fn run_indexer(shutdown: Arc<AtomicBool>, mut report_stopping: impl FnMut())
                 }
 
                 let discovered =
-                    usn_journal::discover_volumes(|letter| lifecycle.is_drive_suspended(letter));
+                    usn_journal::discover_volumes(|letter| lifecycle.is_drive_excluded(letter));
                 spawn_indexers_for_discovered_volumes(
                     discovered,
                     &lifecycle,
@@ -360,5 +364,45 @@ fn spawn_indexers_for_discovered_volumes(
             db.clone(),
             workers,
         );
+    }
+
+    delete_disabled_indexes(lifecycle, indexing_progress, db, workers);
+}
+
+/// Deletes the saved index of drives whose indexing was turned off, once
+/// their indexer thread has finished its final persistence.
+fn delete_disabled_indexes(
+    lifecycle: &volume_lifecycle::VolumeLifecycle,
+    indexing_progress: &indexing_progress::IndexingProgress,
+    db: &index_db::IndexDb,
+    workers: &indexer_threads::IndexerThreads,
+) {
+    // Drives whose last deletion failed. Retries run every discovery pass, so
+    // a failure is logged once until the deletion succeeds.
+    static FAILED: AtomicU32 = AtomicU32::new(0);
+    let selection = lifecycle.drive_selection();
+    let ready =
+        selection.take_purgeable(|letter| workers.is_running(&format!("volume-index-{letter}")));
+    for letter in ready {
+        let bit = mtt_search_protocol::drive_bit(letter).unwrap_or(0);
+        indexing_progress.clear(letter);
+        match db.delete_volume(letter) {
+            Ok(deleted) => {
+                FAILED.fetch_and(!bit, Ordering::Relaxed);
+                // Startup re-checks every disabled drive; most have nothing left.
+                if deleted {
+                    eprintln!("[SERVICE] Deleted index of disabled drive {letter}:\\");
+                }
+            }
+            Err(error) => {
+                if FAILED.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+                    eprintln!(
+                        "[SERVICE] Cannot delete index of disabled drive {letter}:\\ yet, will retry: {}",
+                        redact_paths(&error)
+                    );
+                }
+                selection.retry_purge(letter);
+            }
+        }
     }
 }

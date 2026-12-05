@@ -62,6 +62,14 @@ fn appearance_has_its_own_settings_navigation_entry() {
 }
 
 #[test]
+fn indexing_has_its_own_settings_navigation_entry() {
+    let ctx = egui::Context::default();
+    let mut section = SettingsSection::General;
+    click_label(&ctx, &mut section, &t!("settings.indexing"));
+    assert_eq!(section, SettingsSection::Indexing);
+}
+
+#[test]
 fn escape_cancels_capture_before_closing_settings_and_ignores_repeats() {
     let ctx = egui::Context::default();
     let mut editor = ShortcutEditorState::default();

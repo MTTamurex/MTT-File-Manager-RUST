@@ -23,7 +23,7 @@ const MAGIC: &[u8; 8] = b"MTTSID01";
 const HEADER_SIZE: usize = 40;
 const ENTRY_SIZE: usize = 12;
 
-fn path(drive_letter: char) -> PathBuf {
+pub(super) fn path(drive_letter: char) -> PathBuf {
     super::super::data_dir().join(format!("security_ids_{drive_letter}.bin"))
 }
 

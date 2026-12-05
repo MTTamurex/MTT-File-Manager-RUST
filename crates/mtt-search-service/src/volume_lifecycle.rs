@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
+use crate::drive_selection::DriveSelection;
 use crate::indexing_progress::IndexingProgress;
 use crate::usn_journal::DiscoveredVolume;
 use crate::volume_indices::{self, SharedVolumeIndices};
@@ -35,6 +36,7 @@ pub(crate) struct VolumeLifecycle {
     discovery_wake: Sender<()>,
     next_generation: AtomicU64,
     runtimes: Mutex<HashMap<char, Arc<VolumeRuntime>>>,
+    drive_selection: DriveSelection,
 }
 
 struct VolumeRuntime {
@@ -75,6 +77,7 @@ impl VolumeLifecycle {
             discovery_wake,
             next_generation: AtomicU64::new(1),
             runtimes: Mutex::new(HashMap::new()),
+            drive_selection: DriveSelection::default(),
         })
     }
 
@@ -214,6 +217,16 @@ impl VolumeLifecycle {
             .lock()
             .get(&letter)
             .is_some_and(|runtime| runtime.usage.is_removing())
+    }
+
+    pub(crate) fn drive_selection(&self) -> &DriveSelection {
+        &self.drive_selection
+    }
+
+    /// Discovery must not touch suspended drives nor drives whose indexing
+    /// the user turned off.
+    pub(crate) fn is_drive_excluded(&self, letter: char) -> bool {
+        self.is_drive_suspended(letter) || self.drive_selection.is_disabled(letter)
     }
 
     pub(crate) fn wake_discovery(&self) {
