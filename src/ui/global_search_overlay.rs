@@ -222,10 +222,20 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
 
                 // Search input (custom container with magnifying glass icon)
                 let input_height = 32.0;
+                // The regex toggle sits outside the field, to its right.
+                let regex_size = egui::vec2(input_height, input_height);
+                let regex_gap = 6.0;
                 let full_width = ui.available_width();
                 let (search_rect, container_resp) = ui.allocate_exact_size(
-                    egui::vec2(full_width, input_height),
+                    egui::vec2(
+                        (full_width - regex_size.x - regex_gap).max(1.0),
+                        input_height,
+                    ),
                     egui::Sense::click_and_drag(),
+                );
+                let regex_rect = egui::Rect::from_min_size(
+                    egui::pos2(search_rect.right() + regex_gap, search_rect.top()),
+                    regex_size,
                 );
 
                 // Draw background and border
@@ -266,13 +276,8 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
                 let has_text = !app.global_search.query.is_empty();
                 let clear_btn_space = if has_text { 22.0 + 4.0 } else { 0.0 };
                 let regex_enabled = app.global_search.search_mode == SearchMode::Regex;
-                let regex_width = 28.0;
-                let text_available_w = (search_ui.available_width()
-                    - 8.0
-                    - clear_btn_space
-                    - regex_width
-                    - search_ui.spacing().item_spacing.x)
-                    .max(1.0);
+                let text_available_w =
+                    (search_ui.available_width() - 8.0 - clear_btn_space).max(1.0);
                 let hint = egui::RichText::new(if regex_enabled {
                     t!("search.regex_placeholder")
                 } else {
@@ -298,15 +303,18 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
                     search_resp.mark_changed();
                 }
 
-                let regex_changed = search_ui
-                    .add_sized(
-                        egui::vec2(regex_width, 24.0),
+                let regex_changed = ui
+                    .put(
+                        regex_rect,
                         egui::Button::selectable(
                             regex_enabled,
                             egui::RichText::new(".*").monospace(),
                         ),
                     )
-                    .on_hover_text(engine_picker::regex_hint(&app.global_search))
+                    .on_hover_ui(|ui| {
+                        ui.strong("Regex");
+                        ui.label(engine_picker::regex_hint(&app.global_search));
+                    })
                     .clicked();
                 if regex_changed {
                     app.global_search.search_mode = if regex_enabled {
