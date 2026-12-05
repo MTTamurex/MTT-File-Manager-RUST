@@ -182,6 +182,7 @@ pub(in crate::app) fn build_folder_size_state(
         ),
         pending_revalidation: std::collections::HashMap::new(),
         pending_revalidation_next_deadline: None,
+        batch_failure_attempts: std::collections::HashMap::new(),
         batch_invalidation_epoch: std::collections::HashMap::new(),
         batch_invalidation_last_prune: std::time::Instant::now(),
     }

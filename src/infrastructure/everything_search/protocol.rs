@@ -144,8 +144,10 @@ pub(super) fn decode_batch(
             None
         };
         let units: Vec<_> = text
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
             .collect();
         // Keep the original Windows path for pagination even if it cannot
         // be represented in a search result.
@@ -178,8 +180,10 @@ mod tests {
         assert_eq!(&encoded[8..12], &REGEX.to_le_bytes());
         assert_eq!(
             encoded[28..]
-                .chunks_exact(2)
-                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u16::from_le_bytes(*pair))
                 .collect::<Vec<_>>(),
             text.encode_utf16()
                 .chain(std::iter::once(0))

@@ -1240,7 +1240,7 @@ impl ImageViewerApp {
             Some("file-hash")
         } else if !self.folder_size_state.loading.is_empty() {
             Some("folder-size")
-        } else if !self.folder_size_state.batch_loading.is_empty() {
+        } else if self.folder_size_state.has_in_flight_batch_requests() {
             Some("folder-size-batch")
         } else if !self.metadata_loading.is_empty() {
             Some("metadata")

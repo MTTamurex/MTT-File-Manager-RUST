@@ -26,6 +26,7 @@ impl Drop for BatchSizeCancellation<'_> {
                 summary: None,
                 complete: true,
                 cancelled: true,
+                service_failure: false,
                 request_epoch: self.request_epoch,
                 request_generation: self.request_generation,
             });

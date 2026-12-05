@@ -235,6 +235,7 @@ impl ReplyWindow {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn request_batch(
         &self,
         instance: Instance,

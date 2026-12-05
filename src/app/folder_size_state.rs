@@ -110,6 +110,10 @@ pub struct BatchSizeResult {
     pub complete: bool,
     /// Cancellation is not a service failure and must allow an immediate retry.
     pub cancelled: bool,
+    /// The failure came from the service's state (busy, sizes still loading
+    /// or unavailable, transport), not from this folder (access denied, path
+    /// not found). Such folders retry as soon as their volume answers again.
+    pub service_failure: bool,
     /// Invalidation epoch copied from the request — compared against the
     /// current `batch_invalidation_epoch` to detect staleness.
     pub request_epoch: u64,
@@ -163,6 +167,8 @@ pub struct FolderSizeState {
     /// the folder size, causing stale data to be permanently re-cached.
     pub pending_revalidation: HashMap<PathBuf, PendingFolderSizeRevalidation>,
     pub pending_revalidation_next_deadline: Option<Instant>,
+    /// Consecutive batch failures per folder, for the retry backoff.
+    pub batch_failure_attempts: HashMap<PathBuf, u32>,
 
     /// Per-path invalidation counter.  Incremented each time
     /// `invalidate_folder_size_cache(path)` is called.
@@ -339,6 +345,8 @@ impl FolderSizeState {
         self.batch_loading.clear();
         self.batch_progress.clear();
         self.batch_request_epochs.clear();
+        // A new folder starts every retry from the shortest delay.
+        self.batch_failure_attempts.clear();
 
         // 5. The worker clears the cancel flag only after it receives a request
         //    from the new generation. This makes cancellation observable by an

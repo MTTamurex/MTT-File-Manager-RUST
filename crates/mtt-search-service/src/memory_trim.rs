@@ -5,6 +5,14 @@ use std::time::{Duration, Instant};
 const INACTIVITY_DELAY: Duration = Duration::from_secs(10);
 const PERIODIC_TRIM_INTERVAL: Duration = Duration::from_secs(120);
 const CONTENTION_RETRY_DELAY: Duration = Duration::from_millis(500);
+/// Overlapping requests (a search continuation, its count, folder sizes) can
+/// keep the operation lock read-held without a gap for minutes, so a due trim
+/// never ran. Once a due trim was held back this long, one attempt waits.
+/// Measured as time, not attempts: every finished operation wakes the worker
+/// for an immediate retry, so attempts pile up much faster under load.
+const CONTENTION_ESCALATE_AFTER: Duration = Duration::from_secs(10);
+/// Bounded: a waiting writer also holds back new operations for this long.
+const CONTENTION_ESCALATED_WAIT: Duration = Duration::from_millis(100);
 const SHUTDOWN_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Trimming only evicts cold resident pages from the process working set. The
@@ -112,7 +120,15 @@ pub(crate) fn start_coordinator(shutdown: Arc<AtomicBool>) {
     }
 }
 
+/// Whether a trim held back since `contended_since` may wait for the lock.
+fn escalate_contention(contended_since: Option<Instant>, now: Instant) -> bool {
+    contended_since
+        .is_some_and(|since| now.saturating_duration_since(since) >= CONTENTION_ESCALATE_AFTER)
+}
+
 fn run_coordinator(coordinator: Arc<TrimCoordinator>, shutdown: Arc<AtomicBool>) {
+    // When the current due trim was first held back by an active operation.
+    let mut contended_since: Option<Instant> = None;
     while !shutdown.load(Ordering::Relaxed) {
         let mut schedule = coordinator.schedule.lock();
         let now = Instant::now();
@@ -122,18 +138,35 @@ fn run_coordinator(coordinator: Arc<TrimCoordinator>, shutdown: Arc<AtomicBool>)
             .min(SHUTDOWN_CHECK_INTERVAL);
 
         if !wait.is_zero() {
+            // Activity pushed the trim out: a later due trim starts its own
+            // contention window instead of inheriting this one.
+            if now < schedule.base_deadline() {
+                contended_since = None;
+            }
             coordinator.wake.wait_for(&mut schedule, wait);
             continue;
         }
         drop(schedule);
 
-        let Some(_operation_guard) = operation_lock().try_write() else {
+        let escalate = escalate_contention(contended_since, Instant::now());
+        let operation_guard = operation_lock().try_write().or_else(|| {
+            escalate
+                .then(|| operation_lock().try_write_for(CONTENTION_ESCALATED_WAIT))
+                .flatten()
+        });
+        let Some(_operation_guard) = operation_guard else {
+            // A failed escalation restarts the window: at most one bounded
+            // wait per window, never a wait on every retry.
+            if escalate || contended_since.is_none() {
+                contended_since = Some(Instant::now());
+            }
             let mut schedule = coordinator.schedule.lock();
             if schedule.is_due(Instant::now()) {
                 schedule.defer_for_contention(Instant::now());
             }
             continue;
         };
+        contended_since = None;
 
         // Activity may have moved the deadline while this worker was waiting
         // for the operation lock, so validate it again before trimming.
@@ -340,5 +373,28 @@ mod tests {
             schedule.next_deadline(),
             completed_at + PERIODIC_TRIM_INTERVAL
         );
+    }
+
+    #[test]
+    fn contention_escalates_only_after_being_held_back_for_a_while() {
+        let now = Instant::now();
+        assert!(!escalate_contention(None, now));
+        assert!(!escalate_contention(
+            Some(now),
+            now + CONTENTION_ESCALATE_AFTER - Duration::from_millis(1)
+        ));
+        assert!(escalate_contention(
+            Some(now),
+            now + CONTENTION_ESCALATE_AFTER
+        ));
+    }
+
+    #[test]
+    fn escalated_wait_gives_up_while_an_operation_is_active() {
+        let lock = parking_lot::RwLock::new(());
+        let _reader = lock.read();
+        let started = Instant::now();
+        assert!(lock.try_write_for(CONTENTION_ESCALATED_WAIT).is_none());
+        assert!(started.elapsed() < CONTENTION_ESCALATED_WAIT * 10);
     }
 }

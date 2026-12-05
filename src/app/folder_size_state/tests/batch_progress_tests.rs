@@ -11,6 +11,7 @@ fn pending_scan() -> (FolderSizeState, BatchSizeResult) {
         summary: Some(FolderContentSummary::size_only(10)),
         complete: false,
         cancelled: false,
+        service_failure: false,
         request_epoch: 0,
         request_generation: 0,
     };

@@ -1034,25 +1034,37 @@ impl ImageViewerApp {
                 let crate::app::folder_size_state::BatchSizeResult {
                     folder_path,
                     summary,
+                    service_failure,
                     ..
                 } = result;
 
                 let Some(_) = summary else {
                     self.folder_size_state.selection_size.failed(&folder_path);
-                    // Service unavailable — keep in batch_loading and schedule
-                    // a deferred retry to prevent per-frame re-requests.
+                    // Failed: keep the placeholder in batch_loading (no
+                    // per-frame re-requests) and retry with backoff; a
+                    // service-state failure retries early once the volume
+                    // answers again.
                     self.folder_size_state
                         .batch_loading
                         .insert(folder_path.clone());
-                    let delay = self
-                        .folder_size_state
-                        .schedule_revalidation_if_absent(folder_path, std::time::Instant::now());
+                    let delay = self.folder_size_state.schedule_revalidation_if_absent(
+                        folder_path,
+                        std::time::Instant::now(),
+                        service_failure,
+                    );
                     self.ui_ctx
                         .request_repaint_after(delay + Duration::from_millis(25));
                     received_any = true;
                     continue;
                 };
 
+                self.folder_size_state.clear_batch_failure(&folder_path);
+                if self
+                    .folder_size_state
+                    .retry_parked_failures_on_volume(&folder_path, std::time::Instant::now())
+                {
+                    self.ui_ctx.request_repaint();
+                }
                 received_any = true;
             }
             if batch_count >= MAX_BATCH_PER_FRAME {

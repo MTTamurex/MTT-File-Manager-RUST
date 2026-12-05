@@ -34,12 +34,14 @@ pub(super) fn test_state() -> FolderSizeState {
         batch_cache: LruCache::new(NonZeroUsize::new(8).unwrap()),
         pending_revalidation: HashMap::new(),
         pending_revalidation_next_deadline: None,
+        batch_failure_attempts: std::collections::HashMap::new(),
         batch_invalidation_epoch: HashMap::new(),
         batch_invalidation_last_prune: Instant::now(),
     }
 }
 
 mod batch_progress_tests;
+mod batch_retry_tests;
 mod batch_summary_tests;
 mod display_size_tests;
 mod export_snapshot_tests;
@@ -220,7 +222,7 @@ fn failed_batch_revalidation_releases_loading_for_retry() {
     let mut state = test_state();
     let path = PathBuf::from(r"C:\failed");
     let start = Instant::now();
-    let delay = state.schedule_revalidation_if_absent(path.clone(), start);
+    let delay = state.schedule_revalidation_if_absent(path.clone(), start, true);
 
     assert_eq!(
         state.take_expired_revalidations(start + delay),
@@ -255,7 +257,7 @@ fn invalidation_preserves_the_failed_batch_loading_release_flag() {
     let path = PathBuf::from(r"C:\Data\Folder");
     let start = Instant::now();
     state.batch_loading.insert(path.clone());
-    state.schedule_revalidation_if_absent(path.clone(), start);
+    state.schedule_revalidation_if_absent(path.clone(), start, true);
     state.schedule_revalidation(path.clone(), start + Duration::from_secs(1));
     assert_eq!(
         state.take_expired_revalidations(start + Duration::from_secs(3)),
@@ -270,7 +272,7 @@ fn failed_batch_after_invalidation_keeps_the_original_deadline() {
     let start = Instant::now();
     state.schedule_revalidation(path.clone(), start);
     assert_eq!(
-        state.schedule_revalidation_if_absent(path.clone(), start + Duration::from_secs(2)),
+        state.schedule_revalidation_if_absent(path.clone(), start + Duration::from_secs(2), true),
         Duration::from_secs(1)
     );
     assert_eq!(

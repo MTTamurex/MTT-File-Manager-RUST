@@ -1,13 +1,36 @@
 use super::FolderSizeState;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const FOLDER_SIZE_REVALIDATION_INITIAL_DELAY: Duration = Duration::from_secs(3);
+/// Longest wait between retries of a folder whose size query keeps failing.
+const FAILED_BATCH_RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
+
+/// Retry delay after the `failures`-th consecutive failure: 3 s, doubling up
+/// to a minute. A fixed 3 s retry against a busy or degraded service kept the
+/// folder permanently "in flight", which also blocked the working-set trim.
+fn failed_batch_retry_delay(failures: u32) -> Duration {
+    let doublings = failures.saturating_sub(1).min(5);
+    (FOLDER_SIZE_REVALIDATION_INITIAL_DELAY * (1 << doublings)).min(FAILED_BATCH_RETRY_MAX_DELAY)
+}
+
+/// The drive or UNC share a path lives on, case-insensitively.
+fn volume_root(path: &Path) -> Option<String> {
+    match path.components().next()? {
+        Component::Prefix(prefix) => {
+            Some(prefix.as_os_str().to_string_lossy().to_ascii_lowercase())
+        }
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct PendingFolderSizeRevalidation {
     deadline: Instant,
     release_batch_loading: bool,
+    /// Parked after a service-state failure: retried early once the volume
+    /// answers again. Folder refusals keep their backoff.
+    service_failure: bool,
 }
 
 impl FolderSizeState {
@@ -17,14 +40,24 @@ impl FolderSizeState {
     }
 
     pub fn schedule_revalidation(&mut self, folder_path: PathBuf, now: Instant) -> Duration {
+        self.schedule_revalidation_after(folder_path, now, FOLDER_SIZE_REVALIDATION_INITIAL_DELAY)
+    }
+
+    fn schedule_revalidation_after(
+        &mut self,
+        folder_path: PathBuf,
+        now: Instant,
+        delay: Duration,
+    ) -> Duration {
         // Keep the first deadline and any failed-request release flag. Watcher
         // events must not postpone the retry or strand a path in batch_loading.
         let deadline = self
             .pending_revalidation
             .entry(folder_path)
             .or_insert(PendingFolderSizeRevalidation {
-                deadline: now + FOLDER_SIZE_REVALIDATION_INITIAL_DELAY,
+                deadline: now + delay,
                 release_batch_loading: false,
+                service_failure: false,
             })
             .deadline;
         self.pending_revalidation_next_deadline = Some(
@@ -34,17 +67,71 @@ impl FolderSizeState {
         deadline.saturating_duration_since(now)
     }
 
+    /// Parks a folder whose batch query failed until its retry. Consecutive
+    /// failures of the same folder wait longer (see `failed_batch_retry_delay`).
     pub fn schedule_revalidation_if_absent(
         &mut self,
         folder_path: PathBuf,
         now: Instant,
+        service_failure: bool,
     ) -> Duration {
-        let delay = self.schedule_revalidation(folder_path.clone(), now);
-        self.pending_revalidation
-            .get_mut(&folder_path)
-            .unwrap()
-            .release_batch_loading = true;
+        let failures = self
+            .batch_failure_attempts
+            .entry(folder_path.clone())
+            .or_insert(0);
+        *failures = failures.saturating_add(1);
+        let retry_delay = failed_batch_retry_delay(*failures);
+        let delay = self.schedule_revalidation_after(folder_path.clone(), now, retry_delay);
+        let revalidation = self.pending_revalidation.get_mut(&folder_path).unwrap();
+        revalidation.release_batch_loading = true;
+        revalidation.service_failure = service_failure;
         delay
+    }
+
+    /// A completed size ends the failure streak of that folder.
+    pub fn clear_batch_failure(&mut self, folder_path: &PathBuf) {
+        self.batch_failure_attempts.remove(folder_path);
+    }
+
+    /// A completed size shows the service answers again for that volume (a
+    /// busy period ended), so folders of the same volume parked after a
+    /// service-state failure retry now instead of waiting out a backoff of up
+    /// to a minute. Folders the service refused (access denied) keep theirs.
+    /// Their failure counts are kept: a renewed failure still backs off.
+    /// Returns whether any retry was brought forward.
+    pub fn retry_parked_failures_on_volume(&mut self, succeeded: &Path, now: Instant) -> bool {
+        let volume = volume_root(succeeded);
+        if volume.is_none() {
+            return false;
+        }
+        let mut released = false;
+        for (path, revalidation) in &mut self.pending_revalidation {
+            if revalidation.release_batch_loading
+                && revalidation.service_failure
+                && revalidation.deadline > now
+                && volume_root(path) == volume
+            {
+                revalidation.deadline = now;
+                released = true;
+            }
+        }
+        if released {
+            self.pending_revalidation_next_deadline = Some(now);
+        }
+        released
+    }
+
+    /// Batch queries actually running. Folders parked after a failure stay in
+    /// `batch_loading` (so the UI keeps their placeholder and they are not
+    /// re-requested every frame) but do no work, so they must not hold back
+    /// work-sensitive maintenance such as the working-set trim.
+    pub fn has_in_flight_batch_requests(&self) -> bool {
+        self.batch_loading.iter().any(|path| {
+            !self
+                .pending_revalidation
+                .get(path)
+                .is_some_and(|revalidation| revalidation.release_batch_loading)
+        })
     }
 
     pub fn cancel_revalidation(&mut self, folder_path: &PathBuf) {

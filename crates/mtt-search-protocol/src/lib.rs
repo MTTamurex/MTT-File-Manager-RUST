@@ -318,7 +318,9 @@ pub struct VolumeStatus {
     pub phase_total: Option<u64>,
     /// Whether file sizes are still being loaded in the background.
     /// When true, search results are available but FolderSize requests
-    /// will return "Sizes not loaded".
+    /// will return "Sizes not loaded". After a failed load this is false and
+    /// FolderSize returns "Sizes unavailable" until a scheduled retry loads
+    /// them (clients should back off rather than wait).
     #[serde(default)]
     pub sizes_loading: bool,
     /// Directories whose security has been read / total, while folder access

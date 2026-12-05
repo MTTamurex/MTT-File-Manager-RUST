@@ -67,6 +67,7 @@ fn suspended_batch_results_release_loading_without_publishing_or_failure() {
         summary: Some(FolderContentSummary::complete(100, 10, 2)),
         complete: true,
         cancelled: false,
+        service_failure: false,
         request_epoch: epoch,
         request_generation: generation,
     };
@@ -110,6 +111,7 @@ fn cancellation_arriving_after_deletion_ends_allows_immediate_retry() {
         summary: None,
         complete: true,
         cancelled: true,
+        service_failure: false,
         request_epoch: epoch,
         request_generation: generation,
     }));

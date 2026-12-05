@@ -31,6 +31,17 @@ const ZERO_SIZE_FOLDER_REPAIR_LIMIT: usize = 4_096;
 type FolderSizeSummary = (u64, u64, u64, u64);
 type RepairedDirectorySummary = (u64, FolderSizeSummary);
 
+/// Sizes still loading are worth waiting for; a failed load is not: it is
+/// retried on a schedule of minutes, so clients back off instead of
+/// retrying every request until their query deadline.
+fn sizes_not_loaded_error(vol: &crate::file_index::VolumeIndex) -> &'static str {
+    if vol.size_load_failed {
+        "Sizes unavailable"
+    } else {
+        "Sizes not loaded"
+    }
+}
+
 fn folder_size_needs_repair(
     total_size: u64,
     file_count: u64,
@@ -63,7 +74,7 @@ fn repair_missing_live_directory_record(
         return Err("Volume not ready");
     }
     if !vol.sizes_loaded {
-        return Err("Sizes not loaded");
+        return Err(sizes_not_loaded_error(&vol));
     }
 
     if let Some(record) = vol.records.get(&frn) {
@@ -590,9 +601,9 @@ pub(super) fn handle_client_with_verifier(
                         2,
                         "folder_query_sizes_not_loaded",
                     );
+                    let error = sizes_not_loaded_error(&vol);
                     drop(vol);
-                    let _ =
-                        send_response(pipe, &SearchResponse::Error("Sizes not loaded".to_string()));
+                    let _ = send_response(pipe, &SearchResponse::Error(error.to_string()));
                     return;
                 }
                 if vol.journal_refresh_in_progress {
@@ -666,7 +677,7 @@ pub(super) fn handle_client_with_verifier(
                     if !matches!(vol.state, IndexState::Ready) {
                         Err("Volume not ready")
                     } else if !vol.sizes_loaded {
-                        Err("Sizes not loaded")
+                        Err(sizes_not_loaded_error(&vol))
                     } else {
                         match vol.records.get(&frn) {
                             Some(record) if record.is_dir() => {
@@ -953,7 +964,8 @@ fn build_status_response(
                 phase_total: None,
                 // Only USN volumes load sizes from the MFT; volumes indexed by
                 // a file system walk (journal id 0) never set `sizes_loaded`.
-                // A failed load is not retried, so it is not loading either.
+                // After a failed load nothing is loading until its scheduled
+                // retry starts reading again.
                 sizes_loading: matches!(vol.state, crate::file_index::IndexState::Ready)
                     && vol.journal_id != 0
                     && !vol.sizes_loaded
@@ -1090,6 +1102,15 @@ mod tests {
             !status.volumes[2].sizes_loading,
             "a failed load is not loading"
         );
+    }
+
+    #[test]
+    fn failed_size_load_is_reported_apart_from_loading() {
+        let loading = make_volume('C', 1, IndexState::Ready);
+        let mut failed = make_volume('F', 1, IndexState::Ready);
+        failed.size_load_failed = true;
+        assert_eq!(sizes_not_loaded_error(&loading), "Sizes not loaded");
+        assert_eq!(sizes_not_loaded_error(&failed), "Sizes unavailable");
     }
 
     #[test]

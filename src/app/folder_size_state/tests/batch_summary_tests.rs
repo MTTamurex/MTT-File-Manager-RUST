@@ -10,6 +10,7 @@ fn pending_summary() -> (FolderSizeState, BatchSizeResult) {
         summary: Some(FolderContentSummary::complete(100, 12, 3)),
         complete: true,
         cancelled: false,
+        service_failure: false,
         request_epoch: 0,
         request_generation: 0,
     };
