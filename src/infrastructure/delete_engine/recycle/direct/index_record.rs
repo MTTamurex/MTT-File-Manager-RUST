@@ -12,13 +12,31 @@ const HEADER_LEN: usize = 28;
 /// Index files above this size are not records this module understands.
 pub(super) const MAX_RECORD_LEN: usize = HEADER_LEN + 2 * (32 * 1024 + 1);
 
+/// Deletion time in 100 ns units since 1601-01-01 UTC (a Windows FILETIME).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FileTime(pub(super) u64);
+
+impl FileTime {
+    pub(super) fn now() -> Self {
+        // Seconds between 1601-01-01 and 1970-01-01.
+        const EPOCH_GAP_SECONDS: u64 = 11_644_473_600;
+        let unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let ticks = (EPOCH_GAP_SECONDS + unix.as_secs()) * 10_000_000
+            + u64::from(unix.subsec_nanos() / 100);
+        Self(ticks)
+    }
+}
+
+/// A parsed index file.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Record {
-    pub(super) version: u64,
-    pub(super) size: u64,
-    pub(super) deleted: u64,
-    /// Original path without its terminator.
-    pub(super) path: Vec<u16>,
+pub(super) struct IndexEntry {
+    pub(super) format: u64,
+    pub(super) item_bytes: u64,
+    pub(super) recycled_at: FileTime,
+    /// Where a restore puts the item back, without the terminator.
+    pub(super) restore_to: Vec<u16>,
 }
 
 const BACKSLASH: u16 = b'\\' as u16;
@@ -63,12 +81,12 @@ pub(super) fn original_path(path: &Path) -> Option<Vec<u16>> {
     Some(units)
 }
 
-pub(super) fn encode(original_path: &[u16], size: u64, deleted: u64) -> Vec<u8> {
+pub(super) fn encode(original_path: &[u16], size: u64, recycled_at: FileTime) -> Vec<u8> {
     let length = original_path.len() + 1;
     let mut bytes = Vec::with_capacity(HEADER_LEN + length * 2);
     bytes.extend_from_slice(&VERSION.to_le_bytes());
     bytes.extend_from_slice(&size.to_le_bytes());
-    bytes.extend_from_slice(&deleted.to_le_bytes());
+    bytes.extend_from_slice(&recycled_at.0.to_le_bytes());
     bytes.extend_from_slice(&(length as u32).to_le_bytes());
     for unit in original_path.iter().chain(Some(&0)) {
         bytes.extend_from_slice(&unit.to_le_bytes());
@@ -77,37 +95,31 @@ pub(super) fn encode(original_path: &[u16], size: u64, deleted: u64) -> Vec<u8> 
 }
 
 /// Strict parse: any length mismatch or missing terminator is malformed.
-pub(super) fn decode(bytes: &[u8]) -> Option<Record> {
-    if bytes.len() < HEADER_LEN || bytes.len() > MAX_RECORD_LEN {
+pub(super) fn decode(bytes: &[u8]) -> Option<IndexEntry> {
+    if !(HEADER_LEN..=MAX_RECORD_LEN).contains(&bytes.len()) {
         return None;
     }
-    let u64_at = |offset: usize| u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
-    let length = u32::from_le_bytes(bytes[24..28].try_into().unwrap()) as usize;
-    if length == 0 || bytes.len() != HEADER_LEN + length * 2 {
+    let (header, text) = bytes.split_at(HEADER_LEN);
+    let word = |index: usize| {
+        let mut value = [0u8; 8];
+        value.copy_from_slice(&header[index * 8..index * 8 + 8]);
+        u64::from_le_bytes(value)
+    };
+    let declared_units = u32::from_le_bytes([header[24], header[25], header[26], header[27]]);
+    if declared_units == 0 || text.len() != declared_units as usize * 2 {
         return None;
     }
-    let mut path: Vec<u16> = bytes[HEADER_LEN..]
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| u16::from_le_bytes(*pair))
+    let mut restore_to: Vec<u16> = (0..text.len())
+        .step_by(2)
+        .map(|at| u16::from(text[at]) | u16::from(text[at + 1]) << 8)
         .collect();
-    if path.pop() != Some(0) || path.contains(&0) {
+    if restore_to.pop() != Some(0) || restore_to.contains(&0) {
         return None;
     }
-    Some(Record {
-        version: u64_at(0),
-        size: u64_at(8),
-        deleted: u64_at(16),
-        path,
+    Some(IndexEntry {
+        format: word(0),
+        item_bytes: word(1),
+        recycled_at: FileTime(word(2)),
+        restore_to,
     })
-}
-
-/// Current UTC time as FILETIME (100 ns intervals since 1601-01-01).
-pub(super) fn now_filetime() -> u64 {
-    const UNIX_EPOCH_AS_FILETIME: u64 = 116_444_736_000_000_000;
-    let since_unix = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    UNIX_EPOCH_AS_FILETIME + (since_unix.as_nanos() / 100) as u64
 }

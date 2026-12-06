@@ -107,7 +107,7 @@ impl DirectRecycler {
         let Some(bin_dir) = self.reserve(&root, user_sid, size) else {
             return Direct::UseShell;
         };
-        let record = index_record::encode(&original, size, index_record::now_filetime());
+        let record = index_record::encode(&original, size, index_record::FileTime::now());
         match commit::commit(&source, &verbatim(&bin_dir), &record, is_cancelled) {
             commit::Commit::Recycled => {
                 self.finish(&root, size, true);

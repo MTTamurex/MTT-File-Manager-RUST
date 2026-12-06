@@ -13,8 +13,8 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
 
 const DRIVE_FIXED: u32 = 3;
-/// Existing index records read to confirm this volume uses the known format.
-const FORMAT_PROBE_RECORDS: usize = 8;
+/// How many existing index files must agree with the written format.
+pub(super) const SAMPLED_INDEX_FILES: usize = 5;
 
 pub(super) struct VolumeContext {
     pub(super) bin_dir: PathBuf,
@@ -89,10 +89,8 @@ impl VolumeContext {
         let mut file_system = [0u16; 16];
         unsafe { GetVolumeInformationW(root_ptr, None, None, None, None, Some(&mut file_system)) }
             .ok()?;
-        if !String::from_utf16_lossy(&file_system)
-            .trim_end_matches('\0')
-            .eq_ignore_ascii_case("NTFS")
-        {
+        let reported = file_system.split(|&unit| unit == 0).next()?;
+        if !reported.iter().copied().eq("NTFS".encode_utf16()) {
             return None;
         }
         let max_bytes = policy::max_capacity_bytes(&volume_guid(&root_wide)?)?;
@@ -150,15 +148,27 @@ pub(super) fn is_on_volume(path: &Path, root: &str) -> bool {
         .eq_ignore_ascii_case(root)
 }
 
+/// The braced identifier that names the volume's per-user bin settings key.
 fn volume_guid(root_wide: &[u16]) -> Option<String> {
     let mut name = [0u16; 64];
     unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(root_wide.as_ptr()), &mut name) }.ok()?;
-    let end = name.iter().position(|&unit| unit == 0)?;
-    let name = String::from_utf16_lossy(&name[..end]);
-    // `\\?\Volume{GUID}\` -> `{GUID}`
-    let start = name.find('{')?;
-    let end = name.find('}')?;
-    (end > start).then(|| name[start..=end].to_string())
+    let length = name.iter().take_while(|&&unit| unit != 0).count();
+    let name = String::from_utf16(&name[..length]).ok()?;
+    braced_guid(&name).map(str::to_owned)
+}
+
+/// `{…}` out of a `\\?\Volume{…}\` volume name; `None` for any other shape.
+pub(super) fn braced_guid(volume_name: &str) -> Option<&str> {
+    let guid = volume_name
+        .strip_prefix(r"\\?\Volume")?
+        .strip_suffix('\\')?;
+    let well_formed = guid.len() == 38
+        && guid.starts_with('{')
+        && guid.ends_with('}')
+        && guid[1..37]
+            .chars()
+            .all(|character| character == '-' || character.is_ascii_hexdigit());
+    well_formed.then_some(guid)
 }
 
 fn is_plain_directory(path: &Path) -> bool {
@@ -167,27 +177,46 @@ fn is_plain_directory(path: &Path) -> bool {
     })
 }
 
-/// Every sampled index record must parse as the version this module writes.
-/// An empty bin is accepted: it carries no evidence of a different format.
-fn existing_records_are_known(bin_dir: &Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(bin_dir) else {
+/// The first index files found must all be well-formed and of the format
+/// this module writes. A bin without index files has nothing to contradict
+/// it; an unreadable directory entry ends the check as a mismatch.
+pub(super) fn existing_records_are_known(bin_dir: &Path) -> bool {
+    let Ok(listing) = std::fs::read_dir(bin_dir) else {
         return false;
     };
-    entries
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with("$I"))
-        .take(FORMAT_PROBE_RECORDS)
-        .all(|entry| {
-            let mut bytes = Vec::new();
-            std::fs::File::open(entry.path())
-                .and_then(|file| {
-                    file.take(index_record::MAX_RECORD_LEN as u64 + 1)
-                        .read_to_end(&mut bytes)
-                })
-                .is_ok()
-                && index_record::decode(&bytes)
-                    .is_some_and(|record| record.version == index_record::VERSION)
-        })
+    let mut agreeing = 0;
+    for listed in listing {
+        let Ok(listed) = listed else {
+            return false;
+        };
+        if !is_index_file_name(&listed.file_name()) {
+            continue;
+        }
+        if !uses_written_format(&listed.path()) {
+            return false;
+        }
+        agreeing += 1;
+        if agreeing == SAMPLED_INDEX_FILES {
+            break;
+        }
+    }
+    true
+}
+
+fn is_index_file_name(name: &std::ffi::OsStr) -> bool {
+    let mut units = name.encode_wide();
+    units.next() == Some(u16::from(b'$')) && units.next() == Some(u16::from(b'I'))
+}
+
+fn uses_written_format(index_file: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(index_file) else {
+        return false;
+    };
+    let mut contents = Vec::new();
+    let limit = index_record::MAX_RECORD_LEN as u64 + 1;
+    file.take(limit).read_to_end(&mut contents).is_ok()
+        && index_record::decode(&contents)
+            .is_some_and(|entry| entry.format == index_record::VERSION)
 }
 
 pub(super) fn wide(path: &Path) -> Vec<u16> {

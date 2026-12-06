@@ -1,5 +1,5 @@
-use super::commit::{commit, random_name, Commit};
-use super::index_record::{decode, encode, original_path, Record, VERSION};
+use super::commit::{commit, entry_suffix, Commit};
+use super::index_record::{decode, encode, original_path, FileTime, IndexEntry, VERSION};
 use super::volume::{Volume, VolumeContext};
 use super::*;
 
@@ -25,7 +25,7 @@ fn units(text: &str) -> Vec<u16> {
 #[test]
 fn record_layout_matches_the_version_two_format() {
     let path = units(r"C:\folder\file.txt");
-    let bytes = encode(&path, 0x0102_0304, 0x0A0B_0C0D);
+    let bytes = encode(&path, 0x0102_0304, FileTime(0x0A0B_0C0D));
     assert_eq!(bytes.len(), 28 + (path.len() + 1) * 2);
     assert_eq!(&bytes[0..8], &2u64.to_le_bytes());
     assert_eq!(&bytes[8..16], &0x0102_0304u64.to_le_bytes());
@@ -35,18 +35,18 @@ fn record_layout_matches_the_version_two_format() {
     assert_eq!(&bytes[bytes.len() - 2..], &[0, 0]);
     assert_eq!(
         decode(&bytes),
-        Some(Record {
-            version: VERSION,
-            size: 0x0102_0304,
-            deleted: 0x0A0B_0C0D,
-            path,
+        Some(IndexEntry {
+            format: VERSION,
+            item_bytes: 0x0102_0304,
+            recycled_at: FileTime(0x0A0B_0C0D),
+            restore_to: path,
         })
     );
 }
 
 #[test]
 fn malformed_records_are_rejected() {
-    let bytes = encode(&units(r"C:\file.txt"), 1, 2);
+    let bytes = encode(&units(r"C:\file.txt"), 1, FileTime(2));
     assert_eq!(decode(&bytes[..27]), None);
     assert_eq!(decode(&bytes[..bytes.len() - 2]), None);
     let mut trailing = bytes.clone();
@@ -100,12 +100,12 @@ fn only_plain_drive_paths_become_restore_destinations() {
 
 #[test]
 fn names_follow_the_shell_alphabet() {
-    let first = random_name();
+    let first = entry_suffix();
     assert_eq!(first.len(), 6);
     assert!(first
         .bytes()
         .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit()));
-    assert!((0..8).any(|_| random_name() != first));
+    assert!((0..8).any(|_| entry_suffix() != first));
 }
 
 #[test]
@@ -160,7 +160,7 @@ fn entries(bin: &Path) -> Vec<String> {
 #[test]
 fn commit_writes_the_record_and_moves_the_item() {
     let (_temp, bin, source) = fake_bin();
-    let record = encode(&units(r"C:\folder\file.txt"), 9, 1);
+    let record = encode(&units(r"C:\folder\file.txt"), 9, FileTime(1));
     let result = commit(&source, &bin, &record, &|| false);
     assert!(matches!(result, Commit::Recycled));
     assert!(!source.exists());
@@ -176,7 +176,7 @@ fn commit_writes_the_record_and_moves_the_item() {
 #[test]
 fn cancelled_or_failed_commits_leave_no_record_and_keep_the_item() {
     let (_temp, bin, source) = fake_bin();
-    let record = encode(&units(r"C:\file.txt"), 9, 1);
+    let record = encode(&units(r"C:\file.txt"), 9, FileTime(1));
     assert!(matches!(
         commit(&source, &bin, &record, &|| true),
         Commit::Cancelled
@@ -342,16 +342,16 @@ fn direct_record_matches_the_record_shell_writes() {
     let (shell, ours) = (record_for(&by_shell), record_for(&direct));
     let (shell_folder, our_folder) = (record_for(&folder_by_shell), record_for(&folder_direct));
     purge_recycled_from(temp.path());
-    assert_eq!(our_folder.version, shell_folder.version);
-    assert_eq!(our_folder.size, shell_folder.size);
-    assert_eq!(ours.version, shell.version);
-    assert_eq!(ours.size, shell.size);
+    assert_eq!(our_folder.format, shell_folder.format);
+    assert_eq!(our_folder.item_bytes, shell_folder.item_bytes);
+    assert_eq!(ours.format, shell.format);
+    assert_eq!(ours.item_bytes, shell.item_bytes);
     assert_eq!(
-        String::from_utf16_lossy(&ours.path),
+        String::from_utf16_lossy(&ours.restore_to),
         direct.to_string_lossy()
     );
     // Same clock, a few seconds apart at most (FILETIME is in 100 ns units).
-    assert!(ours.deleted.abs_diff(shell.deleted) < 600_000_000);
+    assert!(ours.recycled_at.0.abs_diff(shell.recycled_at.0) < 600_000_000);
 }
 
 #[test]
@@ -385,4 +385,85 @@ fn shell_items_of_any_length_name_their_volume() {
         volume::drive_root(Path::new(r"\\server\share\file.txt")),
         None
     );
+}
+
+#[test]
+fn settings_key_guid_comes_only_from_a_volume_name() {
+    let guid = "{01234567-89ab-cdef-0123-456789ABCDEF}";
+    let name = format!(r"\\?\Volume{guid}\");
+    assert_eq!(volume::braced_guid(&name), Some(guid));
+    for rejected in [
+        format!(r"Volume{guid}\"),
+        format!(r"\\?\Volume{guid}"),
+        format!(r"\\?\Disk{guid}\"),
+        r"\\?\Volume{01234567-89ab-cdef-0123-456789abcde}\".to_string(),
+        r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdeg}\".to_string(),
+        r"\\?\Volume(01234567-89ab-cdef-0123-456789abcdef)\".to_string(),
+        r"\\?\Volume{}\".to_string(),
+        String::new(),
+    ] {
+        assert_eq!(volume::braced_guid(&rejected), None, "{rejected}");
+    }
+}
+
+/// A synthetic bin directory holding the given files.
+fn bin_with(files: &[(&str, Vec<u8>)]) -> tempfile::TempDir {
+    let bin = tempfile::tempdir().unwrap();
+    for (name, contents) in files {
+        std::fs::write(bin.path().join(name), contents).unwrap();
+    }
+    bin
+}
+
+fn current_index() -> Vec<u8> {
+    encode(&units(r"C:\folder\file.txt"), 10, FileTime(1))
+}
+
+#[test]
+fn bins_without_conflicting_index_files_are_writable() {
+    assert!(volume::existing_records_are_known(bin_with(&[]).path()));
+    let unrelated = bin_with(&[
+        ("desktop.ini", b"[.ShellClassInfo]".to_vec()),
+        ("$RABC123.txt", b"data entry".to_vec()),
+    ]);
+    assert!(volume::existing_records_are_known(unrelated.path()));
+    let current = bin_with(&[("$IABC123.txt", current_index())]);
+    assert!(volume::existing_records_are_known(current.path()));
+}
+
+#[test]
+fn any_foreign_or_damaged_index_file_blocks_the_bin() {
+    let mut older_format = current_index();
+    older_format[..8].copy_from_slice(&1u64.to_le_bytes());
+    let mut cut_short = current_index();
+    cut_short.truncate(cut_short.len() - 4);
+    for (label, contents) in [
+        ("older format", older_format),
+        ("cut short", cut_short),
+        ("empty", Vec::new()),
+        ("oversized", vec![0u8; 70_000]),
+    ] {
+        let bin = bin_with(&[("$IAAA111", current_index()), ("$IZZZ999", contents)]);
+        assert!(!volume::existing_records_are_known(bin.path()), "{label}");
+    }
+    let missing = tempfile::tempdir().unwrap().path().join("absent");
+    assert!(!volume::existing_records_are_known(&missing));
+}
+
+#[test]
+fn format_check_reads_a_bounded_sample() {
+    // NTFS lists names in sorted order, so the damaged file comes last.
+    let mut files: Vec<(String, Vec<u8>)> = (0..volume::SAMPLED_INDEX_FILES)
+        .map(|number| (format!("$IAAA00{number}"), current_index()))
+        .collect();
+    files.push(("$IZZZ999".to_string(), b"damaged".to_vec()));
+    let named: Vec<(&str, Vec<u8>)> = files
+        .iter()
+        .map(|(name, contents)| (name.as_str(), contents.clone()))
+        .collect();
+    assert!(volume::existing_records_are_known(bin_with(&named).path()));
+    // One valid file fewer and the damaged one is part of the sample.
+    assert!(!volume::existing_records_are_known(
+        bin_with(&named[1..]).path()
+    ));
 }

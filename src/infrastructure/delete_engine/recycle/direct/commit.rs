@@ -1,10 +1,10 @@
-//! Writes the index record, then renames the item into the bin.
+//! Places one item in the bin: index file first, item second.
 //!
-//! The record is written before the item moves, so a failure or a stopped
-//! process can leave an orphan record but never a data entry without one.
-//! The record is not flushed to disk before the rename: after a power loss
-//! the rename may persist without the record, leaving a data entry that the
-//! Recycle Bin does not list.
+//! If the process stops or a step fails in between, the item is still in
+//! its folder and the bin gains at most an unused index file. The index file
+//! is not flushed before the rename, so a power loss at that point may keep
+//! the rename and lose the index contents: the item then sits in the bin
+//! directory without appearing in the Recycle Bin.
 
 use super::volume::wide;
 use std::ffi::OsString;
@@ -14,9 +14,9 @@ use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
 use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVE_FILE_FLAGS};
 
-/// Shell's own naming: six characters from this alphabet after `$I`/`$R`.
-const NAME_ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-const NAME_LEN: usize = 6;
+/// Shell names bin entries `$I`/`$R`, six upper-case letters or digits, then
+/// the item's extension.
+const SUFFIX_LEN: usize = 6;
 const NAME_ATTEMPTS: usize = 4;
 
 pub(super) enum Commit {
@@ -38,7 +38,7 @@ pub(super) fn commit(
         suffix
     });
     for _ in 0..NAME_ATTEMPTS {
-        let name = random_name();
+        let name = entry_suffix();
         let entry = |prefix: &str| {
             let mut file_name = OsString::from(prefix);
             file_name.push(&name);
@@ -57,7 +57,7 @@ pub(super) fn commit(
             let _ = std::fs::remove_file(&index);
             return Commit::Cancelled;
         }
-        // No replace and no copy: a same-volume rename, or nothing at all.
+        // Flags 0: the call fails if the target exists or is on another volume.
         let moved = unsafe {
             MoveFileExW(
                 windows::core::PCWSTR(wide(source).as_ptr()),
@@ -94,19 +94,23 @@ fn write_new(path: &PathBuf, record: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Collisions are resolved by `create_new` and the no-replace rename, so the
-/// name needs to be unpredictable enough to rarely collide, not secret.
-pub(super) fn random_name() -> String {
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-    hasher.write_u64(COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-    hasher.write_u64(super::index_record::now_filetime());
-    let mut bits = hasher.finish();
-    (0..NAME_LEN)
-        .map(|_| {
-            let character = NAME_ALPHABET[(bits % NAME_ALPHABET.len() as u64) as usize];
-            bits /= NAME_ALPHABET.len() as u64;
-            character as char
-        })
-        .collect()
+/// Uniqueness comes from `create_new` and the no-replace rename; the suffix
+/// only has to make a clash unlikely. In practice the standard library gives
+/// each `RandomState` different keys (randomly seeded per thread), so even an
+/// empty hash differs from call to call; nothing relies on that guarantee.
+pub(super) fn entry_suffix() -> String {
+    let mut seed = std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish();
+    let mut suffix = String::with_capacity(SUFFIX_LEN);
+    for _ in 0..SUFFIX_LEN {
+        let digit = (seed % 36) as u8;
+        seed /= 36;
+        suffix.push(if digit < 26 {
+            char::from(b'A' + digit)
+        } else {
+            char::from(b'0' + digit - 26)
+        });
+    }
+    suffix
 }
