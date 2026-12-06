@@ -121,6 +121,12 @@ pub(super) fn render_preview_panel_layout(
                             let (folder_summary, is_folder_size_loading, is_folder_size_failed) = if is_listing_view {
                                 // Tag view: skip folder_size_state, use pre-computed tag counts
                                 (None, false, false)
+                            } else if file.is_dir
+                                && file.drive_info.is_none()
+                                && !crate::infrastructure::folder_size_policy::sizes_available(&file.path)
+                            {
+                                // Folder sizes are off on this drive: shown as unavailable.
+                                (None, false, true)
                             } else if file.is_dir {
                                 let (summary, loading) = app
                                     .folder_size_state

@@ -80,6 +80,17 @@ impl StartupPreferences {
         // instead of 18 individual get_preference() calls.
         let prefs = app_state_db.get_all_preferences();
 
+        // Read by folder-size workers on other threads, so it lives in a
+        // process-wide value rather than in the app state.
+        crate::infrastructure::folder_size_policy::set(
+            crate::infrastructure::folder_size_policy::FolderSizeDrives::from_preference(
+                prefs
+                    .get(crate::infrastructure::folder_size_policy::PREFERENCE_KEY)
+                    .map(String::as_str)
+                    .unwrap_or_default(),
+            ),
+        );
+
         let sort_mode = prefs
             .get("sort_mode")
             .map(|s| SortMode::from_preference(s))

@@ -11,7 +11,7 @@ use date_filter::{
     formatted_date_cursor_index,
 };
 use eframe::egui;
-use filters::{category_label, format_exact_number};
+use filters::category_label;
 use mtt_search_protocol::search_pattern::SearchMode;
 use rust_i18n::t;
 use std::time::Duration;
@@ -20,6 +20,7 @@ pub(crate) mod actions;
 pub(crate) mod date_filter;
 mod engine_picker;
 pub(crate) mod filters;
+mod index_status;
 mod keyboard;
 mod layout;
 mod query_dispatch;
@@ -32,7 +33,6 @@ mod scrollbar;
 const INITIAL_PAGE_LIMIT: u32 = 100;
 const BACKDROP_ALPHA: u8 = 72;
 const SEARCH_LOADING_TIMEOUT_MS: u64 = 12_000;
-const SERVICE_STARTUP_GRACE_SECS: u64 = 8;
 
 pub(crate) fn modal_layer_id() -> egui::LayerId {
     egui::LayerId::new(
@@ -176,46 +176,7 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
                     if !engine_picker::render(ui, app) {
                         return;
                     }
-                    if !app.global_search.available {
-                        let service_starting = app.global_search.opened_at.elapsed()
-                            < Duration::from_secs(SERVICE_STARTUP_GRACE_SECS);
-                        ui.label(
-                            egui::RichText::new(if service_starting {
-                                t!("search.service_starting")
-                            } else {
-                                t!("search.service_offline")
-                            })
-                            .size(11.0)
-                            .color(if service_starting {
-                                egui::Color32::from_gray(120)
-                            } else {
-                                egui::Color32::from_rgb(200, 80, 80)
-                            }),
-                        );
-                    } else if app.global_search.total_indexed == 0 {
-                        ui.label(
-                            egui::RichText::new(&*t!("search.index_preparing"))
-                                .size(11.0)
-                                .color(egui::Color32::from_gray(120)),
-                        );
-                    } else {
-                        let headline = if app.global_search.indexing_in_progress {
-                            t!(
-                                "search.indexing_files",
-                                count = format_exact_number(app.global_search.total_indexed)
-                            )
-                        } else {
-                            t!(
-                                "search.indexed_files",
-                                count = format_exact_number(app.global_search.total_indexed)
-                            )
-                        };
-                        ui.label(
-                            egui::RichText::new(headline)
-                                .size(11.0)
-                                .color(egui::Color32::from_gray(120)),
-                        );
-                    }
+                    index_status::render(ui, &app.global_search);
                 });
 
                 ui.add_space(8.0);

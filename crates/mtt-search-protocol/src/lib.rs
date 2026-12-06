@@ -92,13 +92,13 @@ pub enum SearchRequest {
         cursor: Option<SearchCursor>,
         limit: u32,
     },
-    /// Drive letters whose indexing the user turned off.
+    /// Which drives are indexed.
     /// Appended to preserve the bincode discriminants of older requests.
     GetIndexingDrives,
-    /// Replace the set of drive letters whose indexing is turned off. The
-    /// service stops those indexers and deletes their saved index.
+    /// Replace which drives are indexed. The service stops the indexers of
+    /// drives turned off and deletes their saved index.
     SetIndexingDrives {
-        disabled: Vec<char>,
+        selection: IndexingDriveSelection,
     },
 }
 
@@ -238,8 +238,8 @@ impl SearchRequest {
                 return Err("drive letter must be an ASCII letter".to_string());
             }
         }
-        if let SearchRequest::SetIndexingDrives { disabled } = self {
-            validate_drive_letters(disabled)?;
+        if let SearchRequest::SetIndexingDrives { selection } = self {
+            selection.validate()?;
         }
         Ok(())
     }
@@ -279,8 +279,8 @@ pub enum SearchResponse {
     /// Matches the client may see. `complete` is false when the count stopped
     /// at its time budget, so `total` is only a lower bound.
     MatchCount { total: u32, complete: bool },
-    /// Drive letters whose indexing is turned off (uppercase, sorted).
-    IndexingDrives { disabled: Vec<char> },
+    /// Which drives are indexed.
+    IndexingDrives(IndexingDrivesState),
 }
 
 impl SearchResponse {
@@ -301,8 +301,8 @@ impl SearchResponse {
         if let SearchResponse::DiskAnalysis(snapshot) = self {
             snapshot.validate()?;
         }
-        if let SearchResponse::IndexingDrives { disabled } = self {
-            validate_drive_letters(disabled)?;
+        if let SearchResponse::IndexingDrives(state) = self {
+            state.validate()?;
         }
         Ok(())
     }

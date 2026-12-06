@@ -19,6 +19,7 @@ pub mod disk_cache;
 pub mod drive_watcher;
 pub(crate) mod everything_search;
 pub mod folder_compose;
+pub mod folder_size_policy;
 pub mod global_search;
 pub mod icon_disk_cache;
 pub mod indexing_drives;

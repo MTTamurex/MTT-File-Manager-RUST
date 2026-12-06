@@ -1,11 +1,12 @@
 //! Settings page that turns MTT indexing on or off per drive.
 
 use eframe::egui::{self, RichText};
-use mtt_search_protocol::VolumeStatus;
+use mtt_search_protocol::{IndexingDriveSelection, VolumeStatus};
 use rust_i18n::t;
 
 use crate::app::indexing_settings_state::SharedIndexingSaveState;
 use crate::app::ImageViewerApp;
+use crate::infrastructure::folder_size_policy::{self, FolderSizeDrives};
 use crate::infrastructure::indexing_drives;
 use crate::infrastructure::user_session_search::SessionVolumeStatus;
 use crate::infrastructure::windows::DriveType;
@@ -25,7 +26,13 @@ struct IndexStatuses<'a> {
     session: &'a [SessionVolumeStatus],
 }
 
-pub fn render_indexing_settings_section(ui: &mut egui::Ui, app: &ImageViewerApp) {
+/// A change made on the page this frame, applied once rendering is done.
+enum Change {
+    Indexing(IndexingDriveSelection),
+    FolderSizes(FolderSizeDrives),
+}
+
+pub fn render_indexing_settings_section(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
     settings_ui::section_header(
         ui,
         &t!("settings.indexing"),
@@ -34,7 +41,7 @@ pub fn render_indexing_settings_section(ui: &mut egui::Ui, app: &ImageViewerApp)
     secondary_label(ui, &t!("settings.indexing_effects"));
     ui.add_space(12.0);
 
-    let save_state = &app.global_search.indexing_save;
+    let save_state = app.global_search.indexing_save.clone();
     let (pending, error) = {
         let state = save_state.lock();
         (state.pending, state.error.clone())
@@ -54,12 +61,19 @@ pub fn render_indexing_settings_section(ui: &mut egui::Ui, app: &ImageViewerApp)
         ui.add_space(8.0);
     }
 
+    let selection = indexing_drives::selection();
+    let folder_sizes = folder_size_policy::current();
+    let mut change = None;
+    settings_ui::card_frame(ui.ctx()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        render_all_drives(ui, selection, folder_sizes, can_change, &mut change);
+    });
+    ui.add_space(6.0);
+
     let drives = local_drives(app);
     if drives.is_empty() {
         secondary_label(ui, &t!("settings.indexing_no_drives"));
-        return;
     }
-
     let statuses = IndexStatuses {
         service: &app.global_search.status_volumes,
         session: &app.global_search.session_status_volumes,
@@ -67,18 +81,66 @@ pub fn render_indexing_settings_section(ui: &mut egui::Ui, app: &ImageViewerApp)
     for drive in &drives {
         settings_ui::card_frame(ui.ctx()).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            render_drive(ui, drive, &statuses, can_change, save_state);
+            render_drive(
+                ui,
+                drive,
+                (selection, folder_sizes),
+                &statuses,
+                can_change,
+                &mut change,
+            );
         });
         ui.add_space(6.0);
     }
+
+    match change {
+        Some(Change::Indexing(selection)) => request_change(ui.ctx(), selection, &save_state),
+        Some(Change::FolderSizes(drives)) => {
+            folder_size_policy::set(drives);
+            app.save_folder_size_policy_preference();
+        }
+        None => {}
+    }
+}
+
+/// Switches for every drive at once, drives attached later included.
+fn render_all_drives(
+    ui: &mut egui::Ui,
+    selection: IndexingDriveSelection,
+    folder_sizes: FolderSizeDrives,
+    can_change: bool,
+    change: &mut Option<Change>,
+) {
+    let mut all_indexed = selection.all_enabled();
+    let toggled = ui
+        .add_enabled_ui(can_change, |ui| {
+            settings_ui::toggle_row(ui, &t!("settings.indexing_all_drives"), &mut all_indexed)
+        })
+        .inner;
+    if toggled {
+        *change = Some(Change::Indexing(IndexingDriveSelection::all(all_indexed)));
+    }
+    secondary_label(ui, &t!("settings.indexing_all_drives_description"));
+    ui.add_space(8.0);
+
+    let mut all_sizes = folder_sizes.all_on();
+    if settings_ui::toggle_row(
+        ui,
+        &t!("settings.indexing_all_folder_sizes"),
+        &mut all_sizes,
+    ) {
+        *change = Some(Change::FolderSizes(FolderSizeDrives::all(all_sizes)));
+    }
+    secondary_label(ui, &t!("settings.indexing_folder_sizes_description"));
 }
 
 fn render_drive(
     ui: &mut egui::Ui,
     drive: &DriveRow,
+    (selection, folder_sizes): (IndexingDriveSelection, FolderSizeDrives),
     statuses: &IndexStatuses<'_>,
     can_change: bool,
-    save_state: &SharedIndexingSaveState,
+    change: &mut Option<Change>,
 ) {
     let disabled = indexing_drives::is_disabled(drive.letter);
     let mut enabled = !disabled;
@@ -89,12 +151,20 @@ fn render_drive(
         })
         .inner;
     if toggled {
-        request_change(ui.ctx(), drive.letter, enabled, save_state);
+        *change = Some(Change::Indexing(
+            selection.with_drive(drive.letter, enabled),
+        ));
     }
-
     secondary_label(ui, &drive_status(drive.letter, disabled, statuses));
-    if disabled && drive.file_system.eq_ignore_ascii_case("NTFS") {
-        warning_label(ui, &t!("settings.indexing_folder_size_warning"));
+
+    if disabled {
+        ui.add_space(4.0);
+        let mut sizes = folder_sizes.is_on(drive.letter);
+        if settings_ui::toggle_row(ui, &t!("settings.indexing_drive_folder_sizes"), &mut sizes) {
+            *change = Some(Change::FolderSizes(
+                folder_sizes.with_drive(drive.letter, sizes),
+            ));
+        }
     }
 }
 
@@ -180,18 +250,12 @@ fn local_drives(app: &ImageViewerApp) -> Vec<DriveRow> {
     drives
 }
 
-/// Sends the new set to the service off the UI thread.
+/// Sends the new selection to the service off the UI thread.
 fn request_change(
     ctx: &egui::Context,
-    letter: char,
-    enable: bool,
+    selection: IndexingDriveSelection,
     save_state: &SharedIndexingSaveState,
 ) {
-    let mut disabled = indexing_drives::disabled_letters();
-    disabled.retain(|&existing| existing != letter);
-    if !enable {
-        disabled.push(letter);
-    }
     {
         let mut state = save_state.lock();
         state.pending = true;
@@ -202,7 +266,7 @@ fn request_change(
     let spawned = std::thread::Builder::new()
         .name("indexing-drives-save".into())
         .spawn(move || {
-            let result = indexing_drives::save_to_service(disabled);
+            let result = indexing_drives::save_to_service(selection);
             let mut state = thread_state.lock();
             state.pending = false;
             if let Err(error) = result {

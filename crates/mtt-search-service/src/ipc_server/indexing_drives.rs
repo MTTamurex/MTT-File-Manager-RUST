@@ -2,7 +2,7 @@
 
 use windows::Win32::Foundation::HANDLE;
 
-use mtt_search_protocol::{SearchResponse, DRIVE_INDEXING_DISABLED};
+use mtt_search_protocol::{IndexingDriveSelection, SearchResponse, DRIVE_INDEXING_DISABLED};
 
 use crate::volume_lifecycle::VolumeLifecycle;
 
@@ -16,11 +16,15 @@ pub(super) fn handle_get(pipe: HANDLE, lifecycle: &VolumeLifecycle) {
     send_current(pipe, lifecycle);
 }
 
-pub(super) fn handle_set(pipe: HANDLE, lifecycle: &VolumeLifecycle, disabled: &[char]) {
+pub(super) fn handle_set(
+    pipe: HANDLE,
+    lifecycle: &VolumeLifecycle,
+    selection: IndexingDriveSelection,
+) {
     if !require_trusted_metadata_client(pipe, "SetIndexingDrives") {
         return;
     }
-    if let Err(error) = lifecycle.drive_selection().set(disabled) {
+    if let Err(error) = lifecycle.drive_selection().set(selection) {
         eprintln!(
             "[IPC] SetIndexingDrives failed: {}",
             crate::redact_paths(&error)
@@ -32,8 +36,9 @@ pub(super) fn handle_set(pipe: HANDLE, lifecycle: &VolumeLifecycle, disabled: &[
         return;
     }
     eprintln!(
-        "[SERVICE] Indexing disabled for drives: {:?}",
-        lifecycle.drive_selection().disabled_letters()
+        "[SERVICE] Indexing selection: default_on={} exceptions={:?}",
+        selection.index_by_default,
+        mtt_search_protocol::drive_letters(selection.exceptions)
     );
     // Discovery stops indexers of newly disabled drives and starts the ones
     // turned back on.
@@ -61,8 +66,6 @@ pub(super) fn reject_if_disabled(
 fn send_current(pipe: HANDLE, lifecycle: &VolumeLifecycle) {
     let _ = send_response(
         pipe,
-        &SearchResponse::IndexingDrives {
-            disabled: lifecycle.drive_selection().disabled_letters(),
-        },
+        &SearchResponse::IndexingDrives(lifecycle.drive_selection().state()),
     );
 }

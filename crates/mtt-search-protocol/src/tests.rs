@@ -272,7 +272,7 @@ fn regex_requests_leave_existing_wire_discriminants_unchanged() {
         (
             13,
             SearchRequest::SetIndexingDrives {
-                disabled: vec!['D', 'E'],
+                selection: IndexingDriveSelection::all(false).with_drive('C', true),
             },
         ),
     ]);
@@ -430,24 +430,31 @@ fn subtree_query_validates_root_and_limit() {
 }
 
 #[test]
-fn indexing_drives_messages_round_trip_and_validate_letters() {
-    let response = SearchResponse::IndexingDrives {
-        disabled: vec!['D', 'E'],
+fn indexing_drives_messages_round_trip_and_validate_masks() {
+    let state = IndexingDrivesState {
+        selection: IndexingDriveSelection::all(true).with_drive('D', false),
+        to_index: Some(0),
     };
-    let frame = encode_message(&response).unwrap();
+    let frame = encode_message(&SearchResponse::IndexingDrives(state)).unwrap();
     let decoded: SearchResponse = decode_message(&frame[4..]).unwrap();
     decoded.validate().unwrap();
-    let SearchResponse::IndexingDrives { disabled } = decoded else {
+    let SearchResponse::IndexingDrives(decoded) = decoded else {
         panic!("unexpected variant");
     };
-    assert_eq!(disabled, vec!['D', 'E']);
+    assert_eq!(decoded, state);
 
-    let bad_request = SearchRequest::SetIndexingDrives {
-        disabled: vec!['1'],
+    let bad = IndexingDriveSelection {
+        index_by_default: true,
+        exceptions: u32::MAX,
     };
-    assert!(bad_request.validate().is_err());
-    let bad_response = SearchResponse::IndexingDrives {
-        disabled: vec!['A'; DRIVE_LETTER_COUNT + 1],
+    assert!(SearchRequest::SetIndexingDrives { selection: bad }
+        .validate()
+        .is_err());
+    let bad_state = IndexingDrivesState {
+        selection: IndexingDriveSelection::all(true),
+        to_index: Some(u32::MAX),
     };
-    assert!(bad_response.validate().is_err());
+    assert!(SearchResponse::IndexingDrives(bad_state)
+        .validate()
+        .is_err());
 }

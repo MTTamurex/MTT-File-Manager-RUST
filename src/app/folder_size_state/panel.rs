@@ -45,7 +45,8 @@ impl FolderSizeState {
     /// All automatic details-panel requests share deduplication, debounce and
     /// failure backoff. Deferring a request must not cancel another active scan.
     pub fn request_panel_refresh(&mut self, path: PathBuf, now: Instant) -> bool {
-        if self.delete_activity.affects(&path)
+        if !crate::infrastructure::folder_size_policy::sizes_available(&path)
+            || self.delete_activity.affects(&path)
             || self.loading.contains(&path)
             || self.pending_revalidation.contains_key(&path)
             || self

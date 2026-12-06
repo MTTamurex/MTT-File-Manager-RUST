@@ -116,13 +116,34 @@ impl InitialIndexingNotice {
 }
 
 fn initial_indexing_complete(available: bool, volumes: &[VolumeStatus]) -> bool {
-    available && !volumes.is_empty() && volumes.iter().all(|volume| volume.state == "ready")
+    indexing_complete(
+        available,
+        volumes,
+        crate::infrastructure::indexing_drives::indexes_nothing(),
+    )
+}
+
+/// With every drive's indexing turned off there is nothing to wait for.
+fn indexing_complete(available: bool, volumes: &[VolumeStatus], indexes_nothing: bool) -> bool {
+    available
+        && if volumes.is_empty() {
+            indexes_nothing
+        } else {
+            volumes.iter().all(|volume| volume.state == "ready")
+        }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{InitialIndexingNotice, InitialIndexingNoticeEvent};
+    use super::{indexing_complete, InitialIndexingNotice, InitialIndexingNoticeEvent};
     use mtt_search_protocol::VolumeStatus;
+
+    #[test]
+    fn no_volume_is_complete_only_when_no_drive_is_indexed() {
+        assert!(!indexing_complete(true, &[], false));
+        assert!(indexing_complete(true, &[], true));
+        assert!(!indexing_complete(false, &[], true));
+    }
 
     fn volume(state: &str, sizes_loading: bool) -> VolumeStatus {
         VolumeStatus {

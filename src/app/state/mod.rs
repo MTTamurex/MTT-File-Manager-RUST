@@ -795,6 +795,10 @@ pub struct ImageViewerApp {
     // and flush no more than once per second.
     pub preferences_dirty: bool,
     pub(crate) global_search_engine_dirty: bool,
+    /// The folder-size setting for unindexed drives changed in this window.
+    pub(crate) folder_size_policy_dirty: bool,
+    /// Drives without folder sizes when last checked, one bit per letter.
+    pub(crate) folder_size_unavailable_drives: u32,
     pub preferences_last_save: Instant,
 
     // Media player volume â€” session-level (updated on slider/keyboard changes, saved to disk on exit)

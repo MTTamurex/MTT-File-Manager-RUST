@@ -86,6 +86,10 @@ pub(super) fn render_results_panel(
             search.empty_results_loading_since = None;
             Some(if empty_query {
                 t!("search.esc_to_close")
+            } else if search.results.is_empty() && super::index_status::mtt_searches_nothing(search)
+            {
+                // Not "no results": there was nothing to search.
+                t!("search.indexing_off")
             } else if search.results.is_empty() {
                 t!("search.no_results")
             } else {

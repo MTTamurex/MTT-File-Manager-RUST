@@ -339,6 +339,7 @@ fn spawn_indexers_for_discovered_volumes(
     lifecycle.reconcile_discovered_volumes(&discovered);
     handle_notifications.reconcile(&discovered);
 
+    let mut indexed = Vec::with_capacity(discovered.len());
     for volume in discovered {
         startup_trace::event(
             Some(volume.drive_letter),
@@ -356,6 +357,7 @@ fn spawn_indexers_for_discovered_volumes(
             );
             continue;
         }
+        indexed.push(volume.drive_letter);
         volume_indexers::spawn_volume_indexer(
             volume,
             lifecycle,
@@ -366,6 +368,8 @@ fn spawn_indexers_for_discovered_volumes(
         );
     }
 
+    // Lets clients tell "nothing to index" from "still starting".
+    lifecycle.drive_selection().record_discovered(&indexed);
     delete_disabled_indexes(lifecycle, indexing_progress, db, workers);
 }
 

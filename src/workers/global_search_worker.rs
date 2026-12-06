@@ -109,7 +109,10 @@ pub enum GlobalSearchResponse {
     },
     /// Service availability status.
     Status {
+        /// The service answers, or this app's own index has items.
         available: bool,
+        /// The service itself answers.
+        service_available: bool,
         total_indexed: u64,
         session_total_indexed: u64,
         indexing_in_progress: bool,
@@ -179,7 +182,7 @@ fn status_poll_interval(
 
     Some(
         if !service_available
-            || volumes.is_empty()
+            || (volumes.is_empty() && !crate::infrastructure::indexing_drives::indexes_nothing())
             || volumes.iter().any(|volume| {
                 volume_is_actively_scanning(volume) || volume_is_preparing_folder_sizes(volume)
             })
@@ -322,6 +325,7 @@ fn refresh_and_send_status(
 
     let _ = sender.send(GlobalSearchResponse::Status {
         available,
+        service_available: *last_known_available,
         total_indexed,
         session_total_indexed: local_total,
         indexing_in_progress,

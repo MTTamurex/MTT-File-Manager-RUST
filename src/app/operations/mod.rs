@@ -43,6 +43,7 @@ pub mod folder_access;
 mod folder_group_ops;
 pub mod folder_loading;
 pub mod folder_lock_ops;
+mod folder_size_availability;
 mod folder_timestamps;
 pub mod global_search;
 pub mod icons;

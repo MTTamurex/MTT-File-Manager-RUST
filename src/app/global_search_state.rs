@@ -170,7 +170,10 @@ pub struct GlobalSearchState {
     pub requested_limit: u32,
     /// Where the next page starts; `None` once every result is loaded.
     pub(crate) next_page: Option<crate::workers::global_search_worker::PageCursor>,
+    /// The service answers, or this app's own index has items.
     pub available: bool,
+    /// The search service itself answers.
+    pub(crate) service_available: bool,
     pub last_check: Instant,
     pub last_status_received_at: Instant,
     pub last_progress_advance_at: Instant,
@@ -343,6 +346,7 @@ impl GlobalSearchState {
             requested_limit: 500,
             next_page: None,
             available: false,
+            service_available: false,
             last_check: Instant::now(),
             last_status_received_at: Instant::now(),
             last_progress_advance_at: Instant::now(),

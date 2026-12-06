@@ -153,6 +153,7 @@ impl ImageViewerApp {
                 }
                 GlobalSearchResponse::Status {
                     available,
+                    service_available,
                     total_indexed,
                     session_total_indexed,
                     indexing_in_progress,
@@ -165,6 +166,7 @@ impl ImageViewerApp {
                         || status_volumes_changed(&self.global_search.status_volumes, &volumes);
 
                     self.global_search.available = available;
+                    self.global_search.service_available = service_available;
                     self.global_search.total_indexed = total_indexed;
                     self.global_search.session_total_indexed = session_total_indexed;
                     self.global_search.indexing_in_progress = indexing_in_progress;

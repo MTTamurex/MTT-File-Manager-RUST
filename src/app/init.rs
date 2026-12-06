@@ -890,6 +890,8 @@ impl ImageViewerApp {
             // PREFERENCES DEBOUNCE
             preferences_dirty: false,
             global_search_engine_dirty: false,
+            folder_size_policy_dirty: false,
+            folder_size_unavailable_drives: 0,
             preferences_last_save: Instant::now(),
 
             session_volume,

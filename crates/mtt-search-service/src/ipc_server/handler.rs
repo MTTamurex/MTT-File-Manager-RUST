@@ -325,8 +325,8 @@ pub(super) fn handle_client_with_verifier(
         SearchRequest::GetIndexingDrives => {
             super::indexing_drives::handle_get(pipe, volume_lifecycle);
         }
-        SearchRequest::SetIndexingDrives { disabled } => {
-            super::indexing_drives::handle_set(pipe, volume_lifecycle, &disabled);
+        SearchRequest::SetIndexingDrives { selection } => {
+            super::indexing_drives::handle_set(pipe, volume_lifecycle, selection);
         }
         SearchRequest::WarmIndex => {
             if !require_trusted_metadata_client(pipe, "WarmIndex") {

@@ -12,6 +12,10 @@ use crate::infrastructure::indexing_drives;
 /// Error of [`query`] telling the caller to use the local scan.
 pub(super) const USE_LOCAL_SCAN: &str = "use local folder size scan";
 
+/// Error of [`query`] for a drive whose indexing is off and whose folder
+/// sizes the user did not turn on: no local scan either.
+const FOLDER_SIZES_OFF: &str = "Folder sizes are off for this drive";
+
 type Sizes = (u64, u64, u64);
 
 /// Folder size from the service, or `Err(USE_LOCAL_SCAN)` when the index of
@@ -29,22 +33,32 @@ pub(super) fn query(
                 indexing_drives::finish_reindex_for_path(path);
                 Ok(sizes)
             }
+            Err(error) if note_disabled(path, &error) => Err(local_scan_or_off(path)),
             Err(error) => {
-                note_disabled(path, &error);
                 log::debug!("[FOLDER-SIZE] Index being rebuilt, local scan: {error}");
                 Err(USE_LOCAL_SCAN.to_string())
             }
         };
     }
     match query_with_retry(path, cancel) {
-        Err(error) if note_disabled(path, &error) => Err(USE_LOCAL_SCAN.to_string()),
+        Err(error) if note_disabled(path, &error) => Err(local_scan_or_off(path)),
         result => result,
+    }
+}
+
+/// A drive found to have indexing off only gets the local scan when the user
+/// turned its folder sizes on.
+fn local_scan_or_off(path: &Path) -> String {
+    if crate::infrastructure::folder_size_policy::sizes_available(path) {
+        USE_LOCAL_SCAN.to_string()
+    } else {
+        FOLDER_SIZES_OFF.to_string()
     }
 }
 
 /// The service refused the folder because its drive has indexing off, which
 /// the app's copy of the setting did not know yet. Records it so the next
-/// requests go straight to the local scan.
+/// requests skip the service.
 fn note_disabled(path: &Path, error: &str) -> bool {
     if error != mtt_search_protocol::DRIVE_INDEXING_DISABLED {
         return false;
@@ -58,15 +72,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn disabled_drive_refusal_switches_to_local_scan_and_other_errors_pass_through() {
+    fn disabled_drive_refusal_follows_the_folder_size_setting() {
         let cancel = Arc::new(AtomicBool::new(false));
         let path = Path::new(r"Q:\folder");
 
         let refused = query(path, &cancel, |_, _| {
             Err(mtt_search_protocol::DRIVE_INDEXING_DISABLED.to_string())
         });
-        assert_eq!(refused, Err(USE_LOCAL_SCAN.to_string()));
+        // Folder sizes on drives without indexing are off by default.
+        assert_eq!(refused, Err(FOLDER_SIZES_OFF.to_string()));
         assert!(indexing_drives::is_disabled_for_path(path));
+
+        let policy = crate::infrastructure::folder_size_policy::current();
+        crate::infrastructure::folder_size_policy::set(policy.with_drive('Q', true));
+        let refused = query(path, &cancel, |_, _| {
+            Err(mtt_search_protocol::DRIVE_INDEXING_DISABLED.to_string())
+        });
+        assert_eq!(refused, Err(USE_LOCAL_SCAN.to_string()));
 
         let failed = query(path, &cancel, |_, _| Err("Volume not indexed".to_string()));
         assert_eq!(failed, Err("Volume not indexed".to_string()));

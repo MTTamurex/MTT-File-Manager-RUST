@@ -95,6 +95,8 @@ impl FolderSizeState {
                         && !is_archive_extension(&item.name)
                         && item.drive_info.is_none()
                         && !item.is_recycle_item()
+                        // Untracked folders have no size and sort after the others.
+                        && crate::infrastructure::folder_size_policy::sizes_available(&item.path)
                 })
                 .map(|item| item.path.clone()),
         );

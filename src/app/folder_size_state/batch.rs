@@ -43,6 +43,14 @@ impl FolderSizeState {
         for path in self.pending_revalidation.keys() {
             sizes.remove(&normalize_tag_path_key(path));
         }
+        // Sizes cached before a drive lost folder sizes must not be exported.
+        if crate::infrastructure::folder_size_policy::unavailable_mask() != 0 {
+            sizes.retain(|key, _| {
+                crate::infrastructure::folder_size_policy::sizes_available(std::path::Path::new(
+                    key,
+                ))
+            });
+        }
         sizes
     }
 
@@ -84,7 +92,8 @@ impl FolderSizeState {
     ) -> Result<bool, std::sync::mpsc::SendError<BatchSizeRequest>> {
         // All producers share the same bound. Deferred revalidation keeps its
         // first deadline, so continuous notifications cannot postpone retries.
-        if self.delete_activity.affects(&path)
+        if !crate::infrastructure::folder_size_policy::sizes_available(&path)
+            || self.delete_activity.affects(&path)
             || self.batch_loading.contains(&path)
             || self.loading.contains(&path)
             || self.pending_revalidation.contains_key(&path)

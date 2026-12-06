@@ -934,18 +934,18 @@ mod tests {
 
     #[test]
     fn delete_volume_reports_whether_anything_was_removed() {
-        // 'L' is used by no other test that writes binary index files.
+        // No other service test uses drive G:, so no test races on its files.
         init_data_dir_for_tests();
         let directory = unique_test_directory();
         std::fs::create_dir_all(&directory).unwrap();
         let db = IndexDb::open(&directory.join("search-index.db")).unwrap();
 
-        assert_eq!(db.delete_volume('L'), Ok(false));
+        assert_eq!(db.delete_volume('G'), Ok(false));
 
-        std::fs::write(binary::index_path('L'), b"index").unwrap();
-        assert_eq!(db.delete_volume('L'), Ok(true));
-        assert!(!binary::index_path('L').exists());
-        assert_eq!(db.delete_volume('L'), Ok(false));
+        std::fs::write(binary::index_path('G'), b"index").unwrap();
+        assert_eq!(db.delete_volume('G'), Ok(true));
+        assert!(!binary::index_path('G').exists());
+        assert_eq!(db.delete_volume('G'), Ok(false));
 
         drop(db);
         std::fs::remove_dir_all(directory).unwrap();

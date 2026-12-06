@@ -101,6 +101,10 @@ impl FolderSizeState {
                 summary.total_size = summary.total_size.saturating_add(item.size);
                 continue;
             }
+            if !crate::infrastructure::folder_size_policy::sizes_available(&item.path) {
+                summary.unavailable_items += 1;
+                continue;
+            }
             if self.delete_activity.affects(&item.path) {
                 summary.suspended_folders += 1;
                 // Retain a last confirmed value for display only, not a new scan.

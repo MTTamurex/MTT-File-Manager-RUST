@@ -88,6 +88,11 @@ impl ImageViewerApp {
         self.enqueue_preferences();
     }
 
+    pub(crate) fn save_folder_size_policy_preference(&mut self) {
+        self.folder_size_policy_dirty = true;
+        self.save_preferences_async();
+    }
+
     pub(crate) fn save_global_search_engine_preference(&mut self) {
         self.global_search_engine_dirty = true;
         self.save_preferences_async();
@@ -119,9 +124,17 @@ impl ImageViewerApp {
                 self.global_search.engine.preference_value().to_owned(),
             ));
         }
+        // Same rule: only a change made in this window writes the key.
+        if self.folder_size_policy_dirty {
+            snapshot.push((
+                crate::infrastructure::folder_size_policy::PREFERENCE_KEY,
+                crate::infrastructure::folder_size_policy::current().to_preference(),
+            ));
+        }
         let id = self.preference_writer.as_mut()?.submit(snapshot)?;
         self.preferences_dirty = false;
         self.global_search_engine_dirty = false;
+        self.folder_size_policy_dirty = false;
         Some(id)
     }
 

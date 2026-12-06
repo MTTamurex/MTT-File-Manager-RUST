@@ -8,6 +8,9 @@ use eframe::egui::{self, Color32, FontId, Pos2, Rect, Ui};
 /// The same cache-only size is used by painting and automatic-width invalidation.
 pub(super) fn cached_size(item: &FileEntry, ctx: &ListViewContext) -> Option<u64> {
     if item.is_dir && !item.is_archive() {
+        if !crate::infrastructure::folder_size_policy::sizes_available(&item.path) {
+            return None;
+        }
         ctx.folder_size_display_cache
             .peek(&item.path)
             .map(|confirmed| confirmed.size)
@@ -90,6 +93,7 @@ pub(super) fn text(
         ColumnId::Size if item.is_dir && !item.is_archive() => {
             // A display-only old value must never suppress a fresh request.
             if enqueue
+                && crate::infrastructure::folder_size_policy::sizes_available(&item.path)
                 && !ctx.folder_size_cache.contains(&item.path)
                 && !ctx.folder_sort_sizes.contains_key(&item.path)
                 && !ctx.folder_size_batch_loading.contains(&item.path)
