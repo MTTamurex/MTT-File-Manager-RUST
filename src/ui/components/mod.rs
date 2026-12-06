@@ -28,6 +28,8 @@ pub mod media_preview;
 pub mod mpv;
 pub mod mpv_preview;
 pub mod organizer_settings;
+pub(crate) mod recycle_bin_repair_list;
+pub mod recycle_bin_repair_modal;
 #[cfg(feature = "online-updates")]
 pub(crate) mod release_notes;
 pub(crate) mod selection_controls;

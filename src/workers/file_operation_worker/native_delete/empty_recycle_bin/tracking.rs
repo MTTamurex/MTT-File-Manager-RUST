@@ -16,8 +16,16 @@ enum ItemState {
     Failed,
 }
 
+/// What the operation removes, for its failure message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Scope {
+    WholeBin,
+    SelectedItems,
+}
+
 pub(super) struct Tracking {
     pub(super) operation: Arc<CopyOperation>,
+    scope: Scope,
     items: Mutex<Vec<ItemState>>,
     finish_error: Mutex<Option<HRESULT>>,
     callback_results: Mutex<BTreeMap<(i32, bool), usize>>,
@@ -25,8 +33,13 @@ pub(super) struct Tracking {
 
 impl Tracking {
     pub(super) fn new(operation: Arc<CopyOperation>, total: usize) -> Self {
+        Self::with_scope(operation, total, Scope::WholeBin)
+    }
+
+    pub(super) fn with_scope(operation: Arc<CopyOperation>, total: usize, scope: Scope) -> Self {
         Self {
             operation,
+            scope,
             items: Mutex::new(vec![ItemState::Pending; total]),
             finish_error: Mutex::new(None),
             callback_results: Mutex::new(BTreeMap::new()),
@@ -105,6 +118,27 @@ impl Tracking {
         }
     }
 
+    /// The entry's data entry is gone, checked on disk: everything it held
+    /// was removed. An error Shell reported first does not stand — it reports
+    /// an access denial before its elevation prompt and then removes the
+    /// same entry elevated. A partly removed folder keeps its data entry.
+    pub(super) fn confirm_gone(&self, index: usize) {
+        let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
+        let progress = self.operation.deletion.as_ref().unwrap();
+        match items[index] {
+            ItemState::Removed => {}
+            ItemState::Failed => {
+                items[index] = ItemState::Removed;
+                progress.failures.fetch_sub(1, Ordering::Relaxed);
+                progress.removed();
+            }
+            ItemState::Pending => {
+                items[index] = ItemState::Removed;
+                progress.removed();
+            }
+        }
+    }
+
     pub(super) fn outcome(&self, result: Result<bool>) -> Outcome {
         // Aggregate codes only: never log Shell item names, identities or paths.
         for (&(code, is_root), &count) in self
@@ -150,7 +184,7 @@ impl Tracking {
                 messages.push(rust_i18n::t!("delete_engine.failed", count = failures).to_string());
             }
             if let Some(code) = operation_error {
-                messages.push(error_message(&Error::from_hresult(code)));
+                messages.push(error_message(self.scope, &Error::from_hresult(code)));
             }
             if unconfirmed {
                 messages
@@ -181,10 +215,13 @@ pub(super) fn is_cancellation(result: HRESULT) -> bool {
         || result == HRESULT::from_win32(ERROR_CANCELLED.0)
 }
 
-pub(super) fn error_message(error: &Error) -> String {
-    rust_i18n::t!(
-        "operations.empty_recycle_bin_failed",
-        error = error.to_string()
-    )
+pub(super) fn error_message(scope: Scope, error: &Error) -> String {
+    let error = error.to_string();
+    match scope {
+        Scope::WholeBin => rust_i18n::t!("operations.empty_recycle_bin_failed", error = error),
+        Scope::SelectedItems => {
+            rust_i18n::t!("operations.delete_recycle_bin_items_failed", error = error)
+        }
+    }
     .to_string()
 }

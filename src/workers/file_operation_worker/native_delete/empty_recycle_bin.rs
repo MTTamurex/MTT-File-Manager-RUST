@@ -6,7 +6,9 @@ use crate::infrastructure::windows::recycle_bin;
 use std::sync::{atomic::Ordering, mpsc::Sender, Arc};
 mod identity;
 mod live_progress;
+mod physical;
 mod reconciliation;
+mod removal;
 mod selected_items;
 mod sink;
 mod tracking;
@@ -66,7 +68,7 @@ fn handle_shell(
         let message = if tracking::is_cancellation(error.code()) {
             rust_i18n::t!("operations.error_cancelled").to_string()
         } else {
-            tracking::error_message(&error)
+            tracking::error_message(tracking::Scope::WholeBin, &error)
         };
         let _ = sender.send(FileOperationResult::OperationFailed { message });
     }
@@ -121,7 +123,8 @@ fn handle(hwnd: SendHwnd, runtime: &Arc<CopyRuntime>) {
                 } else {
                     OutcomeKind::Failed
                 },
-                message: (!cancelled).then(|| tracking::error_message(&error)),
+                message: (!cancelled)
+                    .then(|| tracking::error_message(tracking::Scope::WholeBin, &error)),
             });
             return;
         }
@@ -148,17 +151,13 @@ fn handle(hwnd: SendHwnd, runtime: &Arc<CopyRuntime>) {
 
     let snapshot = reconciliation::Snapshot::capture(&items);
     let tracking = Arc::new(tracking::Tracking::new(operation.clone(), total));
-    let sink = sink::global(tracking.clone());
-    let result = recycle_bin::delete_recycle_bin_items_with_progress(
-        hwnd.0,
-        &items,
-        &sink,
-        |index, item| sink::item(tracking.clone(), index, item),
-        || operation.progress.is_cancelled(),
-    );
+    let result = removal::remove(&items, &snapshot, &tracking, hwnd);
     snapshot.reconcile(&tracking);
+    recycle_bin::index_cleanup::settle(snapshot.data_files());
     job.finish(tracking.outcome(result));
 }
 
+#[cfg(test)]
+mod measurements;
 #[cfg(test)]
 mod tests;

@@ -939,6 +939,7 @@ pub fn handle_context_menu(app: &mut ImageViewerApp, ctx: &egui::Context) {
                     }
                 }
                 -54 => app.empty_recycle_bin(),
+                -55 => app.start_recycle_bin_repair(),
                 -60 => {
                     // L-12: .to_string() breaks the Cow borrow before the mutable call
                     let path = context_menu

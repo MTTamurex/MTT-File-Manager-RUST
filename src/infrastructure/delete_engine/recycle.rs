@@ -180,7 +180,10 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
             && !self.operation.progress.is_cancelled()
             && !self.tracking.stopped.load(Ordering::Relaxed)
         {
-            progress.failed();
+            // Not counted here: Shell reports an access denial before its
+            // elevation prompt and then recycles the same item elevated. A
+            // selected root still unconfirmed at the end is counted once by
+            // the caller.
             self.tracking.failed(path.as_deref());
         }
         self.completed.record(
@@ -299,6 +302,26 @@ mod tests {
             FOF_NOCONFIRMATION | FOF_NOERRORUI
         );
         assert_ne!(flags & FOFX_EARLYFAILURE, FILEOPERATION_FLAGS(0));
+    }
+
+    #[test]
+    fn a_denied_attempt_is_not_counted_before_the_batch_outcome() {
+        use crate::infrastructure::copy_engine::CopyRuntime;
+        use windows::Win32::Foundation::E_ACCESSDENIED;
+        let runtime = CopyRuntime::default();
+        let job = runtime.start_delete(vec![PathBuf::from("source/file.txt")], false);
+        let sink: IFileOperationProgressSink = Sink {
+            operation: job.operation.clone(),
+            removed: Arc::new(|_| {}),
+            tracking: Arc::new(BatchTracking::new(&[PathBuf::from("source/file.txt")])),
+            completed: Default::default(),
+        }
+        .into();
+        // Shell may retry this item elevated and succeed afterwards.
+        let _ = unsafe { sink.PostDeleteItem(0, None, E_ACCESSDENIED, None) };
+        let deletion = job.operation.deletion.as_ref().unwrap();
+        assert_eq!(deletion.failures.load(Ordering::Relaxed), 0);
+        assert!(!job.operation.progress.is_cancelled());
     }
 
     #[test]

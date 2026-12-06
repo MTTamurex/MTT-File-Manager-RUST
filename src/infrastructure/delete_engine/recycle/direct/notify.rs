@@ -16,7 +16,7 @@ pub(super) fn item_removed(original_path: &Path, is_dir: bool) {
     unsafe { SHChangeNotify(event, SHCNF_PATHW, Some(path.as_ptr().cast()), None) };
 }
 
-pub(super) fn bin_changed(bin_dir: &Path) {
+pub(crate) fn bin_changed(bin_dir: &Path) {
     let path = wide(bin_dir);
     unsafe {
         SHChangeNotify(
@@ -31,7 +31,7 @@ pub(super) fn bin_changed(bin_dir: &Path) {
 /// Switches the desktop Recycle Bin icon between empty and full. Our
 /// bindings lack this shell32 function, so it is looked up at run time; if
 /// the lookup fails, only the icon is left out of date.
-pub(super) fn bin_icon_changed() {
+pub(crate) fn bin_icon_changed() {
     unsafe {
         let Ok(shell32) = GetModuleHandleW(w!("shell32.dll")) else {
             return;

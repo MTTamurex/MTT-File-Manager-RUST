@@ -279,6 +279,12 @@ pub struct ImageViewerApp {
     pub is_loading_folder: bool,
     pub loading_started_at: Instant, // Track when loading started for timeout safety
     pub(crate) recycle_bin_refresh_pending_at: Option<Instant>,
+    /// Fingerprint of this account's bin directories when the view last
+    /// loaded; a change notification reloads only if it differs.
+    pub(crate) recycle_bin_fingerprint: Option<u64>,
+    /// A fingerprint being computed, and whether a difference must reload.
+    pub(crate) recycle_bin_fingerprint_check:
+        Option<(std::sync::mpsc::Receiver<Option<u64>>, bool)>,
 
     // Async rebuild (filter/sort) to keep UI smooth during heavy loads
     pub items_rebuild_sender: Sender<ItemsRebuildResult>,
@@ -638,6 +644,9 @@ pub struct ImageViewerApp {
 
     /// Path to select and scroll to after folder reload completes (e.g., after rename)
     pub pending_select_path: Option<PathBuf>,
+    /// Recycle Bin items that were selected before a refresh, selected again
+    /// as they load.
+    pub(crate) pending_recycle_bin_selection: Option<FxHashSet<PathBuf>>,
 
     // Throttle for keyboard navigation (prevents scroll desync when holding arrow keys)
     pub last_keyboard_nav: Instant,
@@ -929,6 +938,10 @@ pub struct ImageViewerApp {
 
     // CLEANUP FEATURE (scan → review → delete junk files/folders)
     pub cleanup_state: crate::app::cleanup_state::CleanupState,
+
+    // RECYCLE BIN CHECK AND REPAIR (scan → review → recover or delete)
+    pub(crate) recycle_bin_repair_state:
+        crate::app::recycle_bin_repair_state::RecycleBinRepairState,
 
     // BULK THUMBNAIL SCAN
     pub bulk_thumbnail_scanning: Arc<AtomicBool>,

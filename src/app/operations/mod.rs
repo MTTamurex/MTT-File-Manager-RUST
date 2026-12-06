@@ -65,6 +65,7 @@ mod preview_lifecycle;
 pub(crate) mod quick_access_ops;
 pub mod rectangle_selection;
 pub mod recycle_bin_ops;
+pub mod recycle_bin_repair_ops;
 pub mod selection;
 mod selection_size;
 pub mod shutdown;

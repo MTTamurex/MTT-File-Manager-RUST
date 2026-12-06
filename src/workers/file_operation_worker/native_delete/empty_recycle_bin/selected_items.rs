@@ -1,8 +1,9 @@
 //! Permanently remove only explicitly selected Recycle Bin namespace items.
 use super::{
-    identity, live_progress::LiveProgress, reconciliation, sink, tracking, RefreshOnDrop, Running,
+    identity, live_progress::LiveProgress, physical, physical::Selection, reconciliation, removal,
+    tracking, RefreshOnDrop, Running,
 };
-use crate::infrastructure::copy_engine::{CopyRuntime, Outcome, OutcomeKind};
+use crate::infrastructure::copy_engine::{CopyOperation, CopyRuntime, Outcome, OutcomeKind};
 use crate::infrastructure::delete_engine::confirmation;
 use crate::infrastructure::windows::recycle_bin::{self, RecycleBinShellItem};
 use crate::workers::file_operation_worker::{FileOperationRequest, FileOperationResult, SendHwnd};
@@ -57,7 +58,8 @@ fn handle(paths: &[PathBuf], hwnd: SendHwnd, runtime: &Arc<CopyRuntime>) {
                 } else {
                     OutcomeKind::Failed
                 },
-                message: (!cancelled).then(|| tracking::error_message(&error)),
+                message: (!cancelled)
+                    .then(|| tracking::error_message(tracking::Scope::SelectedItems, &error)),
             });
             return;
         }
@@ -80,29 +82,52 @@ fn handle(paths: &[PathBuf], hwnd: SendHwnd, runtime: &Arc<CopyRuntime>) {
         });
         return;
     }
-
-    let snapshot = reconciliation::Snapshot::capture(&selected);
-    let tracking = Arc::new(tracking::Tracking::new(operation.clone(), total));
-    let sink = sink::global(tracking.clone());
-    let observer = LiveProgress::start(snapshot.clone(), tracking.clone()).ok();
-    let result = recycle_bin::delete_recycle_bin_items_with_progress(
-        hwnd.0,
-        &selected,
-        &sink,
-        |index, item| sink::item(tracking.clone(), index, item),
-        || operation.progress.is_cancelled(),
-    );
-    drop(observer);
-    snapshot.reconcile(&tracking);
-    job.finish(tracking.outcome(result));
+    job.finish(remove(&selected, hwnd, operation));
 }
 
-fn select_items(
+/// Removes confirmed selections and returns the verified outcome.
+pub(super) fn remove(
+    selected: &[RecycleBinShellItem],
+    hwnd: SendHwnd,
+    operation: &Arc<CopyOperation>,
+) -> Outcome {
+    let snapshot = reconciliation::Snapshot::capture(selected);
+    let tracking = Arc::new(tracking::Tracking::with_scope(
+        operation.clone(),
+        selected.len(),
+        tracking::Scope::SelectedItems,
+    ));
+    let observer = LiveProgress::start(snapshot.clone(), tracking.clone()).ok();
+    let result = removal::remove(selected, &snapshot, &tracking, hwnd);
+    drop(observer);
+    snapshot.reconcile(&tracking);
+    recycle_bin::index_cleanup::settle(snapshot.data_files());
+    tracking.outcome(result)
+}
+
+/// This account's physical entries are found through their own files; any
+/// other request is matched against an enumeration of the whole bin.
+pub(super) fn select_items(
     paths: &[PathBuf],
     cancelled: impl Fn() -> bool,
 ) -> windows::core::Result<Vec<RecycleBinShellItem>> {
     if cancelled() {
         return Err(windows::Win32::Foundation::E_ABORT.into());
+    }
+    if let Some(account) = crate::infrastructure::windows::folder_access::process_user_sid() {
+        let mut items = physical::ShellItems::default();
+        let create = |data: &std::path::Path| items.create(data);
+        match physical::select(paths, &account, physical::entry_files, create) {
+            Ok(Selection::Items(items)) => return Ok(items),
+            // Matches what an enumeration would find: not every request.
+            Ok(Selection::Blocked) => return Ok(Vec::new()),
+            Ok(Selection::NotPhysical) => {}
+            // Shell could not bind an entry this way; the enumeration decides.
+            Err(error) => log::debug!(
+                "[RecycleBin] Direct selection unavailable: hresult=0x{:08X}",
+                error.code().0 as u32
+            ),
+        }
     }
     let items = recycle_bin::enumerate_recycle_bin_shell_items(&cancelled)?;
     select_from_snapshot(

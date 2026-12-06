@@ -72,7 +72,10 @@ fn empty_recycle_bin_shell_mode_reports_result_without_creating_app_ui() {
                 if result == E_ABORT {
                     rust_i18n::t!("operations.error_cancelled").to_string()
                 } else {
-                    tracking::error_message(&windows::core::Error::from_hresult(result))
+                    tracking::error_message(
+                        tracking::Scope::WholeBin,
+                        &windows::core::Error::from_hresult(result),
+                    )
                 }
             );
         }

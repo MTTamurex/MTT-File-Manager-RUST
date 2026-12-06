@@ -180,6 +180,25 @@ mod tests {
     }
 
     #[test]
+    fn a_root_recycled_after_a_failed_attempt_is_not_failed() {
+        // Shell reports the denial before its elevation prompt, then recycles
+        // the same folder elevated.
+        let roots = [
+            PathBuf::from(r"C:\Data\Elevated"),
+            PathBuf::from(r"C:\Data\Denied"),
+        ];
+        let tracking = BatchTracking::new(&roots);
+        for root in &roots {
+            tracking.attempted(Some(root));
+            tracking.failed(Some(root));
+        }
+        let confirmed = HashSet::from([path_key(&roots[0])]);
+        let outcome = tracking.classify(&roots, &confirmed, false, false, false);
+        assert_eq!(outcome.failed, [roots[1].clone()]);
+        assert!(!outcome.fatal && outcome.pending.is_empty());
+    }
+
+    #[test]
     fn path_keys_ignore_trailing_separators_without_collapsing_drive_roots() {
         assert_eq!(
             path_key(Path::new(r"C:\Data\Folder\")),

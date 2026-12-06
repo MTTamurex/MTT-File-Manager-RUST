@@ -104,3 +104,26 @@ fn recycle_notification_locks_real_shell_delivery() {
 }
 
 use std::os::windows::ffi::OsStrExt;
+
+#[test]
+fn only_events_that_change_the_bin_refresh_it() {
+    for event in [
+        SHCNE_CREATE,
+        SHCNE_DELETE,
+        SHCNE_RMDIR,
+        SHCNE_RENAMEITEM,
+        SHCNE_UPDATEDIR,
+    ] {
+        assert!(is_content_event(event.0 as i32));
+    }
+    for event in [
+        SHCNE_UPDATEIMAGE,
+        SHCNE_ASSOCCHANGED,
+        SHCNE_FREESPACE,
+        SHCNE_MEDIAINSERTED,
+        SHCNE_DRIVEADD,
+        SHCNE_ATTRIBUTES,
+    ] {
+        assert!(!is_content_event(event.0 as i32), "{event:?}");
+    }
+}

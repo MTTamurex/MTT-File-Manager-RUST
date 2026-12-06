@@ -485,6 +485,8 @@ impl ImageViewerApp {
             is_loading_folder: false,
             loading_started_at: Instant::now(),
             recycle_bin_refresh_pending_at: None,
+            recycle_bin_fingerprint: None,
+            recycle_bin_fingerprint_check: None,
             items_rebuild_sender,
             items_rebuild_receiver,
             items_rebuild_request_id: 0,
@@ -737,6 +739,7 @@ impl ImageViewerApp {
             scroll_to_selected: false,
             selection_anchor: None,
             pending_select_path: None,
+            pending_recycle_bin_selection: None,
 
             // Throttle for keyboard navigation (prevents scroll desync when holding arrow keys)
             last_keyboard_nav: Instant::now(),
@@ -1019,6 +1022,7 @@ impl ImageViewerApp {
                 cleanup_delete_mode,
                 cleanup_history,
             ),
+            recycle_bin_repair_state: Default::default(),
 
             // BULK THUMBNAIL SCAN
             bulk_thumbnail_scanning,

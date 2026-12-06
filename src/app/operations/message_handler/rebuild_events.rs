@@ -206,6 +206,9 @@ impl ImageViewerApp {
             } else {
                 self.reconcile_visible_selection_index();
             }
+            // Selecting the focused item replaces the selection; the rest of
+            // what was selected before a Recycle Bin refresh is added after it.
+            self.restore_pending_recycle_bin_selection();
 
             if self.pending_items_rebuild {
                 self.maybe_schedule_stream_items_rebuild(ctx);

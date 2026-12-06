@@ -798,6 +798,8 @@ impl eframe::App for ImageViewerApp {
         if self.cleanup_state.phase != crate::domain::cleanup::CleanupPhase::Idle {
             crate::ui::components::cleanup_modal::render_cleanup_modal(self, ctx);
         }
+        // Recycle Bin check and repair (scan → review → recover or delete)
+        crate::ui::components::recycle_bin_repair_modal::render_recycle_bin_repair_modal(self, ctx);
         // A cleanup run owns the window: never keep an item drag alive under it.
         if self.cleanup_state.is_active() && self.is_item_dragging {
             self.cancel_item_drag();

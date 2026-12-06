@@ -1,5 +1,6 @@
 use super::*;
 use crate::infrastructure::copy_engine::{CopyJob, CopyRuntime, OutcomeKind};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use windows::core::Error;
 use windows::Win32::Foundation::{E_ABORT, E_ACCESSDENIED, S_OK};
@@ -204,5 +205,114 @@ fn empty_recycle_bin_snapshot_survives_removal_of_files_and_folders_in_a_disposa
     }
     snapshot.reconcile_with(&tracking, || Ok(Snapshot::capture(&[])));
     assert_counts(&job, 8, 0);
+    assert_eq!(tracking.outcome(Ok(false)).kind, OutcomeKind::Completed);
+}
+
+#[test]
+fn snapshot_uses_bin_files_only_when_every_name_is_a_physical_entry() {
+    let physical = |suffix: &str| Some(format!(r"C:\$Recycle.Bin\account\$R{suffix}.txt"));
+    let snapshot = Snapshot {
+        names: vec![physical("ONE"), physical("TWO")],
+    };
+    assert_eq!(snapshot.entry_data().map(|data| data.len()), Some(2));
+    for other in [
+        None,
+        Some(r"::{645FF040-5081-101B-9F08-00AA002F954E}\entry".to_string()),
+    ] {
+        let snapshot = Snapshot {
+            names: vec![physical("ONE"), other],
+        };
+        assert!(snapshot.entry_data().is_none());
+    }
+}
+
+#[test]
+fn data_files_decide_presence_whatever_index_files_remain() {
+    let directory = tempfile::tempdir().unwrap();
+    let data: Vec<_> = ["$RFILE.txt", "$RFOLDER", "$RGONE.txt"]
+        .iter()
+        .map(|name| directory.path().join(name))
+        .collect();
+    std::fs::write(&data[0], b"data").unwrap();
+    std::fs::create_dir(&data[1]).unwrap();
+    // Left behind by a permanent removal; it must not keep the entry present.
+    std::fs::write(directory.path().join("$IGONE.txt"), b"index").unwrap();
+    let data: Vec<_> = data.iter().map(PathBuf::as_path).collect();
+    let (job, tracking, _) = batch(data.len());
+    // A success callback does not outlive a data file that is still there.
+    tracking.record(0, true, S_OK);
+    reconcile_data(&tracking, &data, || false);
+    assert_counts(&job, 1, 0);
+
+    std::fs::remove_file(data[0]).unwrap();
+    std::fs::remove_dir(data[1]).unwrap();
+    reconcile_data(&tracking, &data, || false);
+    assert_counts(&job, 3, 0);
+    assert_eq!(tracking.outcome(Ok(false)).kind, OutcomeKind::Completed);
+}
+
+#[test]
+fn stopped_data_checks_change_nothing() {
+    let (job, tracking, _) = batch(1);
+    reconcile_data(&tracking, &[Path::new(r"C:\missing-entry")], || true);
+    assert_counts(&job, 0, 0);
+}
+
+#[test]
+fn physical_selections_are_verified_without_enumerating_the_bin() {
+    // The outcome of the file check depends on the machine; only the absence
+    // of an enumeration is asserted here.
+    let (_job, tracking, _) = batch(1);
+    let snapshot = Snapshot {
+        names: vec![Some(r"C:\$Recycle.Bin\account\$RMISSING.txt".to_string())],
+    };
+    snapshot.reconcile_until_with(&tracking, || false, || panic!("enumerated the bin"));
+}
+
+#[test]
+fn other_selections_are_verified_by_one_enumeration() {
+    let (job, tracking, snapshot) = batch(2);
+    let calls = std::cell::Cell::new(0);
+    snapshot.reconcile_until_with(
+        &tracking,
+        || false,
+        || {
+            calls.set(calls.get() + 1);
+            Ok(Snapshot {
+                names: vec![Some("entry-1".to_string())],
+            })
+        },
+    );
+    assert_eq!(calls.get(), 1);
+    assert_counts(&job, 1, 0);
+}
+
+#[test]
+fn a_denied_entry_whose_data_is_gone_was_removed_elevated() {
+    let directory = tempfile::tempdir().unwrap();
+    let removed = directory.path().join("$RELEVATED");
+    let remaining = directory.path().join("$RDENIED");
+    std::fs::create_dir(&remaining).unwrap();
+    let (job, tracking, _) = batch(2);
+    // Shell reports both denials before its elevation prompt; only the first
+    // entry is removed afterwards.
+    tracking.record(0, true, E_ACCESSDENIED);
+    tracking.record(1, true, E_ACCESSDENIED);
+    assert_counts(&job, 0, 2);
+    reconcile_data(&tracking, &[removed.as_path(), remaining.as_path()], || {
+        false
+    });
+    assert_counts(&job, 1, 1);
+    // Checking again changes nothing.
+    reconcile_data(&tracking, &[removed.as_path(), remaining.as_path()], || {
+        false
+    });
+    assert_counts(&job, 1, 1);
+    assert_eq!(tracking.outcome(Ok(false)).kind, OutcomeKind::Failed);
+
+    let (job, tracking, _) = batch(1);
+    tracking.record(0, true, E_ACCESSDENIED);
+    reconcile_data(&tracking, &[removed.as_path()], || false);
+    assert_counts(&job, 1, 0);
     assert_eq!(tracking.outcome(Ok(false)).kind, OutcomeKind::Completed);
 }

@@ -10,6 +10,25 @@ pub(crate) const CHANGE_MESSAGE: u32 = WM_APP + 0x3A2;
 static REGISTRATION_ID: AtomicU32 = AtomicU32::new(0);
 static CHANGE_PENDING: AtomicBool = AtomicBool::new(false);
 
+/// Events that change what the bin holds. Global events (icon cache, file
+/// associations, free space, media and drives) reach every registration
+/// whatever its folder and arrive all the time; each one used to reload the
+/// view and drop the user's selection.
+fn content_events() -> SHCNE_ID {
+    SHCNE_CREATE
+        | SHCNE_DELETE
+        | SHCNE_MKDIR
+        | SHCNE_RMDIR
+        | SHCNE_RENAMEITEM
+        | SHCNE_RENAMEFOLDER
+        | SHCNE_UPDATEDIR
+        | SHCNE_UPDATEITEM
+}
+
+fn is_content_event(event: i32) -> bool {
+    event as u32 & content_events().0 != 0
+}
+
 pub(crate) fn register_change_notifications(hwnd: HWND) -> windows::core::Result<()> {
     if REGISTRATION_ID.load(Ordering::Acquire) != 0 {
         return Ok(());
@@ -24,7 +43,7 @@ pub(crate) fn register_change_notifications(hwnd: HWND) -> windows::core::Result
         let registration_id = SHChangeNotifyRegister(
             hwnd,
             SHCNRF_ShellLevel | SHCNRF_InterruptLevel | SHCNRF_NewDelivery,
-            SHCNE_ALLEVENTS.0 as i32,
+            content_events().0 as i32,
             CHANGE_MESSAGE,
             1,
             &entry,
@@ -63,6 +82,10 @@ pub(crate) fn handle_change_message(wparam: WPARAM, lparam: LPARAM) {
             return;
         }
         let _ = SHChangeNotification_Unlock(lock);
+        // Interrupt-level delivery may still carry events outside the mask.
+        if !is_content_event(event) {
+            return;
+        }
     }
     CHANGE_PENDING.store(true, Ordering::Release);
 }

@@ -504,6 +504,12 @@ impl ImageViewerApp {
                     .with_svg_icon("broom")
                     .enabled(self.can_empty_recycle_bin()),
             );
+            items.push(
+                ContextMenuItem::new(-55, t!("context_menu.repair_recycle_bin"))
+                    .with_command("repair_recycle_bin")
+                    .with_svg_icon("search")
+                    .enabled(self.can_repair_recycle_bin()),
+            );
             items.push(ContextMenuItem::separator());
             items.extend(background::view_items(self));
             items.push(grouping_menu_item(self));

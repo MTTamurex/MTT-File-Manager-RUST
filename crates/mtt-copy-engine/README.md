@@ -110,6 +110,9 @@ active, closing dismisses the retained results.
   Completed nonzero success results are accepted as well as `S_OK`; skipped,
   pending and failed results are not counted as completed. Original paths are
   captured before deletion and confirmed absent before counters/refreshes advance.
+  Errors are counted per selected root left unconfirmed: an access denial that
+  Shell reports before its elevation prompt is not an error once the same item
+  is recycled elevated.
   Recycled and permanently deleted items have separate card/title counters,
   including mixed operations; duplicate callbacks cannot count an item twice.
   Cancellation is cooperative: pending filesystem calls or system UAC dialogs must
@@ -122,11 +125,29 @@ active, closing dismisses the retained results.
   Progress remains indeterminate while running: neither traversal discoveries
   nor Shell work units are advertised as a stable item total or byte throughput.
   Pause is not offered for deletion. Elapsed time freezes on completion.
-- Deleting existing Recycle Bin entries uses the existing Shell mechanism.
-  Emptying the bin also uses Shell APIs, with themed confirmation, progress,
-  cancellation and results when the MTT engine is enabled, or native Windows
-  confirmation and progress otherwise. The themed operation permanently removes
-  the items captured for confirmation; cancellation does not restore removed items.
+- Deleting existing Recycle Bin entries (selected items, or emptying the bin with
+  the MTT engine) removes the current account's entries directly, four at a
+  time: the `$R` data entry first (links removed as links, never followed),
+  then its `$I` index record. Shell spends milliseconds per entry on its own
+  bookkeeping; measured, 1,000 small entries took 7.4 s through Shell and
+  1.2 s this way. Entries of other accounts or not addressed by a data entry,
+  and every entry a direct removal could not finish, go through Shell
+  (`IFileOperation`) with the system elevation prompt for entries only an
+  administrator may delete. Large folders gain nothing: removing their files
+  dominates either way, and a direct removal of one folder is cancelled only
+  between entries.
+  Selected entries of the current account are bound through their own `$R`
+  data entries (one bin directory bound once, entries parsed by name) instead
+  of an enumeration of the whole bin; any other selection is matched against an
+  enumeration. Removal is verified by the absence of each entry's `$R` data
+  entry; an error Shell reported before its elevation prompt does not stand
+  once the data entry is gone. Shell leaves the `$I` index record behind, so it
+  is removed once the data entry is confirmed gone.
+  Emptying the bin lists its entries through Shell, with themed confirmation,
+  progress, cancellation and results when the MTT engine is enabled, or native
+  Windows confirmation and progress otherwise. The themed operation permanently
+  removes the items captured for confirmation; cancellation does not restore
+  removed items.
 - Active filenames are sampled only for display, at most every 300 ms, for both
   copies and deletions. Counters and operations are not throttled.
 - Automated deletion tests use owned synthetic temporary trees, simulated Shell

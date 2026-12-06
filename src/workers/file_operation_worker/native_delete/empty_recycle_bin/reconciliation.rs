@@ -1,7 +1,10 @@
-//! Reconcile selected identities against a fresh, read-only Shell enumeration.
+//! Reconcile selected identities against their bin data files or, for entries
+//! without physical bin files, a fresh read-only Shell enumeration.
 use super::{identity, tracking::Tracking};
+use crate::infrastructure::windows::recycle_bin::entries;
 use crate::infrastructure::windows::recycle_bin::{self, RecycleBinShellItem};
 use std::collections::HashSet;
+use std::path::Path;
 use windows::core::Result;
 
 #[derive(Clone)]
@@ -26,12 +29,46 @@ impl Snapshot {
     }
 
     pub(super) fn reconcile_until(&self, tracking: &Tracking, stopped: impl Fn() -> bool) {
-        self.reconcile_with(tracking, || {
-            // Verification is read-only and must also run after cancellation to
-            // count removals made before the operation stopped.
-            recycle_bin::enumerate_recycle_bin_shell_items(stopped)
+        // Verification is read-only and must also run after cancellation to
+        // count removals made before the operation stopped.
+        self.reconcile_until_with(tracking, &stopped, || {
+            recycle_bin::enumerate_recycle_bin_shell_items(&stopped)
                 .map(|items| Self::capture(&items))
         });
+    }
+
+    fn reconcile_until_with(
+        &self,
+        tracking: &Tracking,
+        stopped: impl Fn() -> bool,
+        enumerate: impl FnOnce() -> Result<Self>,
+    ) {
+        // An enumeration walks the whole bin; checking the selected entries'
+        // own data files costs only the selection.
+        if let Some(data) = self.entry_data() {
+            return reconcile_data(tracking, &data, stopped);
+        }
+        self.reconcile_with(tracking, enumerate);
+    }
+
+    /// The data entry of the selected entry at `index`, if it is physical.
+    pub(super) fn data_entry(&self, index: usize) -> Option<&Path> {
+        entries::data_entry(self.names.get(index)?.as_deref()?)
+    }
+
+    /// The data files of the selected entries that are physical bin entries.
+    pub(super) fn data_files(&self) -> impl Iterator<Item = &Path> {
+        self.names
+            .iter()
+            .filter_map(|name| entries::data_entry(name.as_deref()?))
+    }
+
+    /// Present only when every selected name is a physical bin entry.
+    fn entry_data(&self) -> Option<Vec<&Path>> {
+        self.names
+            .iter()
+            .map(|name| entries::data_entry(name.as_deref()?))
+            .collect()
     }
 
     fn reconcile_with(&self, tracking: &Tracking, enumerate: impl FnOnce() -> Result<Self>) {
@@ -63,6 +100,32 @@ impl Snapshot {
                 tracking.reconcile_item(index, false);
             }
         }
+    }
+}
+
+/// Shell stops listing an entry once its data file is gone; a permanent
+/// removal through `IFileOperation` leaves the index file behind, so the index
+/// file proves nothing. A data file still present counts as present even
+/// without its index file: at worst a removal is unconfirmed, never invented.
+/// An unreadable data file proves neither presence nor absence.
+fn reconcile_data(tracking: &Tracking, data: &[&Path], stopped: impl Fn() -> bool) {
+    for (index, data) in data.iter().enumerate() {
+        if stopped() {
+            return;
+        }
+        match exists(data) {
+            Some(true) => tracking.reconcile_item(index, true),
+            Some(false) => tracking.confirm_gone(index),
+            None => {}
+        }
+    }
+}
+
+fn exists(path: &Path) -> Option<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Some(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
     }
 }
 

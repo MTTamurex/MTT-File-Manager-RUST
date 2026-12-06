@@ -13,6 +13,8 @@ mod notify;
 mod policy;
 mod volume;
 
+pub(crate) use notify::{bin_changed, bin_icon_changed};
+
 use mounts::MountedFolders;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;

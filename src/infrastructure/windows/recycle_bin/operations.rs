@@ -119,8 +119,15 @@ pub(super) fn delete_recycle_bin_items_with_progress(
     }
 }
 
+/// Shell dialogs stay suppressed, but an entry only an administrator may
+/// delete still gets the system elevation prompt, as recycling does.
 pub(super) fn empty_bin_flags() -> FILEOPERATION_FLAGS {
-    FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_NO_CONNECTED_ELEMENTS | FOFX_EARLYFAILURE
+    FOF_NOCONFIRMATION
+        | FOF_NOERRORUI
+        | FOF_SILENT
+        | FOF_NO_CONNECTED_ELEMENTS
+        | FOFX_EARLYFAILURE
+        | FOFX_SHOWELEVATIONPROMPT
 }
 
 /// Legacy synchronous API retained for callers that explicitly want Windows Shell UI.
@@ -145,6 +152,7 @@ mod empty_bin_tests {
         );
         assert_ne!(flags & FOF_NO_CONNECTED_ELEMENTS, FILEOPERATION_FLAGS(0));
         assert_ne!(flags & FOFX_EARLYFAILURE, FILEOPERATION_FLAGS(0));
+        assert_ne!(flags & FOFX_SHOWELEVATIONPROMPT, FILEOPERATION_FLAGS(0));
         assert_eq!(
             flags & (FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOF_WANTNUKEWARNING),
             FILEOPERATION_FLAGS(0)

@@ -10,9 +10,14 @@ use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::Shell::*;
 
+pub(crate) mod bins;
+pub(crate) mod entries;
 mod enumeration;
+pub(crate) mod index_cleanup;
 mod notifications;
 mod operations;
+pub(crate) mod purge;
+pub(crate) mod repair;
 
 // Property keys for Recycle Bin items.
 pub const PKEY_SIZE: PROPERTYKEY = PROPERTYKEY {

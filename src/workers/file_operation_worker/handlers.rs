@@ -1340,6 +1340,13 @@ pub(super) fn handle_delete_permanently(
             }
             let success =
                 shell_operations::delete_items_permanently_with_shell(&valid_paths, hwnd.0);
+            // Shell leaves each removed bin entry's index record behind, also
+            // when the operation stopped partway.
+            recycle_bin::index_cleanup::settle(
+                valid_paths
+                    .iter()
+                    .filter_map(|path| path.to_str().and_then(recycle_bin::entries::data_entry)),
+            );
             if !success {
                 log::warn!("[FILE-OP] Permanent delete cancelled or failed");
                 let _ = result_sender.send(FileOperationResult::OperationFailed {
