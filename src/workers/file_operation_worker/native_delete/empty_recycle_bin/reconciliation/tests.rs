@@ -241,12 +241,12 @@ fn data_files_decide_presence_whatever_index_files_remain() {
     let (job, tracking, _) = batch(data.len());
     // A success callback does not outlive a data file that is still there.
     tracking.record(0, true, S_OK);
-    reconcile_data(&tracking, &data, || false);
+    reconcile_data(&tracking, &data, || false, false);
     assert_counts(&job, 1, 0);
 
     std::fs::remove_file(data[0]).unwrap();
     std::fs::remove_dir(data[1]).unwrap();
-    reconcile_data(&tracking, &data, || false);
+    reconcile_data(&tracking, &data, || false, false);
     assert_counts(&job, 3, 0);
     assert_eq!(tracking.outcome(Ok(false)).kind, OutcomeKind::Completed);
 }
@@ -254,7 +254,7 @@ fn data_files_decide_presence_whatever_index_files_remain() {
 #[test]
 fn stopped_data_checks_change_nothing() {
     let (job, tracking, _) = batch(1);
-    reconcile_data(&tracking, &[Path::new(r"C:\missing-entry")], || true);
+    reconcile_data(&tracking, &[Path::new(r"C:\missing-entry")], || true, false);
     assert_counts(&job, 0, 0);
 }
 
@@ -266,7 +266,7 @@ fn physical_selections_are_verified_without_enumerating_the_bin() {
     let snapshot = Snapshot {
         names: vec![Some(r"C:\$Recycle.Bin\account\$RMISSING.txt".to_string())],
     };
-    snapshot.reconcile_until_with(&tracking, || false, || panic!("enumerated the bin"));
+    snapshot.reconcile_until_with(&tracking, || false, false, || panic!("enumerated the bin"));
 }
 
 #[test]
@@ -276,6 +276,7 @@ fn other_selections_are_verified_by_one_enumeration() {
     snapshot.reconcile_until_with(
         &tracking,
         || false,
+        false,
         || {
             calls.set(calls.get() + 1);
             Ok(Snapshot {
@@ -299,20 +300,42 @@ fn a_denied_entry_whose_data_is_gone_was_removed_elevated() {
     tracking.record(0, true, E_ACCESSDENIED);
     tracking.record(1, true, E_ACCESSDENIED);
     assert_counts(&job, 0, 2);
-    reconcile_data(&tracking, &[removed.as_path(), remaining.as_path()], || {
-        false
-    });
+    reconcile_data(
+        &tracking,
+        &[removed.as_path(), remaining.as_path()],
+        || false,
+        false,
+    );
     assert_counts(&job, 1, 1);
     // Checking again changes nothing.
-    reconcile_data(&tracking, &[removed.as_path(), remaining.as_path()], || {
-        false
-    });
+    reconcile_data(
+        &tracking,
+        &[removed.as_path(), remaining.as_path()],
+        || false,
+        false,
+    );
     assert_counts(&job, 1, 1);
     assert_eq!(tracking.outcome(Ok(false)).kind, OutcomeKind::Failed);
 
     let (job, tracking, _) = batch(1);
     tracking.record(0, true, E_ACCESSDENIED);
-    reconcile_data(&tracking, &[removed.as_path()], || false);
+    reconcile_data(&tracking, &[removed.as_path()], || false, false);
     assert_counts(&job, 1, 0);
     assert_eq!(tracking.outcome(Ok(false)).kind, OutcomeKind::Completed);
+}
+
+#[test]
+fn live_observation_skips_confirmed_entries_and_the_final_check_does_not() {
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path().join("$RSTILL");
+    std::fs::write(&data, b"data").unwrap();
+    let (job, tracking, _) = batch(1);
+    // A success callback marked it removed while its data is still there.
+    tracking.record(0, true, S_OK);
+    assert!(tracking.is_removed(0));
+    reconcile_data(&tracking, &[data.as_path()], || false, true);
+    assert_counts(&job, 1, 0);
+    reconcile_data(&tracking, &[data.as_path()], || false, false);
+    assert_counts(&job, 0, 0);
+    assert!(!tracking.is_removed(0));
 }

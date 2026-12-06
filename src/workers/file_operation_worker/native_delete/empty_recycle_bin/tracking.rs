@@ -122,6 +122,11 @@ impl Tracking {
     /// was removed. An error Shell reported first does not stand — it reports
     /// an access denial before its elevation prompt and then removes the
     /// same entry elevated. A partly removed folder keeps its data entry.
+    /// Whether the entry at `index` is already confirmed as removed.
+    pub(super) fn is_removed(&self, index: usize) -> bool {
+        self.items.lock().unwrap_or_else(|e| e.into_inner())[index] == ItemState::Removed
+    }
+
     pub(super) fn confirm_gone(&self, index: usize) {
         let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
         let progress = self.operation.deletion.as_ref().unwrap();

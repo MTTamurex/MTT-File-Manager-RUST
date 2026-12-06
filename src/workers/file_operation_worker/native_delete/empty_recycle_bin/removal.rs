@@ -16,6 +16,8 @@ use windows::Win32::UI::Shell::{IShellItem, SIGDN_NORMALDISPLAY};
 /// Removals overlap their disk waits; measured on one volume, four workers
 /// took about half the time of one for many small entries.
 const WORKERS: usize = 4;
+/// Names read between two cancellation checks.
+const NAME_BATCH: usize = 256;
 
 /// An entry to remove directly.
 struct Direct<'a> {
@@ -44,16 +46,21 @@ pub(super) fn remove(
                 .or_insert_with(|| purge::bin_is_plain(bin))
         },
     );
+    let cancelled = || tracking.operation.progress.is_cancelled();
     // Names are read here: the Shell items belong to this thread's apartment.
-    let direct: Vec<_> = direct
-        .into_iter()
-        .map(|(index, data)| Direct {
+    // A large bin takes a while, so a cancellation is honoured along the way.
+    let mut named = Vec::with_capacity(direct.len());
+    for (position, (index, data)) in direct.into_iter().enumerate() {
+        if position % NAME_BATCH == 0 && cancelled() {
+            return Ok(false);
+        }
+        named.push(Direct {
             index,
             data,
             name: display_name(&items[index].item).map(PathBuf::from),
-        })
-        .collect();
-    let cancelled = || tracking.operation.progress.is_cancelled();
+        });
+    }
+    let direct = named;
     shell.extend(remove_directly(
         &direct,
         tracking,

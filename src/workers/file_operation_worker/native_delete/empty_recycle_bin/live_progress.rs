@@ -22,7 +22,7 @@ impl LiveProgress {
         Self::start_with(move |stopped| {
             // Shell objects are created and dropped on this observer's STA;
             // only cached identity strings and atomic counters cross threads.
-            snapshot.reconcile_until(&tracking, || stopped.load(Ordering::Acquire));
+            snapshot.observe(&tracking, || stopped.load(Ordering::Acquire));
         })
     }
 

@@ -28,10 +28,23 @@ impl Snapshot {
         self.reconcile_until(tracking, || false);
     }
 
+    /// The final verification: every entry is checked again.
     pub(super) fn reconcile_until(&self, tracking: &Tracking, stopped: impl Fn() -> bool) {
+        self.check(tracking, stopped, false);
+    }
+
+    /// A live observation during the removal: entries already confirmed as
+    /// removed are not checked again, so a large selection does not keep the
+    /// disk busy while it is being emptied. The final verification still
+    /// checks them all.
+    pub(super) fn observe(&self, tracking: &Tracking, stopped: impl Fn() -> bool) {
+        self.check(tracking, stopped, true);
+    }
+
+    fn check(&self, tracking: &Tracking, stopped: impl Fn() -> bool, skip_removed: bool) {
         // Verification is read-only and must also run after cancellation to
         // count removals made before the operation stopped.
-        self.reconcile_until_with(tracking, &stopped, || {
+        self.reconcile_until_with(tracking, &stopped, skip_removed, || {
             recycle_bin::enumerate_recycle_bin_shell_items(&stopped)
                 .map(|items| Self::capture(&items))
         });
@@ -41,12 +54,13 @@ impl Snapshot {
         &self,
         tracking: &Tracking,
         stopped: impl Fn() -> bool,
+        skip_removed: bool,
         enumerate: impl FnOnce() -> Result<Self>,
     ) {
         // An enumeration walks the whole bin; checking the selected entries'
         // own data files costs only the selection.
         if let Some(data) = self.entry_data() {
-            return reconcile_data(tracking, &data, stopped);
+            return reconcile_data(tracking, &data, stopped, skip_removed);
         }
         self.reconcile_with(tracking, enumerate);
     }
@@ -108,10 +122,18 @@ impl Snapshot {
 /// file proves nothing. A data file still present counts as present even
 /// without its index file: at worst a removal is unconfirmed, never invented.
 /// An unreadable data file proves neither presence nor absence.
-fn reconcile_data(tracking: &Tracking, data: &[&Path], stopped: impl Fn() -> bool) {
+fn reconcile_data(
+    tracking: &Tracking,
+    data: &[&Path],
+    stopped: impl Fn() -> bool,
+    skip_removed: bool,
+) {
     for (index, data) in data.iter().enumerate() {
         if stopped() {
             return;
+        }
+        if skip_removed && tracking.is_removed(index) {
+            continue;
         }
         match exists(data) {
             Some(true) => tracking.reconcile_item(index, true),
