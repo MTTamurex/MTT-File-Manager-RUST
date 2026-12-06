@@ -127,29 +127,23 @@ impl ImageViewerApp {
             return;
         }
 
-        let refresh_active = self.navigation_state.is_recycle_bin_view;
-        if refresh_active && self.recycle_bin_fingerprint_check.is_some() {
+        if self.recycle_bin_fingerprint_check.is_some() {
             // Decide once the fingerprint in flight arrives.
             ctx.request_repaint_after(RECYCLE_BIN_REFRESH_DEBOUNCE);
             return;
         }
         self.recycle_bin_refresh_pending_at = None;
-        let refresh_inactive = self.dual_panel_enabled
+        // Shell reports bin directories as updated far more often than their
+        // content changes: either panel reloads only on a real difference.
+        self.spawn_recycle_bin_fingerprint(true);
+    }
+
+    fn inactive_shows_recycle_bin(&self) -> bool {
+        self.dual_panel_enabled
             && self
                 .dual_panel_inactive_state
                 .as_ref()
-                .is_some_and(|snapshot| snapshot.is_recycle_bin_view);
-
-        if refresh_active {
-            // Shell reports bin directories as updated far more often than
-            // their content changes: reload only on a real difference.
-            self.spawn_recycle_bin_fingerprint(true);
-        }
-        if refresh_inactive {
-            self.with_inactive_panel(|app| app.setup_recycle_bin_view());
-            self.sync_to_tab();
-            ctx.request_repaint();
-        }
+                .is_some_and(|snapshot| snapshot.is_recycle_bin_view)
     }
 
     fn spawn_recycle_bin_fingerprint(&mut self, reload_if_changed: bool) {
@@ -162,8 +156,8 @@ impl ImageViewerApp {
         });
     }
 
-    /// Records a computed fingerprint and, for a check, reloads the active
-    /// view if the bin changed. An unknown fingerprint always reloads.
+    /// Records a computed fingerprint and, for a check, reloads every panel
+    /// showing the bin if it changed. An unknown fingerprint always reloads.
     fn apply_recycle_bin_fingerprint(&mut self, ctx: &eframe::egui::Context) {
         let Some((receiver, reload_if_changed)) = &self.recycle_bin_fingerprint_check else {
             return;
@@ -177,10 +171,56 @@ impl ImageViewerApp {
         self.recycle_bin_fingerprint_check = None;
         let changed = fingerprint.is_none() || fingerprint != self.recycle_bin_fingerprint;
         self.recycle_bin_fingerprint = fingerprint;
-        if reload_if_changed && changed && self.navigation_state.is_recycle_bin_view {
+        if !reload_if_changed || !changed {
+            return;
+        }
+        let reload_active = self.navigation_state.is_recycle_bin_view;
+        let reload_inactive = self.inactive_shows_recycle_bin();
+        if reload_active {
             self.refresh_recycle_bin_view();
+        }
+        if reload_inactive {
+            self.with_inactive_panel(|app| app.refresh_inactive_recycle_bin_view());
+        }
+        if reload_active || reload_inactive {
             self.sync_to_tab();
             ctx.request_repaint();
+        }
+    }
+
+    /// The inactive panel's reload, run with its state swapped in. Its
+    /// selection, focus and scroll position are put back at once: the rebuild
+    /// finds the focused item again by path, and items gone since leave the
+    /// selection once the load ends.
+    fn refresh_inactive_recycle_bin_view(&mut self) {
+        let focused = self.selected_file.take();
+        let selection = std::mem::take(&mut self.multi_selection);
+        let scroll = (self.scroll_offset_x, self.scroll_offset_y);
+        self.setup_recycle_bin_view();
+        self.selected_file = focused;
+        self.multi_selection = selection;
+        (self.scroll_offset_x, self.scroll_offset_y) = scroll;
+    }
+
+    /// Drops from the inactive panel's selection the bin items gone after a
+    /// reload, once that reload has loaded everything. The full listing
+    /// decides, not the visible one: a filter only hides items.
+    pub(crate) fn prune_inactive_recycle_bin_selection(&mut self) {
+        if !self.navigation_state.is_recycle_bin_view || self.is_loading_folder {
+            return;
+        }
+        let loaded: std::collections::HashSet<&PathBuf> =
+            self.all_items.iter().map(|item| &item.path).collect();
+        self.multi_selection.retain(|path| loaded.contains(path));
+        if self
+            .selected_file
+            .as_ref()
+            .is_some_and(|focused| !loaded.contains(&focused.path))
+        {
+            self.selected_file = None;
+            self.selected_item = None;
+            self.selected_thumbnail = None;
+            self.selected_metadata = None;
         }
     }
 

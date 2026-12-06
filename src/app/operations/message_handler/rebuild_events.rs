@@ -234,6 +234,7 @@ impl ImageViewerApp {
         self.inactive_final_items_rebuild_pending = false;
         self.hold_visible_items_until_load_complete = false;
         self.reconcile_visible_selection_index();
+        self.prune_inactive_recycle_bin_selection();
     }
 
     fn process_inactive_items_rebuild_result(
