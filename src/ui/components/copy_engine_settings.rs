@@ -29,7 +29,7 @@ pub(super) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
     ));
     ui.add_space(10.0);
     let engine_on = app.explorer_preferences.native_copy_engine;
-    let (confirm_changed, deletions_changed) = ui
+    let (confirm_changed, direct_changed, deletions_changed) = ui
         .add_enabled_ui(engine_on, |ui| {
             let confirm_changed = settings_ui::toggle_row(
                 ui,
@@ -37,6 +37,13 @@ pub(super) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
                 &mut app.explorer_preferences.confirm_recycle_delete,
             );
             ui.label(t!("copy_engine.confirm_recycle_delete_description"));
+            ui.add_space(10.0);
+            let direct_changed = settings_ui::toggle_row(
+                ui,
+                &t!("copy_engine.direct_recycle"),
+                &mut app.explorer_preferences.direct_recycle,
+            );
+            ui.label(t!("copy_engine.direct_recycle_description"));
             ui.add_space(10.0);
             let deletions_changed = settings_ui::toggle_row(
                 ui,
@@ -46,7 +53,7 @@ pub(super) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
             ui.label(t!(
                 "copy_engine.auto_dismiss_successful_deletions_description"
             ));
-            (confirm_changed, deletions_changed)
+            (confirm_changed, direct_changed, deletions_changed)
         })
         .inner;
     if confirm_changed {
@@ -58,7 +65,18 @@ pub(super) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
                 std::sync::atomic::Ordering::Relaxed,
             );
     }
-    if engine_changed || auto_dismiss_changed || confirm_changed || deletions_changed {
+    if direct_changed {
+        app.file_operation_state.copy_runtime.direct_recycle.store(
+            app.explorer_preferences.direct_recycle,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+    if engine_changed
+        || auto_dismiss_changed
+        || confirm_changed
+        || direct_changed
+        || deletions_changed
+    {
         app.save_preferences();
         app.save_preferences_async();
     }

@@ -1746,6 +1746,8 @@ copy_engine:
   auto_dismiss_successful_transfers_description: "Remove imediatamente cópias e movimentações concluídas do painel de operações. Erros e cancelamentos permanecem até serem dispensados manualmente."
   confirm_recycle_delete: "Confirmar antes de enviar itens para a Lixeira"
   confirm_recycle_delete_description: "Quando desativado, exclusões que vão para a Lixeira começam imediatamente. Exclusões permanentes continuam pedindo confirmação. Vale apenas com o motor MTT ativado."
+  direct_recycle: "Reciclagem rápida no mesmo volume (experimental)"
+  direct_recycle_description: "Envia arquivos e pastas de unidades NTFS fixas para a Lixeira gravando a entrada da Lixeira diretamente, sem passar pelo Windows Shell. O que não puder ser tratado com segurança, como outros tipos de unidade, limites de tamanho, políticas ou erros, continua passando pelo Shell. Itens reciclados assim não podem ser desfeitos com Ctrl+Z no Explorador de Arquivos. Vale apenas com o motor MTT ativado."
   auto_dismiss_successful_deletions: "Dispensar automaticamente exclusões bem-sucedidas"
   auto_dismiss_successful_deletions_description: "Remove imediatamente o cartão \"Exclusão concluída\" do painel de operações. Erros e cancelamentos permanecem até serem dispensados. Vale apenas com o motor MTT ativado."
   preparing: "Preparando cópia…"

@@ -32,6 +32,7 @@ fn purge_recycled_from(root: &Path) -> usize {
         else {
             continue;
         };
+        let _ = std::fs::remove_dir_all(data);
         let _ = std::fs::remove_file(data);
         let _ = std::fs::remove_file(data.with_file_name(format!("$I{suffix}")));
         purged += 1;
@@ -66,14 +67,44 @@ fn parallel_recycling_against_sequential_batches() {
                 outcome.failed.is_empty() && outcome.pending.is_empty() && !outcome.fatal
             })
         });
-        timed("parallel", |paths, operation| {
-            run(
-                paths,
-                HWND::default(),
-                operation,
-                Arc::new(|_| {}),
-                &|_, _, _| false,
-            )
-        });
+        for (label, direct) in [("parallel", false), ("direct", true)] {
+            timed(label, |paths, operation| {
+                run(
+                    paths,
+                    HWND::default(),
+                    operation,
+                    Arc::new(|_| {}),
+                    &|_, _, _| false,
+                    direct,
+                )
+            });
+        }
+    }
+}
+
+#[test]
+#[ignore = "recycles a synthetic folder through Shell; run with --ignored --nocapture"]
+fn folder_recycling_through_shell_against_direct() {
+    let _com = ComApartmentGuard::init_sta_best_effort();
+    for (label, direct) in [("shell", false), ("direct", true)] {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("synthetic-folder");
+        std::fs::create_dir(&folder).unwrap();
+        create_files(&folder);
+        let runtime = CopyRuntime::default();
+        let job = runtime.start_delete(vec![folder.clone()], false);
+        let started = Instant::now();
+        assert!(run(
+            std::slice::from_ref(&folder),
+            HWND::default(),
+            &job.operation,
+            Arc::new(|_| {}),
+            &|_, _, _| false,
+            direct,
+        ));
+        let elapsed = started.elapsed();
+        assert!(!folder.exists());
+        let purged = purge_recycled_from(temp.path());
+        println!("[recycle-bench] folder files={FILE_COUNT} mode={label} elapsed={elapsed:?} purged={purged}");
     }
 }

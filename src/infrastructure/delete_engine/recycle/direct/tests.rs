@@ -1,0 +1,388 @@
+use super::commit::{commit, random_name, Commit};
+use super::index_record::{decode, encode, original_path, Record, VERSION};
+use super::volume::{Volume, VolumeContext};
+use super::*;
+
+/// Stand-in for the MFT index, which serves only the installed app.
+pub(super) fn folder_size(path: &Path) -> Option<u64> {
+    let mut total = 0;
+    for entry in std::fs::read_dir(path).ok()? {
+        let entry = entry.ok()?;
+        let metadata = entry.metadata().ok()?;
+        total += if metadata.is_dir() {
+            folder_size(&entry.path())?
+        } else {
+            metadata.len()
+        };
+    }
+    Some(total)
+}
+
+fn units(text: &str) -> Vec<u16> {
+    text.encode_utf16().collect()
+}
+
+#[test]
+fn record_layout_matches_the_version_two_format() {
+    let path = units(r"C:\folder\file.txt");
+    let bytes = encode(&path, 0x0102_0304, 0x0A0B_0C0D);
+    assert_eq!(bytes.len(), 28 + (path.len() + 1) * 2);
+    assert_eq!(&bytes[0..8], &2u64.to_le_bytes());
+    assert_eq!(&bytes[8..16], &0x0102_0304u64.to_le_bytes());
+    assert_eq!(&bytes[16..24], &0x0A0B_0C0Du64.to_le_bytes());
+    // The stored length counts the terminator.
+    assert_eq!(&bytes[24..28], &((path.len() + 1) as u32).to_le_bytes());
+    assert_eq!(&bytes[bytes.len() - 2..], &[0, 0]);
+    assert_eq!(
+        decode(&bytes),
+        Some(Record {
+            version: VERSION,
+            size: 0x0102_0304,
+            deleted: 0x0A0B_0C0D,
+            path,
+        })
+    );
+}
+
+#[test]
+fn malformed_records_are_rejected() {
+    let bytes = encode(&units(r"C:\file.txt"), 1, 2);
+    assert_eq!(decode(&bytes[..27]), None);
+    assert_eq!(decode(&bytes[..bytes.len() - 2]), None);
+    let mut trailing = bytes.clone();
+    trailing.extend_from_slice(&[0, 0]);
+    assert_eq!(decode(&trailing), None);
+    let mut unterminated = bytes.clone();
+    let end = unterminated.len();
+    unterminated[end - 2] = b'x';
+    assert_eq!(decode(&unterminated), None);
+    let mut embedded = bytes;
+    embedded[28] = 0;
+    embedded[29] = 0;
+    assert_eq!(decode(&embedded), None);
+}
+
+#[test]
+fn only_plain_drive_paths_become_restore_destinations() {
+    for refused in [
+        r"relative\file.txt",
+        r"\\server\share\file.txt",
+        r"\\?\UNC\server\share\file.txt",
+        r"\\.\C:\file.txt",
+        r"C:file.txt",
+        r"C:\",
+        r"C:\folder\file.txt:stream",
+        r"C:\folder\..\file.txt",
+        r"C:\folder\.\file.txt",
+        r"C:\folder\\file.txt",
+        r"C:\folder\",
+        "C:\\folder\\fi\0le.txt",
+        r"1:\file.txt",
+    ] {
+        assert_eq!(original_path(Path::new(refused)), None, "{refused}");
+    }
+    assert_eq!(
+        original_path(Path::new(r"\\?\C:\folder\file.txt")),
+        Some(units(r"C:\folder\file.txt"))
+    );
+    assert_eq!(
+        original_path(Path::new("d:/folder/file.txt")),
+        Some(units(r"d:\folder\file.txt"))
+    );
+    // `MAX_PATH` with the terminator, counted without the verbatim prefix.
+    let longest = format!(r"\\?\C:\{}", "a".repeat(256));
+    assert_eq!(
+        original_path(Path::new(&longest)).map(|path| path.len()),
+        Some(259)
+    );
+    assert_eq!(original_path(Path::new(&format!("{longest}a"))), None);
+}
+
+#[test]
+fn names_follow_the_shell_alphabet() {
+    let first = random_name();
+    assert_eq!(first.len(), 6);
+    assert!(first
+        .bytes()
+        .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit()));
+    assert!((0..8).any(|_| random_name() != first));
+}
+
+#[test]
+fn capacity_is_reserved_and_released_without_purging() {
+    let mut volume = Volume::new();
+    let load = || Some(VolumeContext::with_capacity(100, 60));
+    assert!(volume.reserve(40, load).is_some());
+    assert!(volume.reserve(1, load).is_none());
+    volume.finish(40, false);
+    assert!(volume.reserve(30, load).is_some());
+    volume.finish(30, true);
+    assert!(volume.reserve(11, load).is_none());
+    assert!(volume.reserve(u64::MAX, load).is_none());
+}
+
+#[test]
+fn reservations_in_flight_survive_a_reload() {
+    let mut volume = Volume::new();
+    let load = || Some(VolumeContext::with_capacity(100, 0));
+    assert!(volume.reserve(70, load).is_some());
+    volume.invalidate();
+    // Fresh occupancy does not include the item still being moved.
+    assert!(volume.reserve(31, load).is_none());
+    assert!(volume.reserve(30, load).is_some());
+    volume.invalidate();
+    assert!(volume.reserve(1, || None).is_none());
+    // Finishing after a reload to an ineligible volume still releases.
+    volume.finish(70, false);
+    volume.finish(30, false);
+    volume.invalidate();
+    assert!(volume.reserve(100, load).is_some());
+}
+
+fn fake_bin() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let temp = tempfile::tempdir().unwrap();
+    let bin = temp.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let source = temp.path().join("file.txt");
+    std::fs::write(&source, b"synthetic").unwrap();
+    (temp, bin, source)
+}
+
+fn entries(bin: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(bin)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn commit_writes_the_record_and_moves_the_item() {
+    let (_temp, bin, source) = fake_bin();
+    let record = encode(&units(r"C:\folder\file.txt"), 9, 1);
+    let result = commit(&source, &bin, &record, &|| false);
+    assert!(matches!(result, Commit::Recycled));
+    assert!(!source.exists());
+    let names = entries(&bin);
+    assert_eq!(names.len(), 2);
+    let (index, content) = (&names[0], &names[1]);
+    assert!(index.starts_with("$I") && index.ends_with(".txt"));
+    assert_eq!(content, &index.replacen("$I", "$R", 1));
+    assert_eq!(std::fs::read(bin.join(index)).unwrap(), record);
+    assert_eq!(std::fs::read(bin.join(content)).unwrap(), b"synthetic");
+}
+
+#[test]
+fn cancelled_or_failed_commits_leave_no_record_and_keep_the_item() {
+    let (_temp, bin, source) = fake_bin();
+    let record = encode(&units(r"C:\file.txt"), 9, 1);
+    assert!(matches!(
+        commit(&source, &bin, &record, &|| true),
+        Commit::Cancelled
+    ));
+    assert!(source.exists());
+    assert!(entries(&bin).is_empty());
+
+    let missing = source.with_file_name("missing.txt");
+    assert!(matches!(
+        commit(&missing, &bin, &record, &|| false),
+        Commit::Failed
+    ));
+    assert!(entries(&bin).is_empty());
+}
+
+#[test]
+fn cancellation_before_any_work_changes_nothing() {
+    let (_temp, _bin, source) = fake_bin();
+    let recycler = DirectRecycler::new();
+    assert_eq!(recycler.try_recycle(&source, &|| true), Direct::Cancelled);
+    assert!(source.exists());
+}
+
+#[test]
+fn unsupported_locations_are_left_to_shell() {
+    let recycler = DirectRecycler::new();
+    for path in [r"relative\file.txt", r"\\server\share\file.txt"] {
+        assert_eq!(
+            recycler.try_recycle(Path::new(path), &|| false),
+            Direct::UseShell
+        );
+    }
+}
+
+/// Removes the synthetic entries recycled from `root`, through Shell's view.
+fn purge_recycled_from(root: &Path) {
+    use crate::infrastructure::windows::recycle_bin;
+    for item in recycle_bin::enumerate_recycle_bin().unwrap() {
+        if !item.original_path.starts_with(root) {
+            continue;
+        }
+        let data = &item.physical_path;
+        let name = data.file_name().unwrap().to_string_lossy().into_owned();
+        let index = data.with_file_name(name.replacen("$R", "$I", 1));
+        let _ = std::fs::remove_dir_all(data);
+        let _ = std::fs::remove_file(data);
+        let _ = std::fs::remove_file(index);
+    }
+}
+
+#[test]
+#[ignore = "writes synthetic entries into the real Recycle Bin; run with --ignored"]
+fn shell_lists_directly_recycled_items_with_their_original_path_and_size() {
+    use crate::infrastructure::windows::recycle_bin;
+    let _com = recycle_bin::ComApartmentGuard::init_sta_best_effort();
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("direct-file.txt");
+    std::fs::write(&file, vec![7u8; 4096]).unwrap();
+    let recycler = DirectRecycler::new();
+    assert_eq!(recycler.try_recycle(&file, &|| false), Direct::Recycled);
+    assert!(!file.exists());
+    drop(recycler);
+
+    let listed: Vec<_> = recycle_bin::enumerate_recycle_bin()
+        .unwrap()
+        .into_iter()
+        .filter(|item| item.original_path.starts_with(temp.path()))
+        .collect();
+    purge_recycled_from(temp.path());
+    assert_eq!(listed.len(), 1);
+    let item = &listed[0];
+    assert_eq!(item.original_path, file);
+    assert_eq!(item.size, 4096);
+    assert!(item.date_deleted_unix > 0);
+    assert!(item
+        .physical_path
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .starts_with("$R"));
+}
+
+#[test]
+#[ignore = "writes synthetic entries into the real Recycle Bin; run with --ignored"]
+fn shell_restores_directly_recycled_files_and_folders() {
+    use crate::infrastructure::windows::recycle_bin;
+    let _com = recycle_bin::ComApartmentGuard::init_sta_best_effort();
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("restore-file.txt");
+    let folder = temp.path().join("restore-folder");
+    let nested = folder.join("nested").join("inner.bin");
+    std::fs::write(&file, b"synthetic file").unwrap();
+    std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+    std::fs::write(&nested, vec![5u8; 2048]).unwrap();
+    let recycler = DirectRecycler::new();
+    for path in [&file, &folder] {
+        assert_eq!(recycler.try_recycle(path, &|| false), Direct::Recycled);
+    }
+    drop(recycler);
+
+    let listed: Vec<_> = recycle_bin::enumerate_recycle_bin()
+        .unwrap()
+        .into_iter()
+        .filter(|item| item.original_path.starts_with(temp.path()))
+        .collect();
+    let restored: Vec<_> = listed
+        .iter()
+        .map(|item| recycle_bin::restore_from_recycle_bin(&item.physical_path, &item.original_path))
+        .collect();
+    let still_listed = recycle_bin::enumerate_recycle_bin()
+        .unwrap()
+        .into_iter()
+        .filter(|item| item.original_path.starts_with(temp.path()))
+        .count();
+    purge_recycled_from(temp.path());
+
+    assert_eq!(listed.len(), 2);
+    assert!(restored.iter().all(Result::is_ok), "{restored:?}");
+    assert_eq!(still_listed, 0);
+    assert_eq!(std::fs::read(&file).unwrap(), b"synthetic file");
+    assert_eq!(std::fs::read(&nested).unwrap(), vec![5u8; 2048]);
+}
+
+#[test]
+#[ignore = "recycles synthetic files through Shell and directly; run with --ignored"]
+fn direct_record_matches_the_record_shell_writes() {
+    use crate::infrastructure::windows::recycle_bin;
+    use crate::infrastructure::windows::shell_operations::recycle_single_item;
+    let _com = recycle_bin::ComApartmentGuard::init_sta_best_effort();
+    let temp = tempfile::tempdir().unwrap();
+    let by_shell = temp.path().join("shell.txt");
+    let direct = temp.path().join("direct.txt");
+    let folder_by_shell = temp.path().join("shell-folder");
+    let folder_direct = temp.path().join("direct-folder");
+    for path in [&by_shell, &direct] {
+        std::fs::write(path, vec![1u8; 1000]).unwrap();
+    }
+    for folder in [&folder_by_shell, &folder_direct] {
+        std::fs::create_dir_all(folder.join("nested")).unwrap();
+        std::fs::write(folder.join("a.bin"), vec![2u8; 3000]).unwrap();
+        std::fs::write(folder.join("nested").join("b.bin"), vec![3u8; 5000]).unwrap();
+    }
+    recycle_single_item(&by_shell, Default::default()).unwrap();
+    recycle_single_item(&folder_by_shell, Default::default()).unwrap();
+    let recycler = DirectRecycler::new();
+    for path in [&direct, &folder_direct] {
+        assert_eq!(recycler.try_recycle(path, &|| false), Direct::Recycled);
+    }
+    drop(recycler);
+
+    let record_for = |original: &Path| {
+        let item = recycle_bin::enumerate_recycle_bin()
+            .unwrap()
+            .into_iter()
+            .find(|item| item.original_path == original)
+            .unwrap();
+        let name = item.physical_path.file_name().unwrap().to_string_lossy();
+        let index = item
+            .physical_path
+            .with_file_name(name.replacen("$R", "$I", 1));
+        decode(&std::fs::read(index).unwrap()).unwrap()
+    };
+    let (shell, ours) = (record_for(&by_shell), record_for(&direct));
+    let (shell_folder, our_folder) = (record_for(&folder_by_shell), record_for(&folder_direct));
+    purge_recycled_from(temp.path());
+    assert_eq!(our_folder.version, shell_folder.version);
+    assert_eq!(our_folder.size, shell_folder.size);
+    assert_eq!(ours.version, shell.version);
+    assert_eq!(ours.size, shell.size);
+    assert_eq!(
+        String::from_utf16_lossy(&ours.path),
+        direct.to_string_lossy()
+    );
+    // Same clock, a few seconds apart at most (FILETIME is in 100 ns units).
+    assert!(ours.deleted.abs_diff(shell.deleted) < 600_000_000);
+}
+
+#[test]
+fn folders_hosting_a_mounted_volume_are_detected() {
+    let mounts = MountedFolders::from_paths(vec![r"C:\Mounts\Disk\".into(), r"D:\Data".into()]);
+    assert!(mounts.any_inside(r"C:\Mounts"));
+    assert!(mounts.any_inside(r"c:\mounts\DISK"));
+    assert!(mounts.any_inside(r"D:\Data"));
+    assert!(!mounts.any_inside(r"C:\Mount"));
+    assert!(!mounts.any_inside(r"C:\Mounts\Disk\Inside"));
+    assert!(!mounts.any_inside(r"D:\Data2"));
+}
+
+#[test]
+fn mounted_volumes_can_be_listed() {
+    assert!(MountedFolders::load().is_some());
+}
+
+#[test]
+fn shell_items_of_any_length_name_their_volume() {
+    let long = format!(r"\\?\d:\{}", "a".repeat(400));
+    assert_eq!(
+        volume::drive_root(Path::new(&long)).as_deref(),
+        Some(r"D:\")
+    );
+    assert_eq!(
+        volume::drive_root(Path::new(r"C:\file.txt")).as_deref(),
+        Some(r"C:\")
+    );
+    assert_eq!(
+        volume::drive_root(Path::new(r"\\server\share\file.txt")),
+        None
+    );
+}

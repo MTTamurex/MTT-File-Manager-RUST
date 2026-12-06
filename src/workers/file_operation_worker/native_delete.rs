@@ -136,7 +136,14 @@ fn handle_with_confirmation(
         }
         !operation.progress.is_cancelled()
     } else {
-        recycling::run(&paths, hwnd, operation, observer, &confirm)
+        recycling::run(
+            &paths,
+            hwnd,
+            operation,
+            observer,
+            &confirm,
+            runtime.direct_recycle.load(Ordering::Relaxed),
+        )
     };
     removed.lock().unwrap_or_else(|e| e.into_inner()).flush();
     progress.set_current(None);

@@ -283,6 +283,10 @@ impl ImageViewerApp {
             !explorer_preferences.confirm_recycle_delete,
             std::sync::atomic::Ordering::Relaxed,
         );
+        copy_runtime.direct_recycle.store(
+            explorer_preferences.direct_recycle,
+            std::sync::atomic::Ordering::Relaxed,
+        );
 
         crate::domain::date_format::set_date_format(date_format);
 

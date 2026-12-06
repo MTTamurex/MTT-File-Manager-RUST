@@ -68,9 +68,24 @@ active, closing dismisses the retained results.
   `PreDeleteItem` guard. An item without `TSF_DELETE_RECYCLE_IF_POSSIBLE` is
   refused before deletion. Shell confirmation/error dialogs are suppressed;
   errors stop the operation, while system UAC prompts remain permitted.
-  All items are submitted to Shell; there is no direct same-volume recycling
-  path, manual Recycle Bin metadata creation, or move into its storage.
-  MTT's themed confirmation, progress, cancellation and results remain available.
+  By default all items are submitted to Shell. MTT's themed confirmation,
+  progress, cancellation and results remain available.
+- Optional direct recycling (off by default, MTT engine only): after MTT's
+  confirmation, an item on a fixed NTFS drive-letter volume is recycled by
+  writing a version 2 `$I` index record into the user's existing
+  `$Recycle.Bin\<SID>` directory and renaming the item to its `$R` entry
+  (no replace, no cross-volume copy). The record is written before the
+  rename, so a failure or a stopped process can leave an orphan record but
+  never data without one. The record is not flushed to disk first: after a
+  power loss the rename may persist without it, leaving data the Recycle Bin
+  does not list. Shell handles the item instead when the volume is not a fixed NTFS
+  drive root, recycling is disabled or governed by policy, the per-volume
+  settings are missing, existing records use another version, the item would
+  exceed the configured capacity (Shell may purge older items; this path never
+  does), the path is longer than `MAX_PATH`, a folder hosts a mounted volume,
+  a folder size is unavailable from the MFT index (after one failure, for the
+  rest of the operation), or any step fails.
+  No Explorer undo record is written.
 - If recycling is unavailable, Shell is stopped before MTT asks separately
   whether to permanently delete the remaining contents of that selected root.
   Consent to recycle never authorizes this fallback. The fallback warning offers

@@ -39,6 +39,9 @@ pub struct ExplorerPreferences {
     pub native_copy_engine: bool,
     pub auto_dismiss_successful_transfers: bool,
     pub confirm_recycle_delete: bool,
+    /// MTT engine only: same-volume items are recycled by writing the
+    /// Recycle Bin entry directly instead of through Shell.
+    pub direct_recycle: bool,
     pub auto_dismiss_successful_deletions: bool,
     /// "Copy path" wraps each path in quotes, as File Explorer does.
     pub copy_path_quotes: bool,
@@ -55,6 +58,7 @@ impl Default for ExplorerPreferences {
             native_copy_engine: false,
             auto_dismiss_successful_transfers: false,
             confirm_recycle_delete: true,
+            direct_recycle: false,
             auto_dismiss_successful_deletions: false,
             copy_path_quotes: true,
             copy_path_forward_slashes: false,
@@ -102,6 +106,10 @@ impl ExplorerPreferences {
                 .get("confirm_recycle_delete")
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(true),
+            direct_recycle: prefs
+                .get("direct_recycle")
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(false),
             auto_dismiss_successful_deletions: prefs
                 .get("auto_dismiss_successful_deletions")
                 .and_then(|value| value.parse().ok())
@@ -117,7 +125,7 @@ impl ExplorerPreferences {
         }
     }
 
-    pub(crate) fn preferences(self) -> [(&'static str, String); 9] {
+    pub(crate) fn preferences(self) -> [(&'static str, String); 10] {
         [
             (
                 "list_column_size_mode",
@@ -133,6 +141,7 @@ impl ExplorerPreferences {
                 "confirm_recycle_delete",
                 self.confirm_recycle_delete.to_string(),
             ),
+            ("direct_recycle", self.direct_recycle.to_string()),
             (
                 "auto_dismiss_successful_deletions",
                 self.auto_dismiss_successful_deletions.to_string(),
@@ -171,6 +180,7 @@ mod tests {
             ("native_copy_engine".into(), "invalid".into()),
             ("auto_dismiss_successful_transfers".into(), "invalid".into()),
             ("confirm_recycle_delete".into(), "invalid".into()),
+            ("direct_recycle".into(), "invalid".into()),
             ("auto_dismiss_successful_deletions".into(), "invalid".into()),
         ]);
         assert_eq!(
@@ -225,6 +235,7 @@ mod tests {
                             native_copy_engine: false,
                             auto_dismiss_successful_transfers,
                             confirm_recycle_delete: !auto_dismiss_successful_transfers,
+                            direct_recycle: hover_preview,
                             auto_dismiss_successful_deletions: auto_dismiss_successful_transfers,
                             copy_path_quotes: !hover_preview,
                             copy_path_forward_slashes: sidebar_unified_scroll,
@@ -258,6 +269,7 @@ mod tests {
             native_copy_engine: true,
             auto_dismiss_successful_transfers: true,
             confirm_recycle_delete: false,
+            direct_recycle: true,
             auto_dismiss_successful_deletions: true,
             copy_path_quotes: false,
             copy_path_forward_slashes: true,

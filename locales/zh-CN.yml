@@ -1737,6 +1737,8 @@ copy_engine:
   auto_dismiss_successful_transfers_description: "立即从操作面板中移除已完成的复制和移动操作。错误和已取消的操作仍会保留，直到手动关闭。"
   confirm_recycle_delete: "移入回收站前先确认"
   confirm_recycle_delete_description: "关闭后，移入回收站的删除会立即开始。永久删除仍会要求确认。仅在启用 MTT 引擎时生效。"
+  direct_recycle: "同卷快速回收（实验性）"
+  direct_recycle_description: "对固定 NTFS 驱动器上的文件和文件夹，直接写入回收站条目，而不经过 Windows Shell。无法安全处理的情况（如其他驱动器类型、大小限制、策略或错误）仍交由 Shell 处理。以此方式回收的项目无法在文件资源管理器中用 Ctrl+Z 撤销。仅在启用 MTT 引擎时生效。"
   auto_dismiss_successful_deletions: "自动关闭成功完成的删除操作"
   auto_dismiss_successful_deletions_description: "立即从操作面板中移除“删除已完成”卡片。错误和已取消的操作会保留，直到手动关闭。仅在启用 MTT 引擎时生效。"
   preparing: "正在准备复制…"

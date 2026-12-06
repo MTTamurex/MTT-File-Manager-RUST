@@ -1,6 +1,7 @@
 //! Stop Shell before an unrecyclable deletion. A separate, explicit MTT answer
 //! is required before attempting the remaining contents of that root directly.
 use crate::infrastructure::copy_engine::CopyOperation;
+use crate::infrastructure::delete_engine::recycle::direct::{Direct, DirectRecycler};
 use crate::infrastructure::delete_engine::{
     confirmation::Kind, permanent, recycle, RemovalObserver,
 };
@@ -24,21 +25,69 @@ pub(super) fn run(
     operation: &Arc<CopyOperation>,
     observer: RemovalObserver,
     confirm: &impl Fn(&CopyOperation, Kind, &[PathBuf]) -> bool,
+    direct: bool,
 ) -> bool {
     // HWND is not Send; the owner handle is only passed back to Shell.
     let owner = hwnd.0 as usize;
+    let direct = direct.then(DirectRecycler::new);
     run_with_recycler(
         paths,
         operation,
         observer,
         confirm,
         move |paths, operation, observer| {
+            let shell_paths = match &direct {
+                Some(direct) => match recycle_directly(direct, paths, &operation, &observer) {
+                    Ok(rest) => rest,
+                    Err(cancelled) => return Ok(cancelled),
+                },
+                None => paths.to_vec(),
+            };
+            if shell_paths.is_empty() {
+                return Ok(recycle::BatchOutcome::default());
+            }
             // Parallel workers need their own apartment; on the calling thread
             // this only balances an existing initialization.
             let _com = ComApartmentGuard::init_sta_best_effort();
-            recycle::delete(paths, HWND(owner as _), operation, observer)
+            let outcome = recycle::delete(&shell_paths, HWND(owner as _), operation, observer);
+            if let Some(direct) = &direct {
+                direct.invalidate(&shell_paths);
+            }
+            outcome
         },
     )
+}
+
+/// Recycles what it can directly, reported exactly as Shell removals are,
+/// and returns the rest for Shell. Cancellation leaves the rest untouched.
+fn recycle_directly(
+    direct: &DirectRecycler,
+    paths: &[PathBuf],
+    operation: &CopyOperation,
+    observer: &RemovalObserver,
+) -> Result<Vec<PathBuf>, recycle::BatchOutcome> {
+    let progress = operation.deletion.as_ref().unwrap();
+    let is_cancelled = || operation.progress.is_cancelled();
+    let mut shell_paths = Vec::new();
+    for (index, path) in paths.iter().enumerate() {
+        progress.set_current(Some(path));
+        match direct.try_recycle(path, &is_cancelled) {
+            Direct::Recycled => {
+                progress.recycled();
+                observer(path);
+            }
+            Direct::UseShell => shell_paths.push(path.clone()),
+            Direct::Cancelled => {
+                shell_paths.extend_from_slice(&paths[index..]);
+                return Err(recycle::BatchOutcome {
+                    pending: shell_paths,
+                    cancelled: true,
+                    ..Default::default()
+                });
+            }
+        }
+    }
+    Ok(shell_paths)
 }
 
 /// Split the next round into Shell batches, in selection order.

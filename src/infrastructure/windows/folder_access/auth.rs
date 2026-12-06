@@ -79,7 +79,6 @@ fn token_user_sid(token: HANDLE) -> Result<String, u32> {
     }
 }
 
-#[cfg(test)]
 pub(super) fn current_user_sid() -> Result<String, u32> {
     token_user_sid(process_token()?.as_raw())
 }

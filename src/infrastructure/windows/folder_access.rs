@@ -63,6 +63,11 @@ fn current_user_sid() -> Result<String, AccessError> {
     auth::current_user_sid().map_err(AccessError::Failed)
 }
 
+/// String SID of the user this process runs as.
+pub(crate) fn process_user_sid() -> Option<String> {
+    auth::current_user_sid().ok()
+}
+
 /// Quote an OS argument without a lossy UTF-16 conversion (including drive roots).
 fn quoted_argument(value: &std::ffi::OsStr) -> Vec<u16> {
     let mut result = vec![b'"' as u16];

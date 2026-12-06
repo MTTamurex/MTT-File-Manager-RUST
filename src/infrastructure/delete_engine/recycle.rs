@@ -14,6 +14,7 @@ mod batch;
 pub(crate) use batch::BatchOutcome;
 use batch::BatchTracking;
 mod completion;
+pub(crate) mod direct;
 
 pub(crate) fn flags() -> FILEOPERATION_FLAGS {
     // Suppression is safe only together with the mandatory PreDeleteItem guard.
