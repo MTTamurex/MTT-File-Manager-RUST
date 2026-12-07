@@ -46,6 +46,8 @@ pub(crate) struct DirectRecycler {
     folder_sizes_failed: AtomicBool,
     /// Listed on the first folder; `None` when the volumes cannot be listed.
     mounted_folders: OnceLock<Option<MountedFolders>>,
+    /// Whether the files of a folder lie on its drive's own volume, by folder.
+    file_volumes: Mutex<HashMap<PathBuf, bool>>,
 }
 
 impl DirectRecycler {
@@ -56,6 +58,7 @@ impl DirectRecycler {
             changed_bins: Mutex::default(),
             folder_sizes_failed: AtomicBool::new(false),
             mounted_folders: OnceLock::new(),
+            file_volumes: Mutex::default(),
         }
     }
 
@@ -80,7 +83,7 @@ impl DirectRecycler {
         let is_dir = metadata.is_dir();
         if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
             || !(is_dir || metadata.is_file())
-            || !volume::is_on_volume(&source, &root)
+            || !self.on_volume(&source, &root, is_dir)
         {
             return Direct::UseShell;
         }
@@ -126,6 +129,22 @@ impl DirectRecycler {
                 Direct::UseShell
             }
         }
+    }
+
+    /// Whether `source` lies on `root`'s own volume. The system call walks
+    /// the whole path and costs milliseconds per item. A file is never a
+    /// mount point, so the answer for its folder holds for every file in it;
+    /// a folder may itself host a volume, so each one is checked.
+    fn on_volume(&self, source: &Path, root: &str, is_dir: bool) -> bool {
+        let Some(folder) = source.parent().filter(|_| !is_dir) else {
+            return volume::is_on_volume(source, root);
+        };
+        if let Some(&known) = lock(&self.file_volumes).get(folder) {
+            return known;
+        }
+        let answer = volume::is_on_volume(source, root);
+        lock(&self.file_volumes).insert(folder.to_path_buf(), answer);
+        answer
     }
 
     /// Shell may change bin occupancy and settings, or create a missing

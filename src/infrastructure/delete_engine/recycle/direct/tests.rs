@@ -211,6 +211,34 @@ fn unsupported_locations_are_left_to_shell() {
     }
 }
 
+#[test]
+fn files_share_their_folders_volume_answer_and_folders_are_checked_each() {
+    let recycler = DirectRecycler::new();
+    let folder = tempfile::tempdir().unwrap();
+    let root = volume::drive_root(folder.path()).unwrap();
+    let files: Vec<PathBuf> = (0..3)
+        .map(|index| {
+            let path = folder.path().join(format!("file-{index}.txt"));
+            std::fs::write(&path, b"x").unwrap();
+            verbatim(&path)
+        })
+        .collect();
+    let expected = volume::is_on_volume(&files[0], &root);
+    for file in &files {
+        assert_eq!(recycler.on_volume(file, &root, false), expected);
+    }
+    assert_eq!(lock(&recycler.file_volumes).len(), 1);
+    // A folder is never answered from the cache: it may host a volume.
+    let nested = folder.path().join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    let nested = verbatim(&nested);
+    assert_eq!(
+        recycler.on_volume(&nested, &root, true),
+        volume::is_on_volume(&nested, &root)
+    );
+    assert_eq!(lock(&recycler.file_volumes).len(), 1);
+}
+
 /// Removes the synthetic entries recycled from `root`, through Shell's view.
 fn purge_recycled_from(root: &Path) {
     use crate::infrastructure::windows::recycle_bin;
