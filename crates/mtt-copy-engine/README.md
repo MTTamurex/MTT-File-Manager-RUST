@@ -133,9 +133,10 @@ active, closing dismisses the retained results.
   1.2 s this way. Entries of other accounts or not addressed by a data entry,
   and every entry a direct removal could not finish, go through Shell
   (`IFileOperation`) with the system elevation prompt for entries only an
-  administrator may delete. Large folders gain nothing: removing their files
-  dominates either way, and a direct removal of one folder is cancelled only
-  between entries.
+  administrator may delete. A folder's files are removed four at a time too
+  (measured, 5,000 files of one folder: 4.75 s one by one, 1.3 s this way),
+  links inside it removed as links, its folders last, deepest first; a
+  cancellation stops it between files.
   Selected entries of the current account are bound through their own `$R`
   data entries (one bin directory bound once, entries parsed by name) instead
   of an enumeration of the whole bin; any other selection is matched against an

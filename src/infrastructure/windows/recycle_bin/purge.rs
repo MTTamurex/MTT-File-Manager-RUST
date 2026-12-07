@@ -8,19 +8,24 @@
 //! the data is gone, a later cleanup retries it.
 use super::entries;
 use std::io;
+
+mod tree;
 use std::os::windows::fs::MetadataExt;
 use std::path::Path;
-use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT};
 
-/// `data` is an `X:\$Recycle.Bin\<account>\$R…` entry.
-pub(crate) fn remove_entry(data: &Path) -> io::Result<()> {
+/// `data` is an `X:\$Recycle.Bin\<account>\$R…` entry. A folder's files
+/// are removed several at a time, and a cancellation stops it between files.
+pub(crate) fn remove_entry(data: &Path, cancelled: &(dyn Fn() -> bool + Sync)) -> io::Result<()> {
     let metadata = std::fs::symlink_metadata(data)?;
     let is_link = metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0;
-    if metadata.is_dir() && !is_link {
-        // The standard library removes nested links as links.
-        std::fs::remove_dir_all(data)?;
-    } else if metadata.is_dir() {
-        std::fs::remove_dir(data)?;
+    // The attribute, not `is_dir`: a junction is a folder that the standard
+    // library reports as a link rather than a directory.
+    let is_folder = metadata.file_attributes() & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+    if is_folder && !is_link {
+        tree::remove_tree(data, cancelled)?;
+    } else if is_folder {
+        tree::remove_folder(data)?;
     } else {
         std::fs::remove_file(data)?;
     }
@@ -59,8 +64,8 @@ mod tests {
         let unrelated = bin.path().join("$IOTHER");
         std::fs::write(&unrelated, b"index").unwrap();
 
-        remove_entry(&file).unwrap();
-        remove_entry(&folder).unwrap();
+        remove_entry(&file, &|| false).unwrap();
+        remove_entry(&folder, &|| false).unwrap();
         let left: Vec<_> = std::fs::read_dir(bin.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
@@ -73,9 +78,9 @@ mod tests {
         let bin = tempfile::tempdir().unwrap();
         let file = bin.path().join("$RLONE.txt");
         std::fs::write(&file, b"data").unwrap();
-        remove_entry(&file).unwrap();
+        remove_entry(&file, &|| false).unwrap();
         assert!(!file.exists());
-        let error = remove_entry(&file).unwrap_err();
+        let error = remove_entry(&file, &|| false).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
     }
 
@@ -93,8 +98,8 @@ mod tests {
             permissions.set_readonly(true);
             std::fs::set_permissions(path, permissions).unwrap();
         }
-        remove_entry(&folder).unwrap();
-        remove_entry(&file).unwrap();
+        remove_entry(&folder, &|| false).unwrap();
+        remove_entry(&file, &|| false).unwrap();
         assert!(!folder.exists() && !file.exists());
     }
 
@@ -124,7 +129,7 @@ mod tests {
             .share_mode(1) // FILE_SHARE_READ only
             .open(&file)
             .unwrap();
-        assert!(remove_entry(&file).is_err());
+        assert!(remove_entry(&file, &|| false).is_err());
         assert!(file.exists() && index.exists());
     }
 }

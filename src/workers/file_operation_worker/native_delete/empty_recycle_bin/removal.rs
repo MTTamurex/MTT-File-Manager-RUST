@@ -61,12 +61,9 @@ pub(super) fn remove(
         });
     }
     let direct = named;
-    shell.extend(remove_directly(
-        &direct,
-        tracking,
-        &cancelled,
-        purge::remove_entry,
-    ));
+    shell.extend(remove_directly(&direct, tracking, &cancelled, |data| {
+        purge::remove_entry(data, &cancelled)
+    }));
     if shell.is_empty() || cancelled() {
         return Ok(false);
     }
