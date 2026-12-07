@@ -49,15 +49,6 @@ impl NumberSeparator {
     }
 }
 
-// ── DragState ────────────────────────────────────────────────────────────────
-
-/// Tracks an in-progress drag-to-reorder operation in the modal list.
-#[derive(Debug, Clone)]
-pub struct DragState {
-    pub dragging_idx: usize,
-    pub hover_idx: usize,
-}
-
 // ── PreviewRow ───────────────────────────────────────────────────────────────
 
 /// One row in the live preview table.
@@ -83,14 +74,15 @@ pub struct BatchRenameState {
     pub individual_names: HashMap<PathBuf, String>,
     destination_checks: DestinationChecks,
     pub(crate) confirming_preview: Option<Vec<PreviewRow>>,
+    pub(crate) window_size_initialized: bool,
     pub position: NumberPosition,
     pub separator: NumberSeparator,
     pub start: u32,
     pub step: u32,
     /// Zero-padding width (0 = no padding).
     pub padding: usize,
-    /// Active drag-to-reorder state, `None` when idle.
-    pub drag_state: Option<DragState>,
+    /// Source row for the active drag, `None` when idle.
+    pub dragging_idx: Option<usize>,
 }
 
 impl BatchRenameState {
@@ -111,12 +103,13 @@ impl BatchRenameState {
             individual_names: HashMap::new(),
             destination_checks: DestinationChecks::default(),
             confirming_preview: None,
+            window_size_initialized: false,
             position: NumberPosition::Suffix,
             separator: NumberSeparator::Parentheses,
             start: 1,
             step: 1,
             padding: 0,
-            drag_state: None,
+            dragging_idx: None,
         }
     }
 
@@ -133,6 +126,13 @@ impl BatchRenameState {
     #[cfg(test)]
     pub fn compute_preview(&self) -> Vec<PreviewRow> {
         self.build_preview(|_, name| name, |probe| probe.run())
+    }
+
+    pub(crate) fn initial_preview(
+        &self,
+        normalize: impl FnMut(&Path, String) -> String,
+    ) -> Vec<PreviewRow> {
+        self.build_preview(normalize, |_| false)
     }
 
     pub(crate) fn live_preview(
