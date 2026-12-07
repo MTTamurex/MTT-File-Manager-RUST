@@ -1,6 +1,8 @@
 //! Batch Rename Modal — advanced multi-file renaming with live preview,
 //! drag-to-reorder, and conflict detection.
 
+mod preview;
+
 use crate::app::batch_rename::{
     BatchRenameState, DragState, NumberPosition, NumberSeparator, PreviewRow,
 };
@@ -129,15 +131,20 @@ pub fn render_batch_rename_modal(app: &mut ImageViewerApp, ctx: &egui::Context) 
 
             ui.add_space(14.0);
 
-            render_controls(ui, &mut state);
+            let confirming = state.confirming_preview.is_some();
+            ui.add_enabled_ui(!confirming, |ui| render_controls(ui, &mut state));
 
             ui.add_space(6.0);
             ui.separator();
             ui.add_space(4.0);
 
-            // Compute preview once per frame (cheap for typical batch sizes)
-            let preview = state.compute_preview();
-            let valid_count = preview.iter().filter(|r| !r.conflict).count();
+            let (preview, checks) = state
+                .live_preview(|source, name| app.network_location_rename_filename(source, name));
+            if checks.refreshing {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            } else if checks.timed_out {
+                ctx.request_repaint_after(std::time::Duration::from_secs(5));
+            }
 
             // Fixed heights for the two scroll areas — avoids the feedback loop
             // where available_height() grows with the window, causing infinite expansion.
@@ -149,19 +156,44 @@ pub fn render_batch_rename_modal(app: &mut ImageViewerApp, ctx: &egui::Context) 
                     .color(theme::text_color(ui.ctx())),
             );
             ui.add_space(2.0);
-            render_reorderable_list(ui, &mut state, &preview, half);
+            let reordered = ui
+                .add_enabled_ui(!confirming, |ui| {
+                    render_reorderable_list(ui, &mut state, &preview, half)
+                })
+                .inner;
 
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(t!("batch_rename.preview"))
-                    .strong()
-                    .color(theme::text_color(ui.ctx())),
-            );
-            ui.add_space(2.0);
-            render_preview_table(ui, &preview, half);
+            let section_gap = ui.text_style_height(&egui::TextStyle::Body);
+            ui.add_space(section_gap);
+            let mode_changed = ui
+                .horizontal(|ui| {
+                    ui.label(
+                        RichText::new(t!("batch_rename.preview"))
+                            .strong()
+                            .color(theme::text_color(ui.ctx())),
+                    );
+                    ui.add_enabled(
+                        !confirming,
+                        egui::Checkbox::new(
+                            &mut state.edit_individually,
+                            t!("batch_rename.edit_individually"),
+                        ),
+                    )
+                    .changed()
+                })
+                .inner;
+            ui.add_space(section_gap);
+            let edited = ui
+                .add_enabled_ui(!confirming, |ui| {
+                    preview::render(ui, &mut state, &preview, half)
+                })
+                .inner;
+            if mode_changed || edited || reordered {
+                ctx.request_repaint();
+            }
 
             // Conflict warning banner
             let conflict_count = preview.iter().filter(|r| r.conflict).count();
+            let valid_count = preview.len() - conflict_count;
             if conflict_count > 0 {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -171,14 +203,33 @@ pub fn render_batch_rename_modal(app: &mut ImageViewerApp, ctx: &egui::Context) 
                     );
                 });
             }
+            if checks.timed_out {
+                ui.colored_label(
+                    Color32::from_rgb(220, 160, 0),
+                    t!("batch_rename.destination_check_timeout"),
+                );
+            }
 
             ui.add_space(6.0);
             ui.separator();
             ui.add_space(4.0);
 
             // ── Button row (right-aligned) ───────────────────────────────────
-            let apply_enabled = !state.name_template.is_empty() && valid_count > 0;
-            let apply_label = t!("batch_rename.btn_rename", count = valid_count).to_string();
+            let waiting = checks.waiting_for_new_target || mode_changed || edited || reordered;
+            if !waiting && confirming {
+                // If any row's eligibility changed, leave the fresh preview
+                // open for review instead of renaming a different set of files.
+                do_apply = state.confirming_preview.take().as_deref() == Some(preview.as_slice());
+                if !do_apply {
+                    ctx.request_repaint();
+                }
+            }
+            let apply_enabled = !waiting && !confirming && valid_count > 0;
+            let apply_label = if waiting || confirming {
+                t!("batch_rename.checking_destinations").to_string()
+            } else {
+                t!("batch_rename.btn_rename", count = valid_count).to_string()
+            };
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_enabled_ui(apply_enabled, |ui| {
@@ -195,7 +246,10 @@ pub fn render_batch_rename_modal(app: &mut ImageViewerApp, ctx: &egui::Context) 
                         )
                         .clicked()
                     {
-                        do_apply = true;
+                        do_apply = state.request_apply(&preview);
+                        if !do_apply {
+                            ctx.request_repaint();
+                        }
                     }
                 });
 
@@ -221,10 +275,10 @@ pub fn render_batch_rename_modal(app: &mut ImageViewerApp, ctx: &egui::Context) 
             // Put state back before deciding apply/cancel
             app.batch_rename_state = Some(state);
 
-            if do_apply {
-                app.apply_batch_rename();
-            } else if do_cancel {
+            if do_cancel {
                 app.batch_rename_state = None;
+            } else if do_apply {
+                app.apply_batch_rename(preview);
             }
         });
 
@@ -328,7 +382,7 @@ fn render_reorderable_list(
     state: &mut BatchRenameState,
     preview: &[PreviewRow],
     height: f32,
-) {
+) -> bool {
     // Collect filenames before borrowing state mutably
     let filenames: Vec<String> = state
         .sources
@@ -527,62 +581,9 @@ fn render_reorderable_list(
                 state
                     .sources
                     .insert(insert_idx.min(state.sources.len()), item);
+                return true;
             }
         }
     }
-}
-
-// ── Preview table ─────────────────────────────────────────────────────────────
-
-fn render_preview_table(ui: &mut egui::Ui, preview: &[PreviewRow], height: f32) {
-    egui::ScrollArea::vertical()
-        .id_salt("batch_preview_scroll")
-        .max_height(height)
-        .auto_shrink([false; 2])
-        .show(ui, |ui| {
-            egui::Grid::new("batch_preview_grid")
-                .num_columns(3)
-                .striped(true)
-                .spacing([8.0, 2.0])
-                .show(ui, |ui| {
-                    // Header
-                    ui.label(
-                        RichText::new(t!("batch_rename.col_num"))
-                            .strong()
-                            .color(theme::text_color(ui.ctx())),
-                    );
-                    ui.label(
-                        RichText::new(t!("batch_rename.col_original"))
-                            .strong()
-                            .color(theme::text_color(ui.ctx())),
-                    );
-                    ui.label(
-                        RichText::new(t!("batch_rename.col_new"))
-                            .strong()
-                            .color(theme::text_color(ui.ctx())),
-                    );
-                    ui.end_row();
-
-                    for (i, row) in preview.iter().enumerate() {
-                        ui.label(
-                            RichText::new(format!("{}.", i + 1))
-                                .weak()
-                                .color(theme::secondary_text_color(ui.ctx())),
-                        );
-                        ui.label(RichText::new(&row.old_name).color(theme::text_color(ui.ctx())));
-
-                        if row.conflict {
-                            ui.colored_label(
-                                Color32::from_rgb(220, 80, 80),
-                                format!("{}{}", row.new_name, t!("batch_rename.conflict_suffix")),
-                            );
-                        } else {
-                            ui.label(
-                                RichText::new(&row.new_name).color(theme::text_color(ui.ctx())),
-                            );
-                        }
-                        ui.end_row();
-                    }
-                });
-        });
+    false
 }

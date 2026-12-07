@@ -1251,6 +1251,9 @@ xlsxviewer:
   selection_missing: "No cells with text selected"
   selection_too_large: "The selected range is too large to copy"
 batch_rename:
+  edit_individually: "Edit names individually"
+  checking_destinations: "Checking destinations…"
+  destination_check_timeout: "Some destinations did not respond in time and will be skipped."
   title: "Batch Rename (%{count} files)"
   rename_order: "Rename order"
   preview: "Preview"

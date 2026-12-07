@@ -232,37 +232,32 @@ pub(super) fn handle_rename_batch(
     let mut successful_count = 0usize;
     let mut invalid_name_failures = 0usize;
     let mut other_failures = 0usize;
+    let mut check_timeouts = 0usize;
 
     for (index, (path, new_name)) in renames.into_iter().enumerate() {
         let current_name = new_name.clone();
-        match sanitize_operation_path(&path) {
-            Ok(valid_path) => {
-                if crate::infrastructure::windows::is_drive_root_path(&valid_path) {
-                    other_failures += 1;
-                } else if is_invalid_rename_target(&new_name) {
-                    log::warn!(
-                        "[SECURITY] Batch rename blocked item: invalid target name '{}'",
-                        new_name
-                    );
-                    invalid_name_failures += 1;
-                } else if shell_operations::rename_item_with_shell(&valid_path, &new_name, hwnd.0) {
-                    if let Some(parent) = valid_path.parent().map(|p| p.to_path_buf()) {
-                        // Send a per-item completion event so the UI can update
-                        // each entry incrementally without a full folder reload.
+        if crate::domain::organizer_conflict::validate_organizer_conflict_name(&new_name).is_err() {
+            invalid_name_failures += 1;
+        } else {
+            match check_batch_rename_paths(path, new_name.clone()) {
+                Some(Some((path, destination)))
+                    if shell_operations::rename_to_with_shell_after_destination_check(
+                        &path,
+                        &destination,
+                        hwnd.0,
+                    ) =>
+                {
+                    if let Some(parent_folder) = path.parent().map(Path::to_path_buf) {
                         let _ = result_sender.send(FileOperationResult::RenameCompleted {
-                            path: valid_path,
+                            path,
                             new_name,
-                            parent_folder: parent,
+                            parent_folder,
                         });
                         successful_count += 1;
                     }
-                } else {
-                    other_failures += 1;
                 }
-            }
-            Err(err) => {
-                log::warn!("[SECURITY] Batch rename blocked item: {}", err);
-                other_failures += 1;
+                Some(_) => other_failures += 1,
+                None => check_timeouts += 1,
             }
         }
 
@@ -290,6 +285,35 @@ pub(super) fn handle_rename_batch(
             message: rust_i18n::t!("operations.error_cancelled").to_string(),
         });
     }
+
+    if check_timeouts > 0 {
+        let _ = result_sender.send(FileOperationResult::OperationFailed {
+            message: rust_i18n::t!("batch_rename.destination_check_timeout").to_string(),
+        });
+    }
+}
+
+fn check_batch_rename_paths(path: PathBuf, new_name: String) -> Option<Option<(PathBuf, PathBuf)>> {
+    use crate::app::batch_rename::check_before_rename;
+    check_before_rename(move |deadline| {
+        let valid_path = match sanitize_operation_path(&path) {
+            Ok(path) => path,
+            Err(error) => {
+                log::warn!("[SECURITY] Batch rename blocked item: {error}");
+                return None;
+            }
+        };
+        if crate::infrastructure::windows::is_drive_root_path(&valid_path)
+            || std::time::Instant::now() >= deadline
+        {
+            return None;
+        }
+        let destination = valid_path.with_file_name(new_name);
+        if shell_operations::rename_destination_unavailable(&valid_path, &destination) {
+            return None;
+        }
+        Some((valid_path, destination))
+    })
 }
 
 pub(super) fn handle_copy(
@@ -1395,6 +1419,40 @@ mod pause_tests;
 mod tests {
     use super::*;
     use crate::workers::file_operation_worker::OrganizerUndoExemptionRegistry;
+
+    #[test]
+    fn batch_rename_accepts_a_case_only_change_in_a_long_path() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root
+            .path()
+            .join("subdir".repeat(22))
+            .join("subdir".repeat(22));
+        std::fs::create_dir_all(&directory).unwrap();
+        let source = directory.join("file.txt");
+        std::fs::write(&source, b"contents").unwrap();
+
+        let mut state = crate::app::batch_rename::BatchRenameState::new(vec![source.clone()]);
+        state.edit_individually = true;
+        state.individual_names.insert(source, "File.txt".into());
+        let preview = state.compute_preview();
+        assert!(!preview[0].conflict);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        handle_rename_batch(
+            preview
+                .into_iter()
+                .map(|row| (row.source, row.new_name))
+                .collect(),
+            SendHwnd(windows::Win32::Foundation::HWND::default()),
+            &sender,
+        );
+
+        assert!(receiver.try_iter().any(|event| matches!(
+            event,
+            FileOperationResult::RenameBatchCompleted { count: 1 }
+        )));
+        let entry = directory.read_dir().unwrap().next().unwrap().unwrap();
+        assert_eq!(entry.file_name(), "File.txt");
+    }
 
     #[test]
     fn known_exact_new_copy_dests_includes_new_folder_dest() {

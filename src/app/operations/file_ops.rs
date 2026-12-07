@@ -502,14 +502,8 @@ impl ImageViewerApp {
 
     /// Applies the current `batch_rename_state`, sending one aggregate rename
     /// request for all non-conflicting files to the background worker.
-    pub fn apply_batch_rename(&mut self) {
-        let Some(state): Option<crate::app::batch_rename::BatchRenameState> =
-            self.batch_rename_state.take()
-        else {
-            return;
-        };
-
-        let preview = state.compute_preview();
+    pub fn apply_batch_rename(&mut self, preview: Vec<crate::app::batch_rename::PreviewRow>) {
+        self.batch_rename_state = None;
         let hwnd = self.shell_op_hwnd();
         let renames: Vec<(PathBuf, String)> = preview
             .into_iter()
@@ -518,10 +512,7 @@ impl ImageViewerApp {
                     && !self.path_is_network_operation_root(&row.source)
                     && !crate::domain::file_entry::is_path_inside_existing_archive_file(&row.source)
             })
-            .map(|row| {
-                let name = self.network_location_rename_filename(&row.source, row.new_name);
-                (row.source, name)
-            })
+            .map(|row| (row.source, row.new_name))
             .collect();
 
         if renames.is_empty() {

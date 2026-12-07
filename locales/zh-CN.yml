@@ -1250,6 +1250,9 @@ xlsxviewer:
   selection_missing: "未选择包含文字的单元格"
   selection_too_large: "所选区域过大，无法复制"
 batch_rename:
+  edit_individually: "逐个编辑名称"
+  checking_destinations: "正在检查目标…"
+  destination_check_timeout: "部分目标未及时响应，将被跳过。"
   title: "批量重命名（共%{count}个文件）"
   rename_order: "重命名顺序"
   preview: "预览"

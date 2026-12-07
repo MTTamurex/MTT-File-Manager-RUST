@@ -1249,6 +1249,9 @@ xlsxviewer:
   selection_missing: "Δεν υπάρχουν επιλεγμένα κελιά με κείμενο"
   selection_too_large: "Το επιλεγμένο εύρος είναι πολύ μεγάλο για αντιγραφή"
 batch_rename:
+  edit_individually: "Επεξεργασία κάθε ονόματος ξεχωριστά"
+  checking_destinations: "Έλεγχος προορισμών…"
+  destination_check_timeout: "Ορισμένοι προορισμοί δεν απάντησαν εγκαίρως και θα παραλειφθούν."
   title: "Ομαδική Μετονομασία (%{count} αρχεία)"
   rename_order: "Σειρά μετονομασίας"
   preview: "Προεπισκότηση"

@@ -4,8 +4,13 @@ mod context_menu;
 mod file_op;
 mod organizer_move;
 mod recycle_single;
+mod rename_paths;
 mod search_delete;
 mod shfile_ops;
+pub(crate) use rename_paths::{
+    directory_is_case_sensitive, rename_destination_unavailable, RenameDestinationKey,
+};
+pub(crate) use shfile_ops::rename_to_with_shell_after_destination_check;
 mod working_directory;
 
 use windows::core::PCWSTR;

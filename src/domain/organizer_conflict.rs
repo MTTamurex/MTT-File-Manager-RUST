@@ -102,6 +102,9 @@ fn is_reserved_windows_name(name: &str) -> bool {
             | "COM7"
             | "COM8"
             | "COM9"
+            | "COM¹"
+            | "COM²"
+            | "COM³"
             | "LPT1"
             | "LPT2"
             | "LPT3"
@@ -111,6 +114,11 @@ fn is_reserved_windows_name(name: &str) -> bool {
             | "LPT7"
             | "LPT8"
             | "LPT9"
+            | "LPT¹"
+            | "LPT²"
+            | "LPT³"
+            | "CONIN$"
+            | "CONOUT$"
     )
 }
 
@@ -158,6 +166,9 @@ mod tests {
                 OrganizerConflictNameError::TrailingSpaceOrDot,
             ),
             ("CON.txt", OrganizerConflictNameError::ReservedName),
+            ("com¹.txt", OrganizerConflictNameError::ReservedName),
+            ("Lpt².txt", OrganizerConflictNameError::ReservedName),
+            ("COM³", OrganizerConflictNameError::ReservedName),
         ] {
             assert_eq!(validate_organizer_conflict_name(name), Err(error));
         }

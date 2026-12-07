@@ -1251,6 +1251,9 @@ xlsxviewer:
   selection_missing: "Nenhuma célula com texto selecionada"
   selection_too_large: "O intervalo selecionado é grande demais para copiar"
 batch_rename:
+  edit_individually: "Editar nomes individualmente"
+  checking_destinations: "Verificando destinos…"
+  destination_check_timeout: "Alguns destinos não responderam a tempo e serão ignorados."
   title: "Renomear em Lote (%{count} arquivos)"
   rename_order: "Ordem de renomeação"
   preview: "Prévia"

@@ -1,3 +1,4 @@
+use super::rename_paths::{is_case_only_rename, rename_without_replacement};
 use std::path::{Path, PathBuf};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::HWND;
@@ -38,13 +39,6 @@ fn paths_to_double_null_terminated(paths: &[PathBuf]) -> Vec<u16> {
     }
     buffer.push(0); // Double null terminator
     buffer
-}
-
-fn is_case_only_rename(path: &Path, new_path: &Path) -> bool {
-    let current = path.as_os_str().to_string_lossy();
-    let renamed = new_path.as_os_str().to_string_lossy();
-
-    current != renamed && current.eq_ignore_ascii_case(&renamed)
 }
 
 /// Deletes a file or directory using Windows Shell (moves to Recycle Bin by default).
@@ -160,19 +154,26 @@ pub fn rename_item_with_shell(path: &Path, new_name: &str, hwnd: HWND) -> bool {
     };
 
     let new_path = parent.join(new_name);
-    let case_only_rename = is_case_only_rename(path, &new_path);
-
     // If destination exists, avoid merge/replace side-effects from FO_RENAME.
-    if new_path.exists() && !case_only_rename {
+    if new_path.exists() && !is_case_only_rename(path, &new_path) {
         return false;
     }
 
+    rename_to_with_shell_after_destination_check(path, &new_path, hwnd)
+}
+
+/// Runs the rename after the caller has checked the destination.
+pub(crate) fn rename_to_with_shell_after_destination_check(
+    path: &Path,
+    new_path: &Path,
+    hwnd: HWND,
+) -> bool {
     // FO_RENAME rejects case-only path changes because the destination already
     // resolves to the same entry on case-insensitive filesystems. Use the file
     // system rename directly for this narrow case, then let the app trigger its
     // normal folder reload on success.
-    if case_only_rename {
-        return std::fs::rename(path, &new_path).is_ok();
+    if is_case_only_rename(path, new_path) {
+        return rename_without_replacement(path, new_path);
     }
 
     let from_str = path.to_string_lossy();
@@ -305,7 +306,7 @@ pub fn move_item_with_shell(path: &Path, dest_folder: &Path, hwnd: HWND) -> bool
 
 #[cfg(test)]
 mod tests {
-    use super::is_case_only_rename;
+    use super::{is_case_only_rename, rename_without_replacement};
     use std::path::Path;
 
     #[test]
@@ -314,6 +315,32 @@ mod tests {
         let renamed = Path::new(r"C:\Temp\Teste 1.txt");
 
         assert!(is_case_only_rename(current, renamed));
+    }
+
+    #[test]
+    fn case_only_rename_changes_the_stored_spelling() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("file.txt");
+        let destination = dir.path().join("File.txt");
+        std::fs::write(&source, b"source").unwrap();
+
+        assert!(rename_without_replacement(&source, &destination));
+        let entry = dir.path().read_dir().unwrap().next().unwrap().unwrap();
+        assert_eq!(entry.file_name(), "File.txt");
+        assert_eq!(std::fs::read(destination).unwrap(), b"source");
+    }
+
+    #[test]
+    fn rename_without_replacement_leaves_a_distinct_destination_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.txt");
+        let destination = dir.path().join("target.txt");
+        std::fs::write(&source, b"source").unwrap();
+        std::fs::write(&destination, b"target").unwrap();
+
+        assert!(!rename_without_replacement(&source, &destination));
+        assert_eq!(std::fs::read(source).unwrap(), b"source");
+        assert_eq!(std::fs::read(destination).unwrap(), b"target");
     }
 
     #[test]

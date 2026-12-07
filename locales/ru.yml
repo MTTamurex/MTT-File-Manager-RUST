@@ -1250,6 +1250,9 @@ xlsxviewer:
   selection_missing: "Не выбраны ячейки с текстом"
   selection_too_large: "Выбранный диапазон слишком велик для копирования"
 batch_rename:
+  edit_individually: "Редактировать имена по отдельности"
+  checking_destinations: "Проверка путей…"
+  destination_check_timeout: "Некоторые пути не ответили вовремя и будут пропущены."
   title: "Пакетное переименование (файлов: %{count})"
   rename_order: "Порядок переименования"
   preview: "Предпросмотр"
