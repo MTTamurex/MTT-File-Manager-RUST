@@ -100,12 +100,13 @@ fn escape_cancels_without_confirming_and_reopening_starts_at_saved_font() {
 }
 
 #[test]
-fn pointer_hover_previews_and_click_confirms() {
+fn pointer_hover_does_not_preview_and_click_confirms() {
     let ctx = egui::Context::default();
     let output = open(&ctx, "");
     let point = output.rows[2].center();
     let output = frame(&ctx, "", vec![egui::Event::PointerMoved(point)]);
-    assert_eq!(output.preview.as_deref(), Some("Test Font B"));
+    assert!(output.preview.is_none());
+    assert_eq!(output.active, 0);
     assert!(output.open);
     assert!(output.confirmed.is_none());
     frame(&ctx, "", vec![button(point, true)]);
@@ -115,20 +116,20 @@ fn pointer_hover_previews_and_click_confirms() {
 }
 
 #[test]
-fn stationary_pointer_does_not_override_keyboard_navigation() {
+fn hovered_row_does_not_affect_keyboard_navigation() {
     let ctx = egui::Context::default();
     let output = open(&ctx, "");
     frame(
         &ctx,
         "",
-        vec![egui::Event::PointerMoved(output.rows[1].center())],
+        vec![egui::Event::PointerMoved(output.rows[2].center())],
     );
     let output = frame(&ctx, "", key(egui::Key::ArrowDown));
-    assert_eq!(output.preview.as_deref(), Some("Test Font B"));
+    assert_eq!(output.preview.as_deref(), Some("Test Font A"));
     let output = frame(&ctx, "", vec![]);
     assert!(output.preview.is_none());
     let output = frame(&ctx, "", key(egui::Key::Enter));
-    assert_eq!(output.confirmed.as_deref(), Some("Test Font B"));
+    assert_eq!(output.confirmed.as_deref(), Some("Test Font A"));
 }
 
 #[test]

@@ -77,49 +77,47 @@ pub(super) fn render(ui: &mut egui::Ui, families: &[String], selected: &str) -> 
             nav.typeahead.clear();
         }
         let before = nav.active;
-        let (up, down, enter, escape, pointer_moved, manual_scroll, edits, now) =
-            ui.input_mut(|input| {
-                let mut edits = Vec::new();
-                let manual_scroll = input
-                    .events
-                    .iter()
-                    .any(|event| matches!(event, egui::Event::MouseWheel { .. }))
-                    || (input.pointer.any_down() && input.pointer.delta() != egui::Vec2::ZERO);
-                // Spaces belong to names such as "Test Font", not the focused
-                // selectable row's default Space-to-click keyboard shortcut.
-                input.events.retain(|event| match event {
-                    egui::Event::Text(value) => {
-                        edits.push(typeahead::Edit::Text(value.clone()));
-                        false
+        let (up, down, enter, escape, manual_scroll, edits, now) = ui.input_mut(|input| {
+            let mut edits = Vec::new();
+            let manual_scroll = input
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::MouseWheel { .. }))
+                || (input.pointer.any_down() && input.pointer.delta() != egui::Vec2::ZERO);
+            // Spaces belong to names such as "Test Font", not the focused
+            // selectable row's default Space-to-click keyboard shortcut.
+            input.events.retain(|event| match event {
+                egui::Event::Text(value) => {
+                    edits.push(typeahead::Edit::Text(value.clone()));
+                    false
+                }
+                egui::Event::Key {
+                    key: egui::Key::Backspace,
+                    pressed,
+                    modifiers,
+                    ..
+                } if !modifiers.ctrl && !modifiers.command && !modifiers.alt => {
+                    if *pressed {
+                        edits.push(typeahead::Edit::Backspace);
                     }
-                    egui::Event::Key {
-                        key: egui::Key::Backspace,
-                        pressed,
-                        modifiers,
-                        ..
-                    } if !modifiers.ctrl && !modifiers.command && !modifiers.alt => {
-                        if *pressed {
-                            edits.push(typeahead::Edit::Backspace);
-                        }
-                        false
-                    }
-                    egui::Event::Key {
-                        key: egui::Key::Space,
-                        ..
-                    } => false,
-                    _ => true,
-                });
-                (
-                    input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-                    input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-                    input.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
-                    input.key_pressed(egui::Key::Escape),
-                    input.pointer.delta() != egui::Vec2::ZERO,
-                    manual_scroll,
-                    edits,
-                    input.time,
-                )
+                    false
+                }
+                egui::Event::Key {
+                    key: egui::Key::Space,
+                    ..
+                } => false,
+                _ => true,
             });
+            (
+                input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                input.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                input.key_pressed(egui::Key::Escape),
+                manual_scroll,
+                edits,
+                input.time,
+            )
+        });
         if up {
             nav.active = nav.active.saturating_sub(1);
         }
@@ -156,9 +154,9 @@ pub(super) fn render(ui: &mut egui::Ui, families: &[String], selected: &str) -> 
             confirmed = Some(family(families, nav.active).to_owned());
             ui.close();
         }
-        // Only actual pointer movement changes the hovered candidate. A font
-        // can change row metrics under a stationary pointer; that must not
-        // undo keyboard navigation or trigger a cascade of new previews.
+        // Hovering or wheel-scrolling never previews: a font swap reflows the
+        // whole UI under the pointer. Only the keyboard moves the active row;
+        // a click confirms directly.
         let mut active_row = None;
         for index in 0..=families.len() {
             let name = family(families, index);
@@ -170,16 +168,9 @@ pub(super) fn render(ui: &mut egui::Ui, families: &[String], selected: &str) -> 
             let row = ui.selectable_label(nav.active == index, label);
             #[cfg(test)]
             rows.push(row.rect);
-            if confirmed.is_none() && !escape {
-                if row.hovered() && pointer_moved && !keyboard_navigation {
-                    nav.active = index;
-                    nav.follow_active = !manual_scroll;
-                    nav.typeahead.clear();
-                }
-                if row.clicked() {
-                    confirmed = Some(name.to_owned());
-                    ui.close();
-                }
+            if confirmed.is_none() && !escape && row.clicked() {
+                confirmed = Some(name.to_owned());
+                ui.close();
             }
             if index == nav.active {
                 active_row = Some(row);
