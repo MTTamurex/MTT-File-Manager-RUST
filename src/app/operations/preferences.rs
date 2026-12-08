@@ -457,6 +457,14 @@ impl ImageViewerApp {
             self.date_age_colors.serialize_colors(),
         ));
         prefs.push((
+            crate::ui::file_type_colors::PREFERENCE_KEY,
+            self.file_type_colors.enabled.to_string(),
+        ));
+        prefs.push((
+            crate::ui::file_type_colors::COLORS_PREFERENCE_KEY,
+            self.file_type_colors.serialize_colors(),
+        ));
+        prefs.push((
             crate::app::subtree_search_state::PREFERENCE_KEY,
             self.local_search_include_subfolders.to_string(),
         ));

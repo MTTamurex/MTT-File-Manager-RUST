@@ -19,6 +19,7 @@ pub mod global_search_overlay;
 
 pub(crate) mod always_on_top;
 pub(crate) mod date_age_colors;
+pub(crate) mod file_type_colors;
 pub mod icon_loader;
 pub(crate) mod interface_scale;
 pub(crate) mod list_stripes;

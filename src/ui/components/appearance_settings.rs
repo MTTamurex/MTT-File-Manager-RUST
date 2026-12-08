@@ -6,6 +6,7 @@ use rust_i18n::t;
 
 mod clipboard_highlights;
 mod date_age_colors;
+mod file_type_colors;
 
 pub fn render_appearance_page(ui: &mut egui::Ui, app: &mut crate::app::ImageViewerApp) -> bool {
     settings_ui::section_header(
@@ -25,7 +26,12 @@ pub fn render_appearance_page(ui: &mut egui::Ui, app: &mut crate::app::ImageView
         app.save_preferences();
         app.save_preferences_async();
     }
+    // A blank line separates each option group.
+    let group_gap = ui.text_style_height(&egui::TextStyle::Body);
+    ui.add_space(group_gap);
     date_age_colors::render(ui, app);
+    ui.add_space(group_gap);
+    file_type_colors::render(ui, app);
     clipboard_highlights::render(ui, app);
     let previous = app.folder_appearance;
     render_folder_appearance(ui, &mut app.folder_appearance);

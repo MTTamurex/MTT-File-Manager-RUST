@@ -428,7 +428,11 @@ fn render_column_item_name(
     let color = if is_selected {
         crate::ui::theme::selection_text_color(ui.ctx())
     } else {
-        crate::ui::theme::text_color(ui.ctx())
+        crate::ui::file_type_colors::name_color(
+            ui.ctx(),
+            item,
+            crate::ui::theme::text_color(ui.ctx()),
+        )
     }
     .gamma_multiply(opacity);
     ui.painter().text(

@@ -261,11 +261,13 @@ pub(super) fn render_file_slot<O: ItemSlotOperations>(
             // Let the enclosing card handle selection and click-to-rename.
             ui.put(
                 text_rect,
-                egui::Label::new(
-                    egui::RichText::new(&item.name)
-                        .size(11.0)
-                        .color(crate::ui::theme::text_color(ui.ctx())),
-                )
+                egui::Label::new(egui::RichText::new(&item.name).size(11.0).color(
+                    crate::ui::file_type_colors::name_color(
+                        ui.ctx(),
+                        item,
+                        crate::ui::theme::text_color(ui.ctx()),
+                    ),
+                ))
                 .selectable(false)
                 .truncate(),
             );

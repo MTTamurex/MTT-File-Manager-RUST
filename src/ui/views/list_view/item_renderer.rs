@@ -208,7 +208,11 @@ pub(super) fn render_list_item(
         let text_color = if selected {
             crate::ui::theme::selection_text_color(ui.ctx())
         } else {
-            crate::ui::theme::text_color(ui.ctx())
+            crate::ui::file_type_colors::name_color(
+                ui.ctx(),
+                item,
+                crate::ui::theme::text_color(ui.ctx()),
+            )
         }
         .gamma_multiply(opacity);
         let secondary = if selected {

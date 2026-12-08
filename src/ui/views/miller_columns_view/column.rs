@@ -249,7 +249,7 @@ pub(super) fn render_row(
     let text_color = if is_selected {
         theme::selection_text_color(ui.ctx())
     } else {
-        ui.visuals().text_color()
+        crate::ui::file_type_colors::name_color(ui.ctx(), item, ui.visuals().text_color())
     }
     .gamma_multiply(dim);
     let font = FontId::proportional(13.0);

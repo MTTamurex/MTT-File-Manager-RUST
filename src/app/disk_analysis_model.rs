@@ -20,64 +20,8 @@ use std::time::{Duration, Instant};
 const RESTRICTED_BUCKET_FRN: u64 = u64::MAX;
 const VOLUME_ROOT_FRN: u64 = 5;
 
-/// Coarse file-type categories used for coloring and the sidebar legend.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub enum FileCategory {
-    Video,
-    Images,
-    Audio,
-    Archives,
-    Code,
-    Documents,
-    System,
-    Other,
-}
-
-impl FileCategory {
-    pub const ALL: [FileCategory; 8] = [
-        FileCategory::Video,
-        FileCategory::Images,
-        FileCategory::Audio,
-        FileCategory::Archives,
-        FileCategory::Code,
-        FileCategory::Documents,
-        FileCategory::System,
-        FileCategory::Other,
-    ];
-
-    pub fn index(self) -> usize {
-        Self::ALL.iter().position(|c| *c == self).unwrap_or(7)
-    }
-
-    /// Classify a file by its extension. Directories are classified by their
-    /// dominant content category instead (see `AnalysisNode.category`).
-    pub fn from_file_name(name: &str) -> FileCategory {
-        let ext = name.rsplit('.').next().unwrap_or("");
-        if ext.len() == name.len() {
-            return FileCategory::Other;
-        }
-        let ext = ext.to_ascii_lowercase();
-        match ext.as_str() {
-            "mp4" | "mkv" | "avi" | "mov" | "wmv" | "flv" | "webm" | "m4v" | "mpg" | "mpeg"
-            | "ts" | "vob" => FileCategory::Video,
-            "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "svg" | "ico" | "heic" | "heif"
-            | "tif" | "tiff" | "raw" | "cr2" | "nef" | "arw" | "avif" => FileCategory::Images,
-            "mp3" | "flac" | "wav" | "aac" | "ogg" | "m4a" | "wma" | "opus" => FileCategory::Audio,
-            "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "zst" | "iso" | "cab" => {
-                FileCategory::Archives
-            }
-            "rs" | "js" | "jsx" | "tsx" | "py" | "c" | "cpp" | "h" | "hpp" | "cs" | "java"
-            | "go" | "rb" | "php" | "html" | "css" | "json" | "toml" | "yml" | "yaml" | "xml"
-            | "sql" | "sh" | "ps1" | "lua" => FileCategory::Code,
-            "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "md" | "rtf"
-            | "odt" | "csv" | "epub" => FileCategory::Documents,
-            "sys" | "dll" | "exe" | "msi" | "drv" | "efi" | "mui" | "inf" | "cat" | "msu" => {
-                FileCategory::System
-            }
-            _ => FileCategory::Other,
-        }
-    }
-}
+mod file_category;
+pub use file_category::FileCategory;
 
 /// One node of the analyzed volume tree.
 ///

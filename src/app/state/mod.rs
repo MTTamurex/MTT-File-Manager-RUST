@@ -817,6 +817,7 @@ pub struct ImageViewerApp {
     pub folder_appearance: crate::domain::folder_appearance::FolderAppearance,
     pub list_stripes_enabled: bool,
     pub(crate) date_age_colors: crate::ui::date_age_colors::DateAgePreferences,
+    pub(crate) file_type_colors: crate::ui::file_type_colors::FileTypeColors,
     pub always_on_top: bool,
     pub(crate) clipboard_highlights: crate::ui::clipboard_feedback::HighlightPreferences,
     pub interface_scale: f32,
