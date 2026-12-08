@@ -237,7 +237,7 @@ impl ImageViewerApp {
             theme_mode,
             folder_appearance,
             list_stripes_enabled,
-            date_age_colors_enabled,
+            date_age_colors,
             always_on_top,
             local_search_include_subfolders,
             clipboard_highlights,
@@ -906,7 +906,7 @@ impl ImageViewerApp {
             theme_mode,
             folder_appearance,
             list_stripes_enabled,
-            date_age_colors_enabled,
+            date_age_colors,
             always_on_top,
             clipboard_highlights,
             interface_scale,
@@ -1068,7 +1068,7 @@ impl ImageViewerApp {
             app.apply_folder_appearance(&ctx);
         }
         crate::ui::list_stripes::remember(&ctx, list_stripes_enabled);
-        crate::ui::date_age_colors::remember(&ctx, date_age_colors_enabled);
+        crate::ui::date_age_colors::remember(&ctx, date_age_colors);
         if always_on_top {
             crate::ui::always_on_top::apply(&ctx, true);
         }

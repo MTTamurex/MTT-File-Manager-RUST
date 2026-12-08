@@ -36,7 +36,7 @@ pub(super) struct StartupPreferences {
     pub(super) theme_mode: ThemeMode,
     pub(super) folder_appearance: crate::domain::folder_appearance::FolderAppearance,
     pub(super) list_stripes_enabled: bool,
-    pub(super) date_age_colors_enabled: bool,
+    pub(super) date_age_colors: crate::ui::date_age_colors::DateAgePreferences,
     pub(super) always_on_top: bool,
     pub(super) local_search_include_subfolders: bool,
     pub(super) clipboard_highlights: crate::ui::clipboard_feedback::HighlightPreferences,
@@ -468,9 +468,12 @@ impl StartupPreferences {
                     .get(crate::ui::always_on_top::PREFERENCE_KEY)
                     .map(String::as_str),
             ),
-            date_age_colors_enabled: crate::ui::date_age_colors::from_preference(
+            date_age_colors: crate::ui::date_age_colors::DateAgePreferences::load(
                 prefs
                     .get(crate::ui::date_age_colors::PREFERENCE_KEY)
+                    .map(String::as_str),
+                prefs
+                    .get(crate::ui::date_age_colors::COLORS_PREFERENCE_KEY)
                     .map(String::as_str),
             ),
             local_search_include_subfolders: crate::app::subtree_search_state::from_preference(

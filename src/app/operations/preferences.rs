@@ -450,7 +450,11 @@ impl ImageViewerApp {
         ));
         prefs.push((
             crate::ui::date_age_colors::PREFERENCE_KEY,
-            self.date_age_colors_enabled.to_string(),
+            self.date_age_colors.enabled.to_string(),
+        ));
+        prefs.push((
+            crate::ui::date_age_colors::COLORS_PREFERENCE_KEY,
+            self.date_age_colors.serialize_colors(),
         ));
         prefs.push((
             crate::app::subtree_search_state::PREFERENCE_KEY,

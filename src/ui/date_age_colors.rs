@@ -1,28 +1,78 @@
 //! Optional colors for the modified-date column by how recent the date is,
-//! so files changed a moment ago stand out.
+//! so files changed a moment ago stand out. Unset colors keep theme-aware
+//! defaults.
 use eframe::egui::{self, Color32};
 
+/// Stores whether the option is on, kept apart from the colors so the
+/// original setting carries over.
 pub(crate) const PREFERENCE_KEY: &str = "date_age_colors_enabled";
+pub(crate) const COLORS_PREFERENCE_KEY: &str = "date_age_colors";
 
 const HOUR: u64 = 60 * 60;
 const DAY: u64 = 24 * HOUR;
 const WEEK: u64 = 7 * DAY;
 
-pub(crate) fn from_preference(value: Option<&str>) -> bool {
-    value == Some("true")
-}
-
-pub(crate) fn remember(ctx: &egui::Context, enabled: bool) {
-    ctx.data_mut(|data| data.insert_temp(egui::Id::new(PREFERENCE_KEY), enabled));
-    ctx.request_repaint();
-}
-
 /// Within the last hour, day or week.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Age {
+pub(crate) enum Age {
     Hour,
     Day,
     Week,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct DateAgePreferences {
+    #[serde(skip)]
+    pub enabled: bool,
+    pub hour_color: Option<[u8; 3]>,
+    pub day_color: Option<[u8; 3]>,
+    pub week_color: Option<[u8; 3]>,
+}
+
+impl DateAgePreferences {
+    pub(crate) fn load(enabled: Option<&str>, colors: Option<&str>) -> Self {
+        let mut preferences: Self = colors
+            .and_then(|value| serde_json::from_str(value).ok())
+            .unwrap_or_default();
+        preferences.enabled = enabled == Some("true");
+        preferences
+    }
+
+    /// The colors as JSON; `enabled` is saved under its own key.
+    pub(crate) fn serialize_colors(self) -> String {
+        serde_json::to_string(&self).expect("date age colors are JSON serializable")
+    }
+
+    pub(crate) fn custom_color_mut(&mut self, age: Age) -> &mut Option<[u8; 3]> {
+        match age {
+            Age::Hour => &mut self.hour_color,
+            Age::Day => &mut self.day_color,
+            Age::Week => &mut self.week_color,
+        }
+    }
+
+    pub(crate) fn color(self, age: Age, dark: bool) -> Color32 {
+        let custom = match age {
+            Age::Hour => self.hour_color,
+            Age::Day => self.day_color,
+            Age::Week => self.week_color,
+        };
+        let [r, g, b] = custom.unwrap_or(match (age, dark) {
+            (Age::Hour, true) => [240, 130, 80],
+            (Age::Hour, false) => [190, 75, 20],
+            (Age::Day, true) => [110, 200, 120],
+            (Age::Day, false) => [25, 125, 55],
+            (Age::Week, true) => [120, 170, 245],
+            (Age::Week, false) => [30, 95, 195],
+        });
+        Color32::from_rgb(r, g, b)
+    }
+}
+
+pub(crate) fn remember(ctx: &egui::Context, preferences: DateAgePreferences) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new(PREFERENCE_KEY), preferences));
+    ctx.request_repaint();
 }
 
 fn age(modified: u64, now: u64) -> Option<Age> {
@@ -40,25 +90,17 @@ fn age(modified: u64, now: u64) -> Option<Age> {
 /// The color for a modified date (Unix seconds), or `default` when the option
 /// is off or the date is older than a week.
 pub(crate) fn date_color(ctx: &egui::Context, modified: u64, default: Color32) -> Color32 {
-    let enabled = ctx
-        .data(|data| data.get_temp::<bool>(egui::Id::new(PREFERENCE_KEY)))
-        .unwrap_or(false);
-    if !enabled {
+    let preferences = ctx
+        .data(|data| data.get_temp::<DateAgePreferences>(egui::Id::new(PREFERENCE_KEY)))
+        .unwrap_or_default();
+    if !preferences.enabled {
         return default;
     }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
     let dark = ctx.global_style().visuals.dark_mode;
-    match age(modified, now) {
-        Some(Age::Hour) if dark => Color32::from_rgb(240, 130, 80),
-        Some(Age::Hour) => Color32::from_rgb(190, 75, 20),
-        Some(Age::Day) if dark => Color32::from_rgb(110, 200, 120),
-        Some(Age::Day) => Color32::from_rgb(25, 125, 55),
-        Some(Age::Week) if dark => Color32::from_rgb(120, 170, 245),
-        Some(Age::Week) => Color32::from_rgb(30, 95, 195),
-        None => default,
-    }
+    age(modified, now).map_or(default, |age| preferences.color(age, dark))
 }
 
 #[cfg(test)]
@@ -81,8 +123,42 @@ mod tests {
     }
 
     #[test]
-    fn preference_defaults_to_off() {
-        assert!(!from_preference(None));
-        assert!(from_preference(Some("true")));
+    fn preference_defaults_to_off_with_theme_colors() {
+        assert_eq!(
+            DateAgePreferences::load(None, None),
+            DateAgePreferences::default()
+        );
+        assert!(DateAgePreferences::load(Some("true"), None).enabled);
+        assert_eq!(
+            DateAgePreferences::default().color(Age::Hour, true),
+            Color32::from_rgb(240, 130, 80)
+        );
+    }
+
+    #[test]
+    fn custom_colors_round_trip_and_override_defaults() {
+        let preferences = DateAgePreferences {
+            enabled: true,
+            hour_color: Some([10, 20, 30]),
+            day_color: None,
+            week_color: Some([40, 50, 60]),
+        };
+        let loaded = DateAgePreferences::load(Some("true"), Some(&preferences.serialize_colors()));
+        assert_eq!(loaded, preferences);
+        assert_eq!(
+            loaded.color(Age::Hour, false),
+            Color32::from_rgb(10, 20, 30)
+        );
+        assert_eq!(
+            loaded.color(Age::Day, false),
+            Color32::from_rgb(25, 125, 55)
+        );
+        assert_eq!(
+            DateAgePreferences::load(Some("true"), Some("invalid")),
+            DateAgePreferences {
+                enabled: true,
+                ..Default::default()
+            }
+        );
     }
 }
