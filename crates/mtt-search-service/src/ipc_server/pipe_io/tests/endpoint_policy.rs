@@ -4,7 +4,7 @@
 use mtt_search_protocol::{SearchRequest, SearchResponse};
 
 use crate::file_index::FileMetrics;
-use crate::ipc_authorization::current_client_can_read_path;
+use crate::ipc_authorization::{current_client_can_read_path, ClientIdentityError};
 
 use super::endpoint_acl::DenyRead;
 use super::endpoint_fixture::EndpointFixture;
@@ -140,12 +140,7 @@ fn simulated_trusted_identity_keeps_all_three_handlers_functional_and_totals_sco
         }
     ));
     assert!(matches!(
-        fixture.request_with_identity(
-            SearchRequest::FolderSize {
-                path: fixture.path("")
-            },
-            Ok(())
-        ),
+        fixture.folder_size_when_ready("", Ok(())),
         // The client cannot list `restricted`: it counts as a folder, but
         // its contents are left out of the total.
         SearchResponse::FolderSize {
@@ -156,12 +151,7 @@ fn simulated_trusted_identity_keeps_all_three_handlers_functional_and_totals_sco
         }
     ));
     assert!(matches!(
-        fixture.request_with_identity(
-            SearchRequest::FolderSize {
-                path: fixture.path("restricted")
-            },
-            Ok(())
-        ),
+        fixture.folder_size_when_ready("restricted", Ok(())),
         SearchResponse::Error(error) if error == "Access denied"
     ));
     assert!(fixture.index.write().update_file_metrics(
@@ -243,9 +233,12 @@ fn unavailable_folder_size_scopes_aggregates_and_denies_the_exact_denied_path() 
             &fixture.path(r"restricted\hidden.bin")
         ));
     });
-    match fixture.request_with_unavailable_identity(SearchRequest::FolderSize {
-        path: fixture.path(""),
-    }) {
+    match fixture.folder_size_when_ready(
+        "",
+        Err(ClientIdentityError::Unavailable(
+            "synthetic image-inspection failure".into(),
+        )),
+    ) {
         SearchResponse::FolderSize {
             path,
             total_size,

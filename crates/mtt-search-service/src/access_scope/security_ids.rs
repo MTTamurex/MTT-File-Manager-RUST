@@ -142,6 +142,65 @@ pub(crate) fn fill_pending(
 /// Store ids read for directories taken from the queue. A directory queued
 /// again meanwhile (its security changed, or its FRN was reused) keeps no id
 /// until it is read again; a deleted one gets none.
+/// Reads missing security ids for the journal loop without delaying it: a
+/// small queue within `budget` on the calling thread, a large one (bulk
+/// directory creation) on a background thread. Otherwise a large queue would
+/// wait for the next full scope build.
+pub(crate) fn fill_in_background(
+    drive: char,
+    handle: &VolumeIndexHandle,
+    budget: Duration,
+    stop: impl Fn() -> bool + Send + 'static,
+) -> usize {
+    let large = {
+        let vol = handle.read();
+        vol.security_ids_seeded
+            && !vol.security_ids_filling
+            && vol.pending_security_ids.len() >= SEQUENTIAL_MIN
+    };
+    if !large {
+        return fill_pending(drive, handle, Some(budget), false, stop);
+    }
+    start_drain(drive, handle, stop);
+    0
+}
+
+fn draining() -> &'static Mutex<HashSet<char>> {
+    static DRAINING: OnceLock<Mutex<HashSet<char>>> = OnceLock::new();
+    DRAINING.get_or_init(Default::default)
+}
+
+fn start_drain(drive: char, handle: &VolumeIndexHandle, stop: impl Fn() -> bool + Send + 'static) {
+    if !draining()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .insert(drive)
+    {
+        return;
+    }
+    let handle = handle.clone();
+    let spawned = std::thread::Builder::new()
+        .name(format!("security-ids-{drive}"))
+        .spawn(move || {
+            let started = Instant::now();
+            let read = fill_pending(drive, &handle, None, true, stop);
+            eprintln!(
+                "[SCOPE] {drive}:\\ background security id read: read={read} ms={}",
+                started.elapsed().as_millis()
+            );
+            draining()
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .remove(&drive);
+        });
+    if spawned.is_err() {
+        draining()
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .remove(&drive);
+    }
+}
+
 fn store_read_ids(vol: &mut VolumeIndex, ids: impl IntoIterator<Item = (u64, u32)>) -> usize {
     let mut stored = 0;
     for (frn, id) in ids {

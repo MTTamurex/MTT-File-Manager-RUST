@@ -193,7 +193,7 @@ impl Drop for DirectRecycler {
 /// search service serves only the installed app, so tests walk the folder.
 #[cfg(not(test))]
 fn folder_size(path: &Path) -> Option<u64> {
-    crate::infrastructure::global_search::folder_size(path)
+    crate::infrastructure::global_search::folder_size(path, || false)
         .ok()
         .map(|(total, _, _)| total)
 }

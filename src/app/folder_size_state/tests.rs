@@ -22,6 +22,8 @@ pub(super) fn test_state() -> FolderSizeState {
         active_requests: HashMap::new(),
         next_request_id: 0,
         failed_until: HashMap::new(),
+        service_failures: Default::default(),
+        panel_wait_trace: Default::default(),
         panel_stale_cache: LruCache::new(NonZeroUsize::new(8).unwrap()),
         panel_deferred_revalidation: HashMap::new(),
         batch_req_sender,
@@ -279,6 +281,25 @@ fn failed_batch_after_invalidation_keeps_the_original_deadline() {
         state.take_expired_revalidations(start + Duration::from_secs(3)),
         vec![(path, true)]
     );
+}
+
+#[test]
+fn a_service_failure_retries_soon_and_is_not_shown_as_unavailable() {
+    let mut state = test_state();
+    let path = PathBuf::from(r"C:\Data\Folder");
+    let now = Instant::now();
+
+    let delay = state.record_service_failure(path.clone(), now);
+    assert!(state.is_failure_active(&path, now));
+    assert!(!state.is_failure_shown(&path, now));
+    assert!(!state.is_failure_active(&path, now + delay));
+
+    // A refusal of the folder itself replaces it and is shown.
+    state.record_service_failure(path.clone(), now);
+    state.record_failure(path.clone(), now);
+    assert!(state.is_failure_shown(&path, now + delay));
+    state.clear_failure(&path);
+    assert!(state.service_failures.is_empty());
 }
 
 #[test]

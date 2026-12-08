@@ -25,7 +25,7 @@ impl<'a> FolderSizeScope<'a> {
             eprintln!("[FOLDER-SIZE] client token unavailable: {error}");
             "Authorization failed"
         })?;
-        let scope = access_scope::scope_for(&client, handle, drive)?;
+        let scope = access_scope::scope_for_request(&client, handle, drive)?;
         Ok(Self {
             client,
             scope,

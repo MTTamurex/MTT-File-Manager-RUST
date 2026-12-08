@@ -26,6 +26,11 @@ pub const MAX_RESULT_ITEMS: usize = 10_000;
 /// Maximum number of paths in a CheckPathsModified request.
 pub const MAX_CHECK_PATHS: usize = 64;
 
+/// Error text for a folder-size request that arrives while the client's
+/// access scope of the drive is being built or brought up to date in the
+/// background. The folder was not refused: clients retry shortly.
+pub const ACCESS_SCOPE_PREPARING: &str = "Access scope preparing";
+
 /// Requests sent from the app to the search service.
 #[derive(Serialize, Deserialize, Debug)]
 pub enum SearchRequest {

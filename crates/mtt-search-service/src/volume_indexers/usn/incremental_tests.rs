@@ -1,4 +1,6 @@
-use super::{apply_incremental_records, next_journal_poll_delay};
+use super::{
+    apply_incremental_records, maintenance_due, next_journal_poll_delay, MAINTENANCE_MAX_DEFER,
+};
 use crate::volume_indexers::test_support::{index, usn_record};
 
 #[test]
@@ -203,4 +205,31 @@ fn combined_rename_and_size_change_queues_metrics_without_duplicate_records() {
     assert_eq!(index.pending_size_refresh.len(), 1);
     assert!(index.pending_size_refresh.contains(&20));
     assert_eq!((index.last_usn, cursor), (60, 60));
+}
+
+#[test]
+fn refreshes_wait_for_the_reader_to_catch_up_but_not_forever() {
+    let start = std::time::Instant::now();
+    let mut behind_since = None;
+    // A quiet journal: every cycle refreshes.
+    assert!(maintenance_due(false, &mut behind_since, start));
+    // New records after a quiet period: read the next buffer first, even
+    // though the last refresh was long ago.
+    assert!(!maintenance_due(true, &mut behind_since, start));
+    let later = start + MAINTENANCE_MAX_DEFER / 2;
+    assert!(!maintenance_due(true, &mut behind_since, later));
+    // Caught up: the refreshes run with the journal state complete.
+    assert!(maintenance_due(false, &mut behind_since, later));
+    assert_eq!(behind_since, None);
+
+    // A journal that never goes quiet still gets a refresh per interval.
+    assert!(!maintenance_due(true, &mut behind_since, start));
+    let forced = start + MAINTENANCE_MAX_DEFER;
+    assert!(maintenance_due(true, &mut behind_since, forced));
+    assert!(!maintenance_due(true, &mut behind_since, forced));
+    assert!(maintenance_due(
+        true,
+        &mut behind_since,
+        forced + MAINTENANCE_MAX_DEFER
+    ));
 }

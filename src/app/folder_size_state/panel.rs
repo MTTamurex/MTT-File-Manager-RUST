@@ -45,16 +45,8 @@ impl FolderSizeState {
     /// All automatic details-panel requests share deduplication, debounce and
     /// failure backoff. Deferring a request must not cancel another active scan.
     pub fn request_panel_refresh(&mut self, path: PathBuf, now: Instant) -> bool {
-        if !crate::infrastructure::folder_size_policy::sizes_available(&path)
-            || self.delete_activity.affects(&path)
-            || self.loading.contains(&path)
-            || self.pending_revalidation.contains_key(&path)
-            || self
-                .panel_deferred_revalidation
-                .get(&path)
-                .is_some_and(|due| *due > now)
-            || self.is_failure_active(&path, now)
-        {
+        if let Some(reason) = self.panel_refresh_block(&path, now) {
+            self.panel_wait_trace.note_block(&path, reason);
             return false;
         }
         let epoch = self
@@ -63,7 +55,40 @@ impl FolderSizeState {
             .copied()
             .unwrap_or(0);
         self.cancel.store(true, Ordering::Release);
-        self.dispatch_request(path, epoch, now)
+        let sent = self.dispatch_request(path.clone(), epoch, now);
+        if sent {
+            self.panel_wait_trace.note_request(&path);
+        }
+        sent
+    }
+
+    /// Why the panel may not ask for `path` now, as a diagnostics label.
+    fn panel_refresh_block(&mut self, path: &PathBuf, now: Instant) -> Option<&'static str> {
+        if !crate::infrastructure::folder_size_policy::sizes_available(path) {
+            Some("sizes_unavailable")
+        } else if self.delete_activity.affects(path) {
+            Some("delete_activity")
+        } else if self.loading.contains(path) {
+            Some("in_flight")
+        } else if self.awaits_revalidation(path) {
+            // A folder the list parked after a failed query is not waiting
+            // for fresher data: the panel asks for it itself.
+            Some("awaits_revalidation")
+        } else if self
+            .panel_deferred_revalidation
+            .get(path)
+            .is_some_and(|due| *due > now)
+        {
+            Some("deferred_revalidation")
+        } else if self.is_failure_active(path, now) {
+            Some(if self.service_failures.contains(path) {
+                "service_retry"
+            } else {
+                "failure_backoff"
+            })
+        } else {
+            None
+        }
     }
 
     fn prune_panel_revalidations_without_stale(&mut self) {

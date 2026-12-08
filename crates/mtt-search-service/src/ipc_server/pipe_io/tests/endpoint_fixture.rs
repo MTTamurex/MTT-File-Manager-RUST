@@ -143,6 +143,31 @@ impl EndpointFixture {
         self.request_inner(request, Some(identity), false)
     }
 
+    /// A folder-size request answered once the client's access scope is
+    /// ready. The first request of a session starts building it in the
+    /// background and is answered `ACCESS_SCOPE_PREPARING`; the app retries.
+    pub fn folder_size_when_ready(
+        &self,
+        relative: &str,
+        identity: Result<(), ClientIdentityError>,
+    ) -> SearchResponse {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let request = SearchRequest::FolderSize {
+                path: self.path(relative),
+            };
+            match self.request_with_identity(request, identity.clone()) {
+                SearchResponse::Error(error)
+                    if error == mtt_search_protocol::ACCESS_SCOPE_PREPARING
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                response => return response,
+            }
+        }
+    }
+
     pub fn request_with_unavailable_identity(&self, request: SearchRequest) -> SearchResponse {
         self.request_with_identity(
             request,

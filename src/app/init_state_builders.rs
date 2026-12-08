@@ -166,6 +166,8 @@ pub(in crate::app) fn build_folder_size_state(
         active_requests: std::collections::HashMap::new(),
         next_request_id: 0,
         failed_until: std::collections::HashMap::new(),
+        service_failures: Default::default(),
+        panel_wait_trace: Default::default(),
         panel_stale_cache: LruCache::new(
             NonZeroUsize::new(64).expect("folder_size panel stale cache size must be non-zero"),
         ),

@@ -1,5 +1,6 @@
 //! Numeric IPC timings, with no path data. Request IDs correlate starts and
-//! finishes even if the OS or service delays a query for several seconds.
+//! finishes even if the OS or service delays a query for several seconds;
+//! the kind of the last error is a fixed label, never the service's text.
 use crate::infrastructure::diagnostic_logger::{
     self as diag, field_duration_ms, field_label, field_u64,
 };
@@ -13,6 +14,7 @@ pub(super) struct Query {
     id: u64,
     attempts: u64,
     outcome: &'static str,
+    error_kind: &'static str,
     session: Option<u64>,
 }
 
@@ -29,6 +31,7 @@ impl Query {
             id,
             attempts: 0,
             outcome: "failed",
+            error_kind: "none",
             session: diag::capture_session(),
         }
     }
@@ -37,6 +40,10 @@ impl Query {
     }
     pub(super) fn outcome(&mut self, outcome: &'static str) {
         self.outcome = outcome;
+    }
+    /// Label of the last error, kept when a later attempt succeeds.
+    pub(super) fn error_kind(&mut self, kind: &'static str) {
+        self.error_kind = kind;
     }
 }
 
@@ -53,6 +60,7 @@ impl Drop for Query {
                 field_u64("attempts", self.attempts),
                 field_duration_ms("duration", self.started.elapsed()),
                 field_label("outcome", self.outcome),
+                field_label("error_kind", self.error_kind),
             ],
         );
     }

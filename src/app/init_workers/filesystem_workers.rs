@@ -7,21 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-const NTFS_FOLDER_SIZE_SERVICE_RETRY_ATTEMPTS: usize = 20;
-const NTFS_FOLDER_SIZE_SERVICE_INITIAL_RETRY_DELAY: Duration = Duration::from_millis(50);
-const NTFS_FOLDER_SIZE_SERVICE_MAX_RETRY_DELAY: Duration = Duration::from_secs(2);
-/// Overall deadline for the retry loop to prevent blocking for minutes
-/// on persistent transient failures (20 attempts × 8s timeout = ~160s worst case).
-const NTFS_FOLDER_SIZE_SERVICE_DEADLINE_SECS: u64 = 30;
-/// How long a folder keeps retrying while the service rejects this app as busy
-/// (its per-client connection limit, e.g. during a global search). Longer
-/// waits count as in-flight work and would hold back the working-set trim;
-/// the folder is parked and retried with backoff instead.
-const NTFS_FOLDER_SIZE_SERVICE_BUSY_BUDGET: Duration = Duration::from_secs(2);
-/// Spacing between busy retries. The service answers only two rejections at a
-/// time and drops further connections without a reply; those read as
-/// transport errors and fall into the full 30 s retry, so do not hammer it.
-const NTFS_FOLDER_SIZE_SERVICE_BUSY_MIN_RETRY_DELAY: Duration = Duration::from_millis(250);
+use super::folder_size_service::{self, ErrorKind};
 
 /// Payload for the disk-cache invalidation channel.
 /// When `force` is `true` the existence guard is skipped — used for
@@ -65,105 +51,6 @@ fn merge_cache_invalidation_entries(
 fn should_skip_exists_guard(path: &std::path::Path) -> bool {
     crate::infrastructure::onedrive::is_cloud_sync_path(path)
         || crate::infrastructure::io_priority::is_network_or_virtual(path)
-}
-
-fn is_retryable_folder_size_service_error(message: &str) -> bool {
-    let lower = message.to_ascii_lowercase();
-    lower.contains("sizes not loaded")
-        || lower.contains("volume not ready")
-        || lower.contains("volume not indexed")
-        || lower.contains("index refresh pending")
-        || lower.contains("live path validation failed")
-        || lower.contains("all pipe instances are busy")
-        || lower.contains("no process is on the other end of the pipe")
-        || lower.contains("pipe closed during read")
-        || lower.contains("search service timeout")
-        || lower.contains("peeknamedpipe failed")
-        || lower.contains("readfile failed")
-        || lower.contains("writefile failed")
-}
-
-/// The service is serving other requests of this app (search pages, counts),
-/// not refusing this folder: worth a short retry, not the full deadline.
-fn is_folder_size_service_busy_error(message: &str) -> bool {
-    message.to_ascii_lowercase().contains("server busy")
-}
-
-/// Whether a final folder-size error says the service could not answer right
-/// now, as opposed to a refusal for this folder (access denied, not indexed).
-fn is_folder_size_service_state_error(message: &str) -> bool {
-    is_folder_size_service_busy_error(message)
-        || is_retryable_folder_size_service_error(message)
-        || message.to_ascii_lowercase().contains("sizes unavailable")
-}
-
-fn busy_retry_allowed(busy_since: Instant, now: Instant) -> bool {
-    now.saturating_duration_since(busy_since) < NTFS_FOLDER_SIZE_SERVICE_BUSY_BUDGET
-}
-
-fn query_ntfs_folder_size_with_retry(
-    folder_path: &std::path::Path,
-    cancel: &Arc<AtomicBool>,
-) -> Result<(u64, u64, u64), String> {
-    let mut diagnostic = super::folder_size_diagnostics::Query::new();
-    let mut last_error = String::from("Search service not available");
-    let deadline = Instant::now() + Duration::from_secs(NTFS_FOLDER_SIZE_SERVICE_DEADLINE_SECS);
-    let mut retry_delay = NTFS_FOLDER_SIZE_SERVICE_INITIAL_RETRY_DELAY;
-    let mut busy_since = None;
-
-    for attempt in 0..NTFS_FOLDER_SIZE_SERVICE_RETRY_ATTEMPTS {
-        if cancel.load(Ordering::Acquire) {
-            diagnostic.outcome("cancelled");
-            return Err("cancelled".to_string());
-        }
-        if Instant::now() >= deadline {
-            diagnostic.outcome("deadline");
-            break;
-        }
-
-        diagnostic.attempt();
-        match crate::infrastructure::global_search::folder_size(folder_path) {
-            Ok(result) => {
-                diagnostic.outcome("completed");
-                return Ok(result);
-            }
-            Err(error) => {
-                let busy = is_folder_size_service_busy_error(&error);
-                let retryable = if busy {
-                    let now = Instant::now();
-                    busy_retry_allowed(*busy_since.get_or_insert(now), now)
-                } else {
-                    is_retryable_folder_size_service_error(&error)
-                };
-                last_error = error;
-                if !retryable || attempt + 1 >= NTFS_FOLDER_SIZE_SERVICE_RETRY_ATTEMPTS {
-                    break;
-                }
-
-                // Sleep in small steps to remain responsive to cancel.
-                let sleep_end = Instant::now()
-                    + if busy {
-                        retry_delay.max(NTFS_FOLDER_SIZE_SERVICE_BUSY_MIN_RETRY_DELAY)
-                    } else {
-                        retry_delay
-                    };
-                while Instant::now() < sleep_end {
-                    if cancel.load(Ordering::Acquire) {
-                        diagnostic.outcome("cancelled");
-                        return Err("cancelled".to_string());
-                    }
-                    let remaining = sleep_end.saturating_duration_since(Instant::now());
-                    std::thread::sleep(remaining.min(Duration::from_millis(50)));
-                }
-                retry_delay = retry_delay
-                    .checked_mul(2)
-                    .unwrap_or(NTFS_FOLDER_SIZE_SERVICE_MAX_RETRY_DELAY)
-                    .min(NTFS_FOLDER_SIZE_SERVICE_MAX_RETRY_DELAY);
-            }
-        }
-    }
-
-    Err(last_error)
 }
 
 fn is_cloud_sync_folder_size_service_lookup_error(
@@ -467,11 +354,19 @@ pub(in crate::app) fn spawn_folder_size_worker(
 
             // NTFS fast path: use the service's indexed subtree total.
             if is_indexed_ntfs_volume(&folder_path) {
-                match super::folder_size_indexing::query(
+                let outcome = super::folder_size_indexing::query(
                     &folder_path,
                     &folder_size_cancel_worker,
-                    query_ntfs_folder_size_with_retry,
-                ) {
+                    |path, cancel| {
+                        folder_size_service::query_with_retry(
+                            path,
+                            cancel,
+                            folder_size_service::RETRY_BUDGET,
+                        )
+                    },
+                );
+                folder_size_service::volume_pauses().record(&folder_path, &outcome, Instant::now());
+                match outcome {
                     Ok((total_size, file_count, folder_count)) => {
                         log::info!(
                             "[FOLDER-SIZE] IPC complete path={} total_gb={:.2} files={} folders={}",
@@ -555,14 +450,15 @@ pub(in crate::app) fn spawn_folder_size_worker(
                         // NTFS should be served by the indexed path. Avoid
                         // regressing to a recursive local scan here.
                         log::warn!(
-                            "[FOLDER-SIZE] IPC failed path={} giving_up=true reason={}",
+                            "[FOLDER-SIZE] IPC failed kind={} path={}",
+                            ErrorKind::of(&e).label(),
                             folder_path.display(),
-                            e,
                         );
                         let _ = folder_size_res_tx.send(FolderSizeMessage::Failed {
                             folder_path,
                             request_epoch,
                             request_id,
+                            retry_soon: ErrorKind::of(&e).is_temporary(),
                         });
                         folder_size_ctx.request_repaint();
                         continue;
@@ -719,11 +615,29 @@ pub(in crate::app) fn spawn_folder_size_batch_worker(
 
                 // NTFS fast path: use the service index instead of local recursion.
                 if is_indexed_ntfs_volume(&path) {
-                    match super::folder_size_indexing::query(
-                        &path,
-                        &cancel_worker,
-                        query_ntfs_folder_size_with_retry,
-                    ) {
+                    // While the service cannot answer for this volume, its
+                    // folders fail at once instead of each waiting out the
+                    // retry budget; one folder per pause asks again.
+                    let budget = folder_size_service::volume_pauses().budget(&path, Instant::now());
+                    let outcome = match budget {
+                        Some(budget) => {
+                            let outcome = super::folder_size_indexing::query(
+                                &path,
+                                &cancel_worker,
+                                |path, cancel| {
+                                    folder_size_service::query_with_retry(path, cancel, budget)
+                                },
+                            );
+                            folder_size_service::volume_pauses().record(
+                                &path,
+                                &outcome,
+                                Instant::now(),
+                            );
+                            outcome
+                        }
+                        None => Err(folder_size_service::VOLUME_PAUSED.to_string()),
+                    };
+                    match outcome {
                         Ok((total_size, file_count, folder_count)) => {
                             acknowledge_cancel.acknowledged = true;
                             let _ = res_tx.send(BatchSizeResult {
@@ -783,18 +697,21 @@ pub(in crate::app) fn spawn_folder_size_batch_worker(
                                 }
                             }
 
-                            log::warn!(
-                                "[FOLDER-SIZE] Batch IPC failed path={} giving_up=true reason={}",
-                                path.display(),
-                                error,
-                            );
+                            let kind = ErrorKind::of(&error);
+                            if kind != ErrorKind::VolumePaused {
+                                log::warn!(
+                                    "[FOLDER-SIZE] Batch IPC failed kind={} path={}",
+                                    kind.label(),
+                                    path.display(),
+                                );
+                            }
                             acknowledge_cancel.acknowledged = true;
                             let _ = res_tx.send(BatchSizeResult {
                                 folder_path: path,
                                 summary: None,
                                 complete: true,
                                 cancelled: false,
-                                service_failure: is_folder_size_service_state_error(&error),
+                                service_failure: kind.is_service_state(),
                                 request_epoch: req_epoch,
                                 request_generation: req_gen,
                             });
@@ -947,7 +864,6 @@ mod tests {
     };
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-    use std::time::{Duration, Instant};
 
     fn invalidation(
         path: &str,
@@ -1017,56 +933,6 @@ mod tests {
         ]);
 
         assert_eq!(merged[0].rename_to, Some(PathBuf::from("b.png")));
-    }
-
-    #[test]
-    fn service_state_failures_are_told_apart_from_folder_refusals() {
-        for error in [
-            "Server busy, try again later",
-            "Sizes unavailable",
-            "Sizes not loaded",
-            "Pipe closed during read",
-        ] {
-            assert!(super::is_folder_size_service_state_error(error), "{error}");
-        }
-        for error in ["Access denied", "Path not found in index"] {
-            assert!(!super::is_folder_size_service_state_error(error), "{error}");
-        }
-    }
-
-    #[test]
-    fn busy_service_is_retried_only_briefly() {
-        let start = Instant::now();
-        assert!(super::busy_retry_allowed(start, start));
-        assert!(super::busy_retry_allowed(
-            start,
-            start + super::NTFS_FOLDER_SIZE_SERVICE_BUSY_BUDGET - Duration::from_millis(1)
-        ));
-        assert!(!super::busy_retry_allowed(
-            start,
-            start + super::NTFS_FOLDER_SIZE_SERVICE_BUSY_BUDGET
-        ));
-    }
-
-    #[test]
-    fn permanent_access_denied_is_not_retried() {
-        assert!(!super::is_retryable_folder_size_service_error(
-            "Access denied"
-        ));
-        // A failed size load is retried by the service over minutes; waiting
-        // up to the 30 s query deadline per folder only stalls the batch.
-        assert!(!super::is_retryable_folder_size_service_error(
-            "Sizes unavailable"
-        ));
-        assert!(super::is_folder_size_service_busy_error(
-            "Server busy, try again later"
-        ));
-        assert!(!super::is_retryable_folder_size_service_error(
-            "Server busy, try again later"
-        ));
-        assert!(super::is_retryable_folder_size_service_error(
-            "Live path validation failed"
-        ));
     }
 
     #[test]

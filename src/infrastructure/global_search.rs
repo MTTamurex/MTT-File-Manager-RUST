@@ -172,15 +172,27 @@ pub fn check_paths_modified(paths: &[String], threshold_secs: u32) -> Result<Vec
 
 /// Request the total size of a folder from the search service's in-memory
 /// MFT-based index. Only works for NTFS volumes with sizes loaded.
-/// Returns `(total_size, file_count, folder_count)` on success.
-pub fn folder_size(path: &std::path::Path) -> Result<(u64, u64, u64), String> {
+/// Returns `(total_size, file_count, folder_count)` on success, or the error
+/// `"cancelled"` as soon as `is_cancelled` returns true while waiting.
+pub fn folder_size(
+    path: &std::path::Path,
+    is_cancelled: impl Fn() -> bool,
+) -> Result<(u64, u64, u64), String> {
     let path_str = path.to_string_lossy().to_string();
     let pipe = open_pipe()?;
 
     let result = (|| {
         let request = SearchRequest::FolderSize { path: path_str };
         write_message(pipe, &request)?;
-        let response = read_validated_response(pipe, FOLDER_SIZE_TIMEOUT_MS)?;
+        let response: SearchResponse = read_response_cancellable(
+            pipe,
+            FOLDER_SIZE_TIMEOUT_MS,
+            FOLDER_SIZE_TIMEOUT_MS,
+            DEFAULT_MAX_RESPONSE_PAYLOAD,
+            &is_cancelled,
+        )?
+        .ok_or_else(|| "cancelled".to_string())?;
+        response.validate()?;
 
         match response {
             SearchResponse::FolderSize {

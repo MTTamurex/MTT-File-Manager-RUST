@@ -29,7 +29,8 @@ use crate::volume_indices::VolumeIndexHandle;
 pub(crate) use descriptors::cached_read_access;
 pub(crate) use prefetch::prefetch;
 pub(crate) use security_ids::{
-    fill_pending as fill_security_ids, progress as security_id_progress,
+    fill_in_background as fill_security_ids_in_background, fill_pending as fill_security_ids,
+    progress as security_id_progress,
 };
 pub(crate) use token::ClientToken;
 pub(crate) use warm::preparing as scope_preparing;
@@ -40,6 +41,12 @@ const ROOT_FRN: u64 = 5;
 const SCOPE_TTL: Duration = Duration::from_secs(10 * 60);
 const MAX_CACHED_SCOPES: usize = 8;
 const MAX_ANCESTOR_DEPTH: usize = 256;
+/// How long a folder-size request waits for the client's scope while a build
+/// or another request's update holds it.
+const REQUEST_SCOPE_WAIT: Duration = Duration::from_millis(500);
+/// Changed subtrees a folder-size request re-decides itself. More are left to
+/// a background update.
+const REQUEST_MAX_CHANGED_ROOTS: usize = 64;
 
 /// Top-most directories the client cannot list. Their contents are hidden.
 pub(crate) type RestrictedDirs = Arc<HashSet<u64>>;
@@ -71,7 +78,28 @@ struct Entry {
     built_at: Instant,
 }
 
-type Slot = Arc<Mutex<Option<Entry>>>;
+/// The index state a scope is current at.
+struct Stamp {
+    journal_id: u64,
+    volume_serial: u32,
+    log_id: u64,
+    seq: u64,
+}
+
+impl Stamp {
+    fn of(handle: &VolumeIndexHandle) -> Self {
+        let vol = handle.read();
+        Self {
+            journal_id: vol.journal_id,
+            volume_serial: vol.volume_serial,
+            log_id: vol.scope_log_id(),
+            seq: vol.scope_seq(),
+        }
+    }
+}
+
+/// A timed lock: a folder-size request must not queue behind a build.
+type Slot = Arc<parking_lot::Mutex<Option<Entry>>>;
 /// (drive, logon session, sandbox class)
 type SlotKey = (char, u64, u8);
 
@@ -89,7 +117,6 @@ fn slot_for(key: SlotKey) -> Slot {
             .filter(|(_, slot)| Arc::strong_count(slot) == 1)
             .min_by_key(|(_, slot)| {
                 slot.try_lock()
-                    .ok()
                     .and_then(|entry| entry.as_ref().map(|entry| entry.built_at))
             })
             .map(|(key, _)| *key);
@@ -121,6 +148,10 @@ fn build(
             vol.scope_seq(),
         )
     };
+    // Ids still missing are read first: each one left would be decided by
+    // opening its directory as the client. Only full builds wait for this;
+    // they never run for a folder-size request.
+    fill_security_ids(drive, handle, None, true, || false);
     let root_path = format!("{drive}:\\");
     let restricted = build::walk_as(client, handle, drive, ROOT_FRN, &root_path, &mut decisions);
     eprintln!(
@@ -147,34 +178,25 @@ pub(crate) fn scope_for(
     if client.is_admin {
         return Ok(ClientScope::Full);
     }
-    let (journal_id, volume_serial, log_id, seq) = {
-        let vol = handle.read();
-        (
-            vol.journal_id,
-            vol.volume_serial,
-            vol.scope_log_id(),
-            vol.scope_seq(),
-        )
-    };
+    let stamp = Stamp::of(handle);
     let slot = slot_for((drive, client.logon_id, client.sandbox));
     // Concurrent requests of one session wait for a single build.
-    let mut entry = slot.lock().unwrap_or_else(|poison| poison.into_inner());
-    let current = match entry.as_mut() {
-        Some(entry)
-            if entry.journal_id == journal_id
-                && entry.volume_serial == volume_serial
-                && entry.log_id == log_id
-                && entry.built_at.elapsed() < SCOPE_TTL =>
-        {
-            entry.seq == seq || incremental::update(client, handle, drive, entry)
-        }
-        _ => false,
-    };
+    let mut entry = slot.lock();
+    let current = entry.as_mut().is_some_and(|entry| {
+        bring_up_to_date(
+            client,
+            handle,
+            drive,
+            entry,
+            &stamp,
+            incremental::MAX_CHANGED_ROOTS,
+        )
+    });
     if !current {
         // Answers per security id stay valid for the same volume.
         let decisions = entry
             .take()
-            .filter(|entry| entry.volume_serial == volume_serial)
+            .filter(|entry| entry.volume_serial == stamp.volume_serial)
             .map(|entry| entry.decisions)
             .unwrap_or_default();
         *entry = Some(build(client, handle, drive, decisions)?);
@@ -185,6 +207,65 @@ pub(crate) fn scope_for(
             .map(|entry| entry.restricted.clone())
             .unwrap_or_default(),
     ))
+}
+
+/// Brings `entry` up to date with the index at `stamp` by re-deciding at most
+/// `max_changed_roots` changed subtrees. `false` when it must be rebuilt.
+fn bring_up_to_date(
+    client: &ClientToken,
+    handle: &VolumeIndexHandle,
+    drive: char,
+    entry: &mut Entry,
+    stamp: &Stamp,
+    max_changed_roots: usize,
+) -> bool {
+    entry.journal_id == stamp.journal_id
+        && entry.volume_serial == stamp.volume_serial
+        && entry.log_id == stamp.log_id
+        && entry.built_at.elapsed() < SCOPE_TTL
+        && (entry.seq == stamp.seq
+            || incremental::update(client, handle, drive, entry, max_changed_roots))
+}
+
+/// The client's view of the volume for a folder-size request, which must not
+/// wait for heavy work: it would hold one of the few connections the service
+/// allows a client process and stall every other request of the app.
+///
+/// A scope that is current, or that a few changed subtrees bring up to date,
+/// is used. One that needs a full build (first use, expiry, too many or
+/// forgotten changes) is built in the background, and the request gets
+/// `ACCESS_SCOPE_PREPARING` meanwhile. An outdated scope is never used.
+pub(crate) fn scope_for_request(
+    client: &ClientToken,
+    handle: &VolumeIndexHandle,
+    drive: char,
+) -> Result<ClientScope, &'static str> {
+    if client.is_admin {
+        return Ok(ClientScope::Full);
+    }
+    let stamp = Stamp::of(handle);
+    let key = (drive, client.logon_id, client.sandbox);
+    let slot = slot_for(key);
+    {
+        // Held by a background build or another request's update.
+        let Some(mut entry) = slot.try_lock_for(REQUEST_SCOPE_WAIT) else {
+            return Err(mtt_search_protocol::ACCESS_SCOPE_PREPARING);
+        };
+        if let Some(entry) = entry.as_mut() {
+            if bring_up_to_date(
+                client,
+                handle,
+                drive,
+                entry,
+                &stamp,
+                REQUEST_MAX_CHANGED_ROOTS,
+            ) {
+                return Ok(ClientScope::Restricted(entry.restricted.clone()));
+            }
+        }
+    }
+    warm::start(client, handle, key);
+    Err(mtt_search_protocol::ACCESS_SCOPE_PREPARING)
 }
 
 /// The nearest of `frn` and its ancestors that is in `restricted`.

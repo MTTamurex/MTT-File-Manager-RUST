@@ -891,6 +891,7 @@ impl ImageViewerApp {
                     folder_path,
                     request_epoch,
                     request_id,
+                    ..
                 } => (folder_path, *request_epoch, *request_id, true),
             };
             if !self
@@ -910,6 +911,14 @@ impl ImageViewerApp {
                 || self.folder_size_state.delete_activity.affects(message_path)
             {
                 if terminal {
+                    if matches!(
+                        msg,
+                        crate::app::folder_size_state::FolderSizeMessage::Complete { .. }
+                    ) {
+                        self.folder_size_state
+                            .panel_wait_trace
+                            .note_discarded(message_path);
+                    }
                     self.folder_size_state
                         .finish_request(message_path, request_id);
                     self.folder_size_state.cache.pop(message_path);
@@ -952,6 +961,15 @@ impl ImageViewerApp {
                         .or_insert(0) += 1;
                     self.folder_size_state
                         .cache_completed_folder_size(folder_path.clone(), summary.total_size);
+                    // The service answers again for this volume: folders the
+                    // list parked after a service failure need not wait out
+                    // their backoff.
+                    if self
+                        .folder_size_state
+                        .retry_parked_failures_on_volume(&folder_path, Instant::now())
+                    {
+                        self.ui_ctx.request_repaint();
+                    }
                     self.folder_size_state.cache.put(folder_path, summary);
                     received_any = true;
                 }
@@ -974,6 +992,7 @@ impl ImageViewerApp {
                     folder_path,
                     request_epoch: _,
                     request_id,
+                    retry_soon,
                 } => {
                     progress_updates.remove(&folder_path);
                     self.folder_size_state
@@ -981,8 +1000,17 @@ impl ImageViewerApp {
                     self.folder_size_state.cache.pop(&folder_path);
                     self.folder_size_state
                         .invalidate_calculated_folder_size(&folder_path);
-                    self.folder_size_state
-                        .record_failure(folder_path, Instant::now());
+                    if retry_soon {
+                        // Still "calculating": the panel asks again soon.
+                        let delay = self
+                            .folder_size_state
+                            .record_service_failure(folder_path, Instant::now());
+                        self.ui_ctx
+                            .request_repaint_after(delay + Duration::from_millis(25));
+                    } else {
+                        self.folder_size_state
+                            .record_failure(folder_path, Instant::now());
+                    }
                     received_any = true;
                 }
             }

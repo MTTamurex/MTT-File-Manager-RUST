@@ -5,17 +5,27 @@ use std::time::{Duration, Instant};
 const FOLDER_SIZE_REVALIDATION_INITIAL_DELAY: Duration = Duration::from_secs(3);
 /// Longest wait between retries of a folder whose size query keeps failing.
 const FAILED_BATCH_RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
+/// Longest wait between retries of a folder the service could not answer
+/// right now. While it still cannot, the batch worker fails such retries
+/// without asking it, so they are cheap; a longer wait would only delay the
+/// sizes once it answers again.
+const SERVICE_FAILURE_RETRY_MAX_DELAY: Duration = Duration::from_secs(10);
 
 /// Retry delay after the `failures`-th consecutive failure: 3 s, doubling up
-/// to a minute. A fixed 3 s retry against a busy or degraded service kept the
-/// folder permanently "in flight", which also blocked the working-set trim.
-fn failed_batch_retry_delay(failures: u32) -> Duration {
+/// to a minute, or to 10 s when the service could not answer. Parked folders
+/// are not "in flight", so they do not hold back the working-set trim.
+fn failed_batch_retry_delay(failures: u32, service_failure: bool) -> Duration {
     let doublings = failures.saturating_sub(1).min(5);
-    (FOLDER_SIZE_REVALIDATION_INITIAL_DELAY * (1 << doublings)).min(FAILED_BATCH_RETRY_MAX_DELAY)
+    let max_delay = if service_failure {
+        SERVICE_FAILURE_RETRY_MAX_DELAY
+    } else {
+        FAILED_BATCH_RETRY_MAX_DELAY
+    };
+    (FOLDER_SIZE_REVALIDATION_INITIAL_DELAY * (1 << doublings)).min(max_delay)
 }
 
 /// The drive or UNC share a path lives on, case-insensitively.
-fn volume_root(path: &Path) -> Option<String> {
+pub(crate) fn volume_root(path: &Path) -> Option<String> {
     match path.components().next()? {
         Component::Prefix(prefix) => {
             Some(prefix.as_os_str().to_string_lossy().to_ascii_lowercase())
@@ -80,12 +90,20 @@ impl FolderSizeState {
             .entry(folder_path.clone())
             .or_insert(0);
         *failures = failures.saturating_add(1);
-        let retry_delay = failed_batch_retry_delay(*failures);
+        let retry_delay = failed_batch_retry_delay(*failures, service_failure);
         let delay = self.schedule_revalidation_after(folder_path.clone(), now, retry_delay);
         let revalidation = self.pending_revalidation.get_mut(&folder_path).unwrap();
         revalidation.release_batch_loading = true;
         revalidation.service_failure = service_failure;
         delay
+    }
+
+    /// A revalidation is scheduled for the folder that is not only the retry
+    /// of a failed batch query: its value may still be stale.
+    pub fn awaits_revalidation(&self, folder_path: &PathBuf) -> bool {
+        self.pending_revalidation
+            .get(folder_path)
+            .is_some_and(|revalidation| !revalidation.release_batch_loading)
     }
 
     /// A completed size ends the failure streak of that folder.

@@ -25,6 +25,9 @@ pub(super) fn render_preview_panel_layout(
     root_ui: &mut egui::Ui,
     frame: &eframe::Frame,
 ) {
+    if !app.show_preview_panel {
+        observe_panel_folder_size(&mut app.folder_size_state, None, None, false, false);
+    }
     if app.show_preview_panel {
         let multi_selection_size = app.selected_size_summary();
         if multi_selection_size.pending_folders > 0 {
@@ -91,6 +94,9 @@ pub(super) fn render_preview_panel_layout(
                         ui.set_max_width(ui.available_width());
 
                         let effective_file = calculate_effective_file(app);
+                        if effective_file.is_none() {
+                            observe_panel_folder_size(&mut app.folder_size_state, None, None, false, false);
+                        }
 
                         if let Some(file) = effective_file {
                             if !defer_preview_work {
@@ -133,11 +139,18 @@ pub(super) fn render_preview_panel_layout(
                                     .summary_for_panel_render(&file.path);
                                 let failed = app
                                     .folder_size_state
-                                    .is_failure_active(&file.path, std::time::Instant::now());
+                                    .is_failure_shown(&file.path, std::time::Instant::now());
                                 (summary, loading, failed && !app.folder_size_state.panel_stale_cache.contains(&file.path))
                             } else {
                                 (None, false, false)
                             };
+                            observe_panel_folder_size(
+                                &mut app.folder_size_state,
+                                (file.is_dir && !is_listing_view).then_some(file.path.as_path()),
+                                folder_summary,
+                                is_folder_size_loading,
+                                is_folder_size_failed,
+                            );
 
                             // Tag view specific info (color, folder/file counts)
                             let tag_color = tag_id
@@ -360,6 +373,9 @@ pub(super) fn render_preview_panel_layout(
                                                  app.thumbnail_scroll_is_settling(),
                                              );
                                              if ui_busy {
+                                                 app.folder_size_state
+                                                     .panel_wait_trace
+                                                     .note_block(&path, "ui_busy");
                                                  // egui may sleep once scrolling stops; ensure
                                                  // the deferred action is evaluated again.
                                                  ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -587,6 +603,28 @@ fn calculate_effective_file(app: &ImageViewerApp) -> Option<FileEntry> {
         });
         Some(entry)
     }
+}
+
+/// Diagnostics: follows how long the panel shows a folder's size as still
+/// calculating (`folder` is `None` when it shows no folder size).
+fn observe_panel_folder_size(
+    state: &mut crate::app::folder_size_state::FolderSizeState,
+    folder: Option<&Path>,
+    summary: Option<crate::app::folder_size_state::FolderContentSummary>,
+    loading: bool,
+    failed: bool,
+) {
+    use crate::app::folder_size_state::PanelSizeDisplay;
+    let display = if failed {
+        PanelSizeDisplay::Unavailable
+    } else if !loading && summary.is_some_and(|summary| summary.has_counts()) {
+        PanelSizeDisplay::Shown
+    } else {
+        PanelSizeDisplay::Calculating
+    };
+    state
+        .panel_wait_trace
+        .observe(folder, display, std::time::Instant::now());
 }
 
 fn should_defer_folder_size_walk(folder_loading: bool, thumbnail_scroll_is_settling: bool) -> bool {

@@ -28,11 +28,14 @@ pub(super) fn query(
     if indexing_drives::is_reindexing_for_path(path) {
         // One attempt: waiting for a whole drive to be indexed again would
         // leave the size empty, the local scan answers now.
-        return match crate::infrastructure::global_search::folder_size(path) {
+        return match crate::infrastructure::global_search::folder_size(path, || {
+            cancel.load(std::sync::atomic::Ordering::Acquire)
+        }) {
             Ok(sizes) => {
                 indexing_drives::finish_reindex_for_path(path);
                 Ok(sizes)
             }
+            Err(error) if error == "cancelled" => Err(error),
             Err(error) if note_disabled(path, &error) => Err(local_scan_or_off(path)),
             Err(error) => {
                 log::debug!("[FOLDER-SIZE] Index being rebuilt, local scan: {error}");

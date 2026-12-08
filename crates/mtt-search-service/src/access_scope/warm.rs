@@ -1,5 +1,6 @@
-//! Builds a client's scope ahead of its first folder-size request, so the
-//! app can report the wait instead of showing empty sizes.
+//! Builds a client's scope in the background: ahead of its first folder-size
+//! request, so the app can report the wait instead of showing empty sizes,
+//! and whenever a folder-size request finds it needs a full build.
 
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
@@ -32,15 +33,19 @@ pub(crate) fn preparing(client: &ClientToken, handle: &VolumeIndexHandle) -> boo
     {
         return true;
     }
-    let slot = slot_for(key);
     // Any entry, even an expired one, means this session already waited once.
-    if slot
+    if slot_for(key)
         .try_lock()
-        .map(|entry| entry.is_some())
-        .unwrap_or(false)
+        .is_some_and(|entry| entry.is_some())
     {
         return false;
     }
+    start(client, handle, key)
+}
+
+/// Builds or updates the scope of `key` on a background thread, unless one
+/// already is. Returns whether a build is running.
+pub(super) fn start(client: &ClientToken, handle: &VolumeIndexHandle, key: SlotKey) -> bool {
     if !warming()
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
@@ -50,6 +55,7 @@ pub(crate) fn preparing(client: &ClientToken, handle: &VolumeIndexHandle) -> boo
     }
     let client = client.clone();
     let handle = handle.clone();
+    let drive = key.0;
     let spawned = std::thread::Builder::new()
         .name("scope-warm".into())
         .spawn(move || {

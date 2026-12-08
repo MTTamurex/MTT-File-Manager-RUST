@@ -17,6 +17,32 @@ const INCREMENTAL_WRITE_FALLBACK_TIMEOUT: std::time::Duration =
 const INCREMENTAL_CONTENTION_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
 const SECURITY_ID_CYCLE_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
+/// Longest wait for the size, link and security id refreshes while the
+/// reader drains a busy journal.
+const MAINTENANCE_MAX_DEFER: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Whether the size, link and security id refreshes run this cycle. While
+/// the reader is `behind`, folder sizes are answered `Index refresh pending`:
+/// the refreshes wait for it to catch up, so that state does not also last
+/// through them, but at most `MAINTENANCE_MAX_DEFER` at a time, so they still
+/// run under a journal that never goes quiet.
+fn maintenance_due(
+    behind: bool,
+    behind_since: &mut Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> bool {
+    if !behind {
+        *behind_since = None;
+        return true;
+    }
+    let since = *behind_since.get_or_insert(now);
+    if now.saturating_duration_since(since) < MAINTENANCE_MAX_DEFER {
+        return false;
+    }
+    // Run once while still behind, then wait again.
+    *behind_since = Some(now);
+    true
+}
 
 fn next_journal_poll_delay(previous_usn: i64, current_usn: i64) -> std::time::Duration {
     if current_usn > previous_usn {
@@ -76,6 +102,7 @@ pub(super) fn run_incremental(
     let mut contention_skipped_cycles = 0u64;
     let mut last_contention_log = std::time::Instant::now();
     let mut poll_delay = std::time::Duration::from_secs(2);
+    let mut behind_since = None;
 
     'incremental: loop {
         if shutdown.wait_or_stop(poll_delay) {
@@ -168,6 +195,14 @@ pub(super) fn run_incremental(
             break 'incremental;
         }
 
+        if !maintenance_due(
+            poll_delay.is_zero(),
+            &mut behind_since,
+            std::time::Instant::now(),
+        ) {
+            continue 'incremental;
+        }
+
         {
             let pending_frns: Vec<u64> = match handle.try_write() {
                 Some(mut vol) => {
@@ -250,14 +285,17 @@ pub(super) fn run_incremental(
         }
         super::link_refresh::refresh_pending_links(drive_letter, &handle, &shutdown);
         // Warm the directory security ids that per-user access scopes need,
-        // so the first Disk Analysis or folder-size request does not wait.
-        crate::access_scope::fill_security_ids(
-            drive_letter,
-            &handle,
-            Some(SECURITY_ID_CYCLE_BUDGET),
-            false,
-            || shutdown.is_stopped(),
-        );
+        // so Disk Analysis and folder-size requests do not open directories
+        // whose id is missing.
+        {
+            let shutdown = shutdown.clone();
+            crate::access_scope::fill_security_ids_in_background(
+                drive_letter,
+                &handle,
+                SECURITY_ID_CYCLE_BUDGET,
+                move || shutdown.is_stopped(),
+            );
+        }
 
         if last_contention_log.elapsed() >= INCREMENTAL_CONTENTION_LOG_INTERVAL {
             if contention_retries > 0

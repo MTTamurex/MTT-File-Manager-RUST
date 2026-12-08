@@ -49,7 +49,8 @@ pub(super) fn can_list_live(path: &str) -> bool {
 
 /// Collect the directories under `root_frn` (at `root_path`) and decide
 /// which ones the client cannot list. Answers per security id are read from
-/// and added to `decisions`.
+/// and added to `decisions`. A directory whose security id is not read yet
+/// is decided by opening it as the client; ids are never read here.
 pub(super) fn walk_as(
     client: &ClientToken,
     handle: &VolumeIndexHandle,
@@ -58,8 +59,6 @@ pub(super) fn walk_as(
     root_path: &str,
     decisions: &mut Decisions,
 ) -> HashSet<u64> {
-    // Ids still missing (first request after start) are read now.
-    super::fill_security_ids(drive, handle, None, true, || false);
     let (dirs, ids, volume_serial, mut paths) = {
         let vol = handle.read();
         let dirs = walk::collect_dirs(&vol, root_frn);
