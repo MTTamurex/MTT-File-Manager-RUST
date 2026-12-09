@@ -77,7 +77,7 @@ fn unblock_removes_the_downloaded_mark() {
     let dir = tempfile::tempdir().expect("temp dir");
     let file = dir.path().join("download.bin");
     std::fs::write(&file, b"data").expect("write");
-    let zone = general::zone_stream(&file);
+    let zone = general::downloaded_mark(&file);
     if std::fs::write(&zone, b"[ZoneTransfer]\r\nZoneId=3\r\n").is_err() {
         // Not NTFS (no alternate data streams): nothing to check.
         return;
@@ -88,4 +88,30 @@ fn unblock_removes_the_downloaded_mark() {
     assert!(!zone.exists());
     // Already unblocked is fine.
     unblock(&file).expect("unblock again");
+}
+
+#[test]
+fn compression_turns_on_and_off_for_files_and_folders() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    if !super::VolumeSupport::for_path(dir.path()).compression {
+        return;
+    }
+    let folder = dir.path().join("folder");
+    std::fs::create_dir(&folder).expect("folder");
+    let file = dir.path().join("file.txt");
+    std::fs::write(&file, vec![b'a'; 64 * 1024]).expect("write");
+    for path in [&folder, &file] {
+        let on = AttributeChange {
+            compressed: Some(true),
+            ..AttributeChange::default()
+        };
+        apply(path, &on).expect("compress");
+        assert!(Attributes::read(path).expect("read").compressed);
+        let off = AttributeChange {
+            compressed: Some(false),
+            ..AttributeChange::default()
+        };
+        apply(path, &off).expect("decompress");
+        assert!(!Attributes::read(path).expect("read").compressed);
+    }
 }

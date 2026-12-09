@@ -4,8 +4,10 @@ use eframe::egui;
 use rust_i18n::t;
 
 /// Sidebar entries in display order, as (translation key, section).
-const ENTRIES: [(&str, SettingsSection); 10] = [
+const ENTRIES: [(&str, SettingsSection); 12] = [
     ("settings.general", SettingsSection::General),
+    ("settings.file_browsing", SettingsSection::FileBrowsing),
+    ("settings.file_operations", SettingsSection::FileOperations),
     ("settings.appearance", SettingsSection::Appearance),
     ("settings.diagnostics", SettingsSection::Diagnostics),
     ("settings.graphics", SettingsSection::Graphics),

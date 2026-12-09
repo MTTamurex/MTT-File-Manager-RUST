@@ -26,8 +26,12 @@ fn mode_row(
     true
 }
 
-pub(super) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
-    settings_ui::subsection_header(ui, &t!("settings.file_browsing"), "");
+pub(crate) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
+    settings_ui::section_header(
+        ui,
+        &t!("settings.file_browsing"),
+        &t!("settings.file_browsing_description"),
+    );
     let mut mode = app.explorer_preferences.column_size_mode;
     let mut mode_changed = mode_row(
         ui,

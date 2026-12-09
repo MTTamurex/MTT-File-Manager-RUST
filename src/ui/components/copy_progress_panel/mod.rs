@@ -115,8 +115,9 @@ fn sample(operation: &CopyOperation, metrics: &mut TransferMetrics) {
         return;
     }
     let progress = &operation.progress;
+    // Verified copies keep the graph moving while files are read back.
     metrics.sample(
-        progress.bytes_copied.load(Ordering::Relaxed),
+        progress.work().0,
         progress.active_elapsed(),
         operation.outcome().is_none()
             && progress.copying.load(Ordering::Relaxed)
@@ -137,6 +138,36 @@ fn card(ui: &mut egui::Ui, operation: &CopyOperation, metrics: &mut TransferMetr
         deletion::card(ui, operation, &paths)
     } else {
         card_with_paths(ui, operation, metrics, &paths)
+    }
+}
+
+/// Reminds that "Verify copies" is on, since it is what makes copies slower:
+/// a tag filled with the theme's accent color, hard to overlook.
+fn verification_badge(ui: &mut egui::Ui) {
+    let fill = theme::accent_color(ui.ctx());
+    let text = format!("✔ {}", t!("copy_engine.verification_on"));
+    egui::Frame::new()
+        .fill(fill)
+        .corner_radius(egui::CornerRadius::same(4))
+        .inner_margin(egui::Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.add(
+                egui::Label::new(RichText::new(text).strong().color(text_on(fill)))
+                    .selectable(false),
+            );
+        })
+        .response
+        .on_hover_text(t!("copy_engine.verification_on_hint"));
+}
+
+/// Black or white, whichever reads better on `fill`.
+fn text_on(fill: egui::Color32) -> egui::Color32 {
+    let luma =
+        0.299 * f32::from(fill.r()) + 0.587 * f32::from(fill.g()) + 0.114 * f32::from(fill.b());
+    if luma > 150.0 {
+        egui::Color32::BLACK
+    } else {
+        egui::Color32::WHITE
     }
 }
 
@@ -162,6 +193,9 @@ fn card_with_paths(
     let total_bytes = progress.total_bytes.load(Ordering::Relaxed);
     let files = progress.files_copied.load(Ordering::Relaxed);
     let total_files = progress.total_files.load(Ordering::Relaxed);
+    // Copying plus, for verified copies, reading every byte back.
+    let (worked, work) = progress.work();
+    let verify = progress.verify.load(Ordering::Relaxed);
     let mut dismissed = false;
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_min_width((ui.available_width() - 2.0).max(0.0));
@@ -181,6 +215,7 @@ fn card_with_paths(
             None if cancelled => t!("copy_engine.cancelling"),
             None if pause == PauseState::Paused => t!("copy_engine.paused"),
             None if pause == PauseState::Pausing => t!("copy_engine.pausing"),
+            None if copying && progress.verifying() => t!("copy_engine.verifying"),
             None if copying && operation.moving => t!("move_engine.moving"),
             None if copying => t!("copy_engine.copying"),
             None if operation.moving => t!("move_engine.preparing"),
@@ -195,6 +230,9 @@ fn card_with_paths(
             theme::accent_color(ui.ctx())
         };
         ui.horizontal(|ui| {
+            if active && verify {
+                verification_badge(ui);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if !active {
                     dismissed = dismiss_button(ui);
@@ -243,7 +281,7 @@ fn card_with_paths(
                 format_duration(operation.elapsed()),
             );
             let eta = if active && copying && !cancelled && pause == PauseState::Running {
-                metrics.remaining(bytes, total_bytes).map(format_duration)
+                metrics.remaining(worked, work).map(format_duration)
             } else {
                 None
             };
@@ -258,7 +296,7 @@ fn card_with_paths(
         let completed = outcome
             .as_ref()
             .is_some_and(|result| result.kind == OutcomeKind::Completed);
-        let fraction = fraction(bytes, total_bytes, files, total_files, completed);
+        let fraction = fraction(worked, work, files, total_files, completed);
         ui.add_space(8.0);
         ui.add(
             egui::ProgressBar::new(fraction)
@@ -278,6 +316,17 @@ fn card_with_paths(
                 ))
                 .truncate(),
             );
+            if verify {
+                let verified = progress.bytes_verified.load(Ordering::Relaxed);
+                ui.add(
+                    egui::Label::new(t!(
+                        "copy_engine.verified_amount",
+                        done = format!("{:.1}", verified.min(total_bytes) as f64 / 1_048_576.0),
+                        total = format!("{:.1}", total_bytes as f64 / 1_048_576.0)
+                    ))
+                    .truncate(),
+                );
+            }
         }
         ui.add_space(6.0);
         let skipped = progress.items_skipped.load(Ordering::Relaxed);

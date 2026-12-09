@@ -96,7 +96,7 @@ fn item(ui: &mut egui::Ui, model: &WindowModel, info: &GeneralInfo) {
             t!("properties.type_of_file")
         };
         row(ui, &label, &type_text(info));
-        if let Some(program) = &info.opens_with {
+        if let Some(program) = &info.default_program {
             row(ui, &t!("properties.opens_with"), program);
         }
     });
@@ -107,7 +107,7 @@ fn item(ui: &mut egui::Ui, model: &WindowModel, info: &GeneralInfo) {
             folder_size(ui, model);
         } else {
             row(ui, &t!("properties.size"), &size_text(info.size));
-            if let Some(on_disk) = info.size_on_disk {
+            if let Some(on_disk) = info.allocated {
                 row(ui, &t!("properties.size_on_disk"), &size_text(on_disk));
             }
         }
@@ -165,7 +165,7 @@ fn selection(ui: &mut egui::Ui, model: &WindowModel, infos: &[GeneralInfo], path
             folder_size(ui, model);
         } else {
             let total: u64 = infos.iter().map(|info| info.size).sum();
-            let on_disk: u64 = infos.iter().filter_map(|info| info.size_on_disk).sum();
+            let on_disk: u64 = infos.iter().filter_map(|info| info.allocated).sum();
             row(ui, &t!("properties.size"), &size_text(total));
             row(ui, &t!("properties.size_on_disk"), &size_text(on_disk));
         }

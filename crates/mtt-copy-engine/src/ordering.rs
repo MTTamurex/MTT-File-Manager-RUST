@@ -3,36 +3,31 @@ use crate::plan::File;
 use std::collections::HashMap;
 use std::path::Path;
 
-/// Takes one file from each destination folder in turn, so parallel workers
-/// create files in different folders instead of waiting on one folder's
-/// directory lock. Files keep their order within a folder; folders keep the
-/// order of their first file.
-pub(crate) fn spread_by_folder<'a>(files: Vec<&'a File>) -> Vec<&'a File> {
-    let mut slots: HashMap<&Path, usize> = HashMap::new();
-    let mut folders: Vec<std::collections::VecDeque<&'a File>> = Vec::new();
+/// Alternates destination folders: the first file of every folder, then the
+/// second of every folder, and so on. Parallel workers then create files in
+/// different folders instead of queueing on one folder's directory lock.
+///
+/// Each file gets a key `(its position within its folder, the folder's first
+/// appearance)`; a stable sort on that key yields the alternation while files
+/// keep their order within a folder and folders keep their first-seen order.
+pub(crate) fn alternate_folders(files: Vec<&File>) -> Vec<&File> {
+    // Folder -> (first-appearance rank, files of it seen so far).
+    let mut seen: HashMap<&Path, (usize, usize)> = HashMap::new();
+    let mut keyed: Vec<((usize, usize), &File)> = Vec::with_capacity(files.len());
     for file in files {
         let folder = file.destination.parent().unwrap_or(Path::new(""));
-        let slot = *slots.entry(folder).or_insert_with(|| {
-            folders.push(Default::default());
-            folders.len() - 1
-        });
-        folders[slot].push_back(file);
+        let next_rank = seen.len();
+        let (rank, count) = seen.entry(folder).or_insert((next_rank, 0));
+        keyed.push(((*count, *rank), file));
+        *count += 1;
     }
-    let total = folders.iter().map(|folder| folder.len()).sum();
-    let mut ordered = Vec::with_capacity(total);
-    while ordered.len() < total {
-        for folder in &mut folders {
-            if let Some(file) = folder.pop_front() {
-                ordered.push(file);
-            }
-        }
-    }
-    ordered
+    keyed.sort_by_key(|(key, _)| *key);
+    keyed.into_iter().map(|(_, file)| file).collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::spread_by_folder;
+    use super::alternate_folders;
     use crate::plan::File;
     use std::path::PathBuf;
 
@@ -47,8 +42,15 @@ mod tests {
         }
     }
 
+    fn order(files: &[File]) -> Vec<String> {
+        alternate_folders(files.iter().collect())
+            .into_iter()
+            .map(|file| file.destination.to_string_lossy().into_owned())
+            .collect()
+    }
+
     #[test]
-    fn folders_take_turns_and_keep_their_own_order() {
+    fn folders_alternate_and_keep_their_own_order() {
         let files = [
             file("D:\\a\\1"),
             file("D:\\a\\2"),
@@ -57,22 +59,18 @@ mod tests {
             file("D:\\c\\1"),
             file("D:\\c\\2"),
         ];
-        let ordered: Vec<_> = spread_by_folder(files.iter().collect())
-            .into_iter()
-            .map(|file| file.destination.to_string_lossy().into_owned())
-            .collect();
         assert_eq!(
-            ordered,
+            order(&files),
             ["D:\\a\\1", "D:\\b\\1", "D:\\c\\1", "D:\\a\\2", "D:\\c\\2", "D:\\a\\3"]
         );
     }
 
     #[test]
-    fn empty_and_single_folder_lists_are_unchanged() {
-        assert!(spread_by_folder(Vec::new()).is_empty());
-        let files = [file("D:\\a\\1"), file("D:\\a\\2")];
-        let ordered = spread_by_folder(files.iter().collect());
-        assert_eq!(ordered.len(), 2);
-        assert_eq!(ordered[0].destination, PathBuf::from("D:\\a\\1"));
+    fn empty_and_single_folder_lists_keep_their_order() {
+        assert!(order(&[]).is_empty());
+        assert_eq!(
+            order(&[file("D:\\a\\2"), file("D:\\a\\1")]),
+            ["D:\\a\\2", "D:\\a\\1"]
+        );
     }
 }

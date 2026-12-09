@@ -734,6 +734,8 @@ settings:
   miscellaneous: "杂项"
   always_on_top: "窗口始终置顶"
   file_browsing: "文件浏览"
+  file_browsing_description: "列宽调整、悬停预览、侧边栏滚动和路径复制。"
+  file_operations: "文件操作"
   sidebar_unified_scroll: "侧边栏使用统一滚动条"
   sidebar_unified_scroll_description: "一起滚动侧边栏的所有分区。关闭后，各分区独立滚动。"
   auto_resize_columns: "自动调整列宽"
@@ -1741,6 +1743,7 @@ copy_engine:
   dismiss: "关闭"
   interrupted: "复制操作意外中断。已完成的文件已保留。"
   settings_title: "复制、移动和删除引擎"
+  settings_description: "使用 MTT 引擎复制、移动和删除文件。"
   enable: "使用 MTT 复制、移动和删除引擎（实验性）"
   description: "默认关闭。用于文件系统的复制、手动移动（拖放和剪切粘贴）及删除。整理器、解压和虚拟项目仍使用现有机制。取消不会撤销已完成的移动。"
   limitations: "复制：冲突时可替换、跳过、保留两者或合并文件夹；取消后保留已完成的副本。删除：取消不会恢复已移除项目。拒绝选中含重解析点的路径。同卷快速移动文件夹时，内部链接/重解析点会原样保留且不会跟随。"
@@ -1752,6 +1755,10 @@ copy_engine:
   direct_recycle_description: "对固定 NTFS 驱动器上的文件和文件夹，直接写入回收站条目，而不经过 Windows Shell。无法安全处理的情况（如其他驱动器类型、大小限制、策略或错误）仍交由 Shell 处理。以此方式回收的项目无法在文件资源管理器中用 Ctrl+Z 撤销。仅在启用 MTT 引擎时生效。"
   verify_copies: "校验副本"
   verify_copies_description: "在完成前直接从磁盘重新读取每个复制的文件，并与原文件逐字节比较；移动到其他驱动器时，只有通过校验后才会删除原文件。复制会变慢，在高速驱动器上，大文件最多约需三倍时间。仅在启用 MTT 引擎时生效。"
+  verification_on: '校验已开启'
+  verification_on_hint: '已开启“校验副本”：每个复制的文件都会被重新读取并与原文件比较，因此复制会变慢。可在设置的复制引擎中关闭。'
+  verifying: '正在校验…'
+  verified_amount: '已校验：%{done} / %{total} MiB'
   auto_dismiss_successful_deletions: "自动关闭成功完成的删除操作"
   auto_dismiss_successful_deletions_description: "立即从操作面板中移除“删除已完成”卡片。错误和已取消的操作会保留，直到手动关闭。仅在启用 MTT 引擎时生效。"
   preparing: "正在准备复制…"

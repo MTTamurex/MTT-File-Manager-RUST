@@ -44,8 +44,10 @@ impl CopyIndicator {
                 continue;
             }
             preparing |= !progress.copying.load(Ordering::Relaxed);
-            bytes = bytes.saturating_add(progress.bytes_copied.load(Ordering::Relaxed));
-            total = total.saturating_add(progress.total_bytes.load(Ordering::Relaxed));
+            // Reading verified copies back counts as work too.
+            let (worked, work) = progress.work();
+            bytes = bytes.saturating_add(worked);
+            total = total.saturating_add(work);
             files = files.saturating_add(progress.files_copied.load(Ordering::Relaxed));
             total_files = total_files.saturating_add(progress.total_files.load(Ordering::Relaxed));
         }

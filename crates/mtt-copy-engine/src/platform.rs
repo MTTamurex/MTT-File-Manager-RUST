@@ -17,6 +17,8 @@ struct Transfer<'a> {
     progress: &'a Progress,
     permit: Option<&'a Permit<'a>>,
     bytes: Cell<u64>,
+    /// Bytes of this file read back and compared, counted in `bytes_verified`.
+    verified: Cell<u64>,
     committed: bool,
     first_progress_started: Option<Duration>,
     first_progress_delay: Cell<Option<Duration>>,
@@ -58,6 +60,9 @@ impl Drop for Transfer<'_> {
             self.progress
                 .bytes_copied
                 .fetch_sub(self.bytes.get(), Ordering::Relaxed);
+            self.progress
+                .bytes_verified
+                .fetch_sub(self.verified.get(), Ordering::Relaxed);
         }
     }
 }
@@ -127,6 +132,7 @@ pub(crate) fn copy_file_impl<'a>(
         progress,
         permit,
         bytes: Cell::new(0),
+        verified: Cell::new(0),
         committed: false,
         first_progress_started,
         first_progress_delay: Cell::new(None),
@@ -148,7 +154,15 @@ pub(crate) fn copy_file_impl<'a>(
         return Err(io::Error::other("Copy size verification failed"));
     }
     if progress.verify.load(Ordering::Relaxed) {
-        crate::verify::same_contents(&item.source, temporary.path(), || transfer.checkpoint())?;
+        crate::verify::same_contents(
+            &item.source,
+            temporary.path(),
+            || transfer.checkpoint(),
+            |bytes| {
+                transfer.verified.set(transfer.verified.get() + bytes);
+                progress.bytes_verified.fetch_add(bytes, Ordering::Relaxed);
+            },
+        )?;
         // The source must still be the file that was compared.
         check_source(item)?;
     }
@@ -288,6 +302,7 @@ mod tests {
                 progress: &progress,
                 permit: None,
                 bytes: Cell::new(0),
+                verified: Cell::new(0),
                 committed: false,
                 first_progress_started: None,
                 first_progress_delay: Cell::new(None),
@@ -309,6 +324,7 @@ mod tests {
             progress: &progress,
             permit: None,
             bytes: Cell::new(0),
+            verified: Cell::new(0),
             committed: false,
             first_progress_started: Some(progress.active_elapsed()),
             first_progress_delay: Cell::new(None),
@@ -334,6 +350,7 @@ mod tests {
             progress: &progress,
             permit: None,
             bytes: Cell::new(0),
+            verified: Cell::new(0),
             committed: false,
             first_progress_started: None,
             first_progress_delay: Cell::new(None),
@@ -372,6 +389,7 @@ mod tests {
                 progress: &progress,
                 permit: None,
                 bytes: Cell::new(0),
+                verified: Cell::new(0),
                 committed: false,
                 first_progress_started: None,
                 first_progress_delay: Cell::new(None),
@@ -405,6 +423,7 @@ mod tests {
                         progress: &worker,
                         permit: None,
                         bytes: Cell::new(0),
+                        verified: Cell::new(0),
                         committed: false,
                         first_progress_started: None,
                         first_progress_delay: Cell::new(None),

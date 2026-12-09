@@ -3,21 +3,6 @@ use super::index_record::{decode, encode, original_path, FileTime, IndexEntry, V
 use super::volume::{Volume, VolumeContext};
 use super::*;
 
-/// Stand-in for the MFT index, which serves only the installed app.
-pub(super) fn folder_size(path: &Path) -> Option<u64> {
-    let mut total = 0;
-    for entry in std::fs::read_dir(path).ok()? {
-        let entry = entry.ok()?;
-        let metadata = entry.metadata().ok()?;
-        total += if metadata.is_dir() {
-            folder_size(&entry.path())?
-        } else {
-            metadata.len()
-        };
-    }
-    Some(total)
-}
-
 fn units(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
 }

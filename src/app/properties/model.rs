@@ -1,12 +1,12 @@
 //! State of one Properties window, shared between its viewport and its loaders.
 use crate::domain::list_columns::PropertyId;
 use crate::infrastructure::windows::file_properties::attributes::{AttributeChange, Attributes};
-use crate::infrastructure::windows::file_properties::details::DetailRow;
+use crate::infrastructure::windows::file_properties::details::{DetailRow, FieldKind};
 use crate::infrastructure::windows::file_properties::drive::DriveFacts;
 use crate::infrastructure::windows::file_properties::general::GeneralInfo;
 use crate::infrastructure::windows::file_properties::hashes::Algorithm;
 use crate::infrastructure::windows::file_properties::security::SecurityInfo;
-use crate::infrastructure::windows::file_properties::signature::SignatureInfo;
+use crate::infrastructure::windows::file_properties::signature::EmbeddedSignature;
 use crate::infrastructure::windows::file_properties::PropertiesTarget;
 use eframe::egui;
 use std::collections::{BTreeMap, HashMap};
@@ -138,8 +138,8 @@ pub struct Edits {
     pub name: String,
     pub attributes: AttributeChoice,
     pub unblock: bool,
-    /// Details text by property, with its multi-value flag.
-    pub details: HashMap<PropertyId, (bool, String)>,
+    /// Details values by property, with how each is edited.
+    pub details: HashMap<PropertyId, (FieldKind, String)>,
 }
 
 /// Dialogs shown over the General tab, as Windows does.
@@ -176,7 +176,7 @@ pub struct WindowModel {
     pub totals: Load<Totals>,
     pub details: Load<Vec<DetailRow>>,
     pub security: Load<SecurityInfo>,
-    pub signature: Load<Option<SignatureInfo>>,
+    pub signature: Load<Option<EmbeddedSignature>>,
     pub hashes: Hashes,
     pub dialog: Option<Dialog>,
     pub icon: Option<IconImage>,

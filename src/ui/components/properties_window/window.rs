@@ -23,9 +23,12 @@ pub enum Intent {
 pub fn show(ui: &mut egui::Ui, shared: &Shared, waker: &Waker) {
     let ctx = ui.ctx().clone();
     if ctx.input(|input| input.viewport().close_requested()) {
+        // The main window drops the viewport on its next frame. Until then
+        // this frame is still drawn in full and the window is hidden at once:
+        // an undrawn frame would show as an empty white window.
         shared.lock().closed = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         waker.wake_main();
-        return;
     }
     let mut intents = Vec::new();
     {

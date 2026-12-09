@@ -1,7 +1,7 @@
 use super::{AttributeChoice, Load, Tab, WindowModel};
 use crate::infrastructure::windows::file_properties::attributes::{AttributeChange, Attributes};
 use crate::infrastructure::windows::file_properties::general::GeneralInfo;
-use crate::infrastructure::windows::file_properties::signature::{SignatureInfo, Verdict};
+use crate::infrastructure::windows::file_properties::signature::{EmbeddedSignature, Trust};
 use crate::infrastructure::windows::file_properties::PropertiesTarget;
 use std::path::PathBuf;
 
@@ -45,12 +45,11 @@ fn tabs_follow_the_selection() {
         file.tabs(),
         vec![Tab::General, Tab::Security, Tab::Details, Tab::Hashes]
     );
-    file.signature = Load::Ready(Some(SignatureInfo {
-        verdict: Verdict::Valid,
-        signer: None,
-        issuer: None,
-        digest: None,
-        timestamp: None,
+    file.signature = Load::Ready(Some(EmbeddedSignature {
+        trust: Trust::Trusted,
+        certificate: None,
+        hash_algorithm: None,
+        countersigned_at: None,
     }));
     assert_eq!(file.tabs()[1], Tab::Signatures);
     let multi = WindowModel::new(PropertiesTarget::Multi(vec![

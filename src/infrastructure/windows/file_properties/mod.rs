@@ -5,6 +5,7 @@ pub mod details;
 pub mod drive;
 pub mod general;
 pub mod hashes;
+pub mod rating;
 pub mod security;
 pub mod signature;
 mod wide;

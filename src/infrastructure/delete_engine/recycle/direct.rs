@@ -10,6 +10,7 @@ mod commit;
 mod index_record;
 mod mounts;
 mod notify;
+mod owner;
 mod policy;
 mod volume;
 
@@ -41,9 +42,10 @@ pub(crate) struct DirectRecycler {
     /// Keyed by `X:\`.
     volumes: Mutex<HashMap<String, Volume>>,
     changed_bins: Mutex<HashSet<PathBuf>>,
-    /// Set after a failed folder size lookup: an unavailable or slow index
-    /// would otherwise make every later folder wait for its timeout.
-    folder_sizes_failed: AtomicBool,
+    /// Set after a failed index lookup: an unavailable or slow index would
+    /// otherwise make every later folder wait for its timeout. Folders are
+    /// then measured by walking them.
+    index_failed: AtomicBool,
     /// Listed on the first folder; `None` when the volumes cannot be listed.
     mounted_folders: OnceLock<Option<MountedFolders>>,
     /// Whether the files of a folder lie on its drive's own volume, by folder.
@@ -56,13 +58,17 @@ impl DirectRecycler {
             user_sid: crate::infrastructure::windows::folder_access::process_user_sid(),
             volumes: Mutex::default(),
             changed_bins: Mutex::default(),
-            folder_sizes_failed: AtomicBool::new(false),
+            index_failed: AtomicBool::new(false),
             mounted_folders: OnceLock::new(),
             file_volumes: Mutex::default(),
         }
     }
 
-    pub(crate) fn try_recycle(&self, path: &Path, is_cancelled: &dyn Fn() -> bool) -> Direct {
+    pub(crate) fn try_recycle(
+        &self,
+        path: &Path,
+        is_cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Direct {
         if is_cancelled() {
             return Direct::Cancelled;
         }
@@ -93,15 +99,13 @@ impl DirectRecycler {
                 .get_or_init(MountedFolders::load)
                 .as_ref()
                 .is_none_or(|mounts| mounts.any_inside(&original_path.to_string_lossy()));
-            if hosts_volume || self.folder_sizes_failed.load(Ordering::Relaxed) {
+            if hosts_volume {
                 return Direct::UseShell;
             }
-            match folder_size(&original_path) {
+            match self.folder_size(&original_path, is_cancelled) {
                 Some(total) => total,
-                None => {
-                    self.folder_sizes_failed.store(true, Ordering::Relaxed);
-                    return Direct::UseShell;
-                }
+                None if is_cancelled() => return Direct::Cancelled,
+                None => return Direct::UseShell,
             }
         } else {
             metadata.len()
@@ -147,6 +151,17 @@ impl DirectRecycler {
         answer
     }
 
+    /// From the MFT index while it answers, otherwise by walking the folder.
+    fn folder_size(&self, path: &Path, is_cancelled: &(dyn Fn() -> bool + Sync)) -> Option<u64> {
+        if !self.index_failed.load(Ordering::Relaxed) {
+            match indexed_folder_size(path) {
+                Some(total) => return Some(total),
+                None => self.index_failed.store(true, Ordering::Relaxed),
+            }
+        }
+        walked_folder_size(path, is_cancelled)
+    }
+
     /// Shell may change bin occupancy and settings, or create a missing
     /// per-user bin directory: reload the facts of the volumes it handled
     /// before their next item.
@@ -189,17 +204,32 @@ impl Drop for DirectRecycler {
     }
 }
 
-/// Folder totals come from the MFT index; without it Shell measures. The
-/// search service serves only the installed app, so tests walk the folder.
+/// The search service serves only the installed app: tests use a stand-in.
 #[cfg(not(test))]
-fn folder_size(path: &Path) -> Option<u64> {
+fn indexed_folder_size(path: &Path) -> Option<u64> {
     crate::infrastructure::global_search::folder_size(path, || false)
         .ok()
         .map(|(total, _, _)| total)
 }
 
 #[cfg(test)]
-use tests::folder_size;
+use size_tests::indexed_folder_size;
+
+/// Bytes under `path` on several threads, links not followed. `None` when
+/// cancelled or when part of the tree cannot be listed: Shell then measures.
+fn walked_folder_size(path: &Path, is_cancelled: &(dyn Fn() -> bool + Sync)) -> Option<u64> {
+    let cancel = std::sync::Arc::new(AtomicBool::new(false));
+    let scan = crate::infrastructure::windows::folder_size::calculate_folder_size_parallel(
+        path,
+        &cancel,
+        |_| {
+            if is_cancelled() {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        },
+    )?;
+    (scan.inaccessible_dir_count == 0).then_some(scan.total_size)
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
@@ -212,5 +242,7 @@ fn verbatim(path: &Path) -> PathBuf {
     PathBuf::from(value)
 }
 
+#[cfg(test)]
+mod size_tests;
 #[cfg(test)]
 mod tests;

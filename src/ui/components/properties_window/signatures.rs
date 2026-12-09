@@ -2,7 +2,7 @@
 //! details below it.
 use super::widgets::{self, date_text, grid, row, separator};
 use crate::app::properties::model::{Load, WindowModel};
-use crate::infrastructure::windows::file_properties::signature::Verdict;
+use crate::infrastructure::windows::file_properties::signature::Trust;
 use eframe::egui;
 use rust_i18n::t;
 
@@ -12,6 +12,10 @@ pub fn show(ui: &mut egui::Ui, model: &WindowModel) {
     let Load::Ready(Some(info)) = &model.signature else {
         return widgets::loading(ui);
     };
+    let subject = info
+        .certificate
+        .as_ref()
+        .map_or("—", |certificate| certificate.subject.as_str());
     ui.label(t!("properties.signature_list"));
     ui.add_space(4.0);
     egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -25,10 +29,10 @@ pub fn show(ui: &mut egui::Ui, model: &WindowModel) {
                 ui.label(egui::RichText::new(t!("properties.digest_column")).strong());
                 ui.label(egui::RichText::new(t!("properties.timestamp_column")).strong());
                 ui.end_row();
-                ui.label(info.signer.as_deref().unwrap_or("—"));
-                ui.label(info.digest.unwrap_or("—"));
+                ui.label(subject);
+                ui.label(info.hash_algorithm.as_deref().unwrap_or("—"));
                 ui.label(
-                    info.timestamp
+                    info.countersigned_at
                         .map(date_text)
                         .unwrap_or_else(|| t!("properties.not_available").to_string()),
                 );
@@ -36,26 +40,24 @@ pub fn show(ui: &mut egui::Ui, model: &WindowModel) {
             });
     });
     separator(ui);
-    match &info.verdict {
-        Verdict::Valid => {
+    match &info.trust {
+        Trust::Trusted => {
             ui.colored_label(GOOD, t!("properties.signature_valid"));
         }
-        Verdict::Invalid(reason) => {
+        Trust::Untrusted(reason) => {
             widgets::error(ui, &t!("properties.signature_invalid"));
             widgets::secondary(ui, reason);
         }
     }
     ui.add_space(8.0);
     grid(ui, "properties_signature_details", |ui| {
-        row(
-            ui,
-            &t!("properties.signer"),
-            info.signer.as_deref().unwrap_or("—"),
-        );
+        row(ui, &t!("properties.signer"), subject);
         row(
             ui,
             &t!("properties.issuer"),
-            info.issuer.as_deref().unwrap_or("—"),
+            info.certificate
+                .as_ref()
+                .map_or("—", |certificate| certificate.issued_by.as_str()),
         );
     });
     ui.add_space(8.0);

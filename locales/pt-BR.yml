@@ -734,6 +734,8 @@ settings:
   miscellaneous: "Diversos"
   always_on_top: "Manter a janela acima das outras janelas"
   file_browsing: "Navegação de arquivos"
+  file_browsing_description: "Dimensionamento de colunas, pré-visualização ao passar o mouse, rolagem da barra lateral e cópia de caminhos."
+  file_operations: "Operações de arquivo"
   sidebar_unified_scroll: "Usar rolagem única na barra lateral"
   sidebar_unified_scroll_description: "Rola todas as seções da barra lateral juntas. Quando desativado, cada seção rola independentemente."
   auto_resize_columns: "Redimensionar colunas automaticamente"
@@ -1750,6 +1752,7 @@ copy_engine:
   dismiss: "Dispensar"
   interrupted: "A operação de cópia foi interrompida inesperadamente. Os arquivos concluídos foram mantidos."
   settings_title: "Motor de cópia, movimentação e exclusão"
+  settings_description: "Copie, mova e exclua arquivos com o motor do MTT."
   enable: "Usar motor de cópia, movimentação e exclusão MTT (experimental)"
   description: "Desativado por padrão. Aplica-se a cópias, movimentações manuais (arrastar/soltar e recortar/colar) e exclusões. Organizador, extrações e itens virtuais mantêm o mecanismo atual. Cancelar não desfaz movimentações concluídas."
   limitations: "Cópia: conflitos permitem substituir, ignorar, manter ambos ou mesclar pastas. Cópias concluídas são mantidas ao cancelar. Exclusão: cancelar não restaura itens removidos. Caminhos selecionados com links ou pontos de nova análise são recusados. Movimentações rápidas de pastas no mesmo volume preservam links/pontos de nova análise internos sem segui-los."
@@ -1761,6 +1764,10 @@ copy_engine:
   direct_recycle_description: "Envia arquivos e pastas de unidades NTFS fixas para a Lixeira gravando a entrada da Lixeira diretamente, sem passar pelo Windows Shell. O que não puder ser tratado com segurança, como outros tipos de unidade, limites de tamanho, políticas ou erros, continua passando pelo Shell. Itens reciclados assim não podem ser desfeitos com Ctrl+Z no Explorador de Arquivos. Vale apenas com o motor MTT ativado."
   verify_copies: "Verificar cópias"
   verify_copies_description: "Relê cada arquivo copiado direto do disco e o compara byte a byte com o original antes de concluir; ao mover para outra unidade, o original só é removido depois dessa verificação. As cópias ficam mais lentas, até cerca de três vezes mais em arquivos grandes em unidades rápidas. Vale apenas com o motor do MTT ativado."
+  verification_on: 'Verificação ativa'
+  verification_on_hint: '"Verificar cópias" está ativado: cada arquivo copiado é relido e comparado com o original, o que deixa a cópia mais lenta. Desative em Configurações, no motor de cópia.'
+  verifying: 'Verificando…'
+  verified_amount: 'Verificado: %{done} / %{total} MiB'
   auto_dismiss_successful_deletions: "Dispensar automaticamente exclusões bem-sucedidas"
   auto_dismiss_successful_deletions_description: "Remove imediatamente o cartão \"Exclusão concluída\" do painel de operações. Erros e cancelamentos permanecem até serem dispensados. Vale apenas com o motor MTT ativado."
   preparing: "Preparando cópia…"

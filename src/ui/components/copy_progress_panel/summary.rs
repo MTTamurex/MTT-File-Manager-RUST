@@ -56,10 +56,10 @@ impl Summary {
                 .as_ref()
                 .is_some_and(|result| result.kind == OutcomeKind::Completed);
             completed &= done;
-            let total = progress.total_bytes.load(Ordering::Relaxed);
-            let copied = progress.bytes_copied.load(Ordering::Relaxed).min(total);
-            total_bytes += u128::from(total);
-            bytes += u128::from(if done { total } else { copied });
+            // Reading verified copies back counts as work too.
+            let (worked, work) = progress.work();
+            total_bytes += u128::from(work);
+            bytes += u128::from(if done { work } else { worked });
             let total_count = progress.total_files.load(Ordering::Relaxed);
             total_files = total_files.saturating_add(total_count);
             folders_moved =

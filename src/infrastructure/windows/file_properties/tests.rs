@@ -99,3 +99,31 @@ fn key_ignores_order_and_case() {
         PropertiesTarget::Multi(vec![PathBuf::from("C:\\B.TXT"), PathBuf::from("c:\\a.txt")]);
     assert_eq!(first.key(), second.key());
 }
+
+#[test]
+fn allocation_is_whole_clusters_and_shrinks_when_compressed() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let plain = dir.path().join("plain.bin");
+    let packed = dir.path().join("packed.bin");
+    std::fs::write(&plain, vec![b'a'; 100_000]).expect("write");
+    std::fs::write(&packed, vec![b'a'; 100_000]).expect("write");
+    let allocated = |path: &std::path::Path| {
+        super::general::read(path)
+            .expect("general")
+            .allocated
+            .expect("allocated")
+    };
+    assert!(allocated(&plain) >= 100_000);
+    let compacted = std::process::Command::new("compact")
+        .args(["/c", "/q"])
+        .arg(&packed)
+        .output()
+        .expect("compact");
+    if compacted.status.success() {
+        assert!(allocated(&packed) < 100_000);
+    }
+    assert!(super::general::read(dir.path())
+        .expect("folder")
+        .allocated
+        .is_none());
+}

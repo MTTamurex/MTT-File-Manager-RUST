@@ -46,7 +46,32 @@ pub struct Progress {
     /// Compare every copy byte for byte with its source before publishing it
     /// (and, when moving, before removing the source). Set before starting.
     pub verify: AtomicBool,
+    /// Bytes already read back and found equal, while `verify` is on.
+    pub bytes_verified: AtomicU64,
     pub telemetry: Telemetry,
+}
+
+impl Progress {
+    /// Work done and work to do, in bytes. Verified copies read every byte
+    /// back once more, so that reading counts as much as the copying.
+    pub fn work(&self) -> (u64, u64) {
+        let total = self.total_bytes.load(Ordering::Relaxed);
+        let copied = self.bytes_copied.load(Ordering::Relaxed).min(total);
+        if !self.verify.load(Ordering::Relaxed) {
+            return (copied, total);
+        }
+        let verified = self.bytes_verified.load(Ordering::Relaxed).min(total);
+        (copied + verified, total.saturating_mul(2))
+    }
+
+    /// Every byte is copied and only the reading back is left.
+    pub fn verifying(&self) -> bool {
+        let total = self.total_bytes.load(Ordering::Relaxed);
+        self.verify.load(Ordering::Relaxed)
+            && total > 0
+            && self.bytes_copied.load(Ordering::Relaxed) >= total
+            && self.bytes_verified.load(Ordering::Relaxed) < total
+    }
 }
 
 #[derive(Default, Debug)]
@@ -244,10 +269,10 @@ fn run(
         .iter()
         .partition(|item| item.size < profile::LARGE_FILE_BYTES);
     #[cfg(not(test))]
-    let small = ordering::spread_by_folder(small);
+    let small = ordering::alternate_folders(small);
     #[cfg(test)]
     let small = if bench::SPREAD.get() {
-        ordering::spread_by_folder(small)
+        ordering::alternate_folders(small)
     } else {
         small
     };

@@ -208,6 +208,12 @@ pub fn render_settings_window(
                                             default_file_manager_action = general.default_file_manager_action;
                                             win_e_action = general.win_e_action;
                                         }
+                                        SettingsSection::FileBrowsing => {
+                                            crate::ui::components::explorer_settings::render(ui, app);
+                                        }
+                                        SettingsSection::FileOperations => {
+                                            crate::ui::components::copy_engine_settings::render(ui, app);
+                                        }
                                         SettingsSection::Appearance => {
                                             theme_changed |= crate::ui::components::appearance_settings::render_appearance_page(ui, app);
                                         }

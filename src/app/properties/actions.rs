@@ -119,7 +119,7 @@ pub fn apply(shared: &Shared, waker: &Waker, recursive: bool) {
                 .details
                 .iter()
                 .filter(|(id, value)| baseline.details.get(*id) != Some(*value))
-                .map(|(id, (multi, text))| (*id, *multi, text.clone()))
+                .map(|(id, (kind, text))| (*id, *kind, text.clone()))
                 .collect();
             let mut details_written = false;
             if let (PropertiesTarget::File(path), false) = (&target, detail_changes.is_empty()) {

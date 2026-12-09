@@ -1,184 +1,174 @@
-//! Optional byte-for-byte check of a finished copy before it is published.
-//! The copy is read without the file cache, so the bytes compared are the
-//! ones on disk, not the ones Windows still holds in memory after writing.
-use std::alloc::{alloc, dealloc, Layout};
+//! Optional check that a finished copy holds exactly its source's bytes,
+//! before the copy is published. The copy is opened with the file cache
+//! bypassed, so the check reads back what reached the disk.
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
-const CHUNK: usize = 1024 * 1024;
-/// Unbuffered reads need sector-aligned buffers; 4 KiB covers every sector size in use.
-const ALIGNMENT: usize = 4096;
+/// Bytes compared per step.
+const STEP: usize = 1024 * 1024;
+/// Uncached reads must start at, and ask for, multiples of the sector size;
+/// 4 KiB is a multiple of every sector size drives use.
+const SECTOR: usize = 4096;
 
-/// A heap buffer whose address and length suit unbuffered reads.
-struct AlignedBuffer {
-    pointer: *mut u8,
-    layout: Layout,
-}
+/// One sector of memory at a sector-aligned address.
+#[derive(Clone, Copy)]
+#[repr(C, align(4096))]
+struct Sector([u8; SECTOR]);
 
-impl AlignedBuffer {
-    fn new(size: usize) -> io::Result<Self> {
-        let layout = Layout::from_size_align(size, ALIGNMENT)
-            .map_err(|_| io::Error::other("Invalid verification buffer"))?;
-        // SAFETY: the layout has a nonzero size.
-        let pointer = unsafe { alloc(layout) };
-        if pointer.is_null() {
-            return Err(io::Error::from(io::ErrorKind::OutOfMemory));
-        }
-        Ok(Self { pointer, layout })
+/// A run of sectors, usable as one aligned byte buffer.
+struct SectorBuffer(Vec<Sector>);
+
+impl SectorBuffer {
+    fn new(bytes: usize) -> Self {
+        Self(vec![Sector([0; SECTOR]); bytes.div_ceil(SECTOR)])
     }
 
-    fn as_mut_slice(&mut self) -> &mut [u8] {
-        // SAFETY: `pointer` owns `layout.size()` bytes for the buffer's lifetime.
-        unsafe { std::slice::from_raw_parts_mut(self.pointer, self.layout.size()) }
-    }
-}
-
-impl Drop for AlignedBuffer {
-    fn drop(&mut self) {
-        // SAFETY: allocated with this layout in `new`.
-        unsafe { dealloc(self.pointer, self.layout) };
+    fn bytes(&mut self) -> &mut [u8] {
+        let length = self.0.len() * SECTOR;
+        // SAFETY: `Sector` is plain bytes with no padding (`repr(C)`, size =
+        // alignment = SECTOR), so the vector is `length` initialised bytes.
+        unsafe { std::slice::from_raw_parts_mut(self.0.as_mut_ptr().cast::<u8>(), length) }
     }
 }
 
 #[cfg(windows)]
-fn open_uncached(path: &Path) -> io::Result<File> {
+fn open_bypassing_cache(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
-    const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
+    use windows::Win32::Storage::FileSystem::FILE_FLAG_NO_BUFFERING;
     std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(FILE_FLAG_NO_BUFFERING)
+        .custom_flags(FILE_FLAG_NO_BUFFERING.0)
         .open(path)
 }
 
 #[cfg(not(windows))]
-fn open_uncached(path: &Path) -> io::Result<File> {
+fn open_bypassing_cache(path: &Path) -> io::Result<File> {
     File::open(path)
 }
 
-/// Reads until `buffer` is full or the input ends.
-fn fill(file: &mut File, buffer: &mut [u8]) -> io::Result<usize> {
-    let mut filled = 0;
-    while filled < buffer.len() {
-        match file.read(&mut buffer[filled..]) {
-            Ok(0) => break,
-            Ok(read) => filled += read,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(filled)
-}
-
-/// Like `fill`, for a file opened without the cache: a short read means the
-/// end of the file, and reading on from that unaligned offset would fail.
-fn fill_uncached(file: &mut File, buffer: &mut [u8]) -> io::Result<usize> {
-    let mut filled = 0;
-    while filled < buffer.len() {
-        match file.read(&mut buffer[filled..]) {
-            Ok(0) => break,
-            Ok(read) => {
-                filled += read;
-                if read % ALIGNMENT != 0 {
-                    break;
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(filled)
-}
-
-fn differs() -> io::Error {
+fn mismatch() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
         "Copy verification failed: the copy differs from the source",
     )
 }
 
-/// Compares the main data stream of `copy` with `source`. `checkpoint` runs
-/// between chunks so pause and cancellation keep working on large files.
+/// Reads up to `wanted` bytes of the copy into `buffer`, asking for whole
+/// sectors. Returns how many arrived; fewer than `wanted` means the copy ended.
+fn read_sectors(copy: &mut File, buffer: &mut [u8], wanted: usize) -> io::Result<usize> {
+    let request = wanted.next_multiple_of(SECTOR).min(buffer.len());
+    let mut arrived = 0;
+    while arrived < wanted {
+        let read = match copy.read(&mut buffer[arrived..request]) {
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        arrived += read;
+        // Only the end of the file gives a partial sector, and nothing can be
+        // read on from an unaligned position.
+        if read == 0 || read % SECTOR != 0 {
+            break;
+        }
+    }
+    Ok(arrived)
+}
+
+/// Compares the main data stream of `copy` with `source`, step by step over
+/// the source's length. `checkpoint` runs before each step, so pausing and
+/// cancelling keep working during a long check; `compared` hears how many
+/// bytes each matching step covered.
 pub(crate) fn same_contents(
     source: &Path,
     copy: &Path,
     checkpoint: impl Fn() -> io::Result<()>,
+    mut compared: impl FnMut(u64),
 ) -> io::Result<()> {
     let mut original = File::open(source)?;
-    let mut copied = open_uncached(copy)?;
-    let mut expected = vec![0u8; CHUNK];
-    let mut actual = AlignedBuffer::new(CHUNK)?;
-    loop {
-        checkpoint()?;
-        // Unbuffered reads ask for whole aligned chunks; the last one comes back short.
-        let read = fill_uncached(&mut copied, actual.as_mut_slice())?;
-        let wanted = fill(&mut original, &mut expected[..read.clamp(1, CHUNK)])?;
-        if read == 0 {
-            return if wanted == 0 { Ok(()) } else { Err(differs()) };
-        }
-        if wanted != read || expected[..read] != actual.as_mut_slice()[..read] {
-            return Err(differs());
-        }
+    let mut copied = open_bypassing_cache(copy)?;
+    let length = original.metadata()?.len();
+    if copied.metadata()?.len() != length {
+        return Err(mismatch());
     }
+    let mut expected = vec![0u8; STEP];
+    let mut actual = SectorBuffer::new(STEP);
+    let mut remaining = length;
+    while remaining > 0 {
+        checkpoint()?;
+        let wanted = usize::try_from(remaining).map_or(STEP, |left| left.min(STEP));
+        // A source that ends early no longer matches its copy.
+        original
+            .read_exact(&mut expected[..wanted])
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::UnexpectedEof => mismatch(),
+                _ => error,
+            })?;
+        let arrived = read_sectors(&mut copied, actual.bytes(), wanted)?;
+        if arrived < wanted || expected[..wanted] != actual.bytes()[..wanted] {
+            return Err(mismatch());
+        }
+        remaining -= wanted as u64;
+        compared(wanted as u64);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::same_contents;
+    use super::{same_contents, SECTOR, STEP};
+    use std::io::ErrorKind;
 
-    fn pair(source: &[u8], copy: &[u8]) -> (tempfile::TempDir, std::io::Result<()>) {
-        let dir = tempfile::tempdir().unwrap();
-        let (a, b) = (dir.path().join("source.bin"), dir.path().join("copy.bin"));
-        std::fs::write(&a, source).unwrap();
-        std::fs::write(&b, copy).unwrap();
-        let result = same_contents(&a, &b, || Ok(()));
-        (dir, result)
+    /// Writes both files and checks the copy against the source.
+    fn check(source: &[u8], copy: &[u8]) -> std::io::Result<()> {
+        let folder = tempfile::tempdir().unwrap();
+        let (source_path, copy_path) = (folder.path().join("a.bin"), folder.path().join("b.bin"));
+        std::fs::write(&source_path, source).unwrap();
+        std::fs::write(&copy_path, copy).unwrap();
+        same_contents(&source_path, &copy_path, || Ok(()), |_| {})
     }
 
-    fn data(length: usize) -> Vec<u8> {
-        (0..length).map(|index| (index * 31 % 251) as u8).collect()
+    fn pattern(length: usize) -> Vec<u8> {
+        (0..length)
+            .map(|index| (index % 253) as u8 ^ 0x5a)
+            .collect()
     }
 
     #[test]
-    fn identical_files_pass_at_every_size() {
-        for length in [0, 1, 4095, 4096, 4097, super::CHUNK, super::CHUNK * 2 + 3] {
-            let bytes = data(length);
-            assert!(pair(&bytes, &bytes).1.is_ok(), "length {length}");
+    fn equal_files_pass_whatever_their_length() {
+        for length in [0, 1, SECTOR - 1, SECTOR, SECTOR + 1, STEP, 2 * STEP + 7] {
+            let bytes = pattern(length);
+            assert!(check(&bytes, &bytes).is_ok(), "{length} bytes");
         }
     }
 
     #[test]
-    fn one_changed_byte_fails() {
-        let source = data(super::CHUNK + 10);
+    fn a_single_flipped_bit_in_a_later_step_is_found() {
+        let source = pattern(STEP + 3 * SECTOR + 9);
         let mut copy = source.clone();
-        copy[super::CHUNK + 5] ^= 1;
-        let error = pair(&source, &copy).1.unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
-    }
-
-    #[test]
-    fn shorter_or_longer_copies_fail() {
-        let source = data(5000);
-        assert!(pair(&source, &source[..4999]).1.is_err());
-        let mut longer = source.clone();
-        longer.push(0);
-        assert!(pair(&source, &longer).1.is_err());
-        assert!(pair(&[], &[1]).1.is_err());
-        assert!(pair(&[1], &[]).1.is_err());
-    }
-
-    #[test]
-    fn cancellation_stops_the_check() {
-        let bytes = data(10);
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("file.bin");
-        std::fs::write(&path, &bytes).unwrap();
-        let cancelled = same_contents(&path, &path, || {
-            Err(std::io::Error::from(std::io::ErrorKind::Interrupted))
-        });
+        copy[STEP + SECTOR] ^= 0x10;
         assert_eq!(
-            cancelled.unwrap_err().kind(),
-            std::io::ErrorKind::Interrupted
+            check(&source, &copy).unwrap_err().kind(),
+            ErrorKind::InvalidData
         );
+    }
+
+    #[test]
+    fn copies_of_another_length_fail() {
+        let source = pattern(3 * SECTOR);
+        assert!(check(&source, &source[1..]).is_err());
+        assert!(check(&source, &[source.as_slice(), &[1]].concat()).is_err());
+        assert!(check(b"", b"x").is_err());
+        assert!(check(b"x", b"").is_err());
+    }
+
+    #[test]
+    fn a_failing_checkpoint_ends_the_check_with_its_error() {
+        let bytes = pattern(SECTOR);
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("same.bin");
+        std::fs::write(&path, &bytes).unwrap();
+        let stopped = same_contents(&path, &path, || Err(ErrorKind::Interrupted.into()), |_| {});
+        assert_eq!(stopped.unwrap_err().kind(), ErrorKind::Interrupted);
     }
 }

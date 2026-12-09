@@ -145,6 +145,12 @@ impl PropertyValue {
         unsafe { PropVariantCompareEx(&self.0, &other.0, PVCU_DEFAULT, PVCF_DEFAULT).cmp(&0) }
     }
 
+    /// The value as an unsigned number, when it is one.
+    pub fn as_u32(&self) -> Option<u32> {
+        // SAFETY: a valid PROPVARIANT owned by `self`.
+        unsafe { windows::Win32::System::Com::StructuredStorage::PropVariantToUInt32(&self.0) }.ok()
+    }
+
     pub fn display_value(&self, id: PropertyId) -> PropertyDisplayValue {
         unsafe {
             if matches!(self.0.Anonymous.Anonymous.vt, VT_FILETIME | VT_DATE) {

@@ -3,8 +3,12 @@ use crate::ui::components::settings_ui;
 use eframe::egui;
 use rust_i18n::t;
 
-pub(super) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
-    settings_ui::subsection_header(ui, &t!("copy_engine.settings_title"), "");
+pub(crate) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
+    settings_ui::section_header(
+        ui,
+        &t!("copy_engine.settings_title"),
+        &t!("copy_engine.settings_description"),
+    );
     let engine_changed = settings_ui::toggle_row(
         ui,
         &t!("copy_engine.enable"),

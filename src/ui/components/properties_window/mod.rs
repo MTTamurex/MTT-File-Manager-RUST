@@ -8,6 +8,7 @@ mod hashes;
 mod icon;
 mod security;
 mod signatures;
+mod stars;
 mod title_bar;
 mod widgets;
 mod window;

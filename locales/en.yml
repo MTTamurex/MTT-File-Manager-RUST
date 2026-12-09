@@ -734,6 +734,8 @@ settings:
   miscellaneous: "Miscellaneous"
   always_on_top: "Keep the window on top of other windows"
   file_browsing: "File browsing"
+  file_browsing_description: "Column sizing, hover previews, sidebar scrolling, and path copying."
+  file_operations: "File operations"
   sidebar_unified_scroll: "Use a single scrollbar in the sidebar"
   sidebar_unified_scroll_description: "Scroll all sidebar sections together. When disabled, each section scrolls independently."
   auto_resize_columns: "Automatically resize columns"
@@ -1750,6 +1752,7 @@ copy_engine:
   dismiss: "Dismiss"
   interrupted: "The copy operation was interrupted unexpectedly. Completed files were kept."
   settings_title: "Copy, move and deletion engine"
+  settings_description: "Copy, move, and delete files with the MTT engine."
   enable: "Use MTT copy, move and deletion engine (experimental)"
   description: "Off by default. Applies to filesystem copies, manual moves (drag/drop and cut/paste) and deletions. Organizer, extraction and virtual items keep their current mechanism. Completed moves are not undone on cancellation."
   limitations: "Copy: conflicts ask whether to replace, skip, keep both or merge folders. Completed copies remain on cancellation. Deletion: cancellation does not restore removed items. Selected reparse paths are refused. Fast same-volume folder moves carry nested links/reparse points intact without following them."
@@ -1761,6 +1764,10 @@ copy_engine:
   direct_recycle_description: "Recycles files and folders on fixed NTFS drives by writing the Recycle Bin entry directly instead of going through Windows Shell. Anything this cannot handle safely, such as other drive types, size limits, policies or errors, still goes through Shell. Items recycled this way cannot be undone with Ctrl+Z in File Explorer. Applies only when the MTT engine is enabled."
   verify_copies: "Verify copies"
   verify_copies_description: "Rereads each copied file straight from the disk and compares it byte for byte with the original before it is finished; when moving to another drive, the original is removed only after this check. Copies take longer, up to about three times as long for large files on fast drives. Applies only when the MTT engine is enabled."
+  verification_on: 'Verification on'
+  verification_on_hint: '"Verify copies" is on: each copied file is read back and compared with the original, which makes copying slower. Turn it off in Settings, under the copy engine.'
+  verifying: 'Verifying…'
+  verified_amount: 'Verified: %{done} / %{total} MiB'
   auto_dismiss_successful_deletions: "Automatically dismiss successful deletions"
   auto_dismiss_successful_deletions_description: "Immediately remove the \"Deletion completed\" card from the operations panel. Errors and cancellations remain until dismissed. Applies only when the MTT engine is enabled."
   preparing: "Preparing copy…"

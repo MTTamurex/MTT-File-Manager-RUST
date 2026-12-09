@@ -1,106 +1,142 @@
-//! Maps access masks to the basic permissions Explorer's Security tab shows.
+//! The rows of Explorer's permission grid, and which of them an access mask
+//! fills in.
+use windows::Win32::Security::{MapGenericMask, GENERIC_MAPPING};
+use windows::Win32::Storage::FileSystem::{
+    FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+};
 
-const FULL_CONTROL: u32 = 0x001F_01FF;
-const MODIFY: u32 = 0x0013_01BF;
-const READ_EXECUTE: u32 = 0x0012_00A9;
-const READ: u32 = 0x0012_0089;
-const WRITE: u32 = 0x0010_0116;
+/// A row of the grid, in Explorer's order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Permission {
+    FullControl,
+    Modify,
+    ReadAndExecute,
+    /// Folders only: the same rights as Read & execute.
+    ListFolderContents,
+    Read,
+    Write,
+    /// Rights the mask holds beyond every row it fills.
+    Special,
+}
 
-const GENERIC_READ: u32 = 0x8000_0000;
-const GENERIC_WRITE: u32 = 0x4000_0000;
-const GENERIC_EXECUTE: u32 = 0x2000_0000;
-const GENERIC_ALL: u32 = 0x1000_0000;
+impl Permission {
+    pub const ROWS: [Self; 7] = [
+        Self::FullControl,
+        Self::Modify,
+        Self::ReadAndExecute,
+        Self::ListFolderContents,
+        Self::Read,
+        Self::Write,
+        Self::Special,
+    ];
 
+    /// The access rights the row stands for; `None` for the computed rows.
+    fn rights(self) -> Option<u32> {
+        // Masks Explorer writes for each row of its dialog.
+        Some(match self {
+            Self::FullControl => 0x001F_01FF,
+            Self::Modify => 0x0013_01BF,
+            Self::ReadAndExecute => 0x0012_00A9,
+            Self::Read => 0x0012_0089,
+            Self::Write => 0x0010_0116,
+            Self::ListFolderContents | Self::Special => return None,
+        })
+    }
+}
+
+/// The rows one access mask fills, as a set.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Rights {
-    pub full_control: bool,
-    pub modify: bool,
-    pub read_execute: bool,
-    /// Folders only; same mask as Read & execute, inherited by folders.
-    pub list_folder: bool,
-    pub read: bool,
-    pub write: bool,
-    pub special: bool,
-}
+pub struct Rights(u8);
 
-/// Generic bits expand to the file-specific rights they stand for.
-pub fn expand_generic(mask: u32) -> u32 {
-    let mut expanded = mask & !(GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE | GENERIC_ALL);
-    if mask & GENERIC_READ != 0 {
-        expanded |= READ;
+impl Rights {
+    pub fn has(self, permission: Permission) -> bool {
+        self.0 & Self::bit(permission) != 0
     }
-    if mask & GENERIC_WRITE != 0 {
-        expanded |= 0x0012_0116;
-    }
-    if mask & GENERIC_EXECUTE != 0 {
-        expanded |= 0x0012_00A0;
-    }
-    if mask & GENERIC_ALL != 0 {
-        expanded |= FULL_CONTROL;
-    }
-    expanded
-}
 
-/// A combination is "special" when bits remain outside every basic permission it grants.
-pub fn from_mask(mask: u32, is_dir: bool) -> Rights {
-    let mask = expand_generic(mask);
-    let has = |bits: u32| mask & bits == bits;
-    let mut rights = Rights {
-        full_control: has(FULL_CONTROL),
-        modify: has(MODIFY),
-        read_execute: has(READ_EXECUTE),
-        list_folder: is_dir && has(READ_EXECUTE),
-        read: has(READ),
-        write: has(WRITE),
-        special: false,
-    };
-    let covered = [
-        (rights.full_control, FULL_CONTROL),
-        (rights.modify, MODIFY),
-        (rights.read_execute, READ_EXECUTE),
-        (rights.read, READ),
-        (rights.write, WRITE),
-    ]
-    .into_iter()
-    .filter(|(granted, _)| *granted)
-    .fold(0u32, |all, (_, bits)| all | bits);
-    rights.special = mask & !covered != 0;
-    rights
+    fn bit(permission: Permission) -> u8 {
+        1 << permission as u8
+    }
+
+    fn add(&mut self, permission: Permission) {
+        self.0 |= Self::bit(permission);
+    }
+
+    /// Generic rights are first turned into file rights by Windows' own file
+    /// mapping, then each row is filled when all its rights are present.
+    pub fn of(mask: u32, is_dir: bool) -> Self {
+        let mapping = GENERIC_MAPPING {
+            GenericRead: FILE_GENERIC_READ.0,
+            GenericWrite: FILE_GENERIC_WRITE.0,
+            GenericExecute: FILE_GENERIC_EXECUTE.0,
+            GenericAll: FILE_ALL_ACCESS.0,
+        };
+        let mut mask = mask;
+        // SAFETY: both pointers are to live locals.
+        unsafe { MapGenericMask(&mut mask, &mapping) };
+        let mut rights = Self::default();
+        let mut explained = 0u32;
+        for permission in Permission::ROWS {
+            let Some(needed) = permission.rights() else {
+                continue;
+            };
+            if mask & needed == needed {
+                rights.add(permission);
+                explained |= needed;
+            }
+        }
+        if is_dir && rights.has(Permission::ReadAndExecute) {
+            rights.add(Permission::ListFolderContents);
+        }
+        if mask & !explained != 0 {
+            rights.add(Permission::Special);
+        }
+        rights
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Permission, Rights};
+    use Permission::*;
 
-    #[test]
-    fn full_control_implies_every_basic_permission() {
-        let rights = from_mask(FULL_CONTROL, true);
-        assert!(rights.full_control && rights.modify && rights.read_execute);
-        assert!(rights.list_folder && rights.read && rights.write && !rights.special);
+    fn rows(rights: Rights) -> Vec<Permission> {
+        Permission::ROWS
+            .into_iter()
+            .filter(|row| rights.has(*row))
+            .collect()
     }
 
     #[test]
-    fn list_folder_is_for_folders_only() {
-        assert!(!from_mask(READ_EXECUTE, false).list_folder);
-        assert!(from_mask(READ_EXECUTE, true).list_folder);
-    }
-
-    #[test]
-    fn generic_read_counts_as_read() {
-        let rights = from_mask(GENERIC_READ, false);
-        assert!(rights.read && !rights.write && !rights.special);
-    }
-
-    #[test]
-    fn leftover_bits_are_special() {
-        // Delete alone (0x10000) is no basic permission.
+    fn explorers_own_masks_fill_their_rows_and_those_they_include() {
         assert_eq!(
-            from_mask(0x0001_0000, false),
-            Rights {
-                special: true,
-                ..Rights::default()
-            }
+            rows(Rights::of(0x001F_01FF, false)),
+            [FullControl, Modify, ReadAndExecute, Read, Write]
         );
-        assert!(from_mask(READ | 0x0001_0000, false).special);
+        assert_eq!(
+            rows(Rights::of(0x0013_01BF, true)),
+            [Modify, ReadAndExecute, ListFolderContents, Read, Write]
+        );
+        assert_eq!(rows(Rights::of(0x0012_0089, false)), [Read]);
+        assert!(rows(Rights::of(0, true)).is_empty());
+    }
+
+    #[test]
+    fn generic_rights_are_mapped_like_file_rights() {
+        assert_eq!(
+            Rights::of(0x1000_0000, false),
+            Rights::of(0x001F_01FF, false)
+        );
+        assert_eq!(rows(Rights::of(0x8000_0000, false)), [Read]);
+        assert_eq!(rows(Rights::of(0xA000_0000, false)), [ReadAndExecute, Read]);
+    }
+
+    #[test]
+    fn a_right_no_filled_row_includes_shows_as_special() {
+        // Change permissions (WRITE_DAC) on its own.
+        assert_eq!(rows(Rights::of(0x0004_0000, false)), [Special]);
+        // Read plus delete.
+        assert_eq!(rows(Rights::of(0x0013_0089, false)), [Read, Special]);
+        // Full control explains everything.
+        assert!(!Rights::of(0x001F_01FF, true).has(Special));
     }
 }

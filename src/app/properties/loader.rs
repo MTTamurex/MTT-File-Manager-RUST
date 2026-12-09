@@ -123,7 +123,7 @@ pub fn load_general(shared: &Shared, waker: &Waker, fallback: Option<PathBuf>) {
         });
         // Read up front: the Digital Signatures tab exists only for signed files.
         if let PropertiesTarget::File(path) = &target {
-            let signed = signature::read(path);
+            let signed = signature::inspect(path);
             update(&shared, &waker, generation, |model| {
                 model.signature = Load::Ready(signed)
             });
@@ -260,11 +260,12 @@ pub fn load_tab(shared: &Shared, waker: &Waker, tab: Tab) {
 
 fn editable_details(
     rows: &[details::DetailRow],
-) -> std::collections::HashMap<crate::domain::list_columns::PropertyId, (bool, String)> {
+) -> std::collections::HashMap<crate::domain::list_columns::PropertyId, (details::FieldKind, String)>
+{
     rows.iter()
         .filter_map(|row| match row {
             details::DetailRow::Field(field) if field.editable => {
-                Some((field.id, (field.multi_value, field.value.clone())))
+                Some((field.id, (field.kind, field.value.clone())))
             }
             _ => None,
         })

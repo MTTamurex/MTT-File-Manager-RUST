@@ -175,3 +175,70 @@ fn window_presents_local_and_unc_paths_without_changing_operation_paths() {
         assert_eq!(job.operation.destination, PathBuf::from(destination));
     }
 }
+
+#[test]
+fn verified_copies_say_so_while_they_run() {
+    use crate::infrastructure::copy_engine::{Outcome, OutcomeKind};
+    use std::sync::atomic::Ordering;
+    let shown = |texts: &[Text]| {
+        texts.iter().any(|text| {
+            text.value
+                .contains(t!("copy_engine.verification_on").as_ref())
+        })
+    };
+    let ctx = egui::Context::default();
+    let size = egui::vec2(1200.0, 1000.0);
+    let runtime = CopyRuntime::default();
+    let plain = runtime.start(vec![PathBuf::from("source/a.txt")], PathBuf::from("target"));
+    let mut panel = CopyPanelState::default();
+    for _ in 0..8 {
+        draw(&ctx, &runtime, &mut panel, size);
+    }
+    assert!(!shown(&draw(&ctx, &runtime, &mut panel, size)));
+    plain.finish(Outcome {
+        kind: OutcomeKind::Completed,
+        message: None,
+    });
+
+    runtime.verify_copies.store(true, Ordering::Relaxed);
+    let verified = runtime.start(vec![PathBuf::from("source/b.txt")], PathBuf::from("target"));
+    for _ in 0..8 {
+        draw(&ctx, &runtime, &mut panel, size);
+    }
+    assert!(shown(&draw(&ctx, &runtime, &mut panel, size)));
+    verified.finish(Outcome {
+        kind: OutcomeKind::Completed,
+        message: None,
+    });
+    assert!(!shown(&draw(&ctx, &runtime, &mut panel, size)));
+}
+
+#[test]
+fn reading_copies_back_is_shown_as_its_own_progress() {
+    use std::sync::atomic::Ordering;
+    let ctx = egui::Context::default();
+    let size = egui::vec2(1200.0, 1000.0);
+    let runtime = CopyRuntime::default();
+    runtime.verify_copies.store(true, Ordering::Relaxed);
+    let job = runtime.start(vec![PathBuf::from("source/a.bin")], PathBuf::from("target"));
+    let progress = &job.operation.progress;
+    progress.total_bytes.store(100 << 20, Ordering::Relaxed);
+    progress.bytes_copied.store(100 << 20, Ordering::Relaxed);
+    progress.bytes_verified.store(40 << 20, Ordering::Relaxed);
+    progress.copying.store(true, Ordering::Relaxed);
+    let mut panel = CopyPanelState::default();
+    for _ in 0..8 {
+        draw(&ctx, &runtime, &mut panel, size);
+    }
+    let texts = draw(&ctx, &runtime, &mut panel, size);
+    let has = |wanted: &str| texts.iter().any(|text| text.value == wanted);
+    assert!(has(&t!("copy_engine.verifying")));
+    assert!(has(&t!(
+        "copy_engine.verified_amount",
+        done = "40.0",
+        total = "100.0"
+    )));
+    // Copied and 40% read back: 70% of the work.
+    assert_eq!(progress.work(), (140 << 20, 200 << 20));
+    assert!(texts.iter().any(|text| text.value == "70%"));
+}

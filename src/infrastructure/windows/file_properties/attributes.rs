@@ -1,17 +1,19 @@
 //! Reading and changing file attributes, NTFS compression and EFS encryption.
 use super::wide;
-use std::os::windows::fs::MetadataExt;
-use std::path::Path;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::ERROR_NOT_SUPPORTED;
+use windows::Win32::Foundation::{ERROR_NOT_SUPPORTED, HANDLE};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, DecryptFileW, EncryptFileW, GetVolumeInformationW, SetFileAttributesW,
-    FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_ENCRYPTED,
+    DecryptFileW, EncryptFileW, GetVolumeInformationByHandleW, SetFileAttributesW,
+    COMPRESSION_FORMAT_DEFAULT, COMPRESSION_FORMAT_NONE, FILE_ATTRIBUTE_ARCHIVE,
+    FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_ENCRYPTED,
     FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED,
     FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM,
-    FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE,
 };
 use windows::Win32::System::Ioctl::FSCTL_SET_COMPRESSION;
 use windows::Win32::System::SystemServices::{FILE_FILE_COMPRESSION, FILE_SUPPORTS_ENCRYPTION};
@@ -59,26 +61,34 @@ pub struct VolumeSupport {
 }
 
 impl VolumeSupport {
+    /// Asks the volume through a handle to the item, so mounted folders and
+    /// network paths answer for the volume the item really is on.
     pub fn for_path(path: &Path) -> Self {
-        let Some(root) = super::general::volume_root(path) else {
+        let Ok(item) = std::fs::OpenOptions::new()
+            .access_mode(0)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+            .open(path)
+        else {
             return Self::default();
         };
         let mut flags = 0u32;
-        // SAFETY: NUL-terminated root; only the flags are requested.
-        let ok = unsafe {
-            GetVolumeInformationW(
-                PCWSTR(root.as_ptr()),
+        // SAFETY: the handle is open; only the flags are requested.
+        let answered = unsafe {
+            GetVolumeInformationByHandleW(
+                HANDLE(item.as_raw_handle()),
                 None,
                 None,
                 None,
                 Some(&mut flags),
                 None,
             )
-            .is_ok()
-        };
+        }
+        .is_ok();
+        let has = |flag: u32| answered && flags & flag != 0;
         Self {
-            compression: ok && flags & FILE_FILE_COMPRESSION != 0,
-            encryption: ok && flags & FILE_SUPPORTS_ENCRYPTION != 0,
+            compression: has(FILE_FILE_COMPRESSION),
+            encryption: has(FILE_SUPPORTS_ENCRYPTION),
         }
     }
 }
@@ -120,10 +130,11 @@ impl ApplySummary {
     }
 }
 
-/// Applies `change` to each path, and to everything under folders when `recursive`.
-/// Links and junctions are changed themselves but never followed.
+/// Applies `change` to each selected item and, when `recursive`, to all that a
+/// selected folder contains. A link or junction met on the way gets the change
+/// itself but is not entered: what it points to lies outside the selection.
 pub fn apply_all(
-    paths: &[std::path::PathBuf],
+    paths: &[PathBuf],
     change: &AttributeChange,
     recursive: bool,
     cancel: &AtomicBool,
@@ -132,36 +143,67 @@ pub fn apply_all(
     for path in paths {
         if cancel.load(Ordering::Relaxed) {
             summary.cancelled = true;
-            return summary;
+            break;
         }
         summary.record(apply(path, change));
-        if recursive && is_plain_dir(path) {
-            for entry in walkdir::WalkDir::new(path)
-                .min_depth(1)
-                .follow_links(false)
-                .into_iter()
-                .filter_entry(|entry| entry.depth() == 0 || !is_reparse(entry.path()))
-            {
-                if cancel.load(Ordering::Relaxed) {
-                    summary.cancelled = true;
-                    return summary;
-                }
-                match entry {
-                    Ok(entry) => summary.record(apply(entry.path(), change)),
-                    Err(error) => summary.record(Err(error.to_string())),
-                }
+        if recursive && enterable(path) {
+            apply_inside(path, change, cancel, &mut summary);
+            if summary.cancelled {
+                break;
             }
         }
     }
     summary
 }
 
-fn is_plain_dir(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir()) && !is_reparse(path)
+/// Every item below `folder`, depth first, folders before their contents.
+fn apply_inside(
+    folder: &Path,
+    change: &AttributeChange,
+    cancel: &AtomicBool,
+    summary: &mut ApplySummary,
+) {
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let entries = match std::fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(error) => {
+                summary.record(Err(error.to_string()));
+                continue;
+            }
+        };
+        for entry in entries {
+            if cancel.load(Ordering::Relaxed) {
+                summary.cancelled = true;
+                return;
+            }
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    summary.record(Err(error.to_string()));
+                    continue;
+                }
+            };
+            let path = entry.path();
+            summary.record(apply(&path, change));
+            // The listing already knows whether the entry is a real folder.
+            let real_folder = entry.metadata().is_ok_and(|metadata| {
+                let attributes = metadata.file_attributes();
+                attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0
+                    && attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
+            });
+            if real_folder {
+                folders.push(path);
+            }
+        }
+    }
 }
 
-fn is_reparse(path: &Path) -> bool {
-    Attributes::read(path).is_ok_and(|attributes| attributes.reparse_point)
+/// A real folder: not a file, and not a link or junction.
+fn enterable(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| {
+        metadata.is_dir() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
+    })
 }
 
 pub fn apply(path: &Path, change: &AttributeChange) -> Result<(), String> {
@@ -174,11 +216,11 @@ pub fn apply(path: &Path, change: &AttributeChange) -> Result<(), String> {
     if wants_compressed.is_none() && wants_encrypted.is_none() {
         return set_raw(path, simple_attributes(current, change));
     }
-    // Both would change the item a link points to, not the link.
+    // EncryptFileW and the compression request act on what a link points to.
     if state.reparse_point {
         return Err(windows::core::Error::from(ERROR_NOT_SUPPORTED.to_hresult()).message());
     }
-    // Compression and encryption need write access: lift read-only meanwhile.
+    // Both rewrite the file's data, which read-only forbids: lift it for now.
     if state.read_only {
         set_raw(path, current & !FILE_ATTRIBUTE_READONLY.0)?;
     }
@@ -199,18 +241,18 @@ fn change_contents_format(
     wants_compressed: Option<bool>,
     wants_encrypted: Option<bool>,
 ) -> Result<(), String> {
-    // The two exclude each other: undo one before turning the other on.
+    // NTFS never stores a file both compressed and encrypted.
     if wants_encrypted == Some(true) && state.compressed {
-        set_compression(path, false)?;
+        compress(path, false)?;
     }
     if wants_compressed == Some(true) && state.encrypted {
-        set_encryption(path, false)?;
+        encrypt(path, false)?;
     }
     if let Some(on) = wants_encrypted {
-        set_encryption(path, on)?;
+        encrypt(path, on)?;
     }
     if let Some(on) = wants_compressed {
-        set_compression(path, on)?;
+        compress(path, on)?;
     }
     Ok(())
 }
@@ -250,32 +292,27 @@ fn set_raw(path: &Path, raw: u32) -> Result<(), String> {
         .map_err(|error| error.message())
 }
 
-fn set_compression(path: &Path, on: bool) -> Result<(), String> {
-    let name = wide::path(path);
-    // SAFETY: NUL-terminated path; the handle is closed by OwnedHandle.
-    let handle = unsafe {
-        CreateFileW(
-            PCWSTR(name.as_ptr()),
-            (FILE_GENERIC_READ | FILE_GENERIC_WRITE).0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            None,
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS,
-            None,
-        )
-    }
-    .map_err(|error| error.message())?;
-    let handle = super::super::owned_handle::OwnedHandle::new(handle)
-        .ok_or_else(|| "invalid handle".to_string())?;
-    // COMPRESSION_FORMAT_DEFAULT = 1, COMPRESSION_FORMAT_NONE = 0.
-    let format: u16 = u16::from(on);
+/// NTFS compression on or off, through the file system's own request.
+fn compress(path: &Path, on: bool) -> Result<(), String> {
+    let item = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(path)
+        .map_err(|error| error.to_string())?;
+    let format = if on {
+        COMPRESSION_FORMAT_DEFAULT
+    } else {
+        COMPRESSION_FORMAT_NONE
+    };
     let mut returned = 0u32;
-    // SAFETY: the input buffer is a live u16 of the declared size.
+    // SAFETY: the handle is open for writing; the input is one live u16.
     unsafe {
         DeviceIoControl(
-            handle.as_raw(),
+            HANDLE(item.as_raw_handle()),
             FSCTL_SET_COMPRESSION,
-            Some(std::ptr::from_ref(&format).cast()),
+            Some(std::ptr::from_ref(&format.0).cast()),
             std::mem::size_of::<u16>() as u32,
             None,
             0,
@@ -286,25 +323,31 @@ fn set_compression(path: &Path, on: bool) -> Result<(), String> {
     .map_err(|error| error.message())
 }
 
-fn set_encryption(path: &Path, on: bool) -> Result<(), String> {
+/// EFS encryption on or off, for the signed-in user's key.
+fn encrypt(path: &Path, on: bool) -> Result<(), String> {
     let name = wide::path(path);
-    // SAFETY: NUL-terminated path.
-    unsafe {
+    let name = PCWSTR(name.as_ptr());
+    // SAFETY: NUL-terminated path, alive for the call.
+    let result = unsafe {
         if on {
-            EncryptFileW(PCWSTR(name.as_ptr()))
+            EncryptFileW(name)
         } else {
-            DecryptFileW(PCWSTR(name.as_ptr()), None)
+            DecryptFileW(name, None)
         }
-    }
-    .map_err(|error| error.message())
+    };
+    result.map_err(|error| error.message())
 }
 
-/// Removes the downloaded-from-the-internet mark.
+/// Removes the mark of the Web, as Explorer's "Unblock" does. A file that
+/// carries none is already unblocked.
 pub fn unblock(path: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(super::general::zone_stream(path)) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        other => other,
-    }
+    std::fs::remove_file(super::general::downloaded_mark(path)).or_else(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            Ok(())
+        } else {
+            Err(error)
+        }
+    })
 }
 
 #[cfg(test)]

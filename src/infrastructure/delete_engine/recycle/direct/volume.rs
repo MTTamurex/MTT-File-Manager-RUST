@@ -98,7 +98,10 @@ impl VolumeContext {
         let bin_root = Path::new(root).join("$Recycle.Bin");
         let bin_dir = bin_root.join(user_sid);
         // Shell creates the per-user directory with its own ACL; never create it here.
-        if !is_plain_directory(&bin_root) || !is_plain_directory(&bin_dir) {
+        if !is_plain_directory(&bin_root)
+            || !is_plain_directory(&bin_dir)
+            || !super::owner::bin_belongs_to(&bin_dir, user_sid)
+        {
             return None;
         }
         if !existing_records_are_known(&bin_dir) {
