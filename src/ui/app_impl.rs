@@ -314,6 +314,10 @@ impl eframe::App for ImageViewerApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         crate::ui::tab_drag_preview::paint_root_background(ui);
+        // Properties windows are separate viewports: keep them alive (and
+        // serve their requests) even while the main window is minimized.
+        self.process_properties_requests();
+        crate::ui::components::properties_window::render(self, ui.ctx());
         if is_minimized_for_updates(
             self.layout.saved_is_minimized,
             layout_phase() == WindowLayoutPhase::Minimized,

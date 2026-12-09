@@ -47,6 +47,7 @@ pub mod operations;
 pub(crate) mod organizer_conflict_state;
 pub(crate) mod organizer_history_state;
 pub mod organizer_state;
+pub mod properties;
 pub mod recycle_bin_repair_state;
 pub mod settings_window_geometry;
 pub mod shortcuts;

@@ -41,6 +41,9 @@ pub(in crate::app) fn build_layout_state(
         settings_window_geometry: super::settings_window_geometry::SettingsWindowGeometry::load(
             app_state_db,
         ),
+        properties_window_size: app_state_db
+            .get_preference(super::properties::SIZE_PREFERENCE_KEY)
+            .and_then(|value| serde_json::from_str(&value).ok()),
         sidebar_left_width,
         sidebar_right_width,
         list_col_name_width: load_width_pref(app_state_db, "list_col_name_width", 300.0),

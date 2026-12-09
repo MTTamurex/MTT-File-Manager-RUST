@@ -8,6 +8,8 @@ pub struct LayoutState {
     pub saved_is_minimized: bool,
     pub saved_is_fullscreen: bool,
     pub settings_window_geometry: Option<super::settings_window_geometry::SettingsWindowGeometry>,
+    /// Size of Properties windows, in points.
+    pub properties_window_size: Option<[f32; 2]>,
 
     // Sidebar widths persistence
     pub sidebar_left_width: f32,
@@ -53,6 +55,7 @@ impl Default for LayoutState {
             saved_is_minimized: false,
             saved_is_fullscreen: false,
             settings_window_geometry: None,
+            properties_window_size: None,
             sidebar_left_width: 200.0,
             sidebar_right_width: 300.0,
             list_col_name_width: 300.0,

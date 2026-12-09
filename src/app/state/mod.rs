@@ -472,6 +472,8 @@ pub struct ImageViewerApp {
 
     // BATCH RENAME STATE
     pub batch_rename_state: Option<crate::app::batch_rename::BatchRenameState>,
+    /// MTT's own Properties windows.
+    pub properties_windows: crate::app::properties::PropertiesWindows,
     pub(crate) folder_export: Option<crate::app::folder_export_state::FolderExportState>,
 
     // SIDEBAR RENAME (inline in sidebar, not in main view)

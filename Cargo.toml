@@ -91,6 +91,9 @@ bzip2 = "0.5"               # Bzip2 decompression for .tar.bz2 / .tbz2
 xz2 = "0.1"                 # XZ/LZMA decompression for .tar.xz / .txz
 zstd = "0.13"               # Zstandard decompression for .tar.zst / .tzst
 sha2 = "0.10"               # SHA-256 file hash for the details panel (on-demand)
+md-5 = "0.11"               # Properties window hashes
+sha1 = "0.11"               # Properties window hashes
+crc32fast = "1.5"           # Properties window hashes
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"], optional = true }
 semver = { version = "1", optional = true }
 # Keep image loaders and HTTP fetching disabled for the Markdown detail preview.
@@ -147,6 +150,10 @@ features = [
     "Win32_Storage_Vhd",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Security_WinTrust",
     "Win32_System_IO",
     "Win32_System_Pipes",
     "Win32_System_WindowsProgramming",

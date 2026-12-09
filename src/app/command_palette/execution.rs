@@ -88,7 +88,7 @@ impl ImageViewerApp {
                 } else {
                     self.multi_selection.iter().cloned().collect()
                 };
-                self.show_properties_for_paths(paths);
+                self.open_properties(paths);
             }
             Command::Settings => self.open_settings(SettingsSection::General),
             Command::PreviewSelected => {

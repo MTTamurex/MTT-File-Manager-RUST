@@ -16,6 +16,7 @@ pub mod drives;
 pub(crate) mod environment;
 pub(crate) mod file_entry_probe;
 pub mod file_flags;
+pub mod file_properties;
 pub mod file_system;
 pub mod file_type;
 pub mod folder_access;

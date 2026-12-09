@@ -18,7 +18,7 @@ pub(super) fn handle(app: &mut ImageViewerApp, menu: &ContextMenuState, command:
             let path = app.resolve_network_location_path(path);
             if crate::app::operations::file_operation_policy::path_accepts_file_children(&path) {
                 if command == "folder_properties" {
-                    app.show_properties_for_paths(vec![path]);
+                    app.open_properties(vec![path]);
                 } else if let Err(error) = crate::infrastructure::windows::command_prompt::open(
                     &path,
                     command == "open_cmd_admin",

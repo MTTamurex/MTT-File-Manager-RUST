@@ -1,0 +1,80 @@
+use super::PropertiesTarget;
+use std::path::PathBuf;
+
+#[test]
+fn single_file_and_folder_are_classified() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let file = dir.path().join("file.txt");
+    std::fs::write(&file, b"data").expect("write");
+    assert_eq!(
+        PropertiesTarget::classify(std::slice::from_ref(&file)),
+        Some(PropertiesTarget::File(file.clone()))
+    );
+    assert_eq!(
+        PropertiesTarget::classify(&[dir.path().to_path_buf()]),
+        Some(PropertiesTarget::Folder(dir.path().to_path_buf()))
+    );
+}
+
+#[test]
+fn drive_root_is_a_drive() {
+    let root = PathBuf::from("C:\\");
+    assert_eq!(
+        PropertiesTarget::classify(std::slice::from_ref(&root)),
+        Some(PropertiesTarget::Drive(root))
+    );
+}
+
+#[test]
+fn virtual_recycle_and_missing_items_use_the_windows_sheet() {
+    for path in [
+        "::computer::",
+        "::recycle_bin::",
+        "C:\\$Recycle.Bin\\S-1-5-21\\$R123456.txt",
+        "relative\\file.txt",
+    ] {
+        assert_eq!(PropertiesTarget::classify(&[PathBuf::from(path)]), None);
+    }
+    let dir = tempfile::tempdir().expect("temp dir");
+    assert_eq!(
+        PropertiesTarget::classify(&[dir.path().join("missing.txt")]),
+        None
+    );
+    assert_eq!(PropertiesTarget::classify(&[]), None);
+}
+
+#[test]
+fn several_drives_use_the_windows_sheet() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    assert_eq!(
+        PropertiesTarget::classify(&[PathBuf::from("C:\\"), dir.path().to_path_buf()]),
+        None
+    );
+}
+
+#[test]
+fn multi_selection_is_sorted_and_deduplicated() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let a = dir.path().join("a.txt");
+    let b = dir.path().join("b.txt");
+    std::fs::write(&a, b"a").expect("write");
+    std::fs::write(&b, b"b").expect("write");
+    assert_eq!(
+        PropertiesTarget::classify(&[b.clone(), a.clone(), b.clone()]),
+        Some(PropertiesTarget::Multi(vec![a.clone(), b.clone()]))
+    );
+    // The same item twice is a single item.
+    assert_eq!(
+        PropertiesTarget::classify(&[a.clone(), a.clone()]),
+        Some(PropertiesTarget::File(a))
+    );
+}
+
+#[test]
+fn key_ignores_order_and_case() {
+    let first =
+        PropertiesTarget::Multi(vec![PathBuf::from("C:\\A.txt"), PathBuf::from("C:\\b.txt")]);
+    let second =
+        PropertiesTarget::Multi(vec![PathBuf::from("C:\\B.TXT"), PathBuf::from("c:\\a.txt")]);
+    assert_eq!(first.key(), second.key());
+}

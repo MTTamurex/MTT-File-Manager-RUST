@@ -289,6 +289,12 @@ impl ImageViewerApp {
                 .settings_window_geometry
                 .and_then(|geometry| geometry.preference()),
         );
+        prefs.extend(
+            self.layout
+                .properties_window_size
+                .and_then(|size| serde_json::to_string(&size).ok())
+                .map(|value| (crate::app::properties::SIZE_PREFERENCE_KEY, value)),
+        );
         prefs.push((
             "window_is_maximized",
             (if self.layout.saved_is_maximized {
