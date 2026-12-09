@@ -462,7 +462,9 @@ fn flush_opengl_gpu_textures_for_reupload(app: &mut ImageViewerApp, reason: &str
 }
 
 pub fn handle_exit(app: &mut ImageViewerApp) {
-    app.properties_windows.close_all();
+    if let Some(size) = app.properties_windows.close_all() {
+        app.layout.properties_window_size = Some(crate::app::properties::clamp_size(size));
+    }
     let exit_order =
         crate::infrastructure::windows::system_tray::session_exit::individual_close_order();
     if let Some(hwnd) = app.native_hwnd {

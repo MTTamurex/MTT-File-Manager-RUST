@@ -151,7 +151,7 @@ fn drop_empty_groups(rows: Vec<DetailRow>) -> Vec<DetailRow> {
     kept
 }
 
-/// Opened only to ask which properties can be written, then released.
+/// Asked which properties can be written; held while the rows are read.
 fn writable_store(path: &Path) -> Option<IPropertyStoreCapabilities> {
     if path.is_dir() || PropertyReader::check_safe(path).is_err() {
         return None;
@@ -172,7 +172,7 @@ pub fn write(path: &Path, changes: &[(PropertyId, bool, String)]) -> Result<(), 
         return Ok(());
     }
     let name = wide::path(path);
-    // SAFETY: COM initialized by the caller; each PROPVARIANT is cleared on drop.
+    // SAFETY: COM initialized by the caller; each PROPVARIANT is cleared after SetValue.
     unsafe {
         let store: IPropertyStore =
             SHGetPropertyStoreFromParsingName(PCWSTR(name.as_ptr()), None, GPS_READWRITE)

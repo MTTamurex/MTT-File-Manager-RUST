@@ -66,6 +66,8 @@ pub struct CopyRuntime {
     pub skip_recycle_confirmation: AtomicBool,
     /// Same-volume items are recycled by writing the bin entry directly.
     pub direct_recycle: AtomicBool,
+    /// Copies and cross-volume moves compare each file with its source.
+    pub verify_copies: AtomicBool,
     pub(crate) empty_recycle_bin_running: AtomicBool,
     pub delete_activity: Arc<crate::infrastructure::delete_engine::activity::DeleteActivity>,
     next_id: AtomicU64,
@@ -111,13 +113,18 @@ impl CopyRuntime {
         source_label: Option<String>,
     ) -> CopyJob {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let progress = mtt_copy_engine::Progress::default();
+        progress.verify.store(
+            self.verify_copies.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
         let operation = Arc::new(CopyOperation {
             moving,
             deletion,
             source_label,
             sources,
             destination,
-            progress: Default::default(),
+            progress,
             closed: AtomicBool::new(false),
             outcome: Mutex::new(None),
         });

@@ -29,8 +29,15 @@ pub(super) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
     ));
     ui.add_space(10.0);
     let engine_on = app.explorer_preferences.native_copy_engine;
-    let (confirm_changed, direct_changed, deletions_changed) = ui
+    let (verify_changed, confirm_changed, direct_changed, deletions_changed) = ui
         .add_enabled_ui(engine_on, |ui| {
+            let verify_changed = settings_ui::toggle_row(
+                ui,
+                &t!("copy_engine.verify_copies"),
+                &mut app.explorer_preferences.verify_copies,
+            );
+            ui.label(t!("copy_engine.verify_copies_description"));
+            ui.add_space(10.0);
             let confirm_changed = settings_ui::toggle_row(
                 ui,
                 &t!("copy_engine.confirm_recycle_delete"),
@@ -53,7 +60,12 @@ pub(super) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
             ui.label(t!(
                 "copy_engine.auto_dismiss_successful_deletions_description"
             ));
-            (confirm_changed, direct_changed, deletions_changed)
+            (
+                verify_changed,
+                confirm_changed,
+                direct_changed,
+                deletions_changed,
+            )
         })
         .inner;
     if confirm_changed {
@@ -65,6 +77,12 @@ pub(super) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
                 std::sync::atomic::Ordering::Relaxed,
             );
     }
+    if verify_changed {
+        app.file_operation_state.copy_runtime.verify_copies.store(
+            app.explorer_preferences.verify_copies,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
     if direct_changed {
         app.file_operation_state.copy_runtime.direct_recycle.store(
             app.explorer_preferences.direct_recycle,
@@ -75,6 +93,7 @@ pub(super) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
         || auto_dismiss_changed
         || confirm_changed
         || direct_changed
+        || verify_changed
         || deletions_changed
     {
         app.save_preferences();

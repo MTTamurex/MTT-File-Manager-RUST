@@ -5,8 +5,8 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Storage::FileSystem::{
-    GetCompressedFileSizeW, GetDiskFreeSpaceW, GetVolumePathNameW, FILE_ATTRIBUTE_NORMAL,
-    FILE_FLAGS_AND_ATTRIBUTES, INVALID_FILE_SIZE,
+    GetCompressedFileSizeW, GetDiskFreeSpaceW, GetVolumePathNameW, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES, INVALID_FILE_SIZE,
 };
 use windows::Win32::UI::Shell::{
     AssocQueryStringW, SHGetFileInfoW, ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR_FRIENDLYAPPNAME,
@@ -38,7 +38,7 @@ pub struct GeneralInfo {
 
 pub fn read(path: &Path) -> std::io::Result<GeneralInfo> {
     let metadata = std::fs::symlink_metadata(path)?;
-    let is_dir = metadata.is_dir();
+    let is_dir = is_directory(&metadata);
     let attributes = Attributes::from_raw(metadata.file_attributes());
     let size = if is_dir { 0 } else { metadata.len() };
     Ok(GeneralInfo {
@@ -62,6 +62,12 @@ pub fn read(path: &Path) -> std::io::Result<GeneralInfo> {
     })
 }
 
+/// Folders, including folder links and junctions, which `Metadata::is_dir`
+/// reports as not being directories.
+pub fn is_directory(metadata: &std::fs::Metadata) -> bool {
+    metadata.file_attributes() & FILE_ATTRIBUTE_DIRECTORY.0 != 0
+}
+
 pub fn zone_stream(path: &Path) -> PathBuf {
     let mut stream = path.as_os_str().to_owned();
     stream.push(":Zone.Identifier");
@@ -79,7 +85,7 @@ pub fn type_name(path: &Path, is_dir: bool) -> String {
     let name = wide::path(path);
     let mut info = SHFILEINFOW::default();
     let attributes = if is_dir {
-        windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY
+        FILE_ATTRIBUTE_DIRECTORY
     } else {
         FILE_ATTRIBUTE_NORMAL
     };

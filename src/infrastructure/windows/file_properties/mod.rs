@@ -33,7 +33,7 @@ impl PropertiesTarget {
                 return Some(Self::Drive(path.clone()));
             }
             let metadata = std::fs::symlink_metadata(path).ok()?;
-            return Some(if metadata.is_dir() {
+            return Some(if general::is_directory(&metadata) {
                 Self::Folder(path.clone())
             } else {
                 Self::File(path.clone())

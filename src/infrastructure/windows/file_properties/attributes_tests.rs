@@ -50,6 +50,29 @@ fn recursive_change_reaches_children() {
 }
 
 #[test]
+fn compression_is_refused_on_a_junction_and_leaves_its_target_alone() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let target = dir.path().join("target");
+    let link = dir.path().join("link");
+    std::fs::create_dir(&target).expect("dir");
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&link)
+        .arg(&target)
+        .output()
+        .expect("mklink");
+    assert!(made.status.success());
+    let change = AttributeChange {
+        compressed: Some(true),
+        hidden: Some(true),
+        ..AttributeChange::default()
+    };
+    assert!(apply(&link, &change).is_err());
+    assert!(!Attributes::read(&target).expect("read").compressed);
+    assert!(!Attributes::read(&link).expect("read").hidden);
+}
+
+#[test]
 fn unblock_removes_the_downloaded_mark() {
     let dir = tempfile::tempdir().expect("temp dir");
     let file = dir.path().join("download.bin");

@@ -17,6 +17,27 @@ fn single_file_and_folder_are_classified() {
 }
 
 #[test]
+fn a_junction_is_a_folder_link() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let target = dir.path().join("target");
+    let link = dir.path().join("link");
+    std::fs::create_dir(&target).expect("dir");
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&link)
+        .arg(&target)
+        .output()
+        .expect("mklink");
+    assert!(made.status.success());
+    assert_eq!(
+        PropertiesTarget::classify(std::slice::from_ref(&link)),
+        Some(PropertiesTarget::Folder(link.clone()))
+    );
+    let info = super::general::read(&link).expect("general");
+    assert!(info.is_dir && info.is_link);
+}
+
+#[test]
 fn drive_root_is_a_drive() {
     let root = PathBuf::from("C:\\");
     assert_eq!(

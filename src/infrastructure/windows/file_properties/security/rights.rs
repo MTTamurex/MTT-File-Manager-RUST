@@ -23,12 +23,6 @@ pub struct Rights {
     pub special: bool,
 }
 
-impl Rights {
-    pub fn is_empty(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
 /// Generic bits expand to the file-specific rights they stand for.
 pub fn expand_generic(mask: u32) -> u32 {
     let mut expanded = mask & !(GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE | GENERIC_ALL);

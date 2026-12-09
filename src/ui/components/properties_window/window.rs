@@ -31,7 +31,11 @@ pub fn show(ui: &mut egui::Ui, shared: &Shared, waker: &Waker) {
     {
         let mut model = shared.lock();
         if model.close_when_applied && !model.applying {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            // A failed Apply keeps the window open so its error can be read.
+            model.close_when_applied = false;
+            if model.error.is_none() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
         }
         let typing = ctx.memory(|memory| memory.focused().is_some());
         if !typing

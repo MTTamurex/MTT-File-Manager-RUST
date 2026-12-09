@@ -150,7 +150,13 @@ pub(crate) fn pin_parents(path: &Path) -> io::Result<Vec<File>> {
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
                 .open(parent)?;
             let metadata = file.metadata()?;
-            if !metadata.is_dir() || crate::plan::is_link(&metadata) {
+            if crate::plan::is_link(&metadata) {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "Links and reparse points are not supported",
+                ));
+            }
+            if !metadata.is_dir() {
                 return Err(io::Error::other("Destination ancestor changed"));
             }
             pins.push(file);
@@ -168,6 +174,26 @@ pub(crate) fn pin_parents(path: &Path) -> io::Result<Vec<File>> {
 mod tests {
     use super::Snapshot;
     use std::time::{Duration, SystemTime};
+
+    /// Ancestor checks before and after a copy rely on these pins alone.
+    #[cfg(windows)]
+    #[test]
+    fn pins_reject_a_junction_ancestor_as_unsupported() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("real");
+        let link = root.path().join("link");
+        std::fs::create_dir(&real).unwrap();
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&real)
+            .output()
+            .unwrap();
+        assert!(status.status.success());
+        let error = super::pin_parents(&link.join("inner")).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+        assert!(super::pin_parents(&real).is_ok());
+    }
 
     fn snapshot(
         identity: (u64, u64),

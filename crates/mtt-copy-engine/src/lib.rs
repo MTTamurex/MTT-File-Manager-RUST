@@ -5,6 +5,7 @@ mod cache;
 pub mod conflicts;
 mod control;
 mod moving;
+mod ordering;
 mod path_resolution;
 mod plan;
 mod platform;
@@ -14,6 +15,7 @@ mod scheduler;
 mod staging;
 mod target;
 mod telemetry;
+mod verify;
 pub use control::PauseState;
 pub use profile::PolicyInfo;
 pub use telemetry::{
@@ -41,6 +43,9 @@ pub struct Progress {
     pub files_copied: AtomicUsize,
     pub bytes_copied: AtomicU64,
     pub copying: AtomicBool,
+    /// Compare every copy byte for byte with its source before publishing it
+    /// (and, when moving, before removing the source). Set before starting.
+    pub verify: AtomicBool,
     pub telemetry: Telemetry,
 }
 
@@ -213,7 +218,13 @@ fn run(
 
     drop(preparation_timer);
     progress.telemetry.set_phase(Phase::Profiling);
-    let policy = profile::profile(sources, destination);
+    #[allow(unused_mut)]
+    let mut policy = profile::profile(sources, destination);
+    #[cfg(test)]
+    if let Some((workers, large)) = bench::WORKERS.get() {
+        policy.info.workers = workers;
+        policy.info.large_workers = large;
+    }
     let workers = policy.info.workers.min(plan.files.len()).max(1);
     progress.telemetry.set_policy(PolicyInfo {
         workers,
@@ -232,6 +243,14 @@ fn run(
         .files
         .iter()
         .partition(|item| item.size < profile::LARGE_FILE_BYTES);
+    #[cfg(not(test))]
+    let small = ordering::spread_by_folder(small);
+    #[cfg(test)]
+    let small = if bench::SPREAD.get() {
+        ordering::spread_by_folder(small)
+    } else {
+        small
+    };
     drop(coordinator);
     std::thread::scope(|scope| {
         for worker in 0..workers {
@@ -338,7 +357,21 @@ fn check_cancel(progress: &Progress) -> io::Result<()> {
     progress.checkpoint()
 }
 
+/// Benchmark-only overrides, read on the thread that starts the copy.
+#[cfg(test)]
+pub(crate) mod bench {
+    use std::cell::Cell;
+    thread_local! {
+        /// `(workers, large_workers)` instead of the disk policy.
+        pub(crate) static WORKERS: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+        /// Interleave small files across folders.
+        pub(crate) static SPREAD: Cell<bool> = const { Cell::new(true) };
+    }
+}
+
 #[cfg(all(test, windows))]
 mod cache_comparison;
+#[cfg(all(test, windows))]
+mod parallel_benchmark;
 #[cfg(test)]
 mod tests;

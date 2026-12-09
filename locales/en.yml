@@ -1759,6 +1759,8 @@ copy_engine:
   confirm_recycle_delete_description: "When off, deletions that go to the Recycle Bin start immediately. Permanent deletions still ask. Applies only when the MTT engine is enabled."
   direct_recycle: "Fast same-volume recycling (experimental)"
   direct_recycle_description: "Recycles files and folders on fixed NTFS drives by writing the Recycle Bin entry directly instead of going through Windows Shell. Anything this cannot handle safely, such as other drive types, size limits, policies or errors, still goes through Shell. Items recycled this way cannot be undone with Ctrl+Z in File Explorer. Applies only when the MTT engine is enabled."
+  verify_copies: "Verify copies"
+  verify_copies_description: "Rereads each copied file straight from the disk and compares it byte for byte with the original before it is finished; when moving to another drive, the original is removed only after this check. Copies take longer, up to about three times as long for large files on fast drives. Applies only when the MTT engine is enabled."
   auto_dismiss_successful_deletions: "Automatically dismiss successful deletions"
   auto_dismiss_successful_deletions_description: "Immediately remove the \"Deletion completed\" card from the operations panel. Errors and cancellations remain until dismissed. Applies only when the MTT engine is enabled."
   preparing: "Preparing copy…"

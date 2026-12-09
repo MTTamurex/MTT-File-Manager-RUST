@@ -1,6 +1,6 @@
 //! Modest integrity regression, not the user's heavy workload.
 #[test]
-fn same_volume_large_files_are_serialized_and_preserve_contents() {
+fn same_volume_large_files_stay_within_the_disk_budget_and_preserve_contents() {
     use std::sync::atomic::Ordering;
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("source");
@@ -15,8 +15,11 @@ fn same_volume_large_files_are_serialized_and_preserve_contents() {
     let summary = mtt_copy_engine::copy(std::slice::from_ref(&source), &target, &progress).unwrap();
     assert_eq!(summary.files_copied, 5);
     assert_eq!(summary.failures, 0);
-    assert_eq!(progress.telemetry.policy().unwrap().large_workers, 1);
-    assert_eq!(progress.telemetry.peak_active.load(Ordering::Relaxed), 1);
+    // At most 2 large files at once on any disk (NVMe); 1 elsewhere.
+    let large_workers = progress.telemetry.policy().unwrap().large_workers;
+    assert!((1..=2).contains(&large_workers));
+    let peak = progress.telemetry.peak_active.load(Ordering::Relaxed);
+    assert!((1..=large_workers).contains(&peak));
     assert_eq!(progress.telemetry.active.load(Ordering::Relaxed), 0);
     assert_eq!(progress.telemetry.waiting.load(Ordering::Relaxed), 0);
     assert_eq!(progress.telemetry.phase(), mtt_copy_engine::Phase::Finished);

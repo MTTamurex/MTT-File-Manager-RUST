@@ -24,6 +24,20 @@ fn same_selection_focuses_the_open_window() {
 }
 
 #[test]
+fn a_renamed_item_focuses_the_window_that_renamed_it() {
+    let mut windows = PropertiesWindows::default();
+    windows.open(file("file.txt"));
+    {
+        let window = windows.windows_mut().next().expect("window");
+        window.shared.lock().target = file("renamed.txt");
+    }
+    windows.open(file("renamed.txt"));
+    assert_eq!(windows.windows_mut().count(), 1);
+    windows.open(file("file.txt"));
+    assert_eq!(windows.windows_mut().count(), 2);
+}
+
+#[test]
 fn closed_windows_leave_with_their_size_and_requests() {
     let mut windows = PropertiesWindows::default();
     windows.open(file("file.txt"));
@@ -44,6 +58,18 @@ fn closed_windows_leave_with_their_size_and_requests() {
             Request::SaveSize([500.0, 600.0]),
         ]
     );
+    assert!(windows.is_empty());
+}
+
+#[test]
+fn closing_all_windows_returns_the_size_to_remember() {
+    let mut windows = PropertiesWindows::default();
+    windows.open(file("file.txt"));
+    windows.open(file("other.txt"));
+    if let Some(window) = windows.windows_mut().next() {
+        window.shared.lock().size = Some([500.0, 600.0]);
+    }
+    assert_eq!(windows.close_all(), Some([500.0, 600.0]));
     assert!(windows.is_empty());
 }
 

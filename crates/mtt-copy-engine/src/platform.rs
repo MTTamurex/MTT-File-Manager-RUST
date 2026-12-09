@@ -104,7 +104,8 @@ pub(crate) fn copy_file_impl<'a>(
         .destination
         .parent()
         .ok_or_else(|| io::Error::other("Invalid target"))?;
-    plan::check_path(parent)?;
+    // Pinning opens every ancestor without following links, rejects links and
+    // keeps each one from being renamed or replaced until the copy is published.
     let _pins = crate::replacement::pin_parents(parent)?;
     let existing_guard = match &item.replacement {
         Some(snapshot) => Some(snapshot.hold(&item.destination)?),
@@ -146,6 +147,11 @@ pub(crate) fn copy_file_impl<'a>(
     if std::fs::metadata(temporary.path())?.len() != item.size {
         return Err(io::Error::other("Copy size verification failed"));
     }
+    if progress.verify.load(Ordering::Relaxed) {
+        crate::verify::same_contents(&item.source, temporary.path(), || transfer.checkpoint())?;
+        // The source must still be the file that was compared.
+        check_source(item)?;
+    }
     let published_file = if item.move_source.is_some() {
         // Acquire a no-write handle before publication and retain it until the
         // caller has protected the final destination and removed the source.
@@ -163,6 +169,8 @@ pub(crate) fn copy_file_impl<'a>(
     } else {
         None
     };
+    // The pins still hold every ancestor: on Windows they cannot have changed.
+    #[cfg(not(windows))]
     plan::check_path(parent)?;
     if let Some(snapshot) = &item.replacement {
         snapshot.validate(&item.destination)?;

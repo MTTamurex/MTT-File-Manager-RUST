@@ -1,8 +1,10 @@
 //! Paints a Properties window's native title bar in the app theme.
 //! eframe does not expose a child viewport's HWND: it is found once, by its
-//! exact title, among this UI thread's windows.
+//! exact title, among this UI thread's windows not yet claimed by another
+//! Properties window (two items can share a name, and so a title).
 use crate::app::properties::model::WindowModel;
 use eframe::egui;
+use parking_lot::Mutex;
 use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -27,7 +29,7 @@ pub fn apply(ctx: &egui::Context, model: &mut WindowModel) {
     if cached.is_some() && model.native.painted == wanted {
         return;
     }
-    let Some(hwnd) = cached.or_else(|| find(&model.title_sent)) else {
+    let Some(hwnd) = cached.or_else(|| claim(&model.title_sent)) else {
         // The title reaches the OS after this frame: look again shortly.
         ctx.request_repaint_after(std::time::Duration::from_millis(30));
         return;
@@ -37,17 +39,31 @@ pub fn apply(ctx: &egui::Context, model: &mut WindowModel) {
     model.native.painted = wanted;
 }
 
+/// Native windows already matched to a Properties window.
+static CLAIMED: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+
 struct Search {
     title: Vec<u16>,
+    claimed: Vec<isize>,
     found: Option<HWND>,
 }
 
-fn find(title: &str) -> Option<HWND> {
+fn claim(title: &str) -> Option<HWND> {
     if title.is_empty() {
         return None;
     }
+    let mut claimed = CLAIMED.lock();
+    // SAFETY: IsWindow accepts any value and only reports validity.
+    claimed.retain(|&raw| unsafe { IsWindow(Some(HWND(raw as *mut _))) }.as_bool());
+    let found = find(title, claimed.clone())?;
+    claimed.push(found.0 as isize);
+    Some(found)
+}
+
+fn find(title: &str, claimed: Vec<isize>) -> Option<HWND> {
     let mut search = Search {
         title: title.encode_utf16().collect(),
+        claimed,
         found: None,
     };
     // SAFETY: the callback only runs during this synchronous call, while `search` lives.
@@ -66,7 +82,7 @@ unsafe extern "system" fn matches_title(hwnd: HWND, state: LPARAM) -> BOOL {
     let search = unsafe { &mut *(state.0 as *mut Search) };
     let mut buffer = [0u16; 512];
     let length = unsafe { GetWindowTextW(hwnd, &mut buffer) } as usize;
-    if buffer[..length] == search.title[..] {
+    if buffer[..length] == search.title[..] && !search.claimed.contains(&(hwnd.0 as isize)) {
         search.found = Some(hwnd);
         BOOL(0)
     } else {

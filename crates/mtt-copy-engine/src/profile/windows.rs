@@ -3,6 +3,16 @@ use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
 pub(super) fn profile(sources: &[PathBuf], destination: &Path) -> Policy {
+    let (sources, destination, system) = devices(sources, destination);
+    choose(&sources, destination, system)
+}
+
+/// Each endpoint's disk, and the disk holding Windows.
+#[cfg(windows)]
+pub(crate) fn devices(
+    sources: &[PathBuf],
+    destination: &Path,
+) -> (Vec<Device>, Device, Option<u32>) {
     use std::collections::BTreeMap;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows::core::PCWSTR;
@@ -12,8 +22,9 @@ pub(super) fn profile(sources: &[PathBuf], destination: &Path) -> Policy {
         FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     };
     use windows::Win32::System::Ioctl::{
-        PropertyStandardQuery, StorageDeviceSeekPenaltyProperty, DEVICE_SEEK_PENALTY_DESCRIPTOR,
-        IOCTL_STORAGE_GET_DEVICE_NUMBER, IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_DEVICE_NUMBER,
+        PropertyStandardQuery, StorageDeviceProperty, StorageDeviceSeekPenaltyProperty,
+        DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_GET_DEVICE_NUMBER,
+        IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_DEVICE_DESCRIPTOR, STORAGE_DEVICE_NUMBER,
         STORAGE_PROPERTY_QUERY,
     };
     use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
@@ -100,17 +111,33 @@ pub(super) fn profile(sources: &[PathBuf], destination: &Path) -> Policy {
                             Some(&mut returned),
                             None,
                         );
-                        let kind = if result.is_ok()
-                            && returned as usize >= std::mem::size_of_val(&descriptor)
-                        {
-                            if descriptor.IncursSeekPenalty {
-                                Kind::Hdd
-                            } else {
-                                Kind::Ssd
-                            }
-                        } else {
-                            Kind::Unknown
+                        let seek_penalty = (result.is_ok()
+                            && returned as usize >= std::mem::size_of_val(&descriptor))
+                        .then_some(descriptor.IncursSeekPenalty);
+                        // Only the fixed header is read: the bus type sits inside it.
+                        let query = STORAGE_PROPERTY_QUERY {
+                            PropertyId: StorageDeviceProperty,
+                            QueryType: PropertyStandardQuery,
+                            ..Default::default()
                         };
+                        let mut device = STORAGE_DEVICE_DESCRIPTOR::default();
+                        returned = 0;
+                        let result = DeviceIoControl(
+                            handle,
+                            IOCTL_STORAGE_QUERY_PROPERTY,
+                            Some((&query as *const STORAGE_PROPERTY_QUERY).cast()),
+                            std::mem::size_of_val(&query) as u32,
+                            Some((&mut device as *mut STORAGE_DEVICE_DESCRIPTOR).cast()),
+                            std::mem::size_of_val(&device) as u32,
+                            Some(&mut returned),
+                            None,
+                        );
+                        let bus = (result.is_ok()
+                            && returned as usize
+                                >= std::mem::offset_of!(STORAGE_DEVICE_DESCRIPTOR, BusType)
+                                    + std::mem::size_of_val(&device.BusType))
+                        .then_some(device.BusType.0);
+                        let kind = super::classify(seek_penalty, bus);
                         let _ = CloseHandle(handle);
                         Device { disk, kind }
                     }
@@ -137,7 +164,7 @@ pub(super) fn profile(sources: &[PathBuf], destination: &Path) -> Policy {
     };
     let destination = probe.device(destination);
     let sources: Vec<_> = sources.iter().map(|path| probe.device(path)).collect();
-    choose(&sources, destination, system)
+    (sources, destination, system)
 }
 
 #[cfg(not(windows))]

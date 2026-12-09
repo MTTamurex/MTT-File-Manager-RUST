@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
 pub fn start_hash(shared: &Shared, waker: &Waker, algorithm: Algorithm) {
-    let (path, total, cancel, generation) = {
+    let (path, total, cancel) = {
         let mut model = shared.lock();
         let PropertiesTarget::File(path) = &model.target else {
             return;
@@ -32,7 +32,7 @@ pub fn start_hash(shared: &Shared, waker: &Waker, algorithm: Algorithm) {
             done: 0,
             total,
         });
-        (path, total, model.hash_cancel.clone(), model.generation)
+        (path, total, model.hash_cancel.clone())
     };
     let (shared, waker) = (shared.clone(), waker.clone());
     let _ = std::thread::Builder::new()
@@ -43,7 +43,7 @@ pub fn start_hash(shared: &Shared, waker: &Waker, algorithm: Algorithm) {
                 if last.elapsed() >= PROGRESS_INTERVAL {
                     last = Instant::now();
                     let mut model = shared.lock();
-                    if model.generation == generation {
+                    if Arc::ptr_eq(&model.hash_cancel, &cancel) {
                         model.hashes.job = Some(HashJob {
                             algorithm,
                             done,
@@ -55,7 +55,8 @@ pub fn start_hash(shared: &Shared, waker: &Waker, algorithm: Algorithm) {
                 }
             });
             let mut model = shared.lock();
-            if model.generation != generation {
+            // A later job, or an Apply that changed the file, replaced this one.
+            if !Arc::ptr_eq(&model.hash_cancel, &cancel) {
                 return;
             }
             model.hashes.job = None;
@@ -120,18 +121,25 @@ pub fn apply(shared: &Shared, waker: &Waker, recursive: bool) {
                 .filter(|(id, value)| baseline.details.get(*id) != Some(*value))
                 .map(|(id, (multi, text))| (*id, *multi, text.clone()))
                 .collect();
+            let mut details_written = false;
             if let (PropertiesTarget::File(path), false) = (&target, detail_changes.is_empty()) {
+                // Even a failed write may have rewritten part of the file.
+                details_written = true;
                 if let Err(error) = details::write(path, &detail_changes) {
                     errors.push(error);
                 }
             }
+            let name = edits.name.trim();
+            // Windows lets a drive go without a label; files and folders need a name.
+            let renamed = name != baseline.name
+                && (!name.is_empty() || matches!(target, PropertiesTarget::Drive(_)));
             finish(
                 &shared,
                 &waker,
                 generation,
                 &target,
-                edits.name.trim(),
-                &baseline.name,
+                renamed.then_some(name),
+                details_written,
                 errors,
             );
         });
@@ -142,11 +150,12 @@ fn finish(
     waker: &Waker,
     generation: u64,
     target: &PropertiesTarget,
-    name: &str,
-    old_name: &str,
+    new_name: Option<&str>,
+    details_written: bool,
     errors: Vec<String>,
 ) {
-    let renamed = !name.is_empty() && name != old_name;
+    let renamed = new_name.is_some();
+    let name = new_name.unwrap_or_default();
     let mut fallback = None;
     let reload_details = {
         let mut model = shared.lock();
@@ -176,12 +185,25 @@ fn finish(
                 }),
                 PropertiesTarget::Multi(_) => {}
             }
+        }
+        if renamed {
+            // A new extension may bring a different icon.
+            model.icon = None;
+            model.texture = None;
+        }
+        if renamed || details_written {
+            // Checksums of the old name or contents no longer apply.
+            model.hash_cancel.store(true, Ordering::Relaxed);
+            model.hash_cancel = Arc::new(AtomicBool::new(false));
             model.hashes = Default::default();
         }
         model.generation += 1;
+        // Loaded Details are read again on any tab: their baseline must
+        // match what was written, or the window stays changed.
+        let had_details = !model.details.is_idle();
         model.details = Load::Idle;
         model.security = Load::Idle;
-        model.tab == Tab::Details
+        had_details
     };
     waker.wake_main();
     if renamed && matches!(target, PropertiesTarget::Drive(_)) {

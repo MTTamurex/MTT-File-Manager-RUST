@@ -42,6 +42,8 @@ pub struct ExplorerPreferences {
     /// MTT engine only: same-volume items are recycled by writing the
     /// Recycle Bin entry directly instead of through Shell.
     pub direct_recycle: bool,
+    /// MTT engine only: each copy is compared byte for byte with its source.
+    pub verify_copies: bool,
     pub auto_dismiss_successful_deletions: bool,
     /// "Copy path" wraps each path in quotes, as File Explorer does.
     pub copy_path_quotes: bool,
@@ -59,6 +61,7 @@ impl Default for ExplorerPreferences {
             auto_dismiss_successful_transfers: false,
             confirm_recycle_delete: true,
             direct_recycle: false,
+            verify_copies: false,
             auto_dismiss_successful_deletions: false,
             copy_path_quotes: true,
             copy_path_forward_slashes: false,
@@ -110,6 +113,10 @@ impl ExplorerPreferences {
                 .get("direct_recycle")
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(false),
+            verify_copies: prefs
+                .get("verify_copies")
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(false),
             auto_dismiss_successful_deletions: prefs
                 .get("auto_dismiss_successful_deletions")
                 .and_then(|value| value.parse().ok())
@@ -125,7 +132,7 @@ impl ExplorerPreferences {
         }
     }
 
-    pub(crate) fn preferences(self) -> [(&'static str, String); 10] {
+    pub(crate) fn preferences(self) -> [(&'static str, String); 11] {
         [
             (
                 "list_column_size_mode",
@@ -142,6 +149,7 @@ impl ExplorerPreferences {
                 self.confirm_recycle_delete.to_string(),
             ),
             ("direct_recycle", self.direct_recycle.to_string()),
+            ("verify_copies", self.verify_copies.to_string()),
             (
                 "auto_dismiss_successful_deletions",
                 self.auto_dismiss_successful_deletions.to_string(),
@@ -236,6 +244,7 @@ mod tests {
                             auto_dismiss_successful_transfers,
                             confirm_recycle_delete: !auto_dismiss_successful_transfers,
                             direct_recycle: hover_preview,
+                            verify_copies: !sidebar_unified_scroll,
                             auto_dismiss_successful_deletions: auto_dismiss_successful_transfers,
                             copy_path_quotes: !hover_preview,
                             copy_path_forward_slashes: sidebar_unified_scroll,
@@ -270,6 +279,7 @@ mod tests {
             auto_dismiss_successful_transfers: true,
             confirm_recycle_delete: false,
             direct_recycle: true,
+            verify_copies: true,
             auto_dismiss_successful_deletions: true,
             copy_path_quotes: false,
             copy_path_forward_slashes: true,

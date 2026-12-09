@@ -4,6 +4,7 @@ use std::os::windows::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::core::PCWSTR;
+use windows::Win32::Foundation::ERROR_NOT_SUPPORTED;
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, DecryptFileW, EncryptFileW, GetVolumeInformationW, SetFileAttributesW,
     FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_ENCRYPTED,
@@ -170,10 +171,34 @@ pub fn apply(path: &Path, change: &AttributeChange) -> Result<(), String> {
     let state = Attributes::from_raw(current);
     let wants_compressed = change.compressed.filter(|&on| on != state.compressed);
     let wants_encrypted = change.encrypted.filter(|&on| on != state.encrypted);
+    if wants_compressed.is_none() && wants_encrypted.is_none() {
+        return set_raw(path, simple_attributes(current, change));
+    }
+    // Both would change the item a link points to, not the link.
+    if state.reparse_point {
+        return Err(windows::core::Error::from(ERROR_NOT_SUPPORTED.to_hresult()).message());
+    }
     // Compression and encryption need write access: lift read-only meanwhile.
-    if (wants_compressed.is_some() || wants_encrypted.is_some()) && state.read_only {
+    if state.read_only {
         set_raw(path, current & !FILE_ATTRIBUTE_READONLY.0)?;
     }
+    let result = change_contents_format(path, state, wants_compressed, wants_encrypted)
+        .and_then(|()| set_raw(path, simple_attributes(current, change)));
+    if result.is_err() && state.read_only {
+        let _ = set_raw(
+            path,
+            simple_attributes(current, &AttributeChange::default()),
+        );
+    }
+    result
+}
+
+fn change_contents_format(
+    path: &Path,
+    state: Attributes,
+    wants_compressed: Option<bool>,
+    wants_encrypted: Option<bool>,
+) -> Result<(), String> {
     // The two exclude each other: undo one before turning the other on.
     if wants_encrypted == Some(true) && state.compressed {
         set_compression(path, false)?;
@@ -187,7 +212,7 @@ pub fn apply(path: &Path, change: &AttributeChange) -> Result<(), String> {
     if let Some(on) = wants_compressed {
         set_compression(path, on)?;
     }
-    set_raw(path, simple_attributes(current, change))
+    Ok(())
 }
 
 /// Applies the attributes `SetFileAttributesW` accepts; the others keep their value.
