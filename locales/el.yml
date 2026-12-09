@@ -451,6 +451,12 @@ operations:
   invalid_move_destination: "Επιλέξτε έναν εγγράψιμο φάκελο εκτός των επιλεγμένων στοιχείων."
   new_folder: "Νέος φάκελος"
   new_folder_n: "Νέος φάκελος (%{n})"
+  pasted_text: 'Επικολλημένο κείμενο %{stamp}'
+  pasted_image: 'Επικολλημένη εικόνα %{stamp}'
+  error_paste_image: 'Δεν ήταν δυνατή η μετατροπή της επικολλημένης εικόνας: %{error}'
+  error_paste_write: 'Δεν ήταν δυνατή η δημιουργία του επικολλημένου αρχείου: %{error}'
+  error_paste_name_limit: 'Δεν βρέθηκε ελεύθερο όνομα για το επικολλημένο αρχείο'
+  paste_nothing: 'Το πρόχειρο δεν έχει αρχεία, κείμενο ή εικόνα για επικόλληση'
   shortcut_suffix: "%{name} - Συντόμευση"
   shortcut_suffix_n: "%{name} - Συντόμευση (%{n})"
   error_cancelled: "Η λειτουργία ακυρώθηκε ή απέτυχε"
@@ -516,6 +522,7 @@ context_menu:
   cut: "Αποκοπή"
   copy: "Αντιγραφή"
   paste: "Επικόλληση"
+  paste_as_file: 'Επικόλληση ως αρχείο'
   rename: "Μετονομασία"
   delete: "Διαγραφή"
   delete_permanent: "Μόνιμη διαγραφή"

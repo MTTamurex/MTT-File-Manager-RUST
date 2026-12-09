@@ -2,6 +2,7 @@
 //! Follows .cursorrules: separation of concerns, clean architecture.
 
 pub mod clipboard;
+pub(crate) mod clipboard_file;
 pub mod context_menu;
 pub(crate) mod disk_analysis_policy;
 pub mod file_operations;

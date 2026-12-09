@@ -7,6 +7,7 @@ use clipboard_win::{formats, Clipboard, Getter, Setter};
 use std::path::PathBuf;
 use windows::Win32::Foundation::HWND;
 
+pub mod content;
 mod image;
 pub(crate) mod snapshot;
 

@@ -160,6 +160,9 @@ impl ImageViewerApp {
                             );
                             self.request_global_search_refresh();
                         }
+                        FileOperationResult::ClipboardFileCreated { path } => {
+                            self.handle_clipboard_file_created(&path);
+                        }
                         FileOperationResult::CompressionCompleted {
                             dest_folder,
                             archive_path,

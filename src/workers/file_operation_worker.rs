@@ -10,6 +10,7 @@ use crate::domain::organizer_operation::OrganizerOperationId;
 use crate::domain::organizer_rule::OrganizerConflictPolicy;
 mod batch_outcome;
 mod cleanup;
+mod clipboard_file;
 pub(crate) use cleanup::CleanupDeleteItem;
 mod handlers;
 mod message_pump;
@@ -121,6 +122,10 @@ pub enum FileOperationResult {
         dest_folder: PathBuf,
         /// Known exact destination files/folders (for write-activity cache clearing).
         copied_dests: Vec<PathBuf>,
+    },
+    /// Clipboard text or a picture became this new file.
+    ClipboardFileCreated {
+        path: PathBuf,
     },
     /// Archive compression completed - dest folder needs reload if active
     CompressionCompleted {
@@ -386,6 +391,10 @@ pub(crate) enum FileOperationRequest {
         paths: Vec<PathBuf>,
         dest_folder: PathBuf,
     },
+    /// Clipboard text or picture written as a new file in `dest_folder`.
+    PasteClipboardAsFile {
+        dest_folder: PathBuf,
+    },
     /// Batch move: all files in a single Shell operation (single progress dialog)
     MoveBatch {
         paths: Vec<PathBuf>,
@@ -628,6 +637,9 @@ impl FileOperationRequest {
             Self::RestoreFromRecycleBin { items } => Self::RestoreFromRecycleBin { items },
             Self::CreateShortcuts { paths, dest_folder } => {
                 Self::CreateShortcuts { paths, dest_folder }
+            }
+            Self::PasteClipboardAsFile { dest_folder } => {
+                Self::PasteClipboardAsFile { dest_folder }
             }
             Self::DeletePermanently { physical_paths, .. } => Self::DeletePermanently {
                 physical_paths,
@@ -984,6 +996,10 @@ fn run_file_operation_loop(
                 }
                 FileOperationRequest::CreateShortcuts { paths, dest_folder } => {
                     shortcuts::create_shortcuts(paths, dest_folder, &result_sender);
+                    return CompletionBehavior::SendFinishedNoRefresh;
+                }
+                FileOperationRequest::PasteClipboardAsFile { dest_folder } => {
+                    clipboard_file::paste(dest_folder, &result_sender);
                     return CompletionBehavior::SendFinishedNoRefresh;
                 }
                 FileOperationRequest::MoveBatch {

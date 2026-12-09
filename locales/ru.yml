@@ -451,6 +451,12 @@ operations:
   invalid_move_destination: "Выберите доступную для записи папку вне выбранных элементов."
   new_folder: "Новая папка"
   new_folder_n: "Новая папка (%{n})"
+  pasted_text: 'Вставленный текст %{stamp}'
+  pasted_image: 'Вставленное изображение %{stamp}'
+  error_paste_image: 'Не удалось преобразовать вставленное изображение: %{error}'
+  error_paste_write: 'Не удалось создать вставленный файл: %{error}'
+  error_paste_name_limit: 'Не удалось подобрать свободное имя для вставленного файла'
+  paste_nothing: 'В буфере обмена нет файлов, текста или изображения для вставки'
   shortcut_suffix: "%{name} - ярлык"
   shortcut_suffix_n: "%{name} - ярлык (%{n})"
   error_cancelled: "Операция отменена или завершилась с ошибкой"
@@ -516,6 +522,7 @@ context_menu:
   cut: "Вырезать"
   copy: "Копировать"
   paste: "Вставить"
+  paste_as_file: 'Вставить как файл'
   rename: "Переименовать"
   delete: "Удалить"
   delete_permanent: "Удалить безвозвратно"

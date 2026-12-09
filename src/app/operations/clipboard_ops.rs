@@ -148,7 +148,8 @@ impl ImageViewerApp {
     }
 
     pub(crate) fn can_paste_into_path(&self, path: &Path) -> bool {
-        self.clipboard.has_content()
+        (self.clipboard.has_content()
+            || crate::infrastructure::windows_clipboard::content::has_text_or_image())
             && super::file_operation_policy::path_accepts_file_children(
                 &self.resolve_network_location_path(path),
             )
@@ -435,6 +436,8 @@ impl ImageViewerApp {
                         send_succeeded,
                     );
             }
+        } else {
+            self.paste_clipboard_as_file(dest_folder);
         }
 
         self.context_menu.target_paths.clear();

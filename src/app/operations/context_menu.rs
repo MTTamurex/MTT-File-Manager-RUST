@@ -578,7 +578,7 @@ impl ImageViewerApp {
                 );
             } else {
                 items.push(
-                    ContextMenuItem::primary(-4, t!("context_menu.paste"))
+                    ContextMenuItem::primary(-4, self.paste_label())
                         .with_command("paste")
                         .with_shortcut(
                             self.shortcuts
@@ -748,7 +748,7 @@ impl ImageViewerApp {
                 .unwrap_or_else(|| self.can_paste_into_current_location())
                 && !paste_destination_is_archive;
             items.push(
-                ContextMenuItem::primary(-4, t!("context_menu.paste"))
+                ContextMenuItem::primary(-4, self.paste_label())
                     .with_command("paste")
                     .with_shortcut(
                         self.shortcuts

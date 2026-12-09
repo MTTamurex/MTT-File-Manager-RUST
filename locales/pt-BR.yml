@@ -451,6 +451,12 @@ operations:
   invalid_move_destination: "Escolha uma pasta de destino gravável fora dos itens selecionados."
   new_folder: "Nova Pasta"
   new_folder_n: "Nova Pasta (%{n})"
+  pasted_text: 'Texto colado %{stamp}'
+  pasted_image: 'Imagem colada %{stamp}'
+  error_paste_image: 'Não foi possível converter a imagem colada: %{error}'
+  error_paste_write: 'Não foi possível criar o arquivo colado: %{error}'
+  error_paste_name_limit: 'Não foi possível encontrar um nome livre para o arquivo colado'
+  paste_nothing: 'A área de transferência não tem arquivos, texto ou imagem para colar'
   shortcut_suffix: "%{name} - Atalho"
   shortcut_suffix_n: "%{name} - Atalho (%{n})"
   error_cancelled: "Operação cancelada ou falhou"
@@ -516,6 +522,7 @@ context_menu:
   cut: "Recortar"
   copy: "Copiar"
   paste: "Colar"
+  paste_as_file: 'Colar como arquivo'
   rename: "Renomear"
   delete: "Excluir"
   delete_permanent: "Excluir permanentemente"

@@ -451,6 +451,12 @@ operations:
   invalid_move_destination: "Choose a writable folder outside the selected items."
   new_folder: "New Folder"
   new_folder_n: "New Folder (%{n})"
+  pasted_text: 'Pasted text %{stamp}'
+  pasted_image: 'Pasted image %{stamp}'
+  error_paste_image: 'Could not convert the pasted picture: %{error}'
+  error_paste_write: 'Could not create the pasted file: %{error}'
+  error_paste_name_limit: 'Could not find a free name for the pasted file'
+  paste_nothing: 'The clipboard has no files, text or picture to paste'
   shortcut_suffix: "%{name} - Shortcut"
   shortcut_suffix_n: "%{name} - Shortcut (%{n})"
   error_cancelled: "Operation cancelled or failed"
@@ -516,6 +522,7 @@ context_menu:
   cut: "Cut"
   copy: "Copy"
   paste: "Paste"
+  paste_as_file: 'Paste as file'
   rename: "Rename"
   delete: "Delete"
   delete_permanent: "Delete permanently"

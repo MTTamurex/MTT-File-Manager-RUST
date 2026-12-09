@@ -451,6 +451,12 @@ operations:
   invalid_move_destination: "请选择不在所选项目内部的可写目标文件夹。"
   new_folder: "新建文件夹"
   new_folder_n: "新建文件夹 (%{n})"
+  pasted_text: '粘贴的文本 %{stamp}'
+  pasted_image: '粘贴的图片 %{stamp}'
+  error_paste_image: '无法转换粘贴的图片：%{error}'
+  error_paste_write: '无法创建粘贴的文件：%{error}'
+  error_paste_name_limit: '找不到可用于粘贴文件的名称'
+  paste_nothing: '剪贴板中没有可粘贴的文件、文本或图片'
   shortcut_suffix: "%{name} ‑ 快捷方式"
   shortcut_suffix_n: "%{name} ‑ 快捷方式 (%{n})"
   error_cancelled: "操作已取消或失败"
@@ -516,6 +522,7 @@ context_menu:
   cut: "剪切"
   copy: "复制"
   paste: "粘贴"
+  paste_as_file: '粘贴为文件'
   rename: "重命名"
   delete: "删除"
   delete_permanent: "永久删除"
