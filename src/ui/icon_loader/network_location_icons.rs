@@ -8,7 +8,16 @@ impl IconLoader {
     pub fn get_or_load_network_location_icon(
         &mut self,
         ctx: &egui::Context,
+        area: crate::domain::icon_area::IconArea,
     ) -> Option<egui::TextureHandle> {
+        if let Some(texture) = crate::ui::icon_pack::id_texture(
+            ctx,
+            area,
+            crate::ui::icon_pack::IconId::Network,
+            IconSize::Jumbo,
+        ) {
+            return Some(texture);
+        }
         if let Some(icon) = self.drive_icon_cache.get(NETWORK_LOCATION_ICON_KEY) {
             return Some(icon.clone());
         }

@@ -108,8 +108,11 @@ pub(super) fn render_network_locations(
             );
             let icon = ctx
                 .icon_loader
-                .get_or_load_network_location_icon(ui.ctx())
-                .or_else(|| ctx.icon_loader.folder_icon().cloned());
+                .get_or_load_network_location_icon(
+                    ui.ctx(),
+                    crate::domain::icon_area::IconArea::Sidebar,
+                )
+                .or_else(|| ctx.icon_loader.native_folder_icon().cloned());
             if let Some(icon) = icon {
                 let icon_rect = Rect::from_center_size(
                     Pos2::new(rect.min.x + 28.0, rect.center().y),

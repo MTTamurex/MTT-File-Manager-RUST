@@ -193,7 +193,14 @@ pub fn render_sidebar_this_pc(
         let mut cursor_x = header_rect_full.min.x + 8.0;
 
         // Icon
-        if let Some(icon) = ctx.computer_icon {
+        let computer_icon = crate::ui::icon_pack::id_texture(
+            ui.ctx(),
+            crate::domain::icon_area::IconArea::Sidebar,
+            crate::ui::icon_pack::IconId::Computer,
+            crate::domain::file_entry::IconSize::Large,
+        )
+        .or_else(|| ctx.computer_icon.cloned());
+        if let Some(icon) = &computer_icon {
             let icon_rect = Rect::from_center_size(
                 Pos2::new(cursor_x + 8.0, header_rect_full.center().y),
                 egui::vec2(18.0, 18.0),
@@ -351,7 +358,9 @@ pub fn render_quick_access(ui: &mut egui::Ui, ctx: &mut SidebarContext) -> Optio
                 let mut cursor_x = rect.min.x + 12.0;
 
                 // Recycle Bin has a dedicated shell extraction path to match Explorer.
-                let recycle_icon = ctx.icon_loader.ensure_recycle_bin_icon(ui.ctx());
+                let recycle_icon = ctx
+                    .icon_loader
+                    .ensure_recycle_bin_icon(ui.ctx(), crate::domain::icon_area::IconArea::Sidebar);
 
                 if let Some(icon) = recycle_icon {
                     let icon_rect = Rect::from_center_size(
@@ -640,7 +649,11 @@ pub fn render_sidebar_drives(
                 }
 
                 // Try to load real drive icon (via IconLoader)
-                let drive_icon = ctx.icon_loader.get_or_load_drive_icon(ui.ctx(), disk_path);
+                let drive_icon = ctx.icon_loader.get_or_load_drive_icon(
+                    ui.ctx(),
+                    crate::domain::icon_area::IconArea::Sidebar,
+                    disk_path,
+                );
 
                 if let Some(icon) = drive_icon {
                     let icon_rect = Rect::from_center_size(
@@ -726,13 +739,21 @@ pub fn render_sidebar_drives(
                             Color32::from_gray(140)
                         };
 
-                        ui.painter().text(
+                        if !crate::ui::icon_pack::paint_glyph(
+                            ui.painter(),
+                            crate::ui::icon_pack::IconId::Eject,
                             eject_rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            "⏏",
-                            egui::FontId::proportional(13.0),
+                            13.0,
                             eject_color,
-                        );
+                        ) {
+                            ui.painter().text(
+                                eject_rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "⏏",
+                                egui::FontId::proportional(13.0),
+                                eject_color,
+                            );
+                        }
                     }
                 }
             }

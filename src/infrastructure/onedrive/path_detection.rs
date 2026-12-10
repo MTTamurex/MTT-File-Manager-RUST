@@ -250,13 +250,18 @@ pub(super) fn is_special_icon_folder(path: &Path) -> bool {
 /// Returns a translated display name for a known special folder path,
 /// or `None` if the path is not a recognized special folder.
 pub(super) fn special_folder_display_name(path: &Path) -> Option<String> {
+    special_folder_key(path).map(translate_special_folder_key)
+}
+
+/// Returns the key ("desktop", "documents", "onedrive", ...) of a known special folder.
+pub(super) fn special_folder_key(path: &Path) -> Option<&'static str> {
     let path_lower = path.to_string_lossy().to_lowercase();
     let path_norm = path_lower.trim_end_matches('\\');
 
     SPECIAL_FOLDER_KEYS
         .get()
         .and_then(|map| map.get(path_norm))
-        .map(|key| translate_special_folder_key(key))
+        .copied()
 }
 
 fn translate_special_folder_key(key: &str) -> String {

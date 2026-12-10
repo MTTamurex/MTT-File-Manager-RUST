@@ -131,9 +131,13 @@ impl IconLoader {
     /// Windows Shell state on every app launch.
     pub fn get_or_load_drive_icon(
         &mut self,
-        _ctx: &egui::Context,
+        ctx: &egui::Context,
+        area: crate::domain::icon_area::IconArea,
         drive_path: &str,
     ) -> Option<egui::TextureHandle> {
+        if let Some(texture) = crate::ui::icon_pack::location_texture(ctx, area, drive_path) {
+            return Some(texture);
+        }
         let cached_icon = self.drive_icon_cache.get(drive_path).cloned();
         if self.stale_drive_icons.contains(drive_path) {
             self.start_drive_icon_load(drive_path);
@@ -204,9 +208,13 @@ impl IconLoader {
     /// sidebar until the Windows Shell extraction finishes.
     pub fn get_or_load_folder_path_icon(
         &mut self,
-        _ctx: &egui::Context,
+        ctx: &egui::Context,
+        area: crate::domain::icon_area::IconArea,
         folder_path: &str,
     ) -> Option<egui::TextureHandle> {
+        if let Some(texture) = crate::ui::icon_pack::location_texture(ctx, area, folder_path) {
+            return Some(texture);
+        }
         let cache_key = folder_path_icon_cache_key(folder_path);
 
         if self.failed_drive_icons.peek(&cache_key).is_some() {
@@ -273,6 +281,7 @@ impl IconLoader {
     pub fn get_or_load_registered_folder_icon(
         &mut self,
         ctx: &egui::Context,
+        area: crate::domain::icon_area::IconArea,
         folder_path: &str,
     ) -> Option<egui::TextureHandle> {
         let cache_key = folder_path_icon_cache_key(folder_path);
@@ -281,7 +290,7 @@ impl IconLoader {
             .get(&cache_key)?
             .clone();
 
-        self.get_or_load_cloud_root_icon(ctx, folder_path, Some(&resource))
+        self.get_or_load_cloud_root_icon(ctx, area, folder_path, Some(&resource))
     }
 
     pub fn has_registered_folder_icon(&self, folder_path: &str) -> bool {

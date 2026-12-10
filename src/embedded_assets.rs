@@ -72,6 +72,16 @@ pub const ICON_VIEW_MILLER: &[u8] = include_bytes!("../assets/icons/view_miller.
 pub const ICON_VOL_HIGH: &[u8] = include_bytes!("../assets/icons/vol_high.svg");
 pub const ICON_VOL_MUTE: &[u8] = include_bytes!("../assets/icons/vol_mute.svg");
 
+pub(crate) mod icon_packs;
+
+/// SVG bytes of `name` in `style`, falling back to the default (Windows) icon.
+pub fn icon_svg(
+    style: crate::domain::icon_pack::IconStyle,
+    name: &str,
+) -> Option<std::borrow::Cow<'static, [u8]>> {
+    icon_packs::svg(style, name).or_else(|| get_icon(name).map(std::borrow::Cow::Borrowed))
+}
+
 /// Get embedded SVG icon by name
 pub fn get_icon(name: &str) -> Option<&'static [u8]> {
     match name {

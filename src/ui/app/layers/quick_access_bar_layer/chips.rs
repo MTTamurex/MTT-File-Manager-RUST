@@ -64,13 +64,23 @@ pub(super) fn paint_chip(
 
 pub(super) fn paint_group_chip(ui: &egui::Ui, rect: Rect, label: &str, hovered: bool) {
     paint_chip(ui, rect, label, None, false, hovered);
-    if ui.is_rect_visible(rect) {
+    let center = Pos2::new(rect.left() + 18.0, rect.center().y);
+    let color = Color32::from_gray(130);
+    if ui.is_rect_visible(rect)
+        && !crate::ui::icon_pack::paint_glyph(
+            ui.painter(),
+            crate::ui::icon_pack::IconId::Group,
+            center,
+            14.0,
+            color,
+        )
+    {
         ui.painter().text(
-            Pos2::new(rect.left() + 18.0, rect.center().y),
+            center,
             egui::Align2::CENTER_CENTER,
             "▤",
             egui::FontId::proportional(14.0),
-            Color32::from_gray(130),
+            color,
         );
     }
 }

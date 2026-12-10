@@ -349,7 +349,8 @@ impl ImageViewerApp {
         let renaming_state = self.renaming_state.clone();
         let focus_rename = self.focus_rename;
         let folder_icon_texture = self.cache_manager.folder_icon_texture.clone();
-        let computer_icon = self.cache_manager.computer_icon.clone();
+        let computer_icon =
+            self.computer_icon_in(ui.ctx(), crate::domain::icon_area::IconArea::ListPlaces);
 
         // Check if current path is in a Cloud Files sync root.
         // PERFORMANCE: Only use is_cloud_sync_path() which is string-based (no I/O)

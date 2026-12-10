@@ -56,13 +56,13 @@ pub fn show(ui: &mut egui::Ui, model: &mut WindowModel, intents: &mut Vec<Intent
 
 /// Icon and name box; a multi-selection shows its counts in a read-only box.
 pub fn name_row(ui: &mut egui::Ui, model: &mut WindowModel, fixed: Option<&str>) {
-    super::icon::ensure_texture(ui.ctx(), model);
+    let texture = super::icon::texture(ui.ctx(), model);
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(
             egui::vec2(widgets::LABEL_WIDTH, ICON_SIZE),
             egui::Sense::hover(),
         );
-        if let Some(texture) = &model.texture {
+        if let Some(texture) = &texture {
             let icon = egui::Rect::from_min_size(
                 rect.left_center() - egui::vec2(0.0, ICON_SIZE / 2.0),
                 egui::vec2(ICON_SIZE, ICON_SIZE),

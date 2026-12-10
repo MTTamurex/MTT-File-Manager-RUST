@@ -218,12 +218,24 @@ pub(super) fn render_panel_tab_bar(
                                     if crate::domain::special_paths::is_tag_view_path(path) {
                                         None
                                     } else if path == COMPUTER_VIEW_ID {
-                                        computer_icon.cloned()
+                                        crate::ui::icon_pack::id_texture(
+                                            ui.ctx(),
+                                            crate::domain::icon_area::IconArea::Tabs,
+                                            crate::ui::icon_pack::IconId::Computer,
+                                            crate::domain::file_entry::IconSize::Large,
+                                        )
+                                        .or_else(|| computer_icon.cloned())
                                     } else if path == RECYCLE_BIN_VIEW_ID {
-                                        icon_loader.ensure_recycle_bin_icon(ui.ctx())
+                                        icon_loader.ensure_recycle_bin_icon(
+                                            ui.ctx(),
+                                            crate::domain::icon_area::IconArea::Tabs,
+                                        )
                                     } else {
-                                        icon_loader
-                                            .get_or_load_folder_navigation_icon(ui.ctx(), path)
+                                        icon_loader.get_or_load_folder_navigation_icon(
+                                            ui.ctx(),
+                                            crate::domain::icon_area::IconArea::Tabs,
+                                            path,
+                                        )
                                     };
                                 if icon_name == "tag" {
                                     crate::ui::tag_icon::paint_filled(
@@ -247,9 +259,13 @@ pub(super) fn render_panel_tab_bar(
                                         ),
                                         egui::Color32::WHITE,
                                     );
-                                } else if let Some(texture) =
-                                    svg_icons.get_icon(ui.ctx(), icon_name, 32, icon_color)
-                                {
+                                } else if let Some(texture) = svg_icons.get_icon_in(
+                                    ui.ctx(),
+                                    crate::domain::icon_area::IconArea::Tabs,
+                                    icon_name,
+                                    32,
+                                    icon_color,
+                                ) {
                                     ui.painter().image(
                                         texture.id(),
                                         icon_rect,

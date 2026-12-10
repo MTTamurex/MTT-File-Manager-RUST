@@ -121,9 +121,8 @@ pub fn render_fallback(
 
     if file.name == COMPUTER_VIEW_ID {
         // THIS PC - uses the computer icon
-        item_icon_loader.ensure_computer_icon(ui.ctx());
-        if let Some(icon) = item_icon_loader.computer_icon() {
-            ui.add(egui::Image::new(icon).max_size(egui::vec2(icon_size, icon_size)));
+        if let Some(icon) = item_icon_loader.ensure_computer_icon(ui.ctx()) {
+            ui.add(egui::Image::new(&icon).max_size(egui::vec2(icon_size, icon_size)));
         } else {
             ui.allocate_response(egui::vec2(icon_size, icon_size), egui::Sense::hover());
         }
@@ -131,9 +130,11 @@ pub fn render_fallback(
         let icon_rect = ui
             .allocate_exact_size(egui::vec2(icon_size, icon_size), egui::Sense::hover())
             .0;
-        if let Some(icon) =
-            item_icon_loader.get_or_load_drive_icon(ui.ctx(), &file.path.to_string_lossy())
-        {
+        if let Some(icon) = item_icon_loader.get_or_load_drive_icon(
+            ui.ctx(),
+            crate::domain::icon_area::IconArea::ListPlaces,
+            &file.path.to_string_lossy(),
+        ) {
             paint_texture_centered(ui, icon.id(), icon.size_vec2(), icon_rect);
         }
         // Local NTFS-only analyzer entry point: chart button on the icon's
@@ -162,7 +163,9 @@ pub fn render_fallback(
         }
     } else if is_recycle_bin_view && file.name == RECYCLE_BIN_VIEW_ID {
         // RECYCLE BIN
-        if let Some(icon) = item_icon_loader.ensure_recycle_bin_icon(ui.ctx()) {
+        if let Some(icon) = item_icon_loader
+            .ensure_recycle_bin_icon(ui.ctx(), crate::domain::icon_area::IconArea::ListPlaces)
+        {
             ui.add(egui::Image::new(&icon).max_size(egui::vec2(icon_size, icon_size)));
         } else {
             ui.allocate_response(egui::vec2(icon_size, icon_size), egui::Sense::hover());
@@ -203,10 +206,18 @@ pub fn render_fallback(
                 .allocate_exact_size(egui::vec2(icon_size, icon_size), egui::Sense::hover())
                 .0;
             let icon = item_icon_loader
-                .get_or_load_registered_folder_icon(ui.ctx(), &file.path.to_string_lossy())
+                .get_or_load_registered_folder_icon(
+                    ui.ctx(),
+                    crate::domain::icon_area::IconArea::Folders,
+                    &file.path.to_string_lossy(),
+                )
                 .or_else(|| {
                     item_icon_loader
-                        .get_or_load_folder_path_icon(ui.ctx(), &file.path.to_string_lossy())
+                        .get_or_load_folder_path_icon(
+                            ui.ctx(),
+                            crate::domain::icon_area::IconArea::Folders,
+                            &file.path.to_string_lossy(),
+                        )
                         .or_else(|| item_icon_loader.folder_icon().cloned())
                 });
             if let Some(icon) = icon {
@@ -220,10 +231,12 @@ pub fn render_fallback(
                 .allocate_exact_size(egui::vec2(icon_size, icon_size), egui::Sense::hover())
                 .0;
 
-            if let Some(tex) = folder_preview_peek.as_ref() {
+            // Switched-off folder previews show the plain folder icon.
+            let previews_on = crate::ui::media_previews::folder_previews_enabled(ui.ctx());
+            if let Some(tex) = folder_preview_peek.as_ref().filter(|_| previews_on) {
                 paint_texture_centered(ui, tex.id(), tex.size_vec2(), folder_rect);
             } else {
-                if !is_folder_preview_loading {
+                if previews_on && !is_folder_preview_loading {
                     // Trigger loading
                     val_action = Some(PreviewPanelAction::LoadFolderPreview(file.path.clone()));
                 }

@@ -1,4 +1,5 @@
 use crate::app::ImageViewerApp;
+use crate::ui::icon_pack::{paint_glyph, IconId};
 use crate::ui::preview_panel::utils::truncate_text_to_fit;
 use eframe::egui;
 use rust_i18n::t;
@@ -36,7 +37,7 @@ fn render_progress_toast(
     max_text_width: f32,
     bg: egui::Color32,
     accent: egui::Color32,
-    icon: &str,
+    icon: (IconId, &str),
     title: String,
     subtitle: Option<String>,
     progress: Option<(usize, usize)>,
@@ -53,13 +54,22 @@ fn render_progress_toast(
             let subtitle_font = egui::FontId::proportional(11.0);
 
             ui.painter().rect_filled(rect, 8.0, bg);
-            ui.painter().text(
-                rect.min + egui::vec2(inner_pad, 10.0),
-                egui::Align2::LEFT_TOP,
-                icon,
-                egui::FontId::proportional(icon_size),
+            let icon_origin = rect.min + egui::vec2(inner_pad, 10.0);
+            if !paint_glyph(
+                ui.painter(),
+                icon.0,
+                icon_origin + egui::Vec2::splat(icon_size / 2.0),
+                icon_size,
                 accent,
-            );
+            ) {
+                ui.painter().text(
+                    icon_origin,
+                    egui::Align2::LEFT_TOP,
+                    icon.1,
+                    egui::FontId::proportional(icon_size),
+                    accent,
+                );
+            }
 
             let text_max_width = if show_cancel {
                 (max_text_width - 28.0).max(32.0)
@@ -107,13 +117,21 @@ fn render_progress_toast(
                 } else {
                     egui::Color32::from_rgb(180, 180, 180)
                 };
-                ui.painter().text(
+                if !paint_glyph(
+                    ui.painter(),
+                    IconId::Close,
                     btn_rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    "✕",
-                    egui::FontId::proportional(14.0),
+                    12.0,
                     btn_color,
-                );
+                ) {
+                    ui.painter().text(
+                        btn_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "✕",
+                        egui::FontId::proportional(14.0),
+                        btn_color,
+                    );
+                }
                 if btn_response.clicked() {
                     cancelled = true;
                 }
@@ -213,7 +231,7 @@ pub fn render_notifications(app: &mut ImageViewerApp, ctx: &egui::Context) {
             max_text_width,
             egui::Color32::from_rgb(30, 58, 95),
             egui::Color32::from_rgb(100, 160, 255),
-            "📦",
+            (IconId::FileArchive, "📦"),
             t!("extract.title").to_string(),
             Some(subtitle),
             if total_known {
@@ -288,7 +306,7 @@ pub fn render_notifications(app: &mut ImageViewerApp, ctx: &egui::Context) {
             max_text_width,
             egui::Color32::from_rgb(30, 58, 95),
             egui::Color32::from_rgb(100, 160, 255),
-            "📦",
+            (IconId::FileArchive, "📦"),
             t!("compress.title").to_string(),
             Some(subtitle),
             bar_progress,
@@ -332,7 +350,7 @@ pub fn render_notifications(app: &mut ImageViewerApp, ctx: &egui::Context) {
                 max_text_width,
                 egui::Color32::from_rgb(30, 58, 95),
                 egui::Color32::from_rgb(100, 160, 255),
-                "✎",
+                (IconId::Rename, "✎"),
                 title,
                 progress
                     .current_name
@@ -403,7 +421,7 @@ pub fn render_notifications(app: &mut ImageViewerApp, ctx: &egui::Context) {
             max_text_width,
             egui::Color32::from_rgb(30, 58, 95),
             egui::Color32::from_rgb(100, 160, 255),
-            "🖼",
+            (IconId::Image, "🖼"),
             title,
             (!progress.current_file.is_empty()).then(|| truncate_tail(&progress.current_file, 35)),
             if bulk_total > 0 {
@@ -535,17 +553,26 @@ pub fn render_notifications(app: &mut ImageViewerApp, ctx: &egui::Context) {
                         let response = ui
                             .allocate_rect(button_rect, egui::Sense::click())
                             .on_hover_text(t!("notifications.close").to_string());
-                        ui.painter().text(
+                        let close_color = if response.hovered() {
+                            egui::Color32::from_rgb(255, 190, 190)
+                        } else {
+                            text_color
+                        };
+                        if !paint_glyph(
+                            ui.painter(),
+                            IconId::Close,
                             button_rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            "✕",
-                            egui::FontId::proportional(14.0),
-                            if response.hovered() {
-                                egui::Color32::from_rgb(255, 190, 190)
-                            } else {
-                                text_color
-                            },
-                        );
+                            12.0,
+                            close_color,
+                        ) {
+                            ui.painter().text(
+                                button_rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "✕",
+                                egui::FontId::proportional(14.0),
+                                close_color,
+                            );
+                        }
                         if response.clicked() {
                             dismissed_notification_ids.push(notification.id);
                         }

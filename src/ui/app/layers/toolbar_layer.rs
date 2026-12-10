@@ -75,6 +75,8 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
             let can_go_up = app.can_go_up();
             app.poll_subtree_search();
             let had_search_query = !app.search_query.is_empty();
+            let computer_icon =
+                app.computer_icon_in(ui.ctx(), crate::domain::icon_area::IconArea::Buttons);
             let action = render_toolbar(
                 ui,
                 &app.navigation_state.current_path,
@@ -98,7 +100,7 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                 &mut app.thumbnail_size,
                 app.show_preview_panel,
                 app.renaming_state.is_some(),
-                app.cache_manager.computer_icon.as_ref(),
+                computer_icon.as_ref(),
                 &mut app.svg_icon_manager,
                 &app.shortcuts,
             );

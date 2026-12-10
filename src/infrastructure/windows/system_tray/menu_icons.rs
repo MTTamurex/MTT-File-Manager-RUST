@@ -9,19 +9,21 @@ pub(super) struct MenuIcons([Option<Bitmap>; 4]);
 
 impl MenuIcons {
     pub(super) fn new(size: u32) -> Self {
+        let style = crate::ui::icon_pack::native_menu_style();
+        let icon = |name| crate::embedded_assets::icon_svg(style, name);
         Self(std::array::from_fn(|index| {
             let (svg, color) = match LocationKind::ALL[index] {
-                LocationKind::Folder => (
-                    crate::embedded_assets::get_icon("folder_filled")?,
+                LocationKind::Folder => (icon("folder_filled")?, "#388fe5"),
+                LocationKind::Tag => (icon("tag")?, "#9764d2"),
+                LocationKind::Computer => (
+                    icon("computer").unwrap_or(COMPUTER.as_bytes().into()),
                     "#388fe5",
                 ),
-                LocationKind::Tag => (crate::embedded_assets::get_icon("tag")?, "#9764d2"),
-                LocationKind::Computer => (COMPUTER.as_bytes(), "#388fe5"),
                 LocationKind::RecycleBin => {
-                    (crate::embedded_assets::get_icon("delete")?, "#6a8a9e")
+                    (icon("recycle_bin").or_else(|| icon("delete"))?, "#6a8a9e")
                 }
             };
-            let svg = std::str::from_utf8(svg)
+            let svg = std::str::from_utf8(&svg)
                 .ok()?
                 .replace("currentColor", color);
             Bitmap::from_pixmap(&rasterize(&svg, size)?)

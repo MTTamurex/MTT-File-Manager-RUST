@@ -18,15 +18,16 @@ impl IconLoader {
     pub fn get_or_load_folder_navigation_icon(
         &mut self,
         ctx: &egui::Context,
+        area: crate::domain::icon_area::IconArea,
         path: &str,
     ) -> Option<egui::TextureHandle> {
         if uses_native_icon(path, self.has_registered_folder_icon(path)) {
-            self.get_or_load_registered_folder_icon(ctx, path)
-                .or_else(|| self.get_or_load_folder_path_icon(ctx, path))
+            self.get_or_load_registered_folder_icon(ctx, area, path)
+                .or_else(|| self.get_or_load_folder_path_icon(ctx, area, path))
         } else {
-            self.folder_icon()
-                .cloned()
-                .or_else(|| self.get_or_load_folder_path_icon(ctx, path))
+            crate::ui::icon_pack::folder_texture(ctx, area)
+                .or_else(|| self.native_folder_icon().cloned())
+                .or_else(|| self.get_or_load_folder_path_icon(ctx, area, path))
         }
     }
 }
@@ -61,7 +62,11 @@ mod tests {
             loader.set_folder_icon(&ctx, &pixels, width, height);
             let selected = loader.folder_icon().unwrap().id();
             let icon = loader
-                .get_or_load_folder_navigation_icon(&ctx, path)
+                .get_or_load_folder_navigation_icon(
+                    &ctx,
+                    crate::domain::icon_area::IconArea::Tabs,
+                    path,
+                )
                 .unwrap();
             assert_eq!(icon.id(), selected, "{appearance:?}");
             assert_ne!(icon.id(), native.id());
@@ -102,7 +107,11 @@ mod tests {
                 loader.drive_icon_cache.put(key, native.clone());
             }
             let icon = loader
-                .get_or_load_folder_navigation_icon(&ctx, path)
+                .get_or_load_folder_navigation_icon(
+                    &ctx,
+                    crate::domain::icon_area::IconArea::Tabs,
+                    path,
+                )
                 .unwrap();
             assert_eq!(icon.id(), native.id());
             assert_ne!(icon.id(), loader.folder_icon().unwrap().id());

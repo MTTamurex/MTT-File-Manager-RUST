@@ -7,6 +7,18 @@ use eframe::egui::{self, Color32, Pos2, Sense, Stroke, StrokeKind, Vec2, WidgetI
 /// Vertical list of radio-style option rows.
 /// Returns the index of the clicked option, if any.
 pub fn choice_list(ui: &mut egui::Ui, labels: &[&str], selected: usize) -> Option<usize> {
+    choice_list_with_details(ui, labels, selected, |_| {})
+}
+
+/// Like [`choice_list`], drawing `details` right below the selected row
+/// (sub-options that belong to that choice).
+pub fn choice_list_with_details(
+    ui: &mut egui::Ui,
+    labels: &[&str],
+    selected: usize,
+    details: impl FnOnce(&mut egui::Ui),
+) -> Option<usize> {
+    let mut details = Some(details);
     let dark_mode = ui.visuals().dark_mode;
     let enabled = ui.is_enabled();
     let disabled_visuals = ui.visuals().widgets.noninteractive;
@@ -144,6 +156,11 @@ pub fn choice_list(ui: &mut egui::Ui, labels: &[&str], selected: usize) -> Optio
         }
         if response.has_focus() {
             focused = Some(i);
+        }
+        if is_selected {
+            if let Some(details) = details.take() {
+                details(ui);
+            }
         }
         ui.add_space(6.0);
     }

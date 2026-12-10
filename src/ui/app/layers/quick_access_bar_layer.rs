@@ -148,7 +148,7 @@ pub(crate) fn render_quick_access_bar_layer(app: &mut ImageViewerApp, root_ui: &
                                 pointer.is_some_and(|position| rect.contains(position));
                             let can_drop_here =
                                 can_drop_items_to_recycle_bin && pointer_over_recycle_bin;
-                            let icon = app.item_icon_loader.ensure_recycle_bin_icon(ui.ctx());
+                            let icon = app.item_icon_loader.ensure_recycle_bin_icon(ui.ctx(), crate::domain::icon_area::IconArea::Tabs);
                             paint_chip(
                                 ui,
                                 rect,
@@ -254,7 +254,7 @@ pub(crate) fn render_quick_access_bar_layer(app: &mut ImageViewerApp, root_ui: &
                                         && app.navigation_state.current_path == *path;
                                     let icon = app
                                         .item_icon_loader
-                                        .get_or_load_folder_navigation_icon(ui.ctx(), path);
+                                        .get_or_load_folder_navigation_icon(ui.ctx(), crate::domain::icon_area::IconArea::Tabs, path);
                                     paint_chip(
                                         ui,
                                         rect,
@@ -275,13 +275,21 @@ pub(crate) fn render_quick_access_bar_layer(app: &mut ImageViewerApp, root_ui: &
                                     } else {
                                         Color32::from_gray(140)
                                     };
-                                    ui.painter().text(
+                                    if !crate::ui::icon_pack::paint_glyph(
+                                        ui.painter(),
+                                        crate::ui::icon_pack::IconId::Pin,
                                         pin_rect.center(),
-                                        egui::Align2::CENTER_CENTER,
-                                        "📌",
-                                        egui::FontId::proportional(12.0),
+                                        12.0,
                                         pin_color,
-                                    );
+                                    ) {
+                                        ui.painter().text(
+                                            pin_rect.center(),
+                                            egui::Align2::CENTER_CENTER,
+                                            "📌",
+                                            egui::FontId::proportional(12.0),
+                                            pin_color,
+                                        );
+                                    }
                                     preview.record(ui, rect, paint_start);
                                     item_rects.push(rect);
                                     folder_chips.push((rect, path.clone()));

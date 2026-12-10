@@ -208,10 +208,11 @@ pub(crate) fn render_item_icon(
     );
 
     if let Some(drive_info) = &item.drive_info {
-        if let Some(drive_icon) = ctx
-            .item_icon_loader
-            .get_or_load_drive_icon(ui.ctx(), &item.path.to_string_lossy())
-        {
+        if let Some(drive_icon) = ctx.item_icon_loader.get_or_load_drive_icon(
+            ui.ctx(),
+            crate::domain::icon_area::IconArea::ListPlaces,
+            &item.path.to_string_lossy(),
+        ) {
             ui.painter().image(
                 drive_icon.id(),
                 icon_rect,
@@ -227,7 +228,10 @@ pub(crate) fn render_item_icon(
         if ctx.is_computer_view {
             let icon = ctx
                 .item_icon_loader
-                .get_or_load_network_location_icon(ui.ctx())
+                .get_or_load_network_location_icon(
+                    ui.ctx(),
+                    crate::domain::icon_area::IconArea::ListPlaces,
+                )
                 .or_else(|| ctx.folder_icon_texture.cloned());
             if let Some(icon) = icon {
                 ui.painter().image(
@@ -266,8 +270,11 @@ pub(crate) fn render_item_icon(
             .has_registered_folder_icon(&item_path_text);
         let registered_icon = has_registered_icon
             .then(|| {
-                ctx.item_icon_loader
-                    .get_or_load_registered_folder_icon(ui.ctx(), &item_path_text)
+                ctx.item_icon_loader.get_or_load_registered_folder_icon(
+                    ui.ctx(),
+                    crate::domain::icon_area::IconArea::Folders,
+                    &item_path_text,
+                )
             })
             .flatten();
         if has_registered_icon
@@ -275,7 +282,11 @@ pub(crate) fn render_item_icon(
         {
             let icon = registered_icon.or_else(|| {
                 ctx.item_icon_loader
-                    .get_or_load_folder_path_icon(ui.ctx(), &item_path_text)
+                    .get_or_load_folder_path_icon(
+                        ui.ctx(),
+                        crate::domain::icon_area::IconArea::Folders,
+                        &item_path_text,
+                    )
                     .or_else(|| ctx.folder_icon_texture.cloned())
             });
             if let Some(special_icon) = icon {

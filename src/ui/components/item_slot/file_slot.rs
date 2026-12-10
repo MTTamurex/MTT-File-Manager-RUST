@@ -14,8 +14,9 @@ pub(super) fn render_file_slot<O: ItemSlotOperations>(
         crate::ui::clipboard_feedback::icon_opacity(ui.ctx(), &item.path),
     );
 
-    // PERFORMANCE: Use is_media() method to avoid registry lookups per frame
-    let is_media_file = item.is_media();
+    // PERFORMANCE: Use is_media() method to avoid registry lookups per frame.
+    // With thumbnails switched off, media files draw their type icon.
+    let is_media_file = item.is_media() && crate::ui::media_previews::thumbnails_enabled(ui.ctx());
 
     // Thumbnail loading for media files (disabled in Recycle Bin and system folders)
     if is_media_file && !ctx.is_recycle_bin_view && !ctx.skip_folder_media_reads {

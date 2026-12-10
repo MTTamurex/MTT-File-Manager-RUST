@@ -817,6 +817,11 @@ pub struct ImageViewerApp {
     // User-selected theme (Light / Dark / System)
     pub theme_mode: ThemeMode,
     pub folder_appearance: crate::domain::folder_appearance::FolderAppearance,
+    pub icon_pack: crate::domain::icon_pack::IconPack,
+    pub icon_weight: crate::domain::icon_pack::IconWeight,
+    pub icon_areas: crate::domain::icon_area::IconAreas,
+    pub show_thumbnails: bool,
+    pub show_folder_previews: bool,
     pub list_stripes_enabled: bool,
     pub(crate) date_age_colors: crate::ui::date_age_colors::DateAgePreferences,
     pub(crate) file_type_colors: crate::ui::file_type_colors::FileTypeColors,

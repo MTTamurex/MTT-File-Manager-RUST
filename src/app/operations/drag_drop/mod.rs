@@ -97,8 +97,11 @@ impl ImageViewerApp {
             .cloned();
         self.drag_icon_cache = if let Some(ref primary) = primary_item {
             if primary.drive_info.is_some() {
-                self.item_icon_loader
-                    .get_or_load_drive_icon(&ui_ctx, &primary.path.to_string_lossy())
+                self.item_icon_loader.get_or_load_drive_icon(
+                    &ui_ctx,
+                    crate::domain::icon_area::IconArea::ListPlaces,
+                    &primary.path.to_string_lossy(),
+                )
             } else if primary.is_dir && !primary.is_archive() {
                 let from_loader =
                     self.item_icon_loader

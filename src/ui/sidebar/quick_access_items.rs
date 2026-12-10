@@ -93,9 +93,11 @@ pub(super) fn render(
                     }
 
                     let mut cursor_x = rect.min.x + 12.0;
-                    let folder_icon = ctx
-                        .icon_loader
-                        .get_or_load_folder_navigation_icon(ui.ctx(), &pinned.path);
+                    let folder_icon = ctx.icon_loader.get_or_load_folder_navigation_icon(
+                        ui.ctx(),
+                        crate::domain::icon_area::IconArea::Sidebar,
+                        &pinned.path,
+                    );
                     if let Some(icon) = folder_icon {
                         let size = icon.size_vec2();
                         let icon_rect = Rect::from_center_size(
@@ -155,13 +157,21 @@ pub(super) fn render(
                     } else {
                         Color32::from_gray(140)
                     };
-                    ui.painter().text(
+                    if !crate::ui::icon_pack::paint_glyph(
+                        ui.painter(),
+                        crate::ui::icon_pack::IconId::Pin,
                         pin_rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "📌",
-                        egui::FontId::proportional(13.0),
+                        13.0,
                         pin_color,
-                    );
+                    ) {
+                        ui.painter().text(
+                            pin_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "📌",
+                            egui::FontId::proportional(13.0),
+                            pin_color,
+                        );
+                    }
                 }
 
                 preview.record(ui, rect, paint_start);

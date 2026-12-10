@@ -422,6 +422,11 @@ pub fn special_folder_display_name(path: &Path) -> Option<String> {
     path_detection::special_folder_display_name(path)
 }
 
+/// Returns the key ("desktop", "documents", "onedrive", ...) of a known special folder.
+pub fn special_folder_key(path: &Path) -> Option<&'static str> {
+    path_detection::special_folder_key(path)
+}
+
 /// Returns the resolved paths of known special folders (Documents, Pictures, etc.).
 /// Used to pre-extract their icons at startup.
 pub fn special_folder_paths() -> Vec<String> {

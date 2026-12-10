@@ -77,10 +77,19 @@ impl IconLoader {
     /// Prefer the provider's registered icon over the backing folder's icon.
     pub fn get_or_load_cloud_root_icon(
         &mut self,
-        _ctx: &egui::Context,
+        ctx: &egui::Context,
+        area: crate::domain::icon_area::IconArea,
         root_path: &str,
         icon_resource: Option<&str>,
     ) -> Option<egui::TextureHandle> {
+        if let Some(texture) = crate::ui::icon_pack::id_texture(
+            ctx,
+            area,
+            crate::ui::icon_pack::IconId::Cloud,
+            IconSize::Jumbo,
+        ) {
+            return Some(texture);
+        }
         let cache_key = cloud_root_icon_cache_key(root_path, icon_resource);
         let cached_icon = self.drive_icon_cache.get(&cache_key).cloned();
         if cached_icon.is_some() && !self.stale_drive_icons.contains(&cache_key) {
@@ -223,7 +232,12 @@ mod tests {
         loader.loading_drive_icons.insert(key.clone());
         assert_eq!(
             loader
-                .get_or_load_cloud_root_icon(&ctx, &root.path, root.icon_resource.as_deref())
+                .get_or_load_cloud_root_icon(
+                    &ctx,
+                    crate::domain::icon_area::IconArea::Sidebar,
+                    &root.path,
+                    root.icon_resource.as_deref()
+                )
                 .unwrap()
                 .id(),
             old_id

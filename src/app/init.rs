@@ -236,6 +236,11 @@ impl ImageViewerApp {
             language,
             theme_mode,
             folder_appearance,
+            icon_pack,
+            icon_weight,
+            icon_areas,
+            show_thumbnails,
+            show_folder_previews,
             list_stripes_enabled,
             date_age_colors,
             file_type_colors,
@@ -911,6 +916,11 @@ impl ImageViewerApp {
 
             theme_mode,
             folder_appearance,
+            icon_pack,
+            icon_weight,
+            icon_areas,
+            show_thumbnails,
+            show_folder_previews,
             list_stripes_enabled,
             date_age_colors,
             file_type_colors,
@@ -1071,10 +1081,14 @@ impl ImageViewerApp {
                 .set_folder_icon(&ctx, &pixels, width, height);
         }
 
+        crate::ui::icon_pack::remember(&ctx, app.icon_style(), icon_areas);
         if folder_appearance != crate::domain::folder_appearance::FolderAppearance::Original {
             app.apply_folder_appearance(&ctx);
+        } else if icon_pack.is_custom() {
+            app.push_folder_icon(&ctx);
         }
         crate::ui::list_stripes::remember(&ctx, list_stripes_enabled);
+        crate::ui::media_previews::remember(&ctx, show_thumbnails, show_folder_previews);
         crate::ui::date_age_colors::remember(&ctx, date_age_colors);
         crate::ui::file_type_colors::remember(&ctx, &app.file_type_colors);
         if always_on_top {

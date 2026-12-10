@@ -9,8 +9,10 @@ use crate::infrastructure::windows as windows_infra;
 use eframe::egui;
 
 impl ImageViewerApp {
-    /// Ensures the "This PC" icon is loaded.
+    /// Ensures the Windows "This PC" icon is loaded, and keeps the pack folder
+    /// icon in step with the theme when list folders use a pack.
     pub fn ensure_computer_icon(&mut self, ctx: &egui::Context) {
+        self.sync_pack_folder_icon(ctx);
         self.cache_manager.ensure_computer_icon(ctx, || {
             windows_infra::extract_computer_icon(IconSize::Small)
         });

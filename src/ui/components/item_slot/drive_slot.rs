@@ -12,9 +12,11 @@ pub(super) fn render_drive_slot<O: ItemSlotOperations>(
     let item = ctx.item;
 
     // Load real drive icon
-    let drive_icon = ctx
-        .icon_loader
-        .get_or_load_drive_icon(ui.ctx(), &item.path.to_string_lossy());
+    let drive_icon = ctx.icon_loader.get_or_load_drive_icon(
+        ui.ctx(),
+        crate::domain::icon_area::IconArea::ListPlaces,
+        &item.path.to_string_lossy(),
+    );
 
     // GEOMETRY
     let available_h = rect.height();

@@ -17,6 +17,9 @@ impl ImageViewerApp {
     }
 
     pub(crate) fn warm_detail_panel_folder_preview(&mut self) {
+        if !self.show_folder_previews {
+            return;
+        }
         let Some(path) = self.detail_panel_folder_preview_path() else {
             return;
         };

@@ -29,13 +29,21 @@ pub(super) fn render(
             ui.painter()
                 .rect_filled(rect, 0.0, crate::ui::theme::selection_hover_color(ui.ctx()));
         }
-        ui.painter().text(
-            Pos2::new(rect.left() + 12.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            "▤",
-            egui::FontId::proportional(14.0),
+        if !crate::ui::icon_pack::paint_glyph(
+            ui.painter(),
+            crate::ui::icon_pack::IconId::Group,
+            Pos2::new(rect.left() + 19.0, rect.center().y),
+            14.0,
             Color32::from_gray(130),
-        );
+        ) {
+            ui.painter().text(
+                Pos2::new(rect.left() + 12.0, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                "▤",
+                egui::FontId::proportional(14.0),
+                Color32::from_gray(130),
+            );
+        }
         ui.painter().text(
             Pos2::new(rect.left() + 34.0, rect.center().y),
             egui::Align2::LEFT_CENTER,

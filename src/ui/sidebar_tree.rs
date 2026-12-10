@@ -210,8 +210,11 @@ fn render_tree_node(
         let has_registered_icon = ctx.icon_loader.has_registered_folder_icon(&node_path_text);
         let registered_icon = has_registered_icon
             .then(|| {
-                ctx.icon_loader
-                    .get_or_load_registered_folder_icon(ui.ctx(), &node_path_text)
+                ctx.icon_loader.get_or_load_registered_folder_icon(
+                    ui.ctx(),
+                    crate::domain::icon_area::IconArea::Sidebar,
+                    &node_path_text,
+                )
             })
             .flatten();
         let folder_icon = if has_registered_icon
@@ -219,12 +222,19 @@ fn render_tree_node(
         {
             registered_icon
                 .or_else(|| {
-                    ctx.icon_loader
-                        .get_or_load_folder_path_icon(ui.ctx(), &node_path_text)
+                    ctx.icon_loader.get_or_load_folder_path_icon(
+                        ui.ctx(),
+                        crate::domain::icon_area::IconArea::Sidebar,
+                        &node_path_text,
+                    )
                 })
-                .or_else(|| ctx.icon_loader.folder_icon().cloned())
+                .or_else(|| ctx.icon_loader.native_folder_icon().cloned())
         } else {
-            ctx.icon_loader.folder_icon().cloned()
+            crate::ui::icon_pack::folder_texture(
+                ui.ctx(),
+                crate::domain::icon_area::IconArea::Sidebar,
+            )
+            .or_else(|| ctx.icon_loader.native_folder_icon().cloned())
         };
 
         if let Some(icon) = folder_icon {

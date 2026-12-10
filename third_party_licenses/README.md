@@ -41,6 +41,11 @@ notes, and third-party license texts.
 - `ZLIB-RS-LICENSE.txt` - Zlib license for the BetterOffice OPC ZIP reader.
 - `MATERIAL-DESIGN-ICONIC-FONT-NOTICE.txt` - Attribution and license pointer for
   the Material Design Iconic Font asset present in the source tree.
+- `LUCIDE-LICENSE.txt` - ISC/MIT license for the embedded Lucide icon pack.
+- `PHOSPHOR-LICENSE.txt` - MIT license for the embedded Phosphor icon pack.
+- `FLUENTUI-SYSTEM-ICONS-LICENSE.txt` - MIT license for the embedded Fluent UI
+  System Icons pack.
+- `TABLER-ICONS-LICENSE.txt` - MIT license for the embedded Tabler Icons pack.
 - `SOURCE-AVAILABILITY.md` - Source repository and upstream source-location
   notes for public installer releases, especially GPL/LGPL components.
 - `PROVENANCE.md` - Current known binary identities, hashes, and release

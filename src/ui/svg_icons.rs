@@ -1,14 +1,23 @@
+use crate::domain::icon_area::IconArea;
+use crate::domain::icon_pack::IconStyle;
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 use lru::LruCache;
 use std::num::NonZeroUsize;
 
-/// M-7: u64 hash of (icon_name, size, effective_color, ppp_100).
+/// M-7: u64 hash of (style, icon_name, size, effective_color, ppp_100).
 /// Eliminates a String allocation on every cache hit.
 /// Collision probability ≈ 8×10⁻¹² for a 200-entry cache.
 #[inline]
-fn svg_icon_key(icon_name: &str, size: u32, effective_color: [u8; 4], ppp_100: u32) -> u64 {
+fn svg_icon_key(
+    style: IconStyle,
+    icon_name: &str,
+    size: u32,
+    effective_color: [u8; 4],
+    ppp_100: u32,
+) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
+    style.hash(&mut h);
     icon_name.hash(&mut h);
     size.hash(&mut h);
     effective_color.hash(&mut h);
@@ -45,7 +54,7 @@ impl SvgIconManager {
         }
     }
 
-    /// Get or create a texture for the specified icon
+    /// Get or create a texture for the specified interface (button/menu) icon.
     pub fn get_icon(
         &mut self,
         ctx: &egui::Context,
@@ -53,9 +62,22 @@ impl SvgIconManager {
         size: u32,
         color: [u8; 4],
     ) -> Option<TextureHandle> {
-        // Check if icon should preserve original colors (duotone icons)
+        self.get_icon_in(ctx, IconArea::Buttons, icon_name, size, color)
+    }
+
+    /// Like [`Self::get_icon`] for an icon drawn in `area`.
+    pub fn get_icon_in(
+        &mut self,
+        ctx: &egui::Context,
+        area: IconArea,
+        icon_name: &str,
+        size: u32,
+        color: [u8; 4],
+    ) -> Option<TextureHandle> {
+        let style = crate::ui::icon_pack::style_in(ctx, area);
+        // Check if icon should preserve original colors (duotone icons, default pack only)
         // But only if NOT in disabled state (disabled uses alpha < 255 or specific gray)
-        let is_duotone = is_duotone_icon(icon_name);
+        let is_duotone = !style.is_custom() && is_duotone_icon(icon_name);
         // Disabled state is indicated by: alpha < 255 (e.g., [128, 128, 128, 180])
         let is_disabled = color[3] < 255;
         let preserve_colors = is_duotone && !is_disabled;
@@ -64,7 +86,7 @@ impl SvgIconManager {
         // M-7: hash key — no String alloc on cache hit
         // Duotone icons use the color to recolor black pixels, so include it in the key.
         let ppp_100 = (ppp * 100.0) as u32;
-        let cache_key = svg_icon_key(icon_name, size, color, ppp_100);
+        let cache_key = svg_icon_key(style, icon_name, size, color, ppp_100);
 
         // Return cached texture if available
         if let Some(texture) = self.cache.get(&cache_key) {
@@ -72,14 +94,22 @@ impl SvgIconManager {
         }
 
         // Load SVG from embedded assets
-        let svg_data = crate::embedded_assets::get_icon(icon_name)?;
-        let image = render_svg_to_image(svg_data, size, color, ppp, preserve_colors)?;
+        let svg_data = crate::embedded_assets::icon_svg(style, icon_name)?;
+        let image = render_svg_to_image(&svg_data, size, color, ppp, preserve_colors)?;
 
         // Create texture with unique name
         let color_str = format!("{:02x}{:02x}{:02x}", color[0], color[1], color[2]);
 
         let texture = ctx.load_texture(
-            format!("icon_{}_{}_{}_{}", icon_name, size, ppp_100, color_str),
+            format!(
+                "icon_{}_{}_{}_{}_{}_{}",
+                style.pack.preference(),
+                style.weight.preference(),
+                icon_name,
+                size,
+                ppp_100,
+                color_str
+            ),
             image,
             TextureOptions::LINEAR,
         );
@@ -96,7 +126,7 @@ impl SvgIconManager {
 }
 
 /// Render an SVG file to a ColorImage at the specified logical size, respecting pixels_per_point
-fn render_svg_to_image(
+pub(crate) fn render_svg_to_image(
     svg_data: &[u8],
     logical_size: u32,
     color: [u8; 4],

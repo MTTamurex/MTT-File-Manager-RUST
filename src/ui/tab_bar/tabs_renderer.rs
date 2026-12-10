@@ -133,11 +133,21 @@ pub(super) fn render_tabs(
         let native_icon = if crate::domain::special_paths::is_tag_view_path(&tab.path) {
             None
         } else if tab.is_computer_view {
-            computer_icon.cloned()
+            crate::ui::icon_pack::id_texture(
+                ui.ctx(),
+                crate::domain::icon_area::IconArea::Tabs,
+                crate::ui::icon_pack::IconId::Computer,
+                crate::domain::file_entry::IconSize::Large,
+            )
+            .or_else(|| computer_icon.cloned())
         } else if tab.path == RECYCLE_BIN_VIEW_ID {
-            icon_loader.ensure_recycle_bin_icon(ui.ctx())
+            icon_loader.ensure_recycle_bin_icon(ui.ctx(), crate::domain::icon_area::IconArea::Tabs)
         } else {
-            icon_loader.get_or_load_folder_navigation_icon(ui.ctx(), &tab.path)
+            icon_loader.get_or_load_folder_navigation_icon(
+                ui.ctx(),
+                crate::domain::icon_area::IconArea::Tabs,
+                &tab.path,
+            )
         };
 
         if icon_name == "tag" {
@@ -159,9 +169,13 @@ pub(super) fn render_tabs(
                 egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                 Color32::WHITE,
             );
-        } else if let Some(texture) =
-            svg_icons.get_icon(ui.ctx(), icon_name, render_size, icon_color)
-        {
+        } else if let Some(texture) = svg_icons.get_icon_in(
+            ui.ctx(),
+            crate::domain::icon_area::IconArea::Tabs,
+            icon_name,
+            render_size,
+            icon_color,
+        ) {
             ui.painter().image(
                 texture.id(),
                 icon_rect,
@@ -272,7 +286,13 @@ pub(super) fn render_tabs(
                 [80, 80, 80, 255]
             };
 
-            if let Some(tex) = svg_icons.get_icon(ui.ctx(), icon_name, 32, icon_color) {
+            if let Some(tex) = svg_icons.get_icon_in(
+                ui.ctx(),
+                crate::domain::icon_area::IconArea::Tabs,
+                icon_name,
+                32,
+                icon_color,
+            ) {
                 ui.painter().image(
                     tex.id(),
                     speaker_rect,

@@ -35,6 +35,11 @@ pub(super) struct StartupPreferences {
     pub(super) language: String,
     pub(super) theme_mode: ThemeMode,
     pub(super) folder_appearance: crate::domain::folder_appearance::FolderAppearance,
+    pub(super) icon_pack: crate::domain::icon_pack::IconPack,
+    pub(super) icon_weight: crate::domain::icon_pack::IconWeight,
+    pub(super) icon_areas: crate::domain::icon_area::IconAreas,
+    pub(super) show_thumbnails: bool,
+    pub(super) show_folder_previews: bool,
     pub(super) list_stripes_enabled: bool,
     pub(super) date_age_colors: crate::ui::date_age_colors::DateAgePreferences,
     pub(super) file_type_colors: crate::ui::file_type_colors::FileTypeColors,
@@ -257,6 +262,18 @@ impl StartupPreferences {
             .get(crate::domain::folder_appearance::FolderAppearance::PREFERENCE_KEY)
             .map(|value| crate::domain::folder_appearance::FolderAppearance::from_preference(value))
             .unwrap_or_default();
+        let icon_pack = prefs
+            .get(crate::domain::icon_pack::IconPack::PREFERENCE_KEY)
+            .map(|value| crate::domain::icon_pack::IconPack::from_preference(value))
+            .unwrap_or_default();
+        let icon_weight = prefs
+            .get(crate::domain::icon_pack::IconWeight::PREFERENCE_KEY)
+            .map(|value| crate::domain::icon_pack::IconWeight::from_preference(value))
+            .unwrap_or_default();
+        let icon_areas = prefs
+            .get(crate::domain::icon_area::IconAreas::PREFERENCE_KEY)
+            .map(|value| crate::domain::icon_area::IconAreas::from_preference(value))
+            .unwrap_or_default();
 
         let gpu_backend_preference = prefs
             .get("gpu_backend")
@@ -454,6 +471,19 @@ impl StartupPreferences {
             language,
             theme_mode,
             folder_appearance,
+            icon_pack,
+            icon_weight,
+            icon_areas,
+            show_thumbnails: crate::ui::media_previews::from_preference(
+                prefs
+                    .get(crate::ui::media_previews::THUMBNAILS_KEY)
+                    .map(String::as_str),
+            ),
+            show_folder_previews: crate::ui::media_previews::from_preference(
+                prefs
+                    .get(crate::ui::media_previews::FOLDER_PREVIEWS_KEY)
+                    .map(String::as_str),
+            ),
             clipboard_highlights: crate::ui::clipboard_feedback::HighlightPreferences::load(
                 prefs
                     .get(crate::ui::clipboard_feedback::PREFERENCE_KEY)
@@ -529,7 +559,13 @@ impl StartupPreferences {
 mod folder_appearance_tests;
 
 #[cfg(test)]
+mod icon_pack_tests;
+
+#[cfg(test)]
 mod list_stripes_tests;
+
+#[cfg(test)]
+mod media_previews_tests;
 
 #[cfg(test)]
 mod clipboard_highlights_tests;

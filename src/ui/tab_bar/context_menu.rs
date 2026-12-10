@@ -132,13 +132,21 @@ pub(crate) fn close_control(
         } else {
             egui::Color32::from_gray(140)
         };
-        ui.painter().text(
+        if !crate::ui::icon_pack::paint_glyph(
+            ui.painter(),
+            crate::ui::icon_pack::IconId::Pin,
             rect.center(),
-            egui::Align2::CENTER_CENTER,
-            "📌",
-            egui::FontId::proportional(13.0),
+            13.0,
             pin_color,
-        );
+        ) {
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "📌",
+                egui::FontId::proportional(13.0),
+                pin_color,
+            );
+        }
         response.clone().on_hover_text(t!("tabs.unpin"));
     } else {
         if response.hovered() {

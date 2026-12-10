@@ -479,6 +479,26 @@ impl ImageViewerApp {
             self.folder_appearance.preference().to_string(),
         ));
         prefs.push((
+            crate::domain::icon_pack::IconPack::PREFERENCE_KEY,
+            self.icon_pack.preference().to_string(),
+        ));
+        prefs.push((
+            crate::domain::icon_pack::IconWeight::PREFERENCE_KEY,
+            self.icon_weight.preference().to_string(),
+        ));
+        prefs.push((
+            crate::domain::icon_area::IconAreas::PREFERENCE_KEY,
+            self.icon_areas.preference(),
+        ));
+        prefs.push((
+            crate::ui::media_previews::THUMBNAILS_KEY,
+            self.show_thumbnails.to_string(),
+        ));
+        prefs.push((
+            crate::ui::media_previews::FOLDER_PREVIEWS_KEY,
+            self.show_folder_previews.to_string(),
+        ));
+        prefs.push((
             crate::ui::interface_scale::PREFERENCE_KEY,
             self.interface_scale.to_string(),
         ));

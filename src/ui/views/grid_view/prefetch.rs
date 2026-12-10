@@ -40,6 +40,7 @@ pub(super) fn process_visible_range_prefetch(
     cols: usize,
     visible_rows_range: Option<(usize, usize)>,
     is_scrolling: bool,
+    thumbnails_enabled: bool,
     ops: &mut dyn GridViewOperations,
 ) {
     if let Some((vis_min, vis_max)) = visible_rows_range {
@@ -50,7 +51,16 @@ pub(super) fn process_visible_range_prefetch(
 
             *ctx.visible_index_range = Some((first_visible_index, last_visible_index));
 
-            warm_scroll_lod_adjacent_rows_when_idle(ctx, cols, vis_min, vis_max, is_scrolling, ops);
+            if thumbnails_enabled {
+                warm_scroll_lod_adjacent_rows_when_idle(
+                    ctx,
+                    cols,
+                    vis_min,
+                    vis_max,
+                    is_scrolling,
+                    ops,
+                );
+            }
         }
     }
 }

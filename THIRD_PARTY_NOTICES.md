@@ -139,6 +139,56 @@ Notes:
 - Attribution and the upstream license reference are included at
   `third_party_licenses/MATERIAL-DESIGN-ICONIC-FONT-NOTICE.txt`.
 
+### Lucide icons
+
+Files:
+- `assets/icons/lucide/*.svg` (embedded in the executable)
+
+Source:
+- https://github.com/lucide-icons/lucide
+
+License:
+- ISC License; parts derived from Feather icons are under the MIT License.
+- Full text: `third_party_licenses/LUCIDE-LICENSE.txt`.
+
+### Phosphor icons
+
+Files:
+- `assets/icons/phosphor/*.svg` (embedded in the executable)
+
+Source:
+- https://github.com/phosphor-icons/core
+
+License:
+- MIT License. Full text: `third_party_licenses/PHOSPHOR-LICENSE.txt`.
+
+### Fluent UI System Icons
+
+Files:
+- `assets/icons/fluent/*.svg` (embedded in the executable)
+
+Source:
+- https://github.com/microsoft/fluentui-system-icons
+
+License:
+- MIT License. Full text:
+  `third_party_licenses/FLUENTUI-SYSTEM-ICONS-LICENSE.txt`.
+
+### Tabler Icons
+
+Files:
+- `assets/icons/tabler/*.svg` (embedded in the executable)
+
+Source:
+- https://github.com/tabler/tabler-icons
+
+License:
+- MIT License. Full text: `third_party_licenses/TABLER-ICONS-LICENSE.txt`.
+
+Notes:
+- Upstream commits and the semantic-name mapping for all four icon packs are
+  recorded in `assets/icons/ICON-PACKS.md`.
+
 ## Runtime components distributed with builds or installer
 
 ### libmpv runtime

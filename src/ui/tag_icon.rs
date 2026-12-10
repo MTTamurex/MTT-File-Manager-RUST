@@ -12,6 +12,10 @@ pub(crate) fn paint_filled(
     size: f32,
     color: egui::Color32,
 ) {
+    use crate::ui::icon_pack::{paint_glyph, IconId};
+    if paint_glyph(painter, IconId::Tag, center, size, color) {
+        return;
+    }
     painter.text(
         center,
         egui::Align2::CENTER_CENTER,

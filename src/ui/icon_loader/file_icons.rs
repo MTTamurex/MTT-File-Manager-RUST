@@ -56,12 +56,24 @@ impl IconLoader {
             egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], pixels),
             egui::TextureOptions::LINEAR,
         );
+        self.native_folder_icon_texture = Some(texture.clone());
+        self.set_folder_texture(texture);
+    }
+
+    /// Replaces the list folder texture (an icon pack's folder) and keeps the
+    /// composed one for areas without the pack.
+    pub fn set_folder_texture(&mut self, texture: egui::TextureHandle) {
         self.folder_icon_texture = Some(texture);
     }
 
-    /// Gets the folder icon texture (pre-set at init via `set_folder_icon`).
+    /// Folder texture for list items (pre-set at init via `set_folder_icon`).
     pub fn folder_icon(&self) -> Option<&egui::TextureHandle> {
         self.folder_icon_texture.as_ref()
+    }
+
+    /// Composed folder texture, whatever the list items use.
+    pub fn native_folder_icon(&self) -> Option<&egui::TextureHandle> {
+        self.native_folder_icon_texture.as_ref()
     }
 
     /// Gets or loads a Windows shell icon for a file path with default size (Large).
@@ -87,6 +99,10 @@ impl IconLoader {
         is_folder: bool,
         allow_blocking: bool,
     ) -> Option<egui::TextureHandle> {
+        if let Some(texture) = crate::ui::icon_pack::file_texture(ctx, path, is_folder, size) {
+            return Some(texture);
+        }
+
         // PERF FIX (A-3): Build cache_key lazily — only when we actually need it for
         // icon_cache insertion. For the hot path (extension cache hit), we avoid the
         // per-frame String allocation entirely.

@@ -43,7 +43,10 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
     );
     let item_path_text = item.path.to_string_lossy();
     let is_network_location = ctx.is_computer_view;
-    if ctx.allow_thumbnail_requests && !ctx.is_recycle_bin_view && !ctx.skip_folder_media_reads {
+    // Switched-off previews draw like folders that skip media reads.
+    let skip_media = ctx.skip_folder_media_reads
+        || !crate::ui::media_previews::folder_previews_enabled(ui.ctx());
+    if ctx.allow_thumbnail_requests && !ctx.is_recycle_bin_view && !skip_media {
         // --- LAZY LOAD TRIGGER ---
         // If no cover AND not yet scanned: Trigger Scan.
         if item.folder_cover.is_none() && ctx.scanned_folders.peek(&item.path).is_none() {
@@ -106,8 +109,11 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
     let has_registered_folder_icon = ctx.icon_loader.has_registered_folder_icon(&item_path_text);
     let registered_folder_icon = has_registered_folder_icon
         .then(|| {
-            ctx.icon_loader
-                .get_or_load_registered_folder_icon(ui.ctx(), &item_path_text)
+            ctx.icon_loader.get_or_load_registered_folder_icon(
+                ui.ctx(),
+                crate::domain::icon_area::IconArea::Folders,
+                &item_path_text,
+            )
         })
         .flatten();
     let is_special = is_network_location
@@ -126,12 +132,19 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
         // Network icons are loaded asynchronously and shared with the sidebar.
         let icon = if is_network_location {
             ctx.icon_loader
-                .get_or_load_network_location_icon(ui.ctx())
+                .get_or_load_network_location_icon(
+                    ui.ctx(),
+                    crate::domain::icon_area::IconArea::ListPlaces,
+                )
                 .or_else(|| ctx.icon_loader.folder_icon().cloned())
         } else {
             registered_folder_icon.or_else(|| {
                 ctx.icon_loader
-                    .get_or_load_folder_path_icon(ui.ctx(), &item_path_text)
+                    .get_or_load_folder_path_icon(
+                        ui.ctx(),
+                        crate::domain::icon_area::IconArea::Folders,
+                        &item_path_text,
+                    )
                     .or_else(|| ctx.icon_loader.folder_icon().cloned())
             })
         };
@@ -143,7 +156,7 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
         // We never prematurely clear loading state — the worker always returns a result.
         // For system folders (C:\Windows tree) and Recycle Bin, skip the preview cache
         // to avoid size jumps when the preview panel triggers an async compose.
-        let native_preview = if ctx.is_recycle_bin_view || ctx.skip_folder_media_reads {
+        let native_preview = if ctx.is_recycle_bin_view || skip_media {
             None
         } else {
             ctx.folder_preview_cache.get(&item.path)
@@ -178,7 +191,7 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
                     item.is_dir,
                 );
 
-            if is_virtual_path || ctx.skip_folder_media_reads {
+            if is_virtual_path || skip_media {
                 // Virtual paths (recycle bin, ZIP) or system folders (C:\Windows tree):
                 // Use system folder icon directly, no preview composition.
                 if let Some(sys_icon) = ctx.icon_loader.folder_icon() {

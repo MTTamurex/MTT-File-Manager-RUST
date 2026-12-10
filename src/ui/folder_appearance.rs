@@ -22,6 +22,14 @@ impl ImageViewerApp {
         self.cache_manager.clear_folder_preview_inflight_state();
         self.pending_folder_preview_replace.clear();
         self.suppress_next_folder_preview_invalidation.clear();
+        self.push_folder_icon(ctx);
+        ctx.request_repaint();
+    }
+
+    /// Sets the generic folder textures. The composed Windows-style folder is
+    /// always refreshed, because areas without an icon pack draw it; list
+    /// folders then switch to the pack folder when that area uses a pack.
+    pub(crate) fn push_folder_icon(&mut self, ctx: &egui::Context) {
         if let Some(composer) = FolderComposer::try_new() {
             let (pixels, width, height) = composer
                 .with_appearance(self.folder_appearance)
@@ -30,8 +38,13 @@ impl ImageViewerApp {
                 .set_folder_icon(ctx, &pixels, width, height);
             self.item_icon_loader
                 .set_folder_icon(ctx, &pixels, width, height);
+        } else if let Some(native) = self.item_icon_loader.native_folder_icon().cloned() {
+            // Without the composer, fall back to the last composed folder so a
+            // previous pack folder does not stay in the lists.
+            self.item_icon_loader.set_folder_texture(native.clone());
+            self.cache_manager.folder_icon_texture = Some(native);
         }
-        ctx.request_repaint();
+        self.sync_pack_folder_icon(ctx);
     }
 }
 
