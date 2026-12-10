@@ -463,6 +463,10 @@ impl ImageViewerApp {
             self.date_age_colors.serialize_colors(),
         ));
         prefs.push((
+            crate::ui::drive_usage_colors::PREFERENCE_KEY,
+            self.drive_usage_colors.serialize(),
+        ));
+        prefs.push((
             crate::ui::file_type_colors::PREFERENCE_KEY,
             self.file_type_colors.enabled.to_string(),
         ));

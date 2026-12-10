@@ -69,7 +69,7 @@ pub(super) fn render_drive_slot<O: ItemSlotOperations>(
             egui::vec2(progress_w, 12.0),
         );
 
-        let bar_color = crate::ui::theme::drive_usage_color(usage_ratio);
+        let bar_color = crate::ui::theme::drive_usage_color(ui.ctx(), usage_ratio);
         ui.painter().rect_filled(
             bar_rect,
             2.0,

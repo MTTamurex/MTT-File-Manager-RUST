@@ -6,6 +6,7 @@ use rust_i18n::t;
 
 mod clipboard_highlights;
 mod date_age_colors;
+mod drive_usage_colors;
 mod file_type_colors;
 mod icon_pack_settings;
 
@@ -60,6 +61,7 @@ pub fn render_appearance_page(ui: &mut egui::Ui, app: &mut crate::app::ImageView
         app.save_preferences();
         app.save_preferences_async();
     }
+    drive_usage_colors::render(ui, app);
     icon_pack_settings::render(ui, app);
     changed
 }

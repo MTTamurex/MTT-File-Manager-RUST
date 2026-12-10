@@ -32,8 +32,21 @@ fn drive_usage_ratio_handles_free_space_above_total() {
 
 #[test]
 fn drive_usage_becomes_critical_only_above_ninety_percent() {
-    assert_eq!(drive_usage_color(0.9), DRIVE_USAGE_NORMAL_COLOR);
-    assert_eq!(drive_usage_color(0.91), DRIVE_USAGE_CRITICAL_COLOR);
+    let ctx = egui::Context::default();
+    assert_eq!(drive_usage_color(&ctx, 0.9), DRIVE_USAGE_NORMAL_COLOR);
+    assert_eq!(drive_usage_color(&ctx, 0.91), DRIVE_USAGE_CRITICAL_COLOR);
+}
+
+#[test]
+fn drive_usage_uses_the_chosen_colors() {
+    let ctx = egui::Context::default();
+    let colors = crate::ui::drive_usage_colors::DriveUsageColors {
+        normal: Some([1, 2, 3]),
+        critical: Some([4, 5, 6]),
+    };
+    crate::ui::drive_usage_colors::remember(&ctx, colors);
+    assert_eq!(drive_usage_color(&ctx, 0.5), Color32::from_rgb(1, 2, 3));
+    assert_eq!(drive_usage_color(&ctx, 0.95), Color32::from_rgb(4, 5, 6));
 }
 
 #[test]

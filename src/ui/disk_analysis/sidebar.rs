@@ -330,7 +330,7 @@ fn render_drives(state: &mut DiskAnalysisState, ui: &mut egui::Ui) {
                 ),
             ),
             2.0,
-            crate::ui::theme::drive_usage_color(fraction),
+            crate::ui::theme::drive_usage_color(ui.ctx(), fraction),
         );
         paint_sidebar_text(
             ui,

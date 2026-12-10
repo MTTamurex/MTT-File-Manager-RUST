@@ -32,7 +32,7 @@ pub fn show(ui: &mut egui::Ui, model: &mut WindowModel, intents: &mut Vec<Intent
     }
     separator(ui);
     let ratio = theme::drive_usage_ratio(facts.total, facts.free).unwrap_or(0.0);
-    let used_color = theme::drive_usage_color(ratio);
+    let used_color = theme::drive_usage_color(ui.ctx(), ratio);
     let free_color = theme::drive_usage_background_color(ui.ctx());
     egui::Grid::new("properties_space")
         .num_columns(3)

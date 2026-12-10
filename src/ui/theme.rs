@@ -97,11 +97,13 @@ pub fn drive_usage_ratio(total_space: u64, free_space: u64) -> Option<f32> {
     Some((used_space as f64 / total_space as f64).clamp(0.0, 1.0) as f32)
 }
 
-pub fn drive_usage_color(usage_ratio: f32) -> Color32 {
+/// Bar colour for `usage_ratio`, using the colours chosen in Appearance.
+pub fn drive_usage_color(ctx: &egui::Context, usage_ratio: f32) -> Color32 {
+    let colors = crate::ui::drive_usage_colors::current(ctx);
     if usage_ratio > DRIVE_USAGE_CRITICAL_RATIO {
-        DRIVE_USAGE_CRITICAL_COLOR
+        colors.critical()
     } else {
-        DRIVE_USAGE_NORMAL_COLOR
+        colors.normal()
     }
 }
 

@@ -726,7 +726,7 @@ pub fn render_sidebar_drives(
                                 ui.painter().rect_filled(
                                     filled_rect,
                                     1.0,
-                                    crate::ui::theme::drive_usage_color(usage_ratio),
+                                    crate::ui::theme::drive_usage_color(ui.ctx(), usage_ratio),
                                 );
                             }
                         }

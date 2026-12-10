@@ -20,6 +20,7 @@ pub(crate) mod icon_pack;
 
 pub(crate) mod always_on_top;
 pub(crate) mod date_age_colors;
+pub(crate) mod drive_usage_colors;
 pub(crate) mod file_type_colors;
 pub mod icon_loader;
 pub(crate) mod interface_scale;
