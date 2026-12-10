@@ -1,10 +1,12 @@
 //! Shared modern tooltip building blocks for file items (list/grid/search).
 
 use crate::domain::file_entry::DriveInfo;
+use crate::domain::file_tag::FileTag;
 use crate::infrastructure::windows::format_size;
 use crate::ui::theme;
 use eframe::egui::{self, RichText};
 use rust_i18n::t;
+use rustc_hash::FxHashMap;
 
 /// Tooltip title + separator.
 pub fn header(ui: &mut egui::Ui, name: &str) {
@@ -83,6 +85,51 @@ pub fn info_row(ui: &mut egui::Ui, label: &str, value: &str) {
         );
     });
     ui.add_space(1.0);
+}
+
+/// Tag row (label + colored tag chips); skipped when no known tag is assigned.
+pub fn tags_row(ui: &mut egui::Ui, tag_ids: &[i64], tag_definitions: &FxHashMap<i64, FileTag>) {
+    let tags: Vec<&FileTag> = tag_ids
+        .iter()
+        .filter_map(|id| tag_definitions.get(id))
+        .collect();
+    if tags.is_empty() {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(110.0, 18.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.label(
+                    RichText::new(if tags.len() == 1 {
+                        t!("file_info.tag")
+                    } else {
+                        t!("file_info.tags")
+                    })
+                    .size(12.0)
+                    .color(theme::secondary_text_color(ui.ctx())),
+                );
+            },
+        );
+        for tag in tags {
+            let (tag_icon_rect, _) =
+                ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+            crate::ui::tag_icon::paint_filled(
+                ui.painter(),
+                tag_icon_rect.center(),
+                9.0,
+                tag.color.to_color32(),
+            );
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new(tag.name.as_str())
+                    .size(12.0)
+                    .color(theme::text_color(ui.ctx())),
+            );
+            ui.add_space(6.0);
+        }
+    });
 }
 
 /// Full drive tooltip: title header + drive metadata rows.

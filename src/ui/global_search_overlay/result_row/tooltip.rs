@@ -92,7 +92,7 @@ pub(super) fn render(
                                 &crate::infrastructure::windows::format_date(created_ts),
                             );
                         }
-                        render_tags(ui, app, tag_ids);
+                        crate::ui::views::file_tooltip::tags_row(ui, tag_ids, &app.tag_definitions);
                     });
                 })
         });
@@ -177,46 +177,4 @@ fn resolve_thumbnail(
         .tooltip_sender
         .send(TooltipRequest::Thumbnail(full_path.to_string()));
     None
-}
-
-fn render_tags(ui: &mut egui::Ui, app: &ImageViewerApp, tag_ids: &[i64]) {
-    if tag_ids.is_empty() {
-        return;
-    }
-    ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(
-            egui::vec2(110.0, 18.0),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.label(
-                    egui::RichText::new(if tag_ids.len() == 1 {
-                        t!("file_info.tag")
-                    } else {
-                        t!("file_info.tags")
-                    })
-                    .size(12.0)
-                    .color(crate::ui::theme::secondary_text_color(ui.ctx())),
-                );
-            },
-        );
-        for tag_id in tag_ids {
-            if let Some(tag) = app.tag_definitions.get(tag_id) {
-                let (tag_icon_rect, _) =
-                    ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                crate::ui::tag_icon::paint_filled(
-                    ui.painter(),
-                    tag_icon_rect.center(),
-                    9.0,
-                    tag.color.to_color32(),
-                );
-                ui.add_space(2.0);
-                ui.label(
-                    egui::RichText::new(tag.name.clone())
-                        .size(12.0)
-                        .color(crate::ui::theme::text_color(ui.ctx())),
-                );
-                ui.add_space(6.0);
-            }
-        }
-    });
 }

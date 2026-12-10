@@ -292,6 +292,18 @@ pub(super) fn render_grid_item(
                                             );
                                         }
                                     }
+                                    if let Some(tag_ids) =
+                                        crate::domain::file_tag::tag_ids_for_path(
+                                            ctx.tag_assignments,
+                                            &item.path,
+                                        )
+                                    {
+                                        crate::ui::views::file_tooltip::tags_row(
+                                            ui,
+                                            tag_ids,
+                                            ctx.tag_definitions,
+                                        );
+                                    }
                                 });
                             })
                         },
