@@ -270,9 +270,9 @@ pub(crate) fn add_text_context_menu(
 }
 
 fn read_clipboard_text() -> Option<String> {
-    use clipboard_win::{formats, Clipboard, Getter};
+    use clipboard_win::{formats, Getter};
 
-    let _clipboard = Clipboard::new_attempts(10).ok()?;
+    let _clipboard = crate::infrastructure::windows_clipboard::open::open(10).ok()?;
     let mut text = String::new();
     formats::Unicode.read_clipboard(&mut text).ok()?;
     Some(text)

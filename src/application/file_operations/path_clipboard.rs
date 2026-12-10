@@ -1,10 +1,10 @@
 //! Text-only path copying; distinct from file copy/cut clipboard payloads.
 use super::{sanitize_operation_path, OpResult};
-use clipboard_win::{formats, Clipboard, Setter};
+use clipboard_win::{formats, Setter};
 use std::path::{Path, PathBuf};
 
 fn write_text(text: &str) -> OpResult<()> {
-    if let Ok(_clipboard) = Clipboard::new_attempts(10) {
+    if let Ok(_clipboard) = crate::infrastructure::windows_clipboard::open::open(10) {
         if formats::Unicode.write_clipboard(&text).is_ok() {
             return Ok(());
         }

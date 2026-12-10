@@ -1,6 +1,6 @@
 //! Read-only, coherent file clipboard snapshots. Call only from a worker thread.
 use super::{clipboard_sequence_number, ClipboardFileOp, DROPEFFECT_COPY, DROPEFFECT_MOVE};
-use clipboard_win::{formats, Clipboard, Getter};
+use clipboard_win::{formats, Getter};
 use std::path::PathBuf;
 use windows::core::w;
 use windows::Win32::Foundation::HGLOBAL;
@@ -16,7 +16,7 @@ pub(crate) struct FileSnapshot {
 }
 
 pub(crate) fn read(expected: u32) -> Option<FileSnapshot> {
-    let _clipboard = Clipboard::new_attempts(3).ok()?;
+    let _clipboard = super::open::open(3).ok()?;
     if clipboard_sequence_number() != Some(expected) {
         return None;
     }
@@ -48,7 +48,7 @@ pub(crate) fn read(expected: u32) -> Option<FileSnapshot> {
 }
 
 // The caller owns the clipboard lock for both the file list and the effect.
-unsafe fn preferred_effect() -> u32 {
+pub(super) unsafe fn preferred_effect() -> u32 {
     let format = RegisterClipboardFormatW(w!("Preferred DropEffect"));
     if format == 0 {
         return DROPEFFECT_COPY;

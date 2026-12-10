@@ -1,6 +1,6 @@
 //! Text and pictures on the clipboard, for pasting them as new files.
 
-use clipboard_win::{formats, Clipboard, Getter};
+use clipboard_win::{formats, Getter};
 
 /// What the clipboard holds besides files.
 #[derive(Debug, PartialEq, Eq)]
@@ -32,7 +32,7 @@ pub fn has_text_or_image() -> bool {
 /// Can wait on the program that copied (delayed rendering): never call it on
 /// the UI thread.
 pub fn read() -> Result<Option<Pasted>, String> {
-    let _clipboard = Clipboard::new_attempts(10)
+    let _clipboard = super::open::open(10)
         .map_err(|error| format!("Failed to open the clipboard: {error:?}"))?;
     if clipboard_win::is_format_avail(formats::CF_UNICODETEXT) {
         let mut text = String::new();

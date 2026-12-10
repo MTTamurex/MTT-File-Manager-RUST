@@ -3,12 +3,13 @@
 //! Uses clipboard-win crate to interact with Windows clipboard using CF_HDROP format.
 //! This allows integration with native context menus and cross-application copy/paste.
 
-use clipboard_win::{formats, Clipboard, Getter, Setter};
+use clipboard_win::{formats, Getter, Setter};
 use std::path::PathBuf;
 use windows::Win32::Foundation::HWND;
 
 pub mod content;
 mod image;
+pub(crate) mod open;
 pub(crate) mod snapshot;
 
 pub use image::{copy_image_file_and_bitmap_to_clipboard, ImageClipboardWriteResult};
@@ -107,8 +108,8 @@ fn write_files_to_clipboard(
         .map(|p| p.to_string_lossy().to_string())
         .collect();
 
-    let _clip = Clipboard::new_attempts_for(owner.0, 10)
-        .map_err(|e| format!("Failed to open clipboard: {:?}", e))?;
+    let _clip =
+        open::open_for(owner, 10).map_err(|e| format!("Failed to open clipboard: {:?}", e))?;
     if expected_sequence.is_some_and(|expected| clipboard_sequence_number() != Some(expected)) {
         return Ok(None);
     }
@@ -140,7 +141,7 @@ fn write_files_to_clipboard(
 /// * `Some(Vec<PathBuf>)` if files are in clipboard
 /// * `None` if clipboard doesn't contain files
 pub fn get_files_from_clipboard() -> Option<Vec<PathBuf>> {
-    let _clip = Clipboard::new_attempts(10).ok()?;
+    let _clip = open::open(10).ok()?;
 
     let mut file_list: Vec<String> = Vec::new();
     if formats::FileList.read_clipboard(&mut file_list).is_ok() && !file_list.is_empty() {
@@ -165,9 +166,11 @@ pub fn get_clipboard_operation() -> Option<ClipboardFileOp> {
     }
 }
 
-/// Checks if the clipboard contains files
+/// Checks if the clipboard contains files. Only asks which formats are there:
+/// this runs every frame, and opening the clipboard would make the UI wait
+/// for a paste in progress (or render delayed data on the UI thread).
 pub fn has_files_in_clipboard() -> bool {
-    get_files_from_clipboard().is_some_and(|files| !files.is_empty())
+    clipboard_win::is_format_avail(formats::CF_HDROP)
 }
 
 /// Gets the current Windows clipboard sequence number.
@@ -190,7 +193,7 @@ pub fn clipboard_sequence_number() -> Option<u32> {
 /// The sequence is checked after opening the clipboard so another application
 /// cannot replace the payload between validation and `EmptyClipboard`.
 pub fn clear_if_sequence(expected_sequence: u32) -> Result<bool, String> {
-    let _clip = Clipboard::new_attempts(10)
+    let _clip = open::open(10)
         .map_err(|error| format!("Failed to open clipboard for move completion: {error:?}"))?;
     if clipboard_sequence_number() != Some(expected_sequence) {
         return Ok(false);
@@ -244,48 +247,7 @@ pub(super) fn set_preferred_drop_effect(effect: u32) -> Result<(), String> {
 
 /// Gets the preferred drop effect from the clipboard
 fn get_preferred_drop_effect() -> Option<u32> {
-    use windows::core::w;
-    use windows::Win32::System::DataExchange::{
-        CloseClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW,
-    };
-    use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
-
-    unsafe {
-        // MUST open clipboard before GetClipboardData
-        if OpenClipboard(None).is_err() {
-            return None;
-        }
-
-        let format = RegisterClipboardFormatW(w!("Preferred DropEffect"));
-        if format == 0 {
-            let _ = CloseClipboard();
-            return None;
-        }
-
-        let handle = match GetClipboardData(format) {
-            Ok(h) => h,
-            Err(_) => {
-                let _ = CloseClipboard();
-                return None;
-            }
-        };
-
-        if handle.is_invalid() {
-            let _ = CloseClipboard();
-            return None;
-        }
-
-        let hmem = windows::Win32::Foundation::HGLOBAL(handle.0);
-        let ptr = GlobalLock(hmem);
-        if ptr.is_null() {
-            let _ = CloseClipboard();
-            return None;
-        }
-
-        let effect = *(ptr as *const u32);
-        let _ = GlobalUnlock(hmem);
-        let _ = CloseClipboard();
-
-        Some(effect)
-    }
+    let _clip = open::open(10).ok()?;
+    // The clipboard stays open (and ours) while the effect is read.
+    Some(unsafe { snapshot::preferred_effect() })
 }

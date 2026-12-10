@@ -1,4 +1,4 @@
-use clipboard_win::{formats, Clipboard, Setter};
+use clipboard_win::{formats, Setter};
 use eframe::egui;
 use rust_i18n::t;
 
@@ -145,7 +145,7 @@ impl DocxViewerApp {
             .filter(|selection| !selection.text.is_empty())
             .map(|selection| &selection.text)
             .ok_or_else(|| t!("docxviewer.selection_missing").to_string())?;
-        if let Ok(_clipboard) = Clipboard::new_attempts(3) {
+        if let Ok(_clipboard) = crate::infrastructure::windows_clipboard::open::open(3) {
             if formats::Unicode.write_clipboard(text).is_ok() {
                 return Ok(());
             }

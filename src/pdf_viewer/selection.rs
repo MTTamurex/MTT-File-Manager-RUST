@@ -1,4 +1,4 @@
-use clipboard_win::{formats, Clipboard, Setter};
+use clipboard_win::{formats, Setter};
 use eframe::egui;
 use rust_i18n::t;
 
@@ -136,7 +136,7 @@ impl PdfViewerApp {
             return Err(t!("pdfviewer.selection_missing").to_string());
         }
 
-        if let Ok(_clip) = Clipboard::new_attempts(3) {
+        if let Ok(_clip) = crate::infrastructure::windows_clipboard::open::open(3) {
             if formats::Unicode.write_clipboard(&selection.text).is_ok() {
                 return Ok(());
             }

@@ -1,5 +1,5 @@
 use super::{set_preferred_drop_effect, DROPEFFECT_COPY};
-use clipboard_win::{formats, Clipboard, Setter};
+use clipboard_win::{formats, Setter};
 use std::path::Path;
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND};
 use windows::Win32::System::DataExchange::SetClipboardData;
@@ -30,7 +30,7 @@ pub fn copy_image_file_and_bitmap_to_clipboard(
 
     let dib = encode_cf_dibv5(width, height, rgba)?;
     let file_list = vec![path.to_string_lossy().to_string()];
-    let _clip = Clipboard::new_attempts_for(owner.0, 10)
+    let _clip = super::open::open_for(owner, 10)
         .map_err(|error| format!("Failed to open clipboard: {error:?}"))?;
     if super::clipboard_sequence_number() != Some(expected_sequence) {
         return Ok(ImageClipboardWriteResult::Superseded);
