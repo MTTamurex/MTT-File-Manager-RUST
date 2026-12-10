@@ -31,12 +31,14 @@ pub(super) fn render(ui: &mut egui::Ui, app: &mut crate::app::ImageViewerApp) {
             }
         });
     }
-    if colors.is_customized()
-        && ui
+    if colors.is_customized() {
+        ui.add_space(8.0);
+        if ui
             .button(t!("settings.file_type_restore_default").as_ref())
             .clicked()
-    {
-        *colors = DriveUsageColors::default();
+        {
+            *colors = DriveUsageColors::default();
+        }
     }
     if previous != *colors {
         drive_usage_colors::remember(ui.ctx(), *colors);
