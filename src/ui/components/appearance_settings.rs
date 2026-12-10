@@ -5,6 +5,7 @@ use eframe::egui::{self, RichText};
 use rust_i18n::t;
 
 mod clipboard_highlights;
+mod color_row;
 mod date_age_colors;
 mod drive_usage_colors;
 mod file_type_colors;

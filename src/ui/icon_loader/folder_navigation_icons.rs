@@ -1,7 +1,9 @@
 use super::*;
 use std::path::Path;
 
-fn uses_native_icon(path: &str, registered: bool) -> bool {
+/// Drives, network roots, special and provider folders keep their Windows icon;
+/// other folders show the selected folder artwork.
+pub(crate) fn uses_native_icon(path: &str, registered: bool) -> bool {
     let drive = path
         .strip_prefix(r"\\?\")
         .unwrap_or(path)

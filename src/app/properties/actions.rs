@@ -190,6 +190,7 @@ fn finish(
             // A new extension may bring a different icon.
             model.icon = None;
             model.texture = None;
+            model.window_icon = None;
         }
         if renamed || details_written {
             // Checksums of the old name or contents no longer apply.

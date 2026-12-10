@@ -22,6 +22,7 @@ mod cloud_icon_stamps;
 mod cloud_root_icons;
 mod file_icons;
 mod folder_navigation_icons;
+pub(crate) use folder_navigation_icons::uses_native_icon;
 mod network_location_icons;
 mod refresh_fingerprint;
 mod special_icons;

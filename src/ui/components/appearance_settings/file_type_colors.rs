@@ -3,7 +3,6 @@ use crate::ui::file_type_colors::{self, CATEGORIES};
 use eframe::egui;
 use rust_i18n::t;
 
-const LABEL_WIDTH: f32 = 150.0;
 const EXTENSIONS_WIDTH: f32 = 320.0;
 
 pub(super) fn render(ui: &mut egui::Ui, app: &mut crate::app::ImageViewerApp) {
@@ -21,11 +20,8 @@ pub(super) fn render(ui: &mut egui::Ui, app: &mut crate::app::ImageViewerApp) {
             let color = preferences.color(category, ui.visuals().dark_mode);
             let mut rgb = [color.r(), color.g(), color.b()];
             ui.horizontal(|ui| {
-                // Left-aligned label padded to a fixed column so the color
-                // buttons line up.
-                let label = ui.label(crate::ui::disk_analysis::category_label(category));
-                ui.add_space((LABEL_WIDTH - label.rect.width()).max(0.0));
-                if ui.color_edit_button_srgb(&mut rgb).changed() {
+                let label = crate::ui::disk_analysis::category_label(category);
+                if super::color_row::label_and_color_button(ui, &label, &mut rgb) {
                     preferences.set_color(category, rgb);
                     save_now = true;
                 }

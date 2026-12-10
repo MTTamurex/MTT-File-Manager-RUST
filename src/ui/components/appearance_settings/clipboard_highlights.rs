@@ -20,8 +20,7 @@ pub(super) fn render(ui: &mut egui::Ui, app: &mut crate::app::ImageViewerApp) {
             let color = preferences.color(operation, ui.visuals().dark_mode);
             let mut rgb = [color.r(), color.g(), color.b()];
             ui.horizontal(|ui| {
-                ui.label(label.as_ref());
-                if ui.color_edit_button_srgb(&mut rgb).changed() {
+                if super::color_row::label_and_color_button(ui, &label, &mut rgb) {
                     match operation {
                         ClipboardOp::Copy => preferences.copy_color = Some(rgb),
                         ClipboardOp::Move => preferences.cut_color = Some(rgb),

@@ -73,6 +73,27 @@ pub(super) fn named_texture(
     Some(texture)
 }
 
+/// A pack icon to draw: which artwork, at what size, in which colour.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct PackIcon {
+    style: IconStyle,
+    name: &'static str,
+    px: u32,
+    color: [u8; 4],
+}
+
+impl PackIcon {
+    pub(crate) fn texture(self, ctx: &egui::Context) -> Option<TextureHandle> {
+        named_texture(ctx, self.style, self.name, self.px, self.color)
+    }
+
+    /// The icon rasterised at `px` pixels, for use outside egui (a window icon).
+    pub(crate) fn image(self, px: u32) -> Option<egui::ColorImage> {
+        let svg = crate::embedded_assets::icon_svg(self.style, self.name)?;
+        crate::ui::svg_icons::render_svg_to_image(&svg, px, self.color, 1.0, false)
+    }
+}
+
 /// Item areas list drives and other places among their folders; those follow
 /// "Drives and places" instead.
 fn resolve_area(area: IconArea, id: IconId) -> IconArea {
@@ -84,26 +105,35 @@ fn resolve_area(area: IconArea, id: IconId) -> IconArea {
 }
 
 /// Pack icon in the theme colour; `None` with the Windows pack or when `area` is off.
+fn id_icon(ctx: &egui::Context, area: IconArea, id: IconId, size: IconSize) -> Option<PackIcon> {
+    let area = resolve_area(area, id);
+    if id == IconId::Folder {
+        return folder_icon(ctx, area);
+    }
+    let style = style_in(ctx, area);
+    if !style.is_custom() {
+        return None;
+    }
+    Some(PackIcon {
+        style,
+        name: id.name(),
+        px: pixels(size),
+        color: theme_icon_color(ctx),
+    })
+}
+
 pub(crate) fn id_texture(
     ctx: &egui::Context,
     area: IconArea,
     id: IconId,
     size: IconSize,
 ) -> Option<TextureHandle> {
-    let area = resolve_area(area, id);
-    if id == IconId::Folder {
-        return folder_texture(ctx, area);
-    }
-    let style = style_in(ctx, area);
-    if !style.is_custom() {
-        return None;
-    }
-    named_texture(ctx, style, id.name(), pixels(size), theme_icon_color(ctx))
+    id_icon(ctx, area, id, size)?.texture(ctx)
 }
 
 /// Folder icon in the folder colour (theme colour for "Original"); `None` with
 /// the Windows pack or when `area` is off.
-pub(crate) fn folder_texture(ctx: &egui::Context, area: IconArea) -> Option<TextureHandle> {
+fn folder_icon(ctx: &egui::Context, area: IconArea) -> Option<PackIcon> {
     let style = style_in(ctx, area);
     if !style.is_custom() {
         return None;
@@ -112,36 +142,52 @@ pub(crate) fn folder_texture(ctx: &egui::Context, area: IconArea) -> Option<Text
         .color()
         .map(|[r, g, b]| [r, g, b, 255])
         .unwrap_or_else(|| theme_icon_color(ctx));
-    named_texture(
-        ctx,
+    Some(PackIcon {
         style,
-        IconId::Folder.name(),
-        pixels(FOLDER_SIZE),
+        name: IconId::Folder.name(),
+        px: pixels(FOLDER_SIZE),
         color,
-    )
+    })
+}
+
+pub(crate) fn folder_texture(ctx: &egui::Context, area: IconArea) -> Option<TextureHandle> {
+    folder_icon(ctx, area)?.texture(ctx)
 }
 
 /// Pack icon for a file or folder shown as a list item; `None` with the
 /// Windows pack or when that kind of item is switched off.
+pub(crate) fn file_icon(
+    ctx: &egui::Context,
+    path: &Path,
+    is_folder: bool,
+    size: IconSize,
+) -> Option<PackIcon> {
+    if is_folder {
+        let id = places::location_icon(&path.to_string_lossy());
+        id_icon(ctx, IconArea::Folders, id, size)
+    } else {
+        id_icon(ctx, IconArea::Files, file_kind::file_icon(path), size)
+    }
+}
+
 pub(crate) fn file_texture(
     ctx: &egui::Context,
     path: &Path,
     is_folder: bool,
     size: IconSize,
 ) -> Option<TextureHandle> {
-    if is_folder {
-        let id = places::location_icon(&path.to_string_lossy());
-        id_texture(ctx, IconArea::Folders, id, size)
-    } else {
-        id_texture(ctx, IconArea::Files, file_kind::file_icon(path), size)
-    }
+    file_icon(ctx, path, is_folder, size)?.texture(ctx)
 }
 
 /// Pack icon for a drive, network root or folder location shown in `area`.
+pub(crate) fn location_icon(ctx: &egui::Context, area: IconArea, path: &str) -> Option<PackIcon> {
+    id_icon(ctx, area, places::location_icon(path), IconSize::Jumbo)
+}
+
 pub(crate) fn location_texture(
     ctx: &egui::Context,
     area: IconArea,
     path: &str,
 ) -> Option<TextureHandle> {
-    id_texture(ctx, area, places::location_icon(path), IconSize::Jumbo)
+    location_icon(ctx, area, path)?.texture(ctx)
 }

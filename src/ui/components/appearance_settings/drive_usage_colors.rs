@@ -3,8 +3,6 @@ use crate::ui::drive_usage_colors::{self, DriveUsageColors};
 use eframe::egui;
 use rust_i18n::t;
 
-const LABEL_WIDTH: f32 = 150.0;
-
 pub(super) fn render(ui: &mut egui::Ui, app: &mut crate::app::ImageViewerApp) {
     settings_ui::subsection_header(ui, &t!("settings.drive_usage_colors"), "");
     let colors = &mut app.drive_usage_colors;
@@ -24,9 +22,7 @@ pub(super) fn render(ui: &mut egui::Ui, app: &mut crate::app::ImageViewerApp) {
     ] {
         let mut rgb = [current.r(), current.g(), current.b()];
         ui.horizontal(|ui| {
-            let label = ui.label(label.as_ref());
-            ui.add_space((LABEL_WIDTH - label.rect.width()).max(0.0));
-            if ui.color_edit_button_srgb(&mut rgb).changed() {
+            if super::color_row::label_and_color_button(ui, &label, &mut rgb) {
                 *custom = Some(rgb);
             }
         });

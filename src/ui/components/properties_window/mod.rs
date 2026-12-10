@@ -55,7 +55,8 @@ pub fn render(app: &mut ImageViewerApp, ctx: &egui::Context) {
         if let Some(position) = position {
             builder = builder.with_position(position);
         }
-        if let Some(icon) = icon() {
+        // The app's icon until the item's own has loaded.
+        if let Some(icon) = icon::window_icon(ctx, &mut window.shared.lock()).or_else(app_icon) {
             builder = builder.with_icon(icon);
         }
         let shared = window.shared.clone();
@@ -75,7 +76,7 @@ fn centered(parent: Option<egui::Rect>, size: [f32; 2], offset: f32) -> Option<e
     ))
 }
 
-fn icon() -> Option<Arc<egui::IconData>> {
+fn app_icon() -> Option<Arc<egui::IconData>> {
     static ICON: OnceLock<Option<Arc<egui::IconData>>> = OnceLock::new();
     ICON.get_or_init(|| {
         let image = image::load_from_memory(crate::embedded_assets::APP_ICON_PNG).ok()?;

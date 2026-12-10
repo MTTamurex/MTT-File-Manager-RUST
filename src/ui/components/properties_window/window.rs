@@ -92,6 +92,9 @@ fn layout(
     intents: &mut Vec<Intent>,
 ) {
     let ctx = ui.ctx().clone();
+    // Scroll bars take their own strip: floating ones cover the page's edge
+    // (the account list's border, the Edit button).
+    ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
     let background = theme::palette::background(&ctx, ctx.global_style().visuals.panel_fill);
     // The app clears every viewport to transparent; this window is opaque.
     ui.painter().rect_filled(ui.max_rect(), 0.0, background);

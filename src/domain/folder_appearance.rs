@@ -1,5 +1,5 @@
 /// User-selected folder artwork, independent of the interface theme.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum FolderAppearance {
     #[default]
     Original,

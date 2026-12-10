@@ -296,6 +296,7 @@ fn load_icon(shared: &Shared, waker: &Waker, generation: u64, target: &Propertie
                 height,
             });
             model.texture = None;
+            model.window_icon = None;
         });
     }
 }

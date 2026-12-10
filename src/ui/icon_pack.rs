@@ -12,7 +12,9 @@ mod textures;
 
 pub(crate) use glyph::paint_glyph;
 pub(crate) use icon_id::IconId;
-pub(crate) use textures::{file_texture, folder_texture, id_texture, location_texture};
+pub(crate) use textures::{
+    file_icon, file_texture, folder_texture, id_texture, location_icon, location_texture, PackIcon,
+};
 
 use crate::domain::icon_area::{IconArea, IconAreas};
 use crate::domain::icon_pack::{IconPack, IconStyle, IconWeight};

@@ -180,7 +180,11 @@ pub struct WindowModel {
     pub hashes: Hashes,
     pub dialog: Option<Dialog>,
     pub icon: Option<IconImage>,
-    pub texture: Option<egui::TextureHandle>,
+    /// The icon's texture, with the key of the icon it was made from.
+    pub texture: Option<(u64, egui::TextureHandle)>,
+    /// The icon as the window's own (title bar, taskbar), with the key of
+    /// the icon it was built from.
+    pub window_icon: Option<(u64, std::sync::Arc<egui::IconData>)>,
     pub edits: Edits,
     pub baseline: Edits,
     pub applying: bool,
@@ -218,6 +222,7 @@ impl WindowModel {
             dialog: None,
             icon: None,
             texture: None,
+            window_icon: None,
             edits: Edits::default(),
             baseline: Edits::default(),
             applying: false,
@@ -292,7 +297,7 @@ impl WindowModel {
             PropertiesTarget::Multi(paths) => paths
                 .first()
                 .and_then(|path| path.file_name())
-                .map(|name| format!("{}, …", name.to_string_lossy()))
+                .map(|name| format!("{}, â€¦", name.to_string_lossy()))
                 .unwrap_or_default(),
         }
     }
