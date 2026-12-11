@@ -7,6 +7,7 @@ use crate::record_store::RecordStore;
 
 mod links;
 mod metrics;
+mod modified;
 mod scope_log;
 mod totals;
 mod tree;

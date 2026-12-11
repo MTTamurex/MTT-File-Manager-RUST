@@ -27,23 +27,9 @@ impl VolumeIndex {
         let Some(record) = self.records.get(&frn) else {
             return true;
         };
-        let mut parent = Self::normalized_parent_bucket(frn, record.parent_ref);
+        let parent = Self::normalized_parent_bucket(frn, record.parent_ref);
         self.binary_dirty = true;
-        // A shared batch timestamp also avoids rewalking common ancestors and
-        // terminates malformed cycles without allocating a per-file visited set.
-        for _ in 0..self.records.len() {
-            if self.dir_modified_at.get(&parent) == Some(&now) {
-                break;
-            }
-            self.dir_modified_at.insert(parent, now);
-            let Some(directory) = self.records.get(&parent) else {
-                break;
-            };
-            if !directory.is_dir() || directory.parent_ref == parent {
-                break;
-            }
-            parent = Self::normalized_parent_bucket(parent, directory.parent_ref);
-        }
+        self.mark_modified(parent, now);
         true
     }
 }

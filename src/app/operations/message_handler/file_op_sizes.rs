@@ -27,6 +27,24 @@ impl ImageViewerApp {
             self.invalidate_folder_size_cache(&ancestor);
         }
     }
+
+    /// Like [`Self::invalidate_content_ancestor_sizes`] for changes found in
+    /// the background, except for ancestors whose refresh can wait (see
+    /// `FolderSizeState::begin_ancestor_refresh`).
+    pub(super) fn invalidate_due_ancestor_sizes(
+        &mut self,
+        parents: &[PathBuf],
+        now: std::time::Instant,
+    ) {
+        for ancestor in changed_content_ancestors(parents) {
+            if self
+                .folder_size_state
+                .begin_ancestor_refresh(&ancestor, now)
+            {
+                self.invalidate_folder_size_cache(&ancestor);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

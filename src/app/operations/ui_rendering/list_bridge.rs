@@ -527,7 +527,7 @@ impl ImageViewerApp {
             folder_size_cache: &self.folder_size_state.batch_cache,
             folder_size_display_cache: &self.folder_size_state.display_size_cache,
             folder_size_progress: &self.folder_size_state.batch_progress,
-            folder_sort_sizes: &self.folder_size_state.size_sorting.sizes,
+            folder_sort_sizes: &self.folder_size_state.size_sorting,
             folder_size_batch_loading: &self.folder_size_state.batch_loading,
             folder_size_requests: &mut folder_size_requests,
             col_name_width,

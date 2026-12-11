@@ -372,6 +372,9 @@ pub fn parse_usn_records(
     count: &mut usize,
     apply_changes: bool,
 ) -> Result<(), String> {
+    // One timestamp per buffer: marking a folder's ancestors stops at the
+    // first one this buffer already marked.
+    let now = std::time::Instant::now();
     let mut offset = 0usize;
 
     while offset + 64 <= data.len() {
@@ -441,9 +444,7 @@ pub fn parse_usn_records(
                     index.dir_security_ids.remove(&frn);
                     index.pending_security_ids.remove(&frn);
                     if existed {
-                        index
-                            .dir_modified_at
-                            .insert(parent_frn, std::time::Instant::now());
+                        index.mark_modified(parent_frn, now);
                     }
                 } else if reason & USN_REASON_RENAME_NEW_NAME != 0 {
                     // Rename/move: remove from old parent, add to new parent.
@@ -469,10 +470,9 @@ pub fn parse_usn_records(
                         })
                         .unwrap_or(true);
                     if location_changed {
-                        let now = std::time::Instant::now();
-                        index.dir_modified_at.insert(parent_frn, now);
+                        index.mark_modified(parent_frn, now);
                         if let Some((old_parent, _)) = old_location {
-                            index.dir_modified_at.insert(old_parent, now);
+                            index.mark_modified(old_parent, now);
                         }
                     }
                 } else {
@@ -502,9 +502,7 @@ pub fn parse_usn_records(
                         return Err(format!("name arena full while inserting FRN {frn}"));
                     }
                     if reason & USN_REASON_FILE_CREATE != 0 && structure_changed {
-                        index
-                            .dir_modified_at
-                            .insert(parent_frn, std::time::Instant::now());
+                        index.mark_modified(parent_frn, now);
                     }
                 }
 
@@ -657,6 +655,49 @@ mod tests {
         assert!(index.pending_additions.is_empty());
         assert!(!index.binary_dirty);
         assert!(index.dir_modified_at.is_empty());
+    }
+
+    /// Root (5) > `folder` (10) > `nested` (11) > `file.bin` (20).
+    fn nested_tree() -> VolumeIndex {
+        let mut index = VolumeIndex::empty('C');
+        assert!(index.insert_record(5, "", 5, true, false));
+        assert!(index.insert_record(10, "folder", 5, true, false));
+        assert!(index.insert_record(11, "nested", 10, true, false));
+        assert!(index.insert_record(20, "file.bin", 11, false, false));
+        index.dir_modified_at.clear();
+        index
+    }
+
+    fn assert_marked(index: &VolumeIndex, dirs: &[u64]) {
+        for dir in dirs {
+            assert!(index.dir_modified_at.contains_key(dir), "{dir} not marked");
+        }
+    }
+
+    #[test]
+    fn nested_delete_marks_every_ancestor() {
+        let mut index = nested_tree();
+        let data = named_record(20, 11, USN_REASON_FILE_DELETE, 0, "file.bin");
+        parse_usn_records(&data, &mut index, &mut 0, true).unwrap();
+        assert_marked(&index, &[11, 10, 5]);
+    }
+
+    #[test]
+    fn nested_create_marks_every_ancestor() {
+        let mut index = nested_tree();
+        let data = named_record(21, 11, USN_REASON_FILE_CREATE, 0, "new.bin");
+        parse_usn_records(&data, &mut index, &mut 0, true).unwrap();
+        assert_marked(&index, &[11, 10, 5]);
+    }
+
+    #[test]
+    fn move_marks_both_ancestor_chains() {
+        let mut index = nested_tree();
+        assert!(index.insert_record(12, "other", 5, true, false));
+        index.dir_modified_at.clear();
+        let data = named_record(20, 12, USN_REASON_RENAME_NEW_NAME, 0, "file.bin");
+        parse_usn_records(&data, &mut index, &mut 0, true).unwrap();
+        assert_marked(&index, &[12, 11, 10, 5]);
     }
 
     #[test]

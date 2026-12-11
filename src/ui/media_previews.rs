@@ -1,5 +1,6 @@
-//! Display switches for file thumbnails and folder previews in the grid.
-//! Turning them off only hides the images: caches and stored previews stay.
+//! Display switches for file thumbnails and folder previews.
+//! While a switch is off nothing of that kind is extracted or shown; stored
+//! previews stay until the user clears them in Appearance settings.
 use eframe::egui;
 
 pub(crate) const THUMBNAILS_KEY: &str = "show_thumbnails";

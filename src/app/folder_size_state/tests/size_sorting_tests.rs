@@ -68,12 +68,69 @@ fn retains_completed_sizes_after_lru_eviction_and_recalculates_invalidated_sizes
     state.batch_cache.pop(path);
     state.size_sorting.invalidate(path);
     state.batch_invalidation_epoch.insert(path.clone(), 2);
-    assert!(state.prepare_size_sort(&items, now, true));
+    // Measured again without re-sorting: the folder keeps its place.
+    assert!(!state.prepare_size_sort(&items, now, true));
     let (requested_path, _, epoch) = receiver.try_recv().unwrap();
     assert_eq!(&requested_path, path);
     assert_eq!(epoch, 2);
-    assert!(!state.size_sorting.sizes.contains_key(path));
+    assert_eq!(state.size_sorting.sizes.get(path), Some(&10));
+    assert!(!state.size_sorting.has_current_size(path));
     assert!(state.size_sorting.has_pending_sizes());
+}
+
+#[test]
+fn a_folder_measured_again_moves_only_if_its_size_changed() {
+    let mut state = test_state();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    state.batch_req_sender = sender;
+    let items: Vec<_> = (0..2).map(folder).collect();
+    let now = Instant::now();
+    state.prepare_size_sort(&items, now, true);
+    for item in &items {
+        state.batch_loading.remove(&item.path);
+        state.size_sorting.complete(&item.path, 10);
+    }
+    state.prepare_size_sort(&items, now, true);
+    receiver.try_iter().for_each(drop);
+    let path = &items[0].path;
+
+    state.size_sorting.invalidate(path);
+    assert!(state.size_sorting.has_pending_sizes());
+    // Same size: no re-sort at all.
+    state.size_sorting.complete(path, 10);
+    assert!(!state.prepare_size_sort(&items, now, true));
+    assert!(state.size_sorting.has_current_size(path));
+
+    // A different size re-sorts once.
+    state.size_sorting.invalidate(path);
+    state.size_sorting.complete(path, 99);
+    assert!(state.prepare_size_sort(&items, now, true));
+    assert_eq!(state.size_sorting.sizes.get(path), Some(&99));
+}
+
+#[test]
+fn sizes_being_measured_again_are_not_exported_as_current() {
+    let mut state = test_state();
+    let item = folder(0);
+    state.prepare_size_sort(std::slice::from_ref(&item), Instant::now(), true);
+    state.batch_loading.remove(&item.path);
+    state.size_sorting.complete(&item.path, 10);
+    assert_eq!(state.export_size_snapshot().len(), 1);
+    state.size_sorting.invalidate(&item.path);
+    assert!(state.export_size_snapshot().is_empty());
+}
+
+#[test]
+fn a_folder_left_by_the_listing_is_no_longer_stale() {
+    let mut state = test_state();
+    let item = folder(0);
+    state.prepare_size_sort(std::slice::from_ref(&item), Instant::now(), true);
+    state.batch_loading.remove(&item.path);
+    state.size_sorting.complete(&item.path, 10);
+    state.size_sorting.invalidate(&item.path);
+    assert!(state.size_sorting.has_pending_sizes());
+    state.prepare_size_sort(&[], Instant::now(), true);
+    assert!(!state.size_sorting.has_pending_sizes());
 }
 
 #[test]

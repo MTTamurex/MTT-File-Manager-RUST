@@ -35,7 +35,7 @@ impl ImageViewerApp {
         is_media: bool,
         size: u32,
     ) {
-        if !is_media || self.cache_manager.is_failed(&path) {
+        if !is_media || !self.show_thumbnails || self.cache_manager.is_failed(&path) {
             return;
         }
 

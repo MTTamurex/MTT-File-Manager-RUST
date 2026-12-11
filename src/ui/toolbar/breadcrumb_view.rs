@@ -3,6 +3,10 @@ use crate::domain::special_paths::COMPUTER_VIEW_ID;
 use crate::ui::{preview_panel::utils::truncate_text_to_fit, theme};
 use eframe::egui;
 
+/// Edge of the icon drawn before the computer root segment.
+pub(super) const ROOT_ICON_SIZE: f32 = 16.0;
+const ROOT_ICON_GAP: f32 = 4.0;
+
 #[derive(Debug, PartialEq)]
 enum Item {
     Segment(usize),
@@ -52,12 +56,15 @@ fn fit_segments(widths: &[f32], available: f32, link: f32, overflow: f32) -> Vec
 }
 
 /// `item_dragging`: file-view items are being dragged; releasing them over a
-/// segment drops them into that folder.
+/// segment drops them into that folder. `computer_icon` precedes the computer
+/// root segment's name.
 pub(super) fn render(
     ui: &mut egui::Ui,
     segments: &[(String, String)],
     item_dragging: bool,
+    computer_icon: Option<egui::TextureId>,
 ) -> Option<ToolbarAction> {
+    let icon_for = |target: &str| computer_icon.filter(|_| target == COMPUTER_VIEW_ID);
     let font = egui::TextStyle::Button.resolve(ui.style());
     let sep_font = egui::FontId::proportional(14.0);
     let measure = |text: &str, font: &egui::FontId| {
@@ -69,7 +76,10 @@ pub(super) fn render(
     let padding = ui.spacing().button_padding.x * 2.0;
     let widths: Vec<_> = segments
         .iter()
-        .map(|(name, _)| measure(name, &font) + padding)
+        .map(|(name, target)| {
+            let icon = icon_for(target).map_or(0.0, |_| ROOT_ICON_SIZE + ROOT_ICON_GAP);
+            measure(name, &font) + padding + icon
+        })
         .collect();
     let separator = measure("›", &sep_font);
     let link = separator + ui.spacing().item_spacing.x * 2.0;
@@ -98,7 +108,8 @@ pub(super) fn render(
                 } else {
                     theme::secondary_text_color(ui.ctx())
                 };
-                let response = button(ui, name, widths[*index], &font, color);
+                let icon = icon_for(target);
+                let response = button(ui, name, icon, widths[*index], &font, color);
                 if response.clicked() {
                     action = Some(navigation_action(target));
                 }
@@ -112,6 +123,7 @@ pub(super) fn render(
                 let response = button(
                     ui,
                     "…",
+                    None,
                     overflow_width,
                     &font,
                     theme::secondary_text_color(ui.ctx()),
@@ -122,7 +134,15 @@ pub(super) fn render(
                         ui.set_min_width(180.0);
                         for index in hidden.clone() {
                             let (name, target) = &segments[index];
-                            if ui.button(name).clicked() {
+                            let clicked = match icon_for(target) {
+                                Some(icon) => ui.add(egui::Button::image_and_text(
+                                    egui::Image::new((icon, egui::Vec2::splat(ROOT_ICON_SIZE))),
+                                    name,
+                                )),
+                                None => ui.button(name),
+                            }
+                            .clicked();
+                            if clicked {
                                 action = Some(navigation_action(target));
                             }
                         }
@@ -171,6 +191,7 @@ fn navigation_action(target: &str) -> ToolbarAction {
 fn button(
     ui: &mut egui::Ui,
     name: &str,
+    icon: Option<egui::TextureId>,
     width: f32,
     font: &egui::FontId,
     color: egui::Color32,
@@ -190,7 +211,22 @@ fn button(
                 .rect_stroke(rect, 3.0, visuals.bg_stroke, egui::StrokeKind::Inside);
         }
     }
-    let text_rect = rect.shrink2(egui::vec2(ui.spacing().button_padding.x, 0.0));
+    let mut text_rect = rect.shrink2(egui::vec2(ui.spacing().button_padding.x, 0.0));
+    if let Some(icon) = icon {
+        let icon_rect = egui::Rect::from_min_size(
+            egui::pos2(text_rect.left(), rect.center().y - ROOT_ICON_SIZE * 0.5),
+            egui::Vec2::splat(ROOT_ICON_SIZE),
+        );
+        ui.painter()
+            .with_clip_rect(rect.intersect(ui.clip_rect()))
+            .image(
+                icon,
+                icon_rect,
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+        text_rect.min.x = (icon_rect.right() + ROOT_ICON_GAP).min(text_rect.right());
+    }
     let text = truncate_text_to_fit(name, text_rect.width().max(0.0), font, ui);
     ui.painter()
         .with_clip_rect(rect.intersect(ui.clip_rect()))
@@ -238,7 +274,7 @@ mod tests {
                 );
                 trail.spacing_mut().item_spacing.x = 2.0;
                 trail.set_clip_rect(bounds);
-                action = render(&mut trail, segments, false);
+                action = render(&mut trail, segments, false, None);
                 assert!(trail.min_rect().right() <= bounds.right() + 0.01);
                 assert!(trail.min_rect().bottom() <= bounds.bottom() + 0.01);
             },
@@ -290,6 +326,40 @@ mod tests {
         assert!(
             matches!(navigation_action(r"D:\"), ToolbarAction::Navigate(path) if path == r"D:\")
         );
+    }
+
+    #[test]
+    fn computer_root_draws_its_icon_before_the_name() {
+        let icon = egui::TextureId::User(7);
+        let segments = vec![
+            ("This PC".into(), COMPUTER_VIEW_ID.into()),
+            ("Archive (D:)".into(), r"D:\".into()),
+        ];
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.horizontal(|ui| render(ui, &segments, false, Some(icon)));
+        });
+        let meshes: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id == icon => Some(mesh.calc_bounds()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(meshes.len(), 1, "only the computer root carries the icon");
+        let text_left = |name: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == name => Some(text.pos.x),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert!(meshes[0].right() <= text_left("This PC"));
+        assert!(meshes[0].right() < text_left("Archive (D:)"));
     }
 
     #[test]

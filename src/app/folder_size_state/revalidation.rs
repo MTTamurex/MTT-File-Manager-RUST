@@ -144,12 +144,18 @@ impl FolderSizeState {
     /// re-requested every frame) but do no work, so they must not hold back
     /// work-sensitive maintenance such as the working-set trim.
     pub fn has_in_flight_batch_requests(&self) -> bool {
-        self.batch_loading.iter().any(|path| {
-            !self
+        self.batch_loading
+            .iter()
+            .any(|path| self.is_batch_request_in_flight(path))
+    }
+
+    /// A batch query for the folder is running, not parked after a failure.
+    pub(crate) fn is_batch_request_in_flight(&self, folder_path: &PathBuf) -> bool {
+        self.batch_loading.contains(folder_path)
+            && !self
                 .pending_revalidation
-                .get(path)
+                .get(folder_path)
                 .is_some_and(|revalidation| revalidation.release_batch_loading)
-        })
     }
 
     pub fn cancel_revalidation(&mut self, folder_path: &PathBuf) {

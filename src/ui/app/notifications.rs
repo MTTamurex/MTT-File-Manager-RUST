@@ -433,28 +433,7 @@ pub fn render_notifications(app: &mut ImageViewerApp, ctx: &egui::Context) {
         );
 
         if cancelled {
-            let cancelled_session = progress.session;
-            app.bulk_thumbnail_scanning
-                .store(false, std::sync::atomic::Ordering::Relaxed);
-            app.bulk_thumbnail_session
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let removed = app
-                .thumbnail_queue
-                .cancel_bulk_scan_session(cancelled_session);
-            app.bulk_thumbnail_total
-                .store(0, std::sync::atomic::Ordering::Relaxed);
-            app.bulk_thumbnail_completed
-                .store(0, std::sync::atomic::Ordering::Relaxed);
-            crate::workers::thumbnail::clear_bulk_thumbnail_progress_for_session(
-                &app.bulk_thumbnail_progress,
-                cancelled_session,
-            );
-            app.bulk_thumbnail_was_scanning = false;
-            log::info!(
-                "Bulk thumbnail scan cancelled: session={} queued_removed={}",
-                cancelled_session,
-                removed
-            );
+            app.cancel_bulk_thumbnail_scan(progress.session);
             ctx.request_repaint();
         }
     }

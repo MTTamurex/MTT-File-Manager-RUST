@@ -26,6 +26,11 @@ pub const MAX_RESULT_ITEMS: usize = 10_000;
 /// Maximum number of paths in a CheckPathsModified request.
 pub const MAX_CHECK_PATHS: usize = 64;
 
+/// CheckPathsModified remembers a directory's last change for at least this
+/// many seconds; older changes are forgotten. A client must not ask about a
+/// longer window, or it would take "forgotten" for "unchanged".
+pub const PATH_MODIFICATION_RETENTION_SECS: u32 = 600;
+
 /// Error text for a folder-size request that arrives while the client's
 /// access scope of the drive is being built or brought up to date in the
 /// background. The folder was not refused: clients retry shortly.

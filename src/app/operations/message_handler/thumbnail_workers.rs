@@ -232,25 +232,26 @@ impl ImageViewerApp {
                 .remove(folder_path);
         }
 
-        let preview_requests: Vec<_> = if self.uses_conservative_folder_preview_policy() {
-            // Avoid a background composition burst. Visible slots request previews
-            // on demand so work remains bounded as large folder/tag views load.
-            Vec::new()
-        } else {
-            cover_updates
-                .iter()
-                .filter_map(|(folder_path, cover_opt)| {
-                    let cover_path = cover_opt.as_ref()?;
-                    if self.cache_manager.has_folder_preview(folder_path)
-                        || self.cache_manager.is_folder_preview_loading(folder_path)
-                        || !self.is_folder_preview_result_relevant(folder_path)
-                    {
-                        return None;
-                    }
-                    Some((folder_path.clone(), cover_path.clone()))
-                })
-                .collect()
-        };
+        let preview_requests: Vec<_> =
+            if !self.show_folder_previews || self.uses_conservative_folder_preview_policy() {
+                // Avoid a background composition burst. Visible slots request previews
+                // on demand so work remains bounded as large folder/tag views load.
+                Vec::new()
+            } else {
+                cover_updates
+                    .iter()
+                    .filter_map(|(folder_path, cover_opt)| {
+                        let cover_path = cover_opt.as_ref()?;
+                        if self.cache_manager.has_folder_preview(folder_path)
+                            || self.cache_manager.is_folder_preview_loading(folder_path)
+                            || !self.is_folder_preview_result_relevant(folder_path)
+                        {
+                            return None;
+                        }
+                        Some((folder_path.clone(), cover_path.clone()))
+                    })
+                    .collect()
+            };
 
         for (folder_path, cover_path) in preview_requests {
             if !self

@@ -33,6 +33,7 @@ pub(super) fn test_state() -> FolderSizeState {
         batch_loading: FxHashSet::default(),
         batch_progress: Default::default(),
         batch_request_epochs: Default::default(),
+        size_request_started: Default::default(),
         batch_cache: LruCache::new(NonZeroUsize::new(8).unwrap()),
         pending_revalidation: HashMap::new(),
         pending_revalidation_next_deadline: None,

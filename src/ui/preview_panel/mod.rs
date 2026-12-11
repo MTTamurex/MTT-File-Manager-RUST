@@ -144,7 +144,11 @@ pub fn render_preview_panel(
             // PERFORMANCE: Use is_media() method to avoid registry lookups
             let is_media = is_ts_video || file.is_media();
 
-            let texture = if is_failed || !is_media {
+            // Switched-off thumbnails leave the type icon (video still plays).
+            let texture = if is_failed
+                || !is_media
+                || !crate::ui::media_previews::thumbnails_enabled(ui.ctx())
+            {
                 None
             } else if let Some(tex) = selected_thumbnail {
                 Some(tex.clone())

@@ -89,7 +89,7 @@ impl ThumbnailDiskCache {
 
         {
             // M-17: Use writer connection so reader is always free for concurrent thumbnail lookups.
-            let db = self.writer.lock();
+            let db = self.write_lock();
 
             // M-15: ROWID modular sampling — O(log n) via rowid index instead of O(n log n).
             // Starts at a random rowid offset and scans forward; may return < limit near the
@@ -160,7 +160,7 @@ impl ThumbnailDiskCache {
 
         let mut removed = 0;
         // H-5: rusqlite Transaction — auto-rollback on error/panic
-        let mut db = self.writer.lock();
+        let mut db = self.write_lock();
         if let Ok(tx) = db.transaction() {
             if !orphan_thumbs.is_empty() {
                 removed += Self::execute_batch_delete(&tx, CacheTable::Thumbnails, &orphan_thumbs);
@@ -176,6 +176,7 @@ impl ThumbnailDiskCache {
                     CacheTable::FolderPreviewVariants,
                     &orphan_folder_previews,
                 );
+                removed += Self::delete_orphan_covers(&tx);
             }
             if let Err(e) = tx.commit() {
                 log::error!("[GC] Incremental: transaction commit failed: {:?}", e);
@@ -188,9 +189,22 @@ impl ThumbnailDiskCache {
         removed
     }
 
-    /// Runs VACUUM explicitly (heavy operation, call rarely).
+    /// Cover records of folders that no longer have a stored preview.
+    fn delete_orphan_covers(db: &Connection) -> usize {
+        db.execute(
+            "DELETE FROM folder_preview_covers
+             WHERE folder_path NOT IN (SELECT folder_path FROM folder_preview_variants)",
+            [],
+        )
+        .unwrap_or(0)
+    }
+
+    /// Runs VACUUM explicitly (heavy operation, call rarely). Goes through the
+    /// clear path, so the shared writer stays free for UI invalidations.
+    /// True once VACUUM succeeded: a log still held by a reader is truncated
+    /// by a later checkpoint, so retrying the whole rewrite gains nothing.
     pub fn run_vacuum(&self) -> bool {
-        self.writer.lock().execute("VACUUM", []).is_ok()
+        self.clear_rows(&[]).is_ok_and(|outcome| outcome.vacuumed)
     }
 
     /// Full GC: scans all cache rows. Use sparingly.
@@ -202,7 +216,7 @@ impl ThumbnailDiskCache {
 
         {
             // M-17: Use writer connection so the reader stays free for thumbnail lookups.
-            let db = self.writer.lock();
+            let db = self.write_lock();
 
             all_entries = db
                 .prepare("SELECT id, path FROM thumbnails WHERE path IS NOT NULL")
@@ -253,7 +267,7 @@ impl ThumbnailDiskCache {
 
         let mut removed = 0;
         // H-5: rusqlite Transaction — auto-rollback on error/panic
-        let mut db = self.writer.lock();
+        let mut db = self.write_lock();
         if let Ok(tx) = db.transaction() {
             if !orphan_thumbs.is_empty() {
                 removed += Self::execute_batch_delete(&tx, CacheTable::Thumbnails, &orphan_thumbs);
@@ -269,6 +283,7 @@ impl ThumbnailDiskCache {
                     CacheTable::FolderPreviewVariants,
                     &orphan_folder_previews,
                 );
+                removed += Self::delete_orphan_covers(&tx);
             }
             if let Err(e) = tx.commit() {
                 log::error!("[GC] Full GC: transaction commit failed: {:?}", e);

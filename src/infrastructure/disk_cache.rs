@@ -15,6 +15,8 @@ use crate::domain::thumbnail::MAX_THUMBNAIL_SIDE;
 use super::db_utils;
 
 mod cleanup;
+mod clear;
+pub use clear::ClearOutcome;
 mod folder_previews;
 pub use folder_previews::{FolderPreviewPixels, FolderPreviewSource};
 #[cfg(test)]
@@ -22,6 +24,8 @@ mod compatibility_tests;
 mod gc;
 mod thumbnail_freshness;
 mod thumbnails_repo;
+mod write_gate;
+pub(crate) use write_gate::is_busy_write_error;
 
 // Bumped 3 -> 4: composed previews are now stored as lossy WebP (q90) instead of
 // lossless — several times faster to decode on the warm path. Old lossless rows
@@ -97,6 +101,8 @@ pub struct ThumbnailDiskCache {
     /// True when the active writer connection is the primary on-disk database.
     /// False for a temp/in-memory fallback.
     on_primary_path: bool,
+    /// On-disk file the writer uses (primary or temp fallback); None in memory.
+    active_db_path: Option<PathBuf>,
 }
 
 impl ThumbnailDiskCache {
@@ -204,6 +210,16 @@ impl ThumbnailDiskCache {
         // 3. Schema Migrations (Run on Writer)
         Self::run_migrations(&writer_conn, &cache_dir);
         log_step!("migrations");
+        // Migrations above may wait the default 5 s. Later writes are only
+        // cache: one that finds the file held by another app window (a clear
+        // there) gives up quickly instead of holding the shared writer, which
+        // UI removals also need.
+        if let Err(error) = writer_conn.busy_timeout(write_gate::BRIEF_WAIT) {
+            log::warn!(
+                "[Cache] Could not shorten the writer busy timeout: {:?}",
+                error
+            );
+        }
 
         let writer = Arc::new(Mutex::new(writer_conn));
         let reader = if let Some(reader_conn) = reader_conn {
@@ -228,6 +244,7 @@ impl ThumbnailDiskCache {
             reader,
             cache_dir,
             on_primary_path,
+            active_db_path,
         })
     }
 
@@ -253,6 +270,7 @@ impl ThumbnailDiskCache {
             reader,
             cache_dir,
             on_primary_path: false,
+            active_db_path: None,
         })
     }
 

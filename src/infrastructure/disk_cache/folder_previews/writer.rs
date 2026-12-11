@@ -4,7 +4,7 @@ use super::{
 };
 use crate::domain::folder_appearance::FolderAppearance;
 use crate::domain::folder_preview_validity::FolderPreviewValidity;
-use rusqlite::params;
+use rusqlite::{params, TransactionBehavior};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -131,7 +131,7 @@ impl ThumbnailDiskCache {
         }
 
         {
-            let db = self.writer.lock();
+            let db = self.write_lock();
             if validity.is_some_and(|token| !token.is_current())
                 || preserves_larger_variant(&db, path, version, bucket, fingerprint)
             {
@@ -151,22 +151,44 @@ impl ThumbnailDiskCache {
             return true;
         }
         // Metadata I/O and compression must not hold the shared SQLite writer lock.
-        let db = self.writer.lock();
-        if validity.is_some_and(|token| !token.is_current())
-            || preserves_larger_variant(&db, path, version, bucket, fingerprint)
-        {
+        let mut db = self.write_lock();
+        if validity.is_some_and(|token| !token.is_current()) {
+            return true;
+        }
+        // The preview and its cover record are stored together or not at all;
+        // IMMEDIATE reports a file held by another window before either.
+        let Ok(tx) = db.transaction_with_behavior(TransactionBehavior::Immediate) else {
+            return true;
+        };
+        if preserves_larger_variant(&tx, path, version, bucket, fingerprint) {
             return true;
         }
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as i64;
-        let _ = db.execute(
-            "INSERT OR REPLACE INTO folder_preview_variants
-             (folder_path, data, width, height, bucket_size, format_version, created_at, source_fingerprint)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            params![path.to_string_lossy(), data.to_vec(), width, height, bucket, version, now, fingerprint],
-        );
+        let stored = tx
+            .execute(
+                "INSERT OR REPLACE INTO folder_preview_variants
+                 (folder_path, data, width, height, bucket_size, format_version, created_at, source_fingerprint)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                params![path.to_string_lossy(), data.to_vec(), width, height, bucket, version, now, fingerprint],
+            )
+            // Stored the same way as `thumbnails.path`, so clears can match them.
+            .and_then(|_| match source.and_then(FolderPreviewSource::cover) {
+                Some(cover) => tx.execute(
+                    "INSERT OR REPLACE INTO folder_preview_covers (folder_path, cover_path) VALUES (?, ?)",
+                    params![path.to_string_lossy(), cover.to_string_lossy()],
+                ),
+                None => tx.execute(
+                    "DELETE FROM folder_preview_covers WHERE folder_path = ?",
+                    params![path.to_string_lossy()],
+                ),
+            })
+            .and_then(|_| tx.commit());
+        if let Err(error) = stored {
+            log::debug!("[FOLDER PREVIEW CACHE] Preview not stored: {error}");
+        }
         true
     }
 }

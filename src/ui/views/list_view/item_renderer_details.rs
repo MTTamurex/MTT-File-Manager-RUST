@@ -126,7 +126,10 @@ pub(crate) fn render_item_tooltip(
                                     return;
                                 }
                                 // Thumbnail preview for media files
-                                if !item.is_dir && item.is_media() {
+                                if !item.is_dir
+                                    && item.is_media()
+                                    && crate::ui::media_previews::thumbnails_enabled(ui.ctx())
+                                {
                                     if let Some(tex) = ctx.texture_cache.get(&item.path).cloned() {
                                         crate::ui::views::file_tooltip::media_preview(ui, &tex);
                                     }

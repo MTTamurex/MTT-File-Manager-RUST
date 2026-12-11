@@ -1,5 +1,5 @@
 use crate::domain::file_entry::{SortMode, ViewMode};
-use crate::domain::special_paths::{COMPUTER_VIEW_ID, RECYCLE_BIN_VIEW_ID};
+use crate::domain::special_paths::{tag_id_from_view_path, COMPUTER_VIEW_ID, RECYCLE_BIN_VIEW_ID};
 use crate::ui::svg_icons::SvgIconManager;
 use crate::ui::theme;
 use crate::ui::widgets;
@@ -97,19 +97,23 @@ pub fn render_toolbar(
 
         ui.separator();
 
-        // Home / Computer
-        if widgets::icon_button(
-            ui,
-            svg_manager,
-            theme::ICON_HOME,
-            &t!("toolbar.home"),
-            computer_icon,
-        )
-        .clicked()
-            && !_is_renaming
-        {
-            action = Some(ToolbarAction::NavigateToComputer);
-        }
+        // The computer root breadcrumb carries this icon; fall back to the
+        // pack's "home" glyph when the shell icon is unavailable.
+        let computer_icon = computer_icon.map(|texture| texture.id()).or_else(|| {
+            let color = if ui.visuals().dark_mode {
+                [220, 220, 220, 255]
+            } else {
+                [60, 60, 60, 255]
+            };
+            svg_manager
+                .get_icon(
+                    ui.ctx(),
+                    "home",
+                    breadcrumb_view::ROOT_ICON_SIZE as u32,
+                    color,
+                )
+                .map(|texture| texture.id())
+        });
 
         // 2. RIGHT-SIDE ELEMENTS (RIGHT -> LEFT)
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -433,18 +437,39 @@ pub fn render_toolbar(
             } else {
                 addr_ui.spacing_mut().item_spacing.x = 2.0;
 
-                if let Some(display) = current_path_display_override {
+                if let Some(display) = current_path_display_override
+                    .filter(|_| tag_id_from_view_path(current_path).is_some())
+                {
+                    let segments = [
+                        (t!("nav.computer").to_string(), COMPUTER_VIEW_ID.to_owned()),
+                        (display.to_owned(), current_path.to_owned()),
+                    ];
+                    if let Some(navigation) = breadcrumb_view::render(
+                        &mut addr_ui,
+                        &segments,
+                        is_item_dragging,
+                        computer_icon,
+                    ) {
+                        action = Some(navigation);
+                    }
+                } else if let Some(display) = current_path_display_override {
                     addr_ui.label(
                         egui::RichText::new(display)
                             .size(13.0)
                             .color(theme::text_color(addr_ui.ctx())),
                     );
                 } else if current_path == COMPUTER_VIEW_ID {
-                    addr_ui.label(
-                        egui::RichText::new(t!("nav.computer"))
-                            .size(13.0)
-                            .color(theme::text_color(addr_ui.ctx())),
-                    );
+                    // Same widget as the computer root inside longer trails,
+                    // so icon spacing and font match.
+                    let segments = [(t!("nav.computer").to_string(), COMPUTER_VIEW_ID.to_owned())];
+                    if let Some(navigation) = breadcrumb_view::render(
+                        &mut addr_ui,
+                        &segments,
+                        is_item_dragging,
+                        computer_icon,
+                    ) {
+                        action = Some(navigation);
+                    }
                 } else if current_path == RECYCLE_BIN_VIEW_ID {
                     addr_ui.label(
                         egui::RichText::new(t!("nav.recycle_bin"))
@@ -460,9 +485,12 @@ pub fn render_toolbar(
                         cloud_roots,
                         disks,
                     );
-                    if let Some(navigation) =
-                        breadcrumb_view::render(&mut addr_ui, &segments, is_item_dragging)
-                    {
+                    if let Some(navigation) = breadcrumb_view::render(
+                        &mut addr_ui,
+                        &segments,
+                        is_item_dragging,
+                        computer_icon,
+                    ) {
                         action = Some(navigation);
                     }
                 }

@@ -20,6 +20,7 @@ macro_rules! debug_log {
     }};
 }
 
+mod app_data_changes;
 mod cloud_status_events;
 mod delete_events;
 mod dual_panel_events;

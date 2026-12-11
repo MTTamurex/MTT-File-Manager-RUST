@@ -58,11 +58,11 @@ impl VolumeIndex {
         let now = std::time::Instant::now();
         for &parent in old_buckets.iter().filter(|p| !new_buckets.contains(p)) {
             self.children.remove_child(parent, frn);
-            self.dir_modified_at.insert(parent, now);
+            self.mark_modified(parent, now);
         }
         for &parent in new_buckets.iter().filter(|p| !old_buckets.contains(p)) {
             self.children.add_child(parent, frn);
-            self.dir_modified_at.insert(parent, now);
+            self.mark_modified(parent, now);
         }
 
         self.records.insert(

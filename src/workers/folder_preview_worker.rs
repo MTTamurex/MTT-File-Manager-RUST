@@ -391,8 +391,11 @@ pub fn spawn_folder_preview_worker(
                     bucket_size,
                     io_priority,
                     &empty_deletions,
+                    &validity,
                 );
                 let (mut rgba_data, width, height, should_cache) = match compose_result {
+                    // Same as an invalidated request in the queue: no result.
+                    ComposeOutcome::Cancelled => continue,
                     ComposeOutcome::Success(data) => (data.0, data.1, data.2, true),
                     ComposeOutcome::NoMedia => {
                         let empty = composer.compose_empty_for_size(bucket_size);
@@ -485,10 +488,14 @@ enum ComposeOutcome {
     /// A pre-discovered cover path failed extraction. Do not cache the empty
     /// placeholder because the cover DB may be stale and will be revalidated.
     KnownCoverUnavailable,
+    /// The request was invalidated (for example folder previews were switched
+    /// off) before its cover image was extracted or stored.
+    Cancelled,
 }
 
 /// PRIMARY: Find a media file inside the folder, extract its thumbnail via the
 /// 5-stage pipeline, then compose with folder back/front layers.
+#[allow(clippy::too_many_arguments)]
 fn try_custom_compose(
     folder_path: &Path,
     cover_path: Option<&Path>,
@@ -497,6 +504,7 @@ fn try_custom_compose(
     bucket_size: u32,
     priority: crate::infrastructure::io_priority::IOPriority,
     empty_deletions: &dashmap::DashMap<PathBuf, ()>,
+    validity: &crate::domain::folder_preview_validity::FolderPreviewValidity,
 ) -> ComposeOutcome {
     let compose_start = Instant::now();
 
@@ -540,6 +548,9 @@ fn try_custom_compose(
     //    which the idle 512 px compose then rejected — forcing a second read of
     //    the cover media from the HDD/virtual drive on every scroll→idle pass.
     let extract_bucket = bucket_size.max(crate::ui::theme::MIN_GRID_THUMBNAIL_BUCKET);
+    if !validity.is_current() {
+        return ComposeOutcome::Cancelled;
+    }
     let outcome =
         crate::workers::thumbnail::extraction::generate_thumbnail_hybrid_detailed_with_target(
             &media_path,
@@ -577,6 +588,10 @@ fn try_custom_compose(
         }
     };
 
+    // Extraction can take long; the switch may have been turned off meanwhile.
+    if !validity.is_current() {
+        return ComposeOutcome::Cancelled;
+    }
     if let Err(err) = disk_cache.put(
         &media_path,
         media_modified.unwrap_or(UNIX_EPOCH),

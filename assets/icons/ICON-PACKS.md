@@ -109,7 +109,7 @@ in `src/embedded_assets/icon_packs.rs`; a missing file fails the build.
 | `refresh` | `refresh-cw` | `arrow-clockwise` | `arrow_clockwise` | `refresh` | `refresh` |
 | `rename` | `pencil` | `pencil-simple` | `rename` | `pencil` | `pen` |
 | `search` | `search` | `magnifying-glass` | `search` | `search` | `magnifer` |
-| `search_computer` | `scan-search` | `binoculars` | `globe_search` | `device-desktop-search` | `binoculars` |
+| `search_computer` | `scan-search` | `binoculars` | `globe_search` | `device-desktop-search` | `database-search` |
 | `select_all` | `list-checks` | `selection-all` | `select_all_on` | `select-all` | `checklist` |
 | `select_none` | `list-x` | `selection-slash` | `select_all_off` | `deselect` | `list-cross` |
 | `settings` | `settings` | `gear` | `settings` | `settings` | `settings` |

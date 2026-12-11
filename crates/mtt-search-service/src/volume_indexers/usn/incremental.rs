@@ -229,7 +229,7 @@ pub(super) fn run_incremental(
                 let _trim_exclusion = crate::memory_trim::begin_trim_exclusion();
                 let metrics =
                     super::volume_io::with_volume(drive_letter, &shutdown, |volume_handle| {
-                        let record_size = crate::mft_reader::query_mft_geometry_pub(volume_handle)?;
+                        let geometry = crate::mft_reader::query_record_geometry(volume_handle)?;
                         let mut size_updates = Vec::with_capacity(pending_frns.len());
                         let mut unresolved_frns = Vec::new();
                         for &frn in &pending_frns {
@@ -239,7 +239,7 @@ pub(super) fn run_incremental(
                             if let Some(metrics) = crate::mft_reader::read_single_file_metrics(
                                 volume_handle,
                                 frn,
-                                record_size,
+                                geometry,
                             ) {
                                 size_updates.push((frn, metrics));
                             } else {
@@ -332,7 +332,9 @@ pub(super) fn run_incremental(
 
             {
                 let mut vol = handle.write();
-                vol.prune_old_modifications(std::time::Duration::from_secs(600));
+                vol.prune_old_modifications(std::time::Duration::from_secs(
+                    mtt_search_protocol::PATH_MODIFICATION_RETENTION_SECS.into(),
+                ));
                 vol.dir_modified_at.shrink_to_fit();
             }
 

@@ -63,6 +63,10 @@ impl FolderPreviewSource {
         &self.fingerprint
     }
 
+    pub(super) fn cover(&self) -> Option<&Path> {
+        self.cover.as_deref()
+    }
+
     pub fn is_current(&self) -> bool {
         Self::capture(&self.folder, self.cover.as_deref())
             .is_some_and(|source| source.fingerprint == self.fingerprint)

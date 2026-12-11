@@ -520,7 +520,7 @@ impl ImageViewerApp {
         // Re-queue the folder for composition WITHOUT invalidating the GPU
         // cache — the old placeholder stays visible until the worker produces
         // the new preview, avoiding any visible flicker.
-        if !successful_thumb_paths.is_empty() {
+        if self.show_folder_previews && !successful_thumb_paths.is_empty() {
             let followup_index = FolderCoverFollowupIndex::new(self.all_items.as_ref().as_slice());
             let followups = folder_cover_followups(&successful_thumb_paths, &followup_index);
 

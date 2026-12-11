@@ -63,6 +63,7 @@ pub mod pinned_folder_ops;
 pub(crate) mod pinned_tab_navigation;
 pub mod preferences;
 mod preview_lifecycle;
+mod preview_switch_ops;
 mod properties_windows;
 pub(crate) mod quick_access_ops;
 pub mod rectangle_selection;

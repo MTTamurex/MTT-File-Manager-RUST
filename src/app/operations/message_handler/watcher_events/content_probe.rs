@@ -21,10 +21,14 @@ impl ImageViewerApp {
         if crate::infrastructure::onedrive::is_cloud_sync_path(&path) {
             return;
         }
-        self.watcher_fallback_last_probe = Instant::now();
-        let Some((pending, threshold)) = self
-            .folder_size_state
-            .prepare_content_probe(&path, Instant::now())
+        let now = Instant::now();
+        self.watcher_fallback_last_probe = now;
+        // Unchecked for longer than the service remembers changes: measure
+        // again instead of trusting a probe that would find nothing.
+        for unverifiable in self.folder_size_state.unverifiable_sizes(&path, now) {
+            self.invalidate_folder_size_cache(&unverifiable);
+        }
+        let Some((pending, threshold)) = self.folder_size_state.prepare_content_probe(&path, now)
         else {
             return;
         };
@@ -51,16 +55,20 @@ impl ImageViewerApp {
         &mut self,
         result: ConsistencyProbeResult,
     ) {
-        if !self
-            .folder_size_state
-            .finish_content_probe(&result.path, result.content_check_succeeded)
-        {
+        // Folders measured moments ago wait (see `finish_content_probe`): a
+        // folder under constant writes must not be reloaded on every probe.
+        let now = Instant::now();
+        let Some(paths) = self.folder_size_state.finish_content_probe(
+            &result.path,
+            result.content_check_succeeded,
+            &result.changed_folder_contents,
+            now,
+        ) else {
             return;
-        }
+        };
         // This mode has no disk listing signature or disappearance information.
         // Never treat it as listing drift. Even after navigation, invalidate the
         // queried cached sizes so returning to that folder cannot reuse old totals.
-        let paths = result.changed_folder_contents;
         if paths.is_empty() {
             return;
         }
@@ -75,7 +83,7 @@ impl ImageViewerApp {
             }
             self.invalidate_folder_size_cache(path);
         }
-        self.invalidate_content_ancestor_sizes(&paths);
+        self.invalidate_due_ancestor_sizes(&paths, now);
         super::super::panel_tab_cache::invalidate_cached_panel_tab_listings_for_paths(self, &paths);
         self.ui_ctx.request_repaint();
     }

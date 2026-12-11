@@ -20,6 +20,7 @@ pub use security_scan::read_dir_security_ids_sequential;
 
 mod file_links;
 mod file_metrics;
+mod record_metrics;
 mod security_id;
 mod security_scan;
 #[cfg(test)]
@@ -673,18 +674,33 @@ fn stat_file_size_fallback(
     }
 }
 
-fn metrics_by_file_id(volume: HANDLE, frn: u64, record_size: usize) -> Option<FileMetrics> {
+fn metrics_by_file_id(
+    volume: HANDLE,
+    frn: u64,
+    record_size: usize,
+    cluster_size: Option<u64>,
+) -> Option<FileMetrics> {
     // Index keys intentionally omit the NTFS sequence. OpenFileById does not:
     // reconstruct the complete current reference from the matching base record.
     let mut buffer = vec![0u8; OUTPUT_HEADER + record_size];
     let len = fetch_mft_record(volume, frn, record_size, &mut buffer).ok()??;
-    let reference =
-        file_metrics::reference_from_record(frn, &buffer[OUTPUT_HEADER..OUTPUT_HEADER + len])?;
-    file_metrics::read_by_reference(volume, reference)
+    let base = &buffer[OUTPUT_HEADER..OUTPUT_HEADER + len];
+    if let Some(metrics) = file_metrics::reference_from_record(frn, base)
+        .and_then(|reference| file_metrics::read_by_reference(volume, reference))
+    {
+        return Some(metrics);
+    }
+    // The file's DACL may deny the service (folders private to their user);
+    // its MFT records never do.
+    let mut extension = vec![0u8; OUTPUT_HEADER + record_size];
+    record_metrics::metrics_from_records(frn, base, cluster_size, |extension_frn| {
+        let len = fetch_mft_record(volume, extension_frn, record_size, &mut extension).ok()??;
+        Some(extension[OUTPUT_HEADER..OUTPUT_HEADER + len].to_vec())
+    })
 }
 
 fn size_by_file_id(volume: HANDLE, frn: u64, record_size: usize) -> Option<u64> {
-    metrics_by_file_id(volume, frn, record_size).map(|metrics| metrics.logical_size)
+    metrics_by_file_id(volume, frn, record_size, None).map(|metrics| metrics.logical_size)
 }
 
 /// Read the size of a single file by FRN using FSCTL_GET_NTFS_FILE_RECORD.
@@ -698,14 +714,37 @@ pub fn read_single_file_size(volume: HANDLE, frn: u64, record_size: u32) -> Opti
 }
 
 /// Read logical and physical stream metrics for an incremental update.
-pub fn read_single_file_metrics(volume: HANDLE, frn: u64, record_size: u32) -> Option<FileMetrics> {
-    metrics_by_file_id(volume, frn, record_size as usize)
+pub fn read_single_file_metrics(
+    volume: HANDLE,
+    frn: u64,
+    geometry: RecordGeometry,
+) -> Option<FileMetrics> {
+    metrics_by_file_id(
+        volume,
+        frn,
+        geometry.record_size as usize,
+        Some(geometry.cluster_size),
+    )
 }
 
 /// Public wrapper to query the MFT record size for a volume.
 /// Returns `bytes_per_file_record` on success.
 pub fn query_mft_geometry_pub(volume: HANDLE) -> Result<u32, String> {
     query_mft_geometry(volume).map(|g| g.bytes_per_file_record)
+}
+
+/// What reading one file's metrics needs to know about its volume.
+#[derive(Clone, Copy, Debug)]
+pub struct RecordGeometry {
+    pub record_size: u32,
+    pub cluster_size: u64,
+}
+
+pub fn query_record_geometry(volume: HANDLE) -> Result<RecordGeometry, String> {
+    query_mft_geometry(volume).map(|g| RecordGeometry {
+        record_size: g.bytes_per_file_record,
+        cluster_size: u64::from(g.bytes_per_cluster),
+    })
 }
 
 // ── Bulk MFT reader ─────────────────────────────────────────────────────
@@ -1545,7 +1584,9 @@ where
             if should_stop() {
                 return Err("MFT size scan cancelled by volume removal".to_string());
             }
-            if let Some(metrics) = metrics_by_file_id(handle, frn, record_size) {
+            if let Some(metrics) =
+                metrics_by_file_id(handle, frn, record_size, Some(cluster_size as u64))
+            {
                 precise_file_id += 1;
                 match size_updates.binary_search_by_key(&frn, |(record_frn, _)| *record_frn) {
                     Ok(pos) => size_updates[pos].1 = metrics,
@@ -1802,7 +1843,9 @@ where
                 continue;
             }
 
-            if let Some(metrics) = metrics_by_file_id(handle, frn, record_size) {
+            if let Some(metrics) =
+                metrics_by_file_id(handle, frn, record_size, Some(cluster_size as u64))
+            {
                 if let Some(rec) = index.records.get_mut(&frn) {
                     rec.size = metrics.logical_size;
                     rec.allocated_size = metrics.allocated_size;

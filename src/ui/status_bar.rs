@@ -120,7 +120,8 @@ pub fn render_status_bar(
             }
 
             // === BULK THUMBNAIL SCAN button ===
-            if !is_computer_view {
+            // Hidden while thumbnails are switched off: nothing would use them.
+            if !is_computer_view && crate::ui::media_previews::thumbnails_enabled(ui.ctx()) {
                 ui.scope(|ui| {
                     if bulk_scan_active {
                         ui.disable();

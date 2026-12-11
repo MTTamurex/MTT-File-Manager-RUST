@@ -542,6 +542,21 @@ impl ImageViewerApp {
                             internal_cache_root_norm,
                             internal_cache_root_prefix,
                         ) {
+                            // Never reloaded (see `app_data_changes`), but a
+                            // file shown there still gets its size re-read.
+                            if is_modify_event
+                                && !is_name_change
+                                && super::app_data_changes::current_folder_is_app_data(
+                                    current_path_norm,
+                                    internal_cache_root_norm,
+                                    internal_cache_root_prefix,
+                                )
+                                && path.parent().is_some_and(|parent| {
+                                    Self::normalize_for_match(parent) == current_path_norm
+                                })
+                            {
+                                self.note_app_data_file_change(&Self::clean_path(path));
+                            }
                             continue;
                         }
 

@@ -244,11 +244,19 @@ fn thumbnail_cache_writer_loop(
             request.width,
             request.height,
         ) {
-            log::error!(
-                "[Thumbnail-CACHE] PUT FAILED for {:?}: {:?}",
-                request.path.file_name(),
-                e
-            );
+            if crate::infrastructure::disk_cache::is_busy_write_error(e.as_ref()) {
+                // Expected while another app window clears the cache.
+                log::debug!(
+                    "[Thumbnail-CACHE] PUT skipped for {:?}: cache file busy",
+                    request.path.file_name()
+                );
+            } else {
+                log::error!(
+                    "[Thumbnail-CACHE] PUT FAILED for {:?}: {:?}",
+                    request.path.file_name(),
+                    e
+                );
+            }
         }
 
         let cache_ms = cache_start.elapsed().as_millis();

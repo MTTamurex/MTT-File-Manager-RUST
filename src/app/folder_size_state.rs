@@ -168,6 +168,9 @@ pub struct FolderSizeState {
     /// Display-only partial totals, never used as completed sizes.
     pub batch_progress: HashMap<PathBuf, u64>,
     pub batch_request_epochs: HashMap<PathBuf, u64>,
+    /// When the measurement in flight for a folder was requested: changes
+    /// after that moment may be missing from its result.
+    pub size_request_started: HashMap<PathBuf, Instant>,
     /// Dedicated LRU cache for list-view folder sizes (larger capacity).
     pub batch_cache: LruCache<PathBuf, u64>,
     /// Last confirmed totals, display only; survive invalidation and partial scans.
@@ -223,6 +226,14 @@ impl FolderSizeState {
         }
 
         self.clear_failure(&folder_path);
+        // A list request already running was sent earlier: keep its time.
+        if self.is_batch_request_in_flight(&folder_path) {
+            self.size_request_started
+                .entry(folder_path.clone())
+                .or_insert(now);
+        } else {
+            self.size_request_started.insert(folder_path.clone(), now);
+        }
         // The preview now owns the displayed progress for this folder.
         self.batch_progress.remove(&folder_path);
         self.loading.insert(folder_path.clone());
@@ -378,6 +389,7 @@ impl FolderSizeState {
         self.batch_loading.clear();
         self.batch_progress.clear();
         self.batch_request_epochs.clear();
+        self.size_request_started.clear();
         // A new folder starts every retry from the shortest delay.
         self.batch_failure_attempts.clear();
 
@@ -401,7 +413,7 @@ impl FolderSizeState {
     }
 
     pub fn should_prune_invalidation_epochs(&self, now: Instant) -> bool {
-        !self.batch_invalidation_epoch.is_empty()
+        (!self.batch_invalidation_epoch.is_empty() || !self.size_request_started.is_empty())
             && (self.batch_invalidation_epoch.len() > INVALIDATION_EPOCH_PRUNE_THRESHOLD
                 || now.duration_since(self.batch_invalidation_last_prune)
                     >= INVALIDATION_EPOCH_PRUNE_INTERVAL)
@@ -417,6 +429,8 @@ impl FolderSizeState {
         let batch_cache = &self.batch_cache;
         let pending_revalidation = &self.pending_revalidation;
 
+        self.size_request_started
+            .retain(|path, _| loading.contains(path) || batch_loading.contains(path));
         self.batch_invalidation_epoch.retain(|path, _| {
             loading.contains(path)
                 || active_requests.contains_key(path)

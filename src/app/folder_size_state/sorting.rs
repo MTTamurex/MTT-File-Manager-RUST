@@ -10,6 +10,9 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub struct SizeSortingState {
     pub sizes: HashMap<PathBuf, u64>,
+    /// Sizes being measured again. They keep sorting their folder until the
+    /// new size arrives, so its row does not jump to the end meanwhile.
+    stale: rustc_hash::FxHashSet<PathBuf>,
     tracked: rustc_hash::FxHashSet<PathBuf>,
     dirty: bool,
     next_update: Option<Instant>,
@@ -25,7 +28,19 @@ impl SizeSortingState {
     }
 
     pub fn has_pending_sizes(&self) -> bool {
-        self.sizes.len() < self.tracked.len()
+        self.sizes.len() < self.tracked.len() || !self.stale.is_empty()
+    }
+
+    /// A size is known and not being measured again.
+    pub fn has_current_size(&self, path: &Path) -> bool {
+        self.sizes.contains_key(path) && !self.stale.contains(path)
+    }
+
+    /// Sizes known to be current, without those being measured again.
+    pub fn current_sizes(&self) -> impl Iterator<Item = (&PathBuf, &u64)> {
+        self.sizes
+            .iter()
+            .filter(|(path, _)| !self.stale.contains(*path))
     }
 
     pub fn needs_update(&self) -> bool {
@@ -55,14 +70,19 @@ impl SizeSortingState {
     }
 
     pub fn complete(&mut self, path: &Path, size: u64) {
+        self.stale.remove(path);
         if self.tracked.contains(path) && self.sizes.insert(path.to_path_buf(), size) != Some(size)
         {
             self.dirty = true;
         }
     }
 
+    /// The size is measured again; the folder keeps its place meanwhile and
+    /// moves only if the new size differs.
     pub fn invalidate(&mut self, path: &Path) {
-        self.dirty |= self.sizes.remove(path).is_some();
+        if self.sizes.contains_key(path) {
+            self.stale.insert(path.to_path_buf());
+        }
     }
 }
 
@@ -104,21 +124,26 @@ impl FolderSizeState {
         self.size_sorting
             .sizes
             .retain(|path, _| tracked.contains(path));
+        self.size_sorting
+            .stale
+            .retain(|path| tracked.contains(path));
 
         let mut requests = Vec::new();
         for path in &self.size_sorting.tracked {
             if self.delete_activity.affects(path) {
                 continue;
             }
-            if self.size_sorting.sizes.contains_key(path) {
+            if self.size_sorting.has_current_size(path) {
                 continue;
             }
             // Preview progress is also written to batch_cache; don't mistake
             // an in-progress total for a completed directory size.
             if !self.loading.contains(path) {
                 if let Some(size) = self.batch_cache.peek(path).copied() {
-                    self.size_sorting.sizes.insert(path.clone(), size);
-                    self.size_sorting.dirty = true;
+                    self.size_sorting.stale.remove(path);
+                    if self.size_sorting.sizes.insert(path.clone(), size) != Some(size) {
+                        self.size_sorting.dirty = true;
+                    }
                     continue;
                 }
             }

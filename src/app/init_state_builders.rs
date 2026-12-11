@@ -182,6 +182,7 @@ pub(in crate::app) fn build_folder_size_state(
         batch_loading: FxHashSet::default(),
         batch_progress: Default::default(),
         batch_request_epochs: Default::default(),
+        size_request_started: Default::default(),
         batch_cache: LruCache::new(
             NonZeroUsize::new(2000).expect("folder_size_batch cache size must be non-zero"),
         ),

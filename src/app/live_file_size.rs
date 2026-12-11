@@ -44,6 +44,9 @@ pub struct LiveFileSizeCacheEntry {
     observed: Option<ObservedLiveFileSize>,
     checked_at: Instant,
     stable_observations: u8,
+    /// When a watcher last saw the file change (seconds since UNIX_EPOCH, 0
+    /// if never): keeps it read while its listed and read times are old.
+    change_hint_secs: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,7 +168,8 @@ fn resolve_cached_or_enqueue_live_file_size_at(
         .and_then(|observed| observed.modified)
         .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
         .map(|duration| duration.as_secs())
-        .unwrap_or(modified_epoch);
+        .unwrap_or(modified_epoch)
+        .max(matching_entry.map_or(0, |entry| entry.change_hint_secs));
     // Do not classify volumes or resolve cloud roots here. This function is
     // called from renderers (some inside egui data_mut); the worker performs
     // all potentially blocking eligibility checks before reading metadata.
@@ -240,6 +244,7 @@ pub fn accept_live_file_size_response(
         .observed
         .or_else(|| previous.and_then(|entry| entry.observed.as_ref()).cloned());
 
+    let change_hint_secs = previous.map_or(0, |entry| entry.change_hint_secs);
     cache.put(
         response.path,
         LiveFileSizeCacheEntry {
@@ -247,6 +252,7 @@ pub fn accept_live_file_size_response(
             observed,
             checked_at: now,
             stable_observations,
+            change_hint_secs,
         },
     );
 
@@ -264,6 +270,46 @@ pub fn invalidate_live_file_size(
 ) {
     cache.pop(path);
     active_requests.by_path.remove(path);
+}
+
+/// A watcher saw `path` change in a listing that is not reloaded for it (the
+/// app's own data folders, whose reload would write there again). Reads it
+/// at the fast interval again until two reads agree, however old its listed
+/// or last read time is, and drops an answer already on its way, which may
+/// predate the change. No I/O here: visible rows read it at most once per
+/// `LIVE_SIZE_REVALIDATE_INTERVAL`. Returns when the next read is due.
+pub fn note_unlisted_file_change(
+    path: &Path,
+    listed_mtime_secs: u64,
+    changed_at_secs: u64,
+    cache: &mut LiveFileSizeCache,
+    active_requests: &mut ActiveLiveFileSizeRequests,
+    now: Instant,
+) -> Duration {
+    active_requests.by_path.remove(path);
+    if let Some(entry) = cache
+        .peek_mut(path)
+        .filter(|entry| entry.source_mtime_secs == listed_mtime_secs)
+    {
+        entry.stable_observations = 0;
+        entry.change_hint_secs = changed_at_secs;
+        return LIVE_SIZE_REVALIDATE_INTERVAL
+            .saturating_sub(now.saturating_duration_since(entry.checked_at));
+    }
+    cache.put(
+        path.to_path_buf(),
+        LiveFileSizeCacheEntry {
+            source_mtime_secs: listed_mtime_secs,
+            observed: None,
+            // Due at once: nothing was read for this listing yet.
+            checked_at: now
+                .checked_sub(LIVE_SIZE_REVALIDATE_INTERVAL)
+                .unwrap_or(now),
+            stable_observations: 0,
+            change_hint_secs: changed_at_secs,
+        },
+    );
+    Duration::ZERO
 }
 
 pub(crate) fn observe_live_file_size(

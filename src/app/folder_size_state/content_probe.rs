@@ -1,12 +1,31 @@
 use super::FolderSizeState;
 use crate::domain::file_tag::normalize_tag_path_key;
+use mtt_search_protocol::{MAX_CHECK_PATHS, PATH_MODIFICATION_RETENTION_SECS};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// Kept under the service's retention so a probe never asks about a window
+/// the service may already have forgotten (it would answer "unchanged").
+const RETENTION_MARGIN: Duration = Duration::from_secs(10);
+/// A folder whose contents keep changing in the background is measured again
+/// for such changes at most this often; the first change after a quiet
+/// period is measured at once. A later change is not lost meanwhile: the
+/// probe keeps reporting it until the folder is due.
+const BACKGROUND_REFRESH_MIN_INTERVAL: Duration = Duration::from_secs(15);
+
+fn probe_window() -> Duration {
+    Duration::from_secs(PATH_MODIFICATION_RETENTION_SECS.into()) - RETENTION_MARGIN
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct DisplayFolderSize {
     pub size: u64,
+    /// Changes up to this moment are known to be counted: advanced by probes
+    /// that found the folder unchanged.
     pub checked_at: Instant,
+    /// When a change found in the background last had the size measured
+    /// again. Kept across measurements: it paces such refreshes.
+    pub background_refreshed_at: Option<Instant>,
 }
 
 #[derive(Debug)]
@@ -25,16 +44,16 @@ impl FolderSizeState {
         if self.content_probe_pending.is_some() {
             return None;
         }
-        let paths = self.content_probe_paths(current);
-        if paths.is_empty() {
-            return None;
-        }
-        // Keep watermarks with each bounded display entry, independent of focus
-        // changes, watcher resets and unsuccessful service requests.
-        let oldest = paths
-            .iter()
-            .filter_map(|path| self.display_size_cache.peek(path).map(|v| v.checked_at))
-            .min()?;
+        // Folders being measured are left out: their new size resets their
+        // watermark. Older watermarks first, so that a listing with more
+        // folders than one request may name is covered over several probes.
+        let mut candidates: Vec<(Instant, PathBuf)> = self
+            .settled_probe_paths(current)
+            .filter(|(checked_at, _)| now.saturating_duration_since(*checked_at) <= probe_window())
+            .collect();
+        candidates.sort_by_key(|(checked_at, _)| *checked_at);
+        candidates.truncate(MAX_CHECK_PATHS);
+        let oldest = candidates.first()?.0;
         let threshold = now
             .saturating_duration_since(oldest)
             .as_secs()
@@ -43,33 +62,112 @@ impl FolderSizeState {
         Some((
             PendingContentProbe {
                 path: current.to_path_buf(),
-                paths,
+                paths: candidates.into_iter().map(|(_, path)| path).collect(),
                 started: now,
             },
             threshold,
         ))
     }
 
-    pub fn finish_content_probe(&mut self, path: &Path, succeeded: bool) -> bool {
+    /// Settled sizes in this listing whose last check is older than the
+    /// service remembers changes: no probe can vouch for them, so they are
+    /// measured again. Each is returned once: invalidating it unsettles it.
+    pub fn unverifiable_sizes(&self, current: &Path, now: Instant) -> Vec<PathBuf> {
+        self.settled_probe_paths(current)
+            .filter(|(checked_at, _)| now.saturating_duration_since(*checked_at) > probe_window())
+            .map(|(_, path)| path)
+            .collect()
+    }
+
+    /// Acknowledges the probe for `path`, or returns `None` when it is not the
+    /// pending one. Returns the `changed` folders to refresh now. A changed
+    /// folder refreshed for a background change less than
+    /// `BACKGROUND_REFRESH_MIN_INTERVAL` ago, or being measured, waits: its
+    /// watermark stays, so the next probe reports the same change again.
+    pub fn finish_content_probe(
+        &mut self,
+        path: &Path,
+        succeeded: bool,
+        changed: &[PathBuf],
+        now: Instant,
+    ) -> Option<Vec<PathBuf>> {
         if self
             .content_probe_pending
             .as_ref()
             .map(|p| p.path.as_path())
             != Some(path)
         {
-            return false;
+            return None;
         }
         let pending = self.content_probe_pending.take().unwrap();
-        if succeeded {
-            for path in pending.paths {
-                if let Some(value) = self.display_size_cache.peek_mut(&path) {
-                    // Do not regress a newer completed measurement, or extend
-                    // past the query's start while the worker was delayed.
-                    value.checked_at = value.checked_at.max(pending.started);
+        let mut due = Vec::new();
+        if !succeeded {
+            return Some(due);
+        }
+        for path in pending.paths {
+            let is_changed = changed.contains(&path);
+            let refresh = is_changed && self.background_refresh_due(&path, now);
+            if is_changed && !refresh {
+                continue;
+            }
+            if let Some(value) = self.display_size_cache.peek_mut(&path) {
+                // Do not regress a newer completed measurement, or extend
+                // past the query's start while the worker was delayed.
+                value.checked_at = value.checked_at.max(pending.started);
+                if refresh {
+                    value.background_refreshed_at = Some(now);
                 }
             }
+            if refresh {
+                due.push(path);
+            }
+        }
+        Some(due)
+    }
+
+    /// The folder's size is settled and was not refreshed for a background
+    /// change in the last `BACKGROUND_REFRESH_MIN_INTERVAL`.
+    pub(crate) fn background_refresh_due(&self, path: &PathBuf, now: Instant) -> bool {
+        self.batch_cache.contains(path)
+            && self.display_size_cache.peek(path).is_some_and(|value| {
+                value.background_refreshed_at.is_none_or(|at| {
+                    now.saturating_duration_since(at) >= BACKGROUND_REFRESH_MIN_INTERVAL
+                })
+            })
+    }
+
+    /// Whether an ancestor of a changed folder is to be invalidated now, and
+    /// if so records the refresh. It waits while being measured (the result
+    /// is checked from its request time) or when refreshed for a background
+    /// change moments ago (its watermark stays, so the probe that lists it
+    /// finds the change). Any other cached value, even one only the panel
+    /// still holds, is invalidated as before.
+    pub(crate) fn begin_ancestor_refresh(&mut self, path: &PathBuf, now: Instant) -> bool {
+        if self.loading.contains(path)
+            || self.is_batch_request_in_flight(path)
+            || (self.batch_cache.contains(path) && !self.background_refresh_due(path, now))
+        {
+            return false;
+        }
+        if let Some(value) = self.display_size_cache.peek_mut(path) {
+            value.background_refreshed_at = Some(now);
         }
         true
+    }
+
+    /// Listed folders (and `current` itself) with a settled size, with their
+    /// watermark.
+    fn settled_probe_paths<'a>(
+        &'a self,
+        current: &Path,
+    ) -> impl Iterator<Item = (Instant, PathBuf)> + 'a {
+        self.content_probe_paths(current)
+            .into_iter()
+            .filter(|path| self.batch_cache.contains(path))
+            .filter_map(|path| {
+                let checked_at = self.display_size_cache.peek(&path)?.checked_at;
+                Some((checked_at, path))
+            })
     }
 
     /// Monitor only known displayed sizes in this listing (or its details panel).
@@ -91,145 +189,4 @@ impl FolderSizeState {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::app::folder_size_state::tests::test_state;
-    use std::time::Duration;
-
-    #[test]
-    fn content_queries_are_bounded_to_confirmed_sizes_for_the_current_listing() {
-        let mut state = test_state();
-        for path in [
-            "folder",
-            "folder/child",
-            "folder/child/nested",
-            "other/child",
-        ] {
-            state.cache_completed_folder_size(PathBuf::from(path), 100);
-        }
-        state
-            .batch_progress
-            .insert(PathBuf::from("folder/partial"), 10);
-        state.invalidate_calculated_folder_size(Path::new("folder/child"));
-        let mut paths = state.content_probe_paths(Path::new("folder"));
-        paths.sort();
-        assert_eq!(
-            paths,
-            vec![PathBuf::from("folder"), PathBuf::from("folder/child")]
-        );
-        assert!(state.content_probe_paths(Path::new("unrelated")).is_empty());
-    }
-
-    #[test]
-    fn navigation_does_not_queue_another_probe_before_the_old_one_is_acknowledged() {
-        let mut state = test_state();
-        let pending = PathBuf::from("folder");
-        state.content_probe_pending = Some(PendingContentProbe {
-            path: pending.clone(),
-            paths: Vec::new(),
-            started: std::time::Instant::now(),
-        });
-        state.cancel_batch();
-        assert_eq!(
-            state.content_probe_pending.as_ref().map(|p| &p.path),
-            Some(&pending)
-        );
-    }
-
-    #[test]
-    fn query_size_never_exceeds_the_display_cache_capacity() {
-        let mut state = test_state();
-        for n in 0..100 {
-            state.cache_completed_folder_size(PathBuf::from(format!("folder/child-{n}")), n);
-        }
-        assert_eq!(state.content_probe_paths(Path::new("folder")).len(), 8);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn listing_matching_is_case_insensitive() {
-        let mut state = test_state();
-        state.cache_completed_folder_size(PathBuf::from(r"C:\Folder\Child"), 100);
-        assert_eq!(state.content_probe_paths(Path::new(r"c:\folder")).len(), 1);
-    }
-
-    #[test]
-    fn failed_queries_keep_the_original_watermark_across_focus_changes() {
-        let mut state = test_state();
-        let folder = Path::new("folder");
-        let child = folder.join("child");
-        let baseline = Instant::now();
-        state.display_size_cache.put(
-            child.clone(),
-            DisplayFolderSize {
-                size: 10,
-                checked_at: baseline,
-            },
-        );
-        let (pending, threshold) = state
-            .prepare_content_probe(folder, baseline + Duration::from_secs(30))
-            .unwrap();
-        assert_eq!(threshold, 32);
-        state.content_probe_pending = Some(pending);
-        assert!(!state.finish_content_probe(Path::new("other"), true));
-        assert!(state
-            .prepare_content_probe(Path::new("other"), baseline + Duration::from_secs(31))
-            .is_none());
-        assert!(state.finish_content_probe(folder, false));
-        assert_eq!(
-            state.display_size_cache.peek(&child).unwrap().checked_at,
-            baseline
-        );
-        let (_, threshold) = state
-            .prepare_content_probe(folder, baseline + Duration::from_secs(60))
-            .unwrap();
-        assert_eq!(threshold, 62);
-    }
-
-    #[test]
-    fn successful_queries_use_request_start_not_delayed_completion_time() {
-        let mut state = test_state();
-        let folder = Path::new("folder");
-        let child = folder.join("child");
-        state.cache_completed_folder_size(child.clone(), 10);
-        let sent = Instant::now() + Duration::from_secs(30);
-        let (pending, _) = state.prepare_content_probe(folder, sent).unwrap();
-        state.content_probe_pending = Some(pending);
-        assert!(state.finish_content_probe(folder, true));
-        assert_eq!(
-            state.display_size_cache.peek(&child).unwrap().checked_at,
-            sent
-        );
-        let (_, threshold) = state
-            .prepare_content_probe(folder, sent + Duration::from_secs(20))
-            .unwrap();
-        assert_eq!(threshold, 22);
-    }
-
-    #[test]
-    fn delayed_ack_does_not_regress_a_newer_measurement_or_reinsert_evicted_paths() {
-        let mut state = test_state();
-        let folder = Path::new("folder");
-        let child = folder.join("child");
-        let sent = Instant::now();
-        state.cache_completed_folder_size(child.clone(), 10);
-        let (pending, _) = state.prepare_content_probe(folder, sent).unwrap();
-        state.content_probe_pending = Some(pending);
-        let newer = sent + Duration::from_secs(10);
-        state
-            .display_size_cache
-            .peek_mut(&child)
-            .unwrap()
-            .checked_at = newer;
-        assert!(state.finish_content_probe(folder, true));
-        assert_eq!(
-            state.display_size_cache.peek(&child).unwrap().checked_at,
-            newer
-        );
-        let (pending, _) = state.prepare_content_probe(folder, newer).unwrap();
-        state.content_probe_pending = Some(pending);
-        state.display_size_cache.pop(&child);
-        assert!(state.finish_content_probe(folder, true));
-        assert!(state.display_size_cache.is_empty());
-    }
-}
+mod tests;

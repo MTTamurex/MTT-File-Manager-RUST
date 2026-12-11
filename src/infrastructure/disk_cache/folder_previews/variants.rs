@@ -22,6 +22,19 @@ pub(crate) fn initialize_variant_table(conn: &rusqlite::Connection) {
         "ALTER TABLE folder_preview_variants ADD COLUMN source_fingerprint TEXT",
         [],
     );
+    // The image each stored preview was built from: clears keep or delete
+    // these file thumbnails depending on whether folder previews use them.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS folder_preview_covers (
+            folder_path TEXT PRIMARY KEY,
+            cover_path TEXT NOT NULL
+        )",
+        [],
+    )
+    .unwrap_or_else(|error| {
+        log::warn!("[FOLDER PREVIEW CACHE] Failed to create cover table: {error}");
+        0
+    });
 }
 
 #[cfg(test)]

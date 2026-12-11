@@ -211,7 +211,9 @@ pub(crate) fn index_filesystem_fallback(
                 }
                 scanned_index.clear_pending();
                 // SEC: Prune stale dir_modified_at entries.
-                scanned_index.prune_old_modifications(std::time::Duration::from_secs(600));
+                scanned_index.prune_old_modifications(std::time::Duration::from_secs(
+                    mtt_search_protocol::PATH_MODIFICATION_RETENTION_SECS.into(),
+                ));
                 scanned_index.shrink_to_fit();
 
                 let records = stats.records_indexed;

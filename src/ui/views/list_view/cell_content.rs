@@ -16,7 +16,7 @@ pub(super) fn cached_size(item: &FileEntry, ctx: &ListViewContext) -> Option<u64
             .map(|confirmed| confirmed.size)
             .or_else(|| ctx.folder_size_progress.get(&item.path).copied())
             .or_else(|| ctx.folder_size_cache.peek(&item.path).copied())
-            .or_else(|| ctx.folder_sort_sizes.get(&item.path).copied())
+            .or_else(|| ctx.folder_sort_sizes.sizes.get(&item.path).copied())
     } else {
         Some(
             crate::app::live_file_size::cached_live_file_size(
@@ -95,7 +95,7 @@ pub(super) fn text(
             if enqueue
                 && crate::infrastructure::folder_size_policy::sizes_available(&item.path)
                 && !ctx.folder_size_cache.contains(&item.path)
-                && !ctx.folder_sort_sizes.contains_key(&item.path)
+                && !ctx.folder_sort_sizes.has_current_size(&item.path)
                 && !ctx.folder_size_batch_loading.contains(&item.path)
             {
                 ctx.folder_size_requests.push(item.path.clone());

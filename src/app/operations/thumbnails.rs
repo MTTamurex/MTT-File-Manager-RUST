@@ -131,6 +131,13 @@ impl ImageViewerApp {
         priority: ThumbnailPriority,
         modified: u64,
     ) {
+        // Switched-off thumbnails are neither extracted nor read back until
+        // the user turns them on again.
+        if !self.show_thumbnails {
+            // Callers mark the path as loading before dispatching.
+            self.cache_manager.finish_loading(&path);
+            return;
+        }
         self.cache_manager.thumbnail_trace.record_request(&path);
 
         let effective_size_px = self.effective_thumbnail_request_size_px(size_px);
@@ -292,6 +299,10 @@ impl ImageViewerApp {
     }
 
     pub(crate) fn request_folder_preview_load_with_size(&mut self, path: PathBuf, size_px: u32) {
+        // Switched-off folder previews are not composed until turned on again.
+        if !self.show_folder_previews {
+            return;
+        }
         self.cache_manager.folder_preview_trace.record_request();
         self.cache_manager
             .folder_preview_trace
@@ -374,6 +385,9 @@ impl ImageViewerApp {
     }
 
     pub fn request_folder_preview_refresh_preserving_current(&mut self, path: PathBuf) {
+        if !self.show_folder_previews {
+            return;
+        }
         self.cache_manager.folder_preview_trace.record_request();
         self.cache_manager
             .folder_preview_trace

@@ -1014,6 +1014,15 @@ impl CacheManager {
         self.thumbnail_request_debounce.pop(path);
     }
 
+    /// Forgets every in-flight marker, cooldown and attempted bucket after
+    /// queued thumbnail work was dropped, so later requests go out at once.
+    pub fn forget_thumbnail_requests(&mut self) {
+        self.loading_set.clear();
+        self.pending_upload_set.clear();
+        self.attempted_thumbnail_bucket.clear();
+        self.thumbnail_request_debounce.clear();
+    }
+
     /// Starts loading a folder preview (returns false if too many loads in progress)
     pub fn start_folder_preview_loading(&mut self, path: PathBuf) -> bool {
         if self.folder_preview_loading.contains(&path) {

@@ -125,6 +125,7 @@ fn old_listing_timestamp_is_not_reused_as_the_workers_freshness_timestamp() {
             }),
             checked_at: now - LIVE_SIZE_REVALIDATE_INTERVAL,
             stable_observations: 0,
+            change_hint_secs: 0,
         },
     );
     assert_eq!(

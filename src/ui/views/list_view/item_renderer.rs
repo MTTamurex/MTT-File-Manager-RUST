@@ -10,16 +10,22 @@ pub(crate) fn prepare_list_item_resources(
     ctx: &mut ListViewContext,
     ops: &mut dyn ListViewOperations,
 ) {
+    // Switched-off previews are not prepared at all; rows draw type icons.
     if item.is_dir
         && !ctx.is_computer_view
         && !ctx.is_recycle_bin_view
         && item.folder_cover.is_none()
         && ctx.scanned_folders.peek(&item.path).is_none()
+        && crate::ui::media_previews::folder_previews_enabled(ui.ctx())
     {
         ctx.scanned_folders.put(item.path.clone(), ());
         ops.request_folder_scan(item.path.clone());
     }
-    if item.is_dir || ctx.is_recycle_bin_view || !item.is_media() {
+    if item.is_dir
+        || ctx.is_recycle_bin_view
+        || !item.is_media()
+        || !crate::ui::media_previews::thumbnails_enabled(ui.ctx())
+    {
         return;
     }
     let selected = ctx

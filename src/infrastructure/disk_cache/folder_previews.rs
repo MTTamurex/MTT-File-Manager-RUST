@@ -102,6 +102,9 @@ impl ThumbnailDiskCache {
         appearance: crate::domain::folder_appearance::FolderAppearance,
         source: Option<&str>,
     ) -> Option<FolderPreviewSnapshot> {
+        if self.folder_preview_removal_pending(folder_path) {
+            return None;
+        }
         let (
             webp_data,
             db_width,
@@ -198,15 +201,25 @@ impl ThumbnailDiskCache {
     }
 
     /// Removes a cached folder preview.
+    /// Never waits for a running clear: the removal is then applied after it.
     /// [WRITER]
     pub fn remove_folder_preview_cache(&self, folder_path: &Path) {
-        let db = self.writer.lock();
+        self.write_or_defer(super::write_gate::DeferredWrite::RemoveFolderPreview(
+            folder_path.to_path_buf(),
+        ));
+    }
+
+    pub(super) fn delete_folder_preview_rows(db: &rusqlite::Connection, folder_path: &Path) {
         let _ = db.execute(
             "DELETE FROM folder_previews WHERE folder_path = ?",
             [folder_path.to_string_lossy()],
         );
         let _ = db.execute(
             "DELETE FROM folder_preview_variants WHERE folder_path = ?",
+            [folder_path.to_string_lossy()],
+        );
+        let _ = db.execute(
+            "DELETE FROM folder_preview_covers WHERE folder_path = ?",
             [folder_path.to_string_lossy()],
         );
     }

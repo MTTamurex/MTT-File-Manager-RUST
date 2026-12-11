@@ -9,6 +9,9 @@ impl ThumbnailDiskCache {
         path: &Path,
         modified: SystemTime,
     ) -> Option<ThumbnailCacheEntry> {
+        if self.thumbnail_removal_pending(path) {
+            return None;
+        }
         let modified = modified.duration_since(UNIX_EPOCH).ok()?;
         self.reader
             .lock()

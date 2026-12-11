@@ -10,6 +10,7 @@ mod date_age_colors;
 mod drive_usage_colors;
 mod file_type_colors;
 mod icon_pack_settings;
+mod media_preview_settings;
 
 pub fn render_appearance_page(ui: &mut egui::Ui, app: &mut crate::app::ImageViewerApp) -> bool {
     settings_ui::section_header(
@@ -29,25 +30,7 @@ pub fn render_appearance_page(ui: &mut egui::Ui, app: &mut crate::app::ImageView
         app.save_preferences();
         app.save_preferences_async();
     }
-    let thumbnails = settings_ui::toggle_row(
-        ui,
-        &t!("settings.show_thumbnails"),
-        &mut app.show_thumbnails,
-    );
-    let folder_previews = settings_ui::toggle_row(
-        ui,
-        &t!("settings.show_folder_previews"),
-        &mut app.show_folder_previews,
-    );
-    if thumbnails || folder_previews {
-        crate::ui::media_previews::remember(
-            ui.ctx(),
-            app.show_thumbnails,
-            app.show_folder_previews,
-        );
-        app.save_preferences();
-        app.save_preferences_async();
-    }
+    media_preview_settings::render(ui, app);
     // A blank line separates each option group.
     let group_gap = ui.text_style_height(&egui::TextStyle::Body);
     ui.add_space(group_gap);

@@ -145,7 +145,7 @@ fn resolve_thumbnail(
     full_path: &str,
     is_directory: bool,
 ) -> Option<egui::TextureHandle> {
-    if is_directory {
+    if is_directory || !app.show_thumbnails {
         return None;
     }
     let path = std::path::PathBuf::from(full_path);

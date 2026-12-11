@@ -338,3 +338,175 @@ fn worker_stat_reads_size_and_precise_modified_time_from_the_file() {
     assert_eq!(observed.size, 4096);
     assert_eq!(observed.modified, metadata.modified().ok());
 }
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn answer(
+    request: &LiveFileSizeRequest,
+    size: u64,
+    cache: &mut LiveFileSizeCache,
+    active: &mut ActiveLiveFileSizeRequests,
+    now: Instant,
+) -> Option<Duration> {
+    accept_live_file_size_response(
+        LiveFileSizeResponse {
+            path: request.path.clone(),
+            source_mtime_secs: request.source_mtime_secs,
+            request_id: request.request_id,
+            observed: Some(ObservedLiveFileSize {
+                size,
+                modified: None,
+            }),
+        },
+        cache,
+        active,
+        now,
+    )
+}
+
+#[test]
+fn a_change_seen_in_an_unreloaded_listing_is_read_even_with_an_old_listed_time() {
+    let path = PathBuf::from("folder/file.db");
+    let mut cache = cache();
+    let mut active = ActiveLiveFileSizeRequests::default();
+    let (sender, receiver) = mpsc::channel();
+    let now = Instant::now();
+    let listed = now_secs() - LIVE_SIZE_PROBE_MAX_AGE_SECS - 3_600;
+
+    // Too old to be read on its own.
+    resolve_cached_or_enqueue_live_file_size_at(
+        &path,
+        listed,
+        500,
+        &mut cache,
+        &mut active,
+        &sender,
+        now,
+    );
+    assert!(receiver.try_recv().is_err());
+
+    let due = note_unlisted_file_change(&path, listed, now_secs(), &mut cache, &mut active, now);
+    assert_eq!(due, Duration::ZERO);
+    assert_eq!(
+        resolve_cached_or_enqueue_live_file_size_at(
+            &path,
+            listed,
+            500,
+            &mut cache,
+            &mut active,
+            &sender,
+            now,
+        ),
+        500
+    );
+    let request = receiver.try_recv().unwrap();
+    answer(&request, 40, &mut cache, &mut active, now).unwrap();
+    assert_eq!(cached_live_file_size(&path, listed, &cache), Some(40));
+}
+
+#[test]
+fn a_change_on_a_settled_file_goes_back_to_fast_reads_without_flooding() {
+    let path = PathBuf::from("folder/file.db");
+    let mut cache = cache();
+    let mut active = ActiveLiveFileSizeRequests::default();
+    let (sender, receiver) = mpsc::channel();
+    let start = Instant::now();
+    let listed = now_secs();
+
+    // Read until stable: the next read would wait for the slow interval.
+    let mut at = start;
+    for _ in 0..=LIVE_SIZE_STABLE_OBSERVATIONS {
+        resolve_cached_or_enqueue_live_file_size_at(
+            &path,
+            listed,
+            0,
+            &mut cache,
+            &mut active,
+            &sender,
+            at,
+        );
+        let request = receiver.try_recv().unwrap();
+        answer(&request, 300, &mut cache, &mut active, at);
+        at += LIVE_SIZE_REVALIDATE_INTERVAL;
+    }
+    let settled_at = at - LIVE_SIZE_REVALIDATE_INTERVAL;
+    resolve_cached_or_enqueue_live_file_size_at(
+        &path,
+        listed,
+        0,
+        &mut cache,
+        &mut active,
+        &sender,
+        at,
+    );
+    assert!(receiver.try_recv().is_err());
+
+    // A change right after the last read waits for the fast interval only.
+    let changed = settled_at + Duration::from_millis(200);
+    let due =
+        note_unlisted_file_change(&path, listed, now_secs(), &mut cache, &mut active, changed);
+    assert_eq!(due, Duration::from_millis(800));
+    resolve_cached_or_enqueue_live_file_size_at(
+        &path,
+        listed,
+        0,
+        &mut cache,
+        &mut active,
+        &sender,
+        changed,
+    );
+    assert!(receiver.try_recv().is_err());
+    // Many changes in that second still read once.
+    for _ in 0..50 {
+        note_unlisted_file_change(&path, listed, now_secs(), &mut cache, &mut active, changed);
+    }
+    let due_at = settled_at + LIVE_SIZE_REVALIDATE_INTERVAL;
+    resolve_cached_or_enqueue_live_file_size_at(
+        &path,
+        listed,
+        0,
+        &mut cache,
+        &mut active,
+        &sender,
+        due_at,
+    );
+    let request = receiver.try_recv().unwrap();
+    assert!(receiver.try_recv().is_err());
+    assert_eq!(
+        answer(&request, 40, &mut cache, &mut active, due_at),
+        Some(LIVE_SIZE_REVALIDATE_INTERVAL)
+    );
+    assert_eq!(cached_live_file_size(&path, listed, &cache), Some(40));
+}
+
+#[test]
+fn an_answer_sent_before_the_change_is_dropped() {
+    let path = PathBuf::from("folder/file.db");
+    let mut cache = cache();
+    let mut active = ActiveLiveFileSizeRequests::default();
+    let (sender, receiver) = mpsc::channel();
+    let now = Instant::now();
+    let listed = now_secs();
+    resolve_cached_or_enqueue_live_file_size_at(
+        &path,
+        listed,
+        0,
+        &mut cache,
+        &mut active,
+        &sender,
+        now,
+    );
+    let before_change = receiver.try_recv().unwrap();
+    note_unlisted_file_change(&path, listed, now_secs(), &mut cache, &mut active, now);
+    assert_eq!(
+        answer(&before_change, 370, &mut cache, &mut active, now),
+        None
+    );
+    // The worker slot is released when the stale answer arrives.
+    assert!(active.is_empty());
+}
