@@ -8,9 +8,15 @@ mod independent;
 mod quick_access;
 mod unified;
 
-pub(super) fn render(app: &mut ImageViewerApp, root_ui: &mut egui::Ui) -> Option<SidebarAction> {
+/// `overlay`: where the auto-hidden sidebar opens over the content, when it is
+/// not pinned.
+pub(super) fn render(
+    app: &mut ImageViewerApp,
+    root_ui: &mut egui::Ui,
+    overlay: Option<egui::Rect>,
+) -> Option<SidebarAction> {
     let started = std::time::Instant::now();
-    if !app.show_left_sidebar {
+    if !app.show_left_sidebar && overlay.is_none() {
         app.cancel_sidebar_folder_rename();
         return None;
     }
@@ -22,38 +28,46 @@ pub(super) fn render(app: &mut ImageViewerApp, root_ui: &mut egui::Ui) -> Option
     let ctx = root_ui.ctx().clone();
     crate::ui::sidebar_tree::rename::begin_frame(&ctx);
     let can_drop_items_to_recycle_bin = app.can_drop_drag_payload_to_recycle_bin();
-    let response = egui::Panel::left("sidebar")
-        .exact_size(target_width)
-        .resizable(false)
-        .frame(egui::Frame::NONE.fill(if dark_mode {
-            crate::ui::theme::palette::surface(root_ui.ctx(), egui::Color32::from_rgb(45, 45, 45))
+    let frame = egui::Frame::NONE.fill(if dark_mode {
+        crate::ui::theme::palette::surface(root_ui.ctx(), egui::Color32::from_rgb(45, 45, 45))
+    } else {
+        egui::Color32::WHITE
+    });
+    let contents = |ui: &mut egui::Ui| {
+        // Register before rows so item context menus retain priority.
+        let background = ui.interact(
+            ui.max_rect(),
+            ui.id().with("sidebar_background_menu"),
+            egui::Sense::click(),
+        );
+        let action = if app.explorer_preferences.sidebar_unified_scroll {
+            unified::render(app, ui, can_drop_items_to_recycle_bin)
         } else {
-            egui::Color32::WHITE
-        }))
-        .show(root_ui, |ui| {
-            // Register before rows so item context menus retain priority.
-            let background = ui.interact(
-                ui.max_rect(),
-                ui.id().with("sidebar_background_menu"),
-                egui::Sense::click(),
-            );
-            let action = if app.explorer_preferences.sidebar_unified_scroll {
-                unified::render(app, ui, can_drop_items_to_recycle_bin)
-            } else {
-                independent::render(app, ui, can_drop_items_to_recycle_bin)
-            };
-            action.or(crate::ui::sidebar::section_menu::menu(
-                &background,
-                app.is_item_dragging
-                    || app.renaming_state.is_some()
-                    || app.sidebar_renaming.is_some()
-                    || app.sidebar_folder_rename.is_some(),
-            ))
-        });
+            independent::render(app, ui, can_drop_items_to_recycle_bin)
+        };
+        action.or(crate::ui::sidebar::section_menu::menu(
+            &background,
+            app.is_item_dragging
+                || app.renaming_state.is_some()
+                || app.sidebar_renaming.is_some()
+                || app.sidebar_folder_rename.is_some(),
+        ))
+    };
+    let inner = match overlay {
+        Some(rect) => super::autohide::show_overlay(&ctx, "sidebar_overlay", rect, frame, contents),
+        None => {
+            egui::Panel::left("sidebar")
+                .exact_size(target_width)
+                .resizable(false)
+                .frame(frame)
+                .show(root_ui, contents)
+                .inner
+        }
+    };
 
     app.sidebar_rename_focus = false;
     crate::ui::sidebar_tree::rename::finish_frame(&ctx, &mut app.sidebar_folder_rename);
-    let action = match response.inner {
+    let action = match inner {
         Some(SidebarAction::OpenComputerContextMenu) => {
             app.open_sidebar_context_menu(
                 &ctx,

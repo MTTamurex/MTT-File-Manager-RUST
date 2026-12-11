@@ -2,12 +2,17 @@
 
 use crate::domain::icon_area::{IconArea, IconAreas};
 use crate::domain::icon_pack::{IconPack, IconWeight};
-use crate::ui::components::settings_ui;
+use crate::ui::components::settings_ui::{self, SettingRow, SettingsIcon};
 use eframe::egui;
 use rust_i18n::t;
 
 pub(super) fn render(ui: &mut egui::Ui, app: &mut crate::app::ImageViewerApp) {
-    settings_ui::subsection_header(ui, &t!("settings.icon_pack"), "");
+    SettingRow::new(&t!("settings.icon_pack"))
+        .icon(SettingsIcon::Grid)
+        .stacked(ui, |ui| render_packs(ui, app));
+}
+
+fn render_packs(ui: &mut egui::Ui, app: &mut crate::app::ImageViewerApp) {
     let labels = [
         t!("settings.icon_pack_windows"),
         t!("settings.icon_pack_lucide"),
@@ -47,7 +52,7 @@ fn render_pack_options(
     weight: &mut IconWeight,
     areas: &mut IconAreas,
 ) -> bool {
-    const INDENT: f32 = 36.0;
+    const INDENT: f32 = 24.0;
     let mut changed = false;
     ui.add_space(10.0);
     ui.horizontal(|ui| {

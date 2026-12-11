@@ -99,6 +99,7 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                 app.sort_descending,
                 &mut app.thumbnail_size,
                 app.show_preview_panel,
+                app.explorer_preferences.autohide_preview_panel,
                 app.renaming_state.is_some(),
                 computer_icon.as_ref(),
                 &mut app.svg_icon_manager,
@@ -116,6 +117,7 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                         | ToolbarAction::ToggleSortDescending
                         | ToolbarAction::ToggleViewMode
                         | ToolbarAction::TogglePreviewPanel
+                        | ToolbarAction::TogglePreviewPanelAutoHide
                 ) {
                     app.show_address_history_menu = false;
                 }
@@ -162,6 +164,9 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                     }
                     ToolbarAction::TogglePreviewPanel => {
                         app.toggle_preview_panel();
+                    }
+                    ToolbarAction::TogglePreviewPanelAutoHide => {
+                        app.toggle_preview_panel_autohide();
                     }
                     ToolbarAction::ChangeSortMode(mode) => {
                         app.change_sort_mode(mode);

@@ -49,6 +49,11 @@ pub struct ExplorerPreferences {
     pub copy_path_quotes: bool,
     /// "Copy path" writes `/` instead of `\`.
     pub copy_path_forward_slashes: bool,
+    /// When not pinned, the left sidebar opens over the content from the
+    /// window edge instead of staying hidden.
+    pub autohide_left_sidebar: bool,
+    /// Same as `autohide_left_sidebar`, for the details panel.
+    pub autohide_preview_panel: bool,
 }
 
 impl Default for ExplorerPreferences {
@@ -65,6 +70,8 @@ impl Default for ExplorerPreferences {
             auto_dismiss_successful_deletions: false,
             copy_path_quotes: true,
             copy_path_forward_slashes: false,
+            autohide_left_sidebar: false,
+            autohide_preview_panel: false,
         }
     }
 }
@@ -129,10 +136,18 @@ impl ExplorerPreferences {
                 .get("copy_path_forward_slashes")
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(false),
+            autohide_left_sidebar: prefs
+                .get("autohide_left_sidebar")
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(false),
+            autohide_preview_panel: prefs
+                .get("autohide_preview_panel")
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(false),
         }
     }
 
-    pub(crate) fn preferences(self) -> [(&'static str, String); 11] {
+    pub(crate) fn preferences(self) -> [(&'static str, String); 13] {
         [
             (
                 "list_column_size_mode",
@@ -162,6 +177,14 @@ impl ExplorerPreferences {
             (
                 "copy_path_forward_slashes",
                 self.copy_path_forward_slashes.to_string(),
+            ),
+            (
+                "autohide_left_sidebar",
+                self.autohide_left_sidebar.to_string(),
+            ),
+            (
+                "autohide_preview_panel",
+                self.autohide_preview_panel.to_string(),
             ),
         ]
     }
@@ -248,6 +271,8 @@ mod tests {
                             auto_dismiss_successful_deletions: auto_dismiss_successful_transfers,
                             copy_path_quotes: !hover_preview,
                             copy_path_forward_slashes: sidebar_unified_scroll,
+                            autohide_left_sidebar: hover_preview,
+                            autohide_preview_panel: !hover_preview,
                         };
                         let prefs = options
                             .preferences()
@@ -283,6 +308,8 @@ mod tests {
             auto_dismiss_successful_deletions: true,
             copy_path_quotes: false,
             copy_path_forward_slashes: true,
+            autohide_left_sidebar: true,
+            autohide_preview_panel: true,
         };
         for (key, value) in options.preferences() {
             db.set_preference(key, &value).unwrap();

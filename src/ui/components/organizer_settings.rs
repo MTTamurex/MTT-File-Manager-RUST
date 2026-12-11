@@ -24,9 +24,9 @@ use status::{render_folder_creation_confirmation, status_label};
 
 pub fn render_organizer_settings_section(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
     settings_ui::section_header(ui, &t!("settings.organizer"), &t!("organizer.description"));
+    controls::render_global_toggle(ui, app);
     let form_rect = render_rule_form(ui, app);
     ui.add_space(16.0);
-    controls::render_global_toggle(ui, app);
     let edit_clicked = render_rules(ui, app);
     if edit_clicked {
         // Jump straight to the form so the user sees the fields being edited.

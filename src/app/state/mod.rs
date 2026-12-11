@@ -433,6 +433,8 @@ pub struct ImageViewerApp {
     pub last_metadata_path: Option<PathBuf>,
     pub show_left_sidebar: bool,
     pub show_preview_panel: bool,
+    /// Whether each auto-hidden sidebar is currently open over the content.
+    pub(crate) sidebar_reveal: crate::app::sidebar_autohide::SidebarReveal,
 
     pub total_items: usize,
 

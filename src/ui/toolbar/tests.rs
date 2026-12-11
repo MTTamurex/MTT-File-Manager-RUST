@@ -87,6 +87,7 @@ impl ToolbarTestState {
                     &mut thumbnail_size,
                     false,
                     false,
+                    false,
                     None,
                     svg_manager,
                     &crate::app::shortcuts::ShortcutBindings::default(),

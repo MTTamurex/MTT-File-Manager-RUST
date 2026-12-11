@@ -16,13 +16,25 @@ pub(crate) fn paint_glyph(
     size: f32,
     tint: egui::Color32,
 ) -> bool {
+    paint_named(painter, IconArea::Symbols, id.name(), center, size, tint)
+}
+
+/// Paints the pack icon `name` as `area` draws it, like [`paint_glyph`].
+pub(crate) fn paint_named(
+    painter: &egui::Painter,
+    area: IconArea,
+    name: &str,
+    center: egui::Pos2,
+    size: f32,
+    tint: egui::Color32,
+) -> bool {
     let ctx = painter.ctx();
-    let style = style_in(ctx, IconArea::Symbols);
+    let style = style_in(ctx, area);
     if !style.is_custom() {
         return false;
     }
     let px = (size * ctx.pixels_per_point()).round().max(1.0) as u32;
-    let Some(texture) = named_texture(ctx, style, id.name(), px, WHITE) else {
+    let Some(texture) = named_texture(ctx, style, name, px, WHITE) else {
         return false;
     };
     painter.image(

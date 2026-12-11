@@ -4,6 +4,8 @@ use crate::app::navigation_state::ThemeMode;
 
 mod native;
 pub mod palette;
+mod settings_colors;
+pub use settings_colors::{settings_colors, SettingsColors};
 mod viewer;
 pub use native::apply_native_title_bar;
 use viewer::viewer_visuals;

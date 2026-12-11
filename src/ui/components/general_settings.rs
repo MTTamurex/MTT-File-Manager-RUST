@@ -1,8 +1,7 @@
 use crate::app::navigation_state::QuickAccessPlacement;
 use crate::app::ImageViewerApp;
-use crate::ui::components::settings_ui;
-use crate::ui::theme;
-use eframe::egui::{self, RichText};
+use crate::ui::components::settings_ui::{self, Group, SettingRow, SettingsIcon};
+use eframe::egui;
 use rust_i18n::t;
 
 pub struct GeneralSettingsOutput {
@@ -19,42 +18,80 @@ pub fn render_general_settings_section(
     ui: &mut egui::Ui,
     app: &mut ImageViewerApp,
 ) -> GeneralSettingsOutput {
-    let mut output = GeneralSettingsOutput {
-        language_changed: false,
-        startup_date_changed: false,
-        quick_access_changed: false,
-        recycle_bin_changed: false,
-        minimize_to_tray_changed: false,
-        default_file_manager_action: None,
-        win_e_action: None,
-    };
-
     settings_ui::section_header(
         ui,
         &t!("settings.general"),
         &t!("settings.general_description"),
     );
-    output.language_changed |=
-        crate::ui::components::language_settings::render_language_settings_section(ui);
-    ui.add_space(20.0);
-    output.startup_date_changed = crate::ui::components::startup_date_settings::render(ui, app);
-    ui.add_space(20.0);
-    output.startup_date_changed |= crate::ui::components::tab_settings::render(ui, app);
-    ui.add_space(20.0);
-    settings_ui::subsection_header(ui, &t!("settings.miscellaneous"), "");
-    if settings_ui::toggle_row(
-        ui,
-        &t!("settings.show_quick_access_sidebar"),
-        &mut app.show_quick_access,
-    ) {
-        output.quick_access_changed = true;
+
+    let (language_changed, date_changed) =
+        Group::new(&t!("settings.group_language_region")).show(ui, |card| {
+            (
+                card.row(super::language_settings::render_language_row),
+                card.row(|ui| super::startup_date_settings::render_date_format_row(ui, app)),
+            )
+        });
+
+    let startup_tabs_changed = Group::new(&t!("settings.group_startup_tabs")).show(ui, |card| {
+        let startup = card.row(|ui| super::startup_date_settings::render_startup_row(ui, app));
+        let prefs = &mut app.tab_preferences;
+        let location = card.row(|ui| super::tab_settings::render_location_row(ui, prefs));
+        let activate = card.row(|ui| super::tab_settings::render_activate_row(ui, prefs));
+        let archives = card.row(|ui| super::tab_settings::render_archives_row(ui, prefs));
+        startup || location || activate || archives
+    });
+
+    let mut quick_access_changed = false;
+    let mut recycle_bin_changed = false;
+    let mut minimize_to_tray_changed = false;
+    Group::new(&t!("settings.group_window")).show(ui, |card| {
+        quick_access_changed = card.row(|ui| render_quick_access_row(ui, app));
+        recycle_bin_changed = card.row(|ui| {
+            SettingRow::new(&t!("settings.show_recycle_bin"))
+                .icon(SettingsIcon::RecycleBin)
+                .toggle(ui, &mut app.show_recycle_bin)
+        });
+        minimize_to_tray_changed = card.row(|ui| {
+            SettingRow::new(&t!("settings.minimize_to_tray"))
+                .icon(SettingsIcon::Minimize)
+                .toggle(ui, &mut app.minimize_to_tray)
+        });
+        card.row(|ui| {
+            let changed = SettingRow::new(&t!("settings.always_on_top"))
+                .icon(SettingsIcon::Pin)
+                .toggle(ui, &mut app.always_on_top);
+            if changed {
+                crate::ui::always_on_top::apply(ui.ctx(), app.always_on_top);
+                app.save_preferences();
+                app.save_preferences_async();
+            }
+        });
+        card.row(|ui| super::instance_settings::render(ui, app));
+    });
+
+    let default_file_manager =
+        Group::new(&t!("settings.group_default_file_manager")).show(ui, |card| {
+            super::default_file_manager_settings::render_default_file_manager_rows(
+                card,
+                app.default_file_manager_settings.status,
+                app.default_file_manager_settings.result_receiver.is_some(),
+            )
+        });
+
+    GeneralSettingsOutput {
+        language_changed,
+        startup_date_changed: date_changed || startup_tabs_changed,
+        quick_access_changed,
+        recycle_bin_changed,
+        minimize_to_tray_changed,
+        default_file_manager_action: default_file_manager.folder_action,
+        win_e_action: default_file_manager.win_e_action,
     }
-    ui.add_space(6.0);
-    ui.label(
-        RichText::new(t!("settings.quick_access_position"))
-            .size(13.0)
-            .color(theme::secondary_text_color(ui.ctx())),
-    );
+}
+
+/// Quick Access switch, with its position chosen underneath.
+fn render_quick_access_row(ui: &mut egui::Ui, app: &mut ImageViewerApp) -> bool {
+    let title = t!("settings.show_quick_access_sidebar");
     let placements: [(QuickAccessPlacement, &str); 2] = [
         (
             QuickAccessPlacement::Sidebar,
@@ -65,48 +102,22 @@ pub fn render_general_settings_section(
             &t!("settings.quick_access_position_horizontal"),
         ),
     ];
-    let selected = placements
-        .iter()
-        .position(|(placement, _)| *placement == app.quick_access_placement)
-        .unwrap_or(0);
-    let labels: Vec<&str> = placements.iter().map(|(_, label)| *label).collect();
-    if let Some(index) = settings_ui::segmented_choice(ui, &labels, selected) {
-        app.quick_access_placement = placements[index].0;
-        output.quick_access_changed = true;
-    }
-    ui.add_space(10.0);
-    if settings_ui::toggle_row(
-        ui,
-        &t!("settings.show_recycle_bin"),
-        &mut app.show_recycle_bin,
-    ) {
-        output.recycle_bin_changed = true;
-    }
-    ui.add_space(12.0);
-    if settings_ui::toggle_row(
-        ui,
-        &t!("settings.minimize_to_tray"),
-        &mut app.minimize_to_tray,
-    ) {
-        output.minimize_to_tray_changed = true;
-    }
-    ui.add_space(12.0);
-    if settings_ui::toggle_row(ui, &t!("settings.always_on_top"), &mut app.always_on_top) {
-        crate::ui::always_on_top::apply(ui.ctx(), app.always_on_top);
-        app.save_preferences();
-        app.save_preferences_async();
-    }
-    ui.add_space(12.0);
-    super::instance_settings::render(ui, app);
-    ui.add_space(20.0);
-    let default_file_manager_settings =
-        crate::ui::components::default_file_manager_settings::render_default_file_manager_settings_section(
+    let (toggled, placed) = SettingRow::new(&title)
+        .icon(SettingsIcon::Sidebar)
+        .show_with_body(
             ui,
-            app.default_file_manager_settings.status,
-            app.default_file_manager_settings.result_receiver.is_some(),
+            |ui| settings_ui::toggle_switch(ui, &mut app.show_quick_access, &title).changed(),
+            |ui| {
+                settings_ui::hint(ui, &t!("settings.quick_access_position"));
+                let selected = placements
+                    .iter()
+                    .position(|(placement, _)| *placement == app.quick_access_placement)
+                    .unwrap_or(0);
+                let labels: Vec<&str> = placements.iter().map(|(_, label)| *label).collect();
+                let index = settings_ui::segmented_choice(ui, &labels, selected)?;
+                app.quick_access_placement = placements[index].0;
+                Some(())
+            },
         );
-    output.default_file_manager_action = default_file_manager_settings.folder_action;
-    output.win_e_action = default_file_manager_settings.win_e_action;
-
-    output
+    toggled || placed.is_some()
 }

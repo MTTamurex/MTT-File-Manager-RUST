@@ -1,8 +1,7 @@
-//! Language settings modal for switching the application language
+//! Interface language row of the General page.
 
-use crate::ui::components::settings_ui;
-use crate::ui::theme;
-use eframe::egui::{self, RichText};
+use crate::ui::components::settings_ui::{self, SettingRow, SettingsIcon};
+use eframe::egui;
 use rust_i18n::t;
 
 /// Available languages with their locale codes and display names
@@ -14,37 +13,37 @@ const LANGUAGES: &[(&str, &str)] = &[
     ("el", "Ελληνικά"),
 ];
 
-pub fn render_language_settings_section(ui: &mut egui::Ui) -> bool {
-    let mut language_changed = false;
-
-    settings_ui::subsection_header(
-        ui,
-        &t!("settings.language"),
-        &t!("settings.language_description"),
-    );
-
-    let current_locale = rust_i18n::locale();
-    let selected = LANGUAGES
-        .iter()
-        .position(|&(code, _)| code == &*current_locale)
-        .unwrap_or(0);
-    let labels: Vec<&str> = LANGUAGES
-        .iter()
-        .map(|&(_, display_name)| display_name)
-        .collect();
-    if let Some(idx) = settings_ui::segmented_choice(ui, &labels, selected) {
-        rust_i18n::set_locale(LANGUAGES[idx].0);
-        language_changed = true;
-    }
-
-    ui.add_space(12.0);
-    ui.label(
-        RichText::new(t!("settings.language_apply_immediately"))
-            .size(12.0)
-            .color(theme::secondary_text_color(ui.ctx())),
-    );
-
-    language_changed
+pub fn render_language_row(ui: &mut egui::Ui) -> bool {
+    let (changed, ()) = SettingRow::new(&t!("settings.language"))
+        .icon(SettingsIcon::Languages)
+        .description(&t!("settings.language_description"))
+        .show_with_body(
+            ui,
+            |ui| {
+                let current_locale = rust_i18n::locale();
+                let current = LANGUAGES
+                    .iter()
+                    .find(|&&(code, _)| code == &*current_locale)
+                    .map_or(LANGUAGES[0].1, |&(_, name)| name);
+                let mut chosen = None;
+                egui::ComboBox::from_id_salt("settings_language")
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        for &(code, name) in LANGUAGES {
+                            if ui.selectable_label(name == current, name).clicked() {
+                                chosen = Some(code);
+                            }
+                        }
+                    });
+                let chosen = chosen.filter(|code| *code != &*current_locale);
+                if let Some(code) = chosen {
+                    rust_i18n::set_locale(code);
+                }
+                chosen.is_some()
+            },
+            |ui| settings_ui::hint(ui, &t!("settings.language_apply_immediately")),
+        );
+    changed
 }
 
 #[cfg(test)]

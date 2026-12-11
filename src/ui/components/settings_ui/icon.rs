@@ -1,0 +1,183 @@
+//! Semantic icons of the settings window, drawn from the selected icon pack
+//! (Buttons area) with a Remix Icon glyph for the Windows pack.
+
+use super::style::{ICON_TILE_RADIUS, ICON_TILE_SIZE, ROW_ICON_SIZE};
+use crate::domain::icon_area::IconArea;
+use crate::ui::theme;
+use eframe::egui;
+
+/// Declares the icons as (pack SVG name, Remix Icon glyph for the Windows pack).
+macro_rules! settings_icons {
+    ($($variant:ident => $name:literal, $glyph:literal;)+) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum SettingsIcon {
+            $($variant,)+
+        }
+
+        impl SettingsIcon {
+            #[cfg(test)]
+            pub(crate) const ALL: &[Self] = &[$(Self::$variant,)+];
+
+            /// Name of the SVG in the embedded icon packs.
+            pub(crate) fn pack_name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)+
+                }
+            }
+
+            /// Remix Icon glyph drawn when the Buttons area uses the Windows pack.
+            fn glyph(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $glyph,)+
+                }
+            }
+        }
+    };
+}
+
+settings_icons! {
+    Activity => "activity", "\u{eeab}"; // line-chart-line
+    Archive => "compress", "\u{ea48}"; // archive-line
+    Calendar => "calendar", "\u{eb27}"; // calendar-line
+    CheckCircle => "check_circle", "\u{eb81}"; // checkbox-circle-line
+    Columns => "view_columns", "\u{ee8d}"; // layout-column-line
+    Copy => "copy", "\u{ecd5}"; // file-copy-line
+    Cpu => "cpu", "\u{ebf0}"; // cpu-line
+    Database => "database", "\u{ec16}"; // database-2-line
+    Delete => "delete", "\u{ec2a}"; // delete-bin-line
+    Display => "desktop", "\u{ebca}"; // computer-line
+    Drive => "drive", "\u{edf9}"; // hard-drive-2-line
+    ExternalLink => "external-link", "\u{ecaf}"; // external-link-line
+    Eye => "eye", "\u{ecb5}"; // eye-line
+    File => "file", "\u{eceb}"; // file-line
+    Folder => "folder", "\u{ed54}"; // folder-3-line
+    FolderFilled => "folder_filled", "\u{ed61}"; // folder-fill
+    Folders => "folders", "\u{ed8a}"; // folders-line
+    Font => "file_font", "\u{ed8d}"; // font-size
+    Grid => "view_grid", "\u{ee90}"; // layout-grid-line
+    Home => "home", "\u{ee1d}"; // home-4-line
+    Image => "image", "\u{ee4b}"; // image-line
+    Info => "info", "\u{ee59}"; // information-line
+    Keyboard => "keyboard", "\u{ee73}"; // keyboard-box-line
+    Languages => "languages", "\u{f226}"; // translate-2
+    Layers => "group", "\u{f181}"; // stack-line
+    List => "view_list", "\u{eebe}"; // list-unordered
+    Lock => "lock", "\u{eece}"; // lock-line
+    Message => "message", "\u{eb51}"; // chat-3-line
+    Minimize => "minimize_2", "\u{ee4d}"; // inbox-archive-line
+    Palette => "palette", "\u{efc5}"; // palette-line
+    Pin => "pin", "\u{f039}"; // pushpin-line
+    Play => "play", "\u{f009}"; // play-circle-line
+    RecycleBin => "recycle_bin", "\u{f05e}"; // recycle-line
+    Refresh => "refresh", "\u{f064}"; // refresh-line
+    ShieldCheck => "shield_check", "\u{f100}"; // shield-check-line
+    Sidebar => "sidebar_left_panel", "\u{ee94}"; // layout-left-line
+    Sliders => "properties", "\u{ec9d}"; // equalizer-line
+    Table => "view_details", "\u{f1de}"; // table-line
+    Tabs => "tabs", "\u{f2c4}"; // window-2-line
+    Tag => "tag", "\u{f023}"; // price-tag-3-line
+    Terminal => "terminal", "\u{f1f6}"; // terminal-box-line
+    Transfer => "transfer", "\u{ea62}"; // arrow-left-right-line
+    Video => "videos", "\u{f282}"; // video-line
+    Zap => "zap", "\u{ed3d}"; // flashlight-line
+}
+
+/// Paints `icon` centred at `center`, `size` points wide.
+pub fn paint_icon(
+    painter: &egui::Painter,
+    icon: SettingsIcon,
+    center: egui::Pos2,
+    size: f32,
+    color: egui::Color32,
+) {
+    if crate::ui::icon_pack::paint_named(
+        painter,
+        IconArea::Buttons,
+        icon.pack_name(),
+        center,
+        size,
+        color,
+    ) {
+        return;
+    }
+    painter.text(
+        center,
+        egui::Align2::CENTER_CENTER,
+        icon.glyph(),
+        egui::FontId::new(size, egui::FontFamily::Name("icons".into())),
+        color,
+    );
+}
+
+/// Rounded square with a tinted icon, shown at the start of a setting row.
+pub fn icon_tile(ui: &mut egui::Ui, icon: SettingsIcon) {
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(ICON_TILE_SIZE), egui::Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let colors = theme::settings_colors(ui.ctx());
+    ui.painter()
+        .rect_filled(rect, ICON_TILE_RADIUS, colors.icon_tile);
+    paint_icon(
+        ui.painter(),
+        icon,
+        rect.center(),
+        ROW_ICON_SIZE,
+        colors.icon,
+    );
+}
+
+/// Square button showing only `icon`; `label` is its tooltip and accessible name.
+pub fn icon_button(ui: &mut egui::Ui, icon: SettingsIcon, label: &str) -> egui::Response {
+    const SIZE: f32 = 28.0;
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(SIZE), egui::Sense::click());
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(label);
+    if ui.is_rect_visible(rect) {
+        let colors = theme::settings_colors(ui.ctx());
+        let active = response.hovered() || response.has_focus();
+        if active {
+            ui.painter().rect_filled(rect, 6.0, colors.control_hover);
+        }
+        let color = if active {
+            colors.accent
+        } else {
+            colors.secondary
+        };
+        paint_icon(ui.painter(), icon, rect.center(), 18.0, color);
+        if response.has_focus() {
+            super::paint_focus_outline(ui, rect, 6.0);
+        }
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    response
+}
+
+/// Context whose fonts include the "icons" family that the app registers at startup.
+#[cfg(test)]
+pub(crate) fn context_with_icon_font() -> egui::Context {
+    let ctx = egui::Context::default();
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.families.insert(
+        egui::FontFamily::Name("icons".into()),
+        fonts.families[&egui::FontFamily::Proportional].clone(),
+    );
+    ctx.set_fonts(fonts);
+    ctx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_settings_icon_exists_in_the_packs() {
+        let names = crate::embedded_assets::icon_packs::NAMES;
+        for &icon in SettingsIcon::ALL {
+            assert!(names.contains(&icon.pack_name()), "{icon:?}");
+        }
+    }
+}

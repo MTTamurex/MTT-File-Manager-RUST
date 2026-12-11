@@ -2331,7 +2331,7 @@ impl ImageViewerApp {
         }
 
         if detail_panel_thumbnail_active(
-            self.show_preview_panel,
+            self.preview_panel_visible(),
             self.multi_selection.len(),
             self.selected_file.as_ref(),
         ) {
@@ -2454,7 +2454,7 @@ impl ImageViewerApp {
             }
         }
 
-        if self.show_preview_panel && self.multi_selection.len() <= 1 {
+        if self.preview_panel_visible() && self.multi_selection.len() <= 1 {
             if let Some(selected) = self.selected_file.as_ref() {
                 self.visible_paths_cache.insert(selected.path.clone());
             } else if !self.navigation_state.is_computer_view

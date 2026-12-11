@@ -1,30 +1,70 @@
 use crate::app::navigation_state::SettingsSection;
-use crate::ui::components::settings_ui;
+use crate::ui::components::settings_ui::{self, SettingsIcon};
 use eframe::egui;
 use rust_i18n::t;
 
-/// Sidebar entries in display order, as (translation key, section).
-const ENTRIES: [(&str, SettingsSection); 12] = [
-    ("settings.general", SettingsSection::General),
-    ("settings.file_browsing", SettingsSection::FileBrowsing),
-    ("settings.file_operations", SettingsSection::FileOperations),
-    ("settings.appearance", SettingsSection::Appearance),
-    ("settings.diagnostics", SettingsSection::Diagnostics),
-    ("settings.graphics", SettingsSection::Graphics),
-    ("settings.shortcuts", SettingsSection::Shortcuts),
-    ("settings.tags", SettingsSection::Tags),
-    ("settings.organizer", SettingsSection::Organizer),
-    ("settings.indexing", SettingsSection::Indexing),
-    ("settings.virtual_drives", SettingsSection::VirtualDrives),
-    ("settings.about", SettingsSection::About),
+/// Sidebar entries in display order, as (translation key, icon, section).
+const ENTRIES: [(&str, SettingsIcon, SettingsSection); 12] = [
+    (
+        "settings.general",
+        SettingsIcon::Sliders,
+        SettingsSection::General,
+    ),
+    (
+        "settings.file_browsing",
+        SettingsIcon::Folder,
+        SettingsSection::FileBrowsing,
+    ),
+    (
+        "settings.file_operations",
+        SettingsIcon::Transfer,
+        SettingsSection::FileOperations,
+    ),
+    (
+        "settings.appearance",
+        SettingsIcon::Palette,
+        SettingsSection::Appearance,
+    ),
+    (
+        "settings.diagnostics",
+        SettingsIcon::Activity,
+        SettingsSection::Diagnostics,
+    ),
+    (
+        "settings.graphics",
+        SettingsIcon::Display,
+        SettingsSection::Graphics,
+    ),
+    (
+        "settings.shortcuts",
+        SettingsIcon::Keyboard,
+        SettingsSection::Shortcuts,
+    ),
+    ("settings.tags", SettingsIcon::Tag, SettingsSection::Tags),
+    (
+        "settings.organizer",
+        SettingsIcon::Folders,
+        SettingsSection::Organizer,
+    ),
+    (
+        "settings.indexing",
+        SettingsIcon::Database,
+        SettingsSection::Indexing,
+    ),
+    (
+        "settings.virtual_drives",
+        SettingsIcon::Drive,
+        SettingsSection::VirtualDrives,
+    ),
+    ("settings.about", SettingsIcon::Info, SettingsSection::About),
 ];
 
 pub(super) fn render_settings_sidebar(ui: &mut egui::Ui, active_section: &mut SettingsSection) {
-    ui.spacing_mut().item_spacing.y = 4.0;
+    ui.spacing_mut().item_spacing.y = 2.0;
     ui.add_space(8.0);
 
-    for (key, section) in ENTRIES {
-        if settings_ui::nav_item(ui, &t!(key), *active_section == section) {
+    for (key, icon, section) in ENTRIES {
+        if settings_ui::nav_item(ui, icon, &t!(key), *active_section == section) {
             *active_section = section;
         }
     }

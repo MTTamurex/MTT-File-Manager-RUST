@@ -1,6 +1,6 @@
 use crate::app::explorer_preferences::ListColumnSizeMode;
 use crate::app::ImageViewerApp;
-use crate::ui::components::settings_ui;
+use crate::ui::components::settings_ui::{self, Group, SettingRow, SettingsIcon};
 use eframe::egui;
 use rust_i18n::t;
 
@@ -8,13 +8,16 @@ use rust_i18n::t;
 /// switch is rejected: exactly one mode stays selected at all times.
 fn mode_row(
     ui: &mut egui::Ui,
+    row: SettingRow<'_>,
     label: &str,
     mode: &mut ListColumnSizeMode,
     target: ListColumnSizeMode,
 ) -> bool {
     let active = *mode == target;
     let mut value = active;
-    let clicked = settings_ui::toggle_row(ui, label, &mut value);
+    let clicked = row.show(ui, |ui| {
+        settings_ui::toggle_switch(ui, &mut value, label).changed()
+    });
     if !clicked {
         return false;
     }
@@ -33,56 +36,88 @@ pub(crate) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
         &t!("settings.file_browsing_description"),
     );
     let mut mode = app.explorer_preferences.column_size_mode;
-    let mut mode_changed = mode_row(
-        ui,
-        &t!("settings.auto_resize_columns"),
-        &mut mode,
-        ListColumnSizeMode::AutoFit,
-    );
-    ui.label(t!("settings.auto_resize_columns_description"));
-    ui.add_space(ui.text_style_height(&egui::TextStyle::Body));
-    mode_changed |= mode_row(
-        ui,
-        &t!("settings.fit_columns_to_panel"),
-        &mut mode,
-        ListColumnSizeMode::FitToPanel,
-    );
-    ui.label(t!("settings.fit_columns_to_panel_description"));
-    ui.add_space(ui.text_style_height(&egui::TextStyle::Body));
-    mode_changed |= mode_row(
-        ui,
-        &t!("settings.remember_column_widths"),
-        &mut mode,
-        ListColumnSizeMode::RememberPerFolder,
-    );
-    ui.label(t!("settings.remember_column_widths_description"));
-    ui.add_space(10.0);
-    let preview_changed = settings_ui::toggle_row(
-        ui,
-        &t!("settings.hover_preview"),
-        &mut app.explorer_preferences.hover_preview,
-    );
-    ui.label(t!("settings.hover_preview_description"));
-    ui.add_space(10.0);
-    let sidebar_changed = settings_ui::toggle_row(
-        ui,
-        &t!("settings.sidebar_unified_scroll"),
-        &mut app.explorer_preferences.sidebar_unified_scroll,
-    );
-    ui.label(t!("settings.sidebar_unified_scroll_description"));
-    ui.add_space(10.0);
-    let mut copy_path_changed = settings_ui::toggle_row(
-        ui,
-        &t!("settings.copy_path_quotes"),
-        &mut app.explorer_preferences.copy_path_quotes,
-    );
-    ui.add_space(6.0);
-    copy_path_changed |= settings_ui::toggle_row(
-        ui,
-        &t!("settings.copy_path_forward_slashes"),
-        &mut app.explorer_preferences.copy_path_forward_slashes,
-    );
-    ui.label(t!("settings.copy_path_description"));
+    let modes = [
+        (
+            "settings.auto_resize_columns",
+            "settings.auto_resize_columns_description",
+            SettingsIcon::Columns,
+            ListColumnSizeMode::AutoFit,
+        ),
+        (
+            "settings.fit_columns_to_panel",
+            "settings.fit_columns_to_panel_description",
+            SettingsIcon::Table,
+            ListColumnSizeMode::FitToPanel,
+        ),
+        (
+            "settings.remember_column_widths",
+            "settings.remember_column_widths_description",
+            SettingsIcon::Folder,
+            ListColumnSizeMode::RememberPerFolder,
+        ),
+    ];
+    let mode_changed = Group::new(&t!("settings.group_column_sizing")).show(ui, |card| {
+        let mut changed = false;
+        for (title, description, icon, target) in modes {
+            let (title, description) = (t!(title), t!(description));
+            changed |= card.row(|ui| {
+                let row = SettingRow::new(&title).icon(icon).description(&description);
+                mode_row(ui, row, &title, &mut mode, target)
+            });
+        }
+        changed
+    });
+
+    let prefs = &mut app.explorer_preferences;
+    let (preview_changed, sidebar_changed) =
+        Group::new(&t!("settings.group_lists_sidebar")).show(ui, |card| {
+            let preview = card.row(|ui| {
+                SettingRow::new(&t!("settings.hover_preview"))
+                    .icon(SettingsIcon::Eye)
+                    .description(&t!("settings.hover_preview_description"))
+                    .toggle(ui, &mut prefs.hover_preview)
+            });
+            let sidebar = card.row(|ui| {
+                SettingRow::new(&t!("settings.sidebar_unified_scroll"))
+                    .icon(SettingsIcon::List)
+                    .description(&t!("settings.sidebar_unified_scroll_description"))
+                    .toggle(ui, &mut prefs.sidebar_unified_scroll)
+            });
+            (preview, sidebar)
+        });
+
+    let autohide_changed = Group::new(&t!("settings.group_autohide"))
+        .description(&t!("settings.autohide_description"))
+        .show(ui, |card| {
+            let sidebar = card.row(|ui| {
+                SettingRow::new(&t!("settings.autohide_left_sidebar"))
+                    .icon(SettingsIcon::Sidebar)
+                    .toggle(ui, &mut prefs.autohide_left_sidebar)
+            });
+            let preview = card.row(|ui| {
+                SettingRow::new(&t!("settings.autohide_preview_panel"))
+                    .icon(SettingsIcon::Info)
+                    .toggle(ui, &mut prefs.autohide_preview_panel)
+            });
+            sidebar || preview
+        });
+
+    let copy_path_changed = Group::new(&t!("settings.group_copy_path"))
+        .description(&t!("settings.copy_path_description"))
+        .show(ui, |card| {
+            let quotes = card.row(|ui| {
+                SettingRow::new(&t!("settings.copy_path_quotes"))
+                    .icon(SettingsIcon::Copy)
+                    .toggle(ui, &mut prefs.copy_path_quotes)
+            });
+            let slashes = card.row(|ui| {
+                SettingRow::new(&t!("settings.copy_path_forward_slashes"))
+                    .icon(SettingsIcon::Terminal)
+                    .toggle(ui, &mut prefs.copy_path_forward_slashes)
+            });
+            quotes || slashes
+        });
+
     if sidebar_changed {
         ui.ctx().request_repaint();
     }
@@ -92,7 +127,7 @@ pub(crate) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
             panel.pending_list_column_autofit = true;
         }
     }
-    if mode_changed || preview_changed || sidebar_changed || copy_path_changed {
+    if mode_changed || preview_changed || sidebar_changed || autohide_changed || copy_path_changed {
         app.explorer_preferences.column_size_mode = mode;
         app.save_preferences();
         app.save_preferences_async();

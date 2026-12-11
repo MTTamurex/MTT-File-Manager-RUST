@@ -1,6 +1,7 @@
 use crate::app::ImageViewerApp;
 use eframe::egui;
 
+mod autohide;
 mod content;
 mod folder_error;
 mod panel_tab_bar;
@@ -20,6 +21,7 @@ pub(crate) use sidebar_layout::restore_drives_height as restore_sidebar_drives_h
 pub fn render_panels(app: &mut ImageViewerApp, root_ui: &mut egui::Ui, frame: &mut eframe::Frame) {
     let ctx = root_ui.ctx().clone();
     let t_panels_start = std::time::Instant::now();
+    let overlays = autohide::update(app, &ctx, root_ui.available_rect_before_wrap());
 
     // Resize handles render first so foreground windows stay on top.
     let t_resize = std::time::Instant::now();
@@ -27,7 +29,7 @@ pub fn render_panels(app: &mut ImageViewerApp, root_ui: &mut egui::Ui, frame: &m
     let resize_ms = t_resize.elapsed().as_millis();
 
     let t_sidebar = std::time::Instant::now();
-    let sidebar_action = sidebar_panel::render(app, root_ui);
+    let sidebar_action = sidebar_panel::render(app, root_ui, overlays.left);
     let sidebar_ms = t_sidebar.elapsed().as_millis();
     // Navigation I/O is deliberately excluded from sidebar render timing.
     if let Some(action) = sidebar_action {
@@ -41,7 +43,7 @@ pub fn render_panels(app: &mut ImageViewerApp, root_ui: &mut egui::Ui, frame: &m
     let t_preview = std::time::Instant::now();
     let mut diagnostic_stage =
         crate::infrastructure::diagnostic_logger::navigation_trace::Stage::new("panel_preview");
-    content::render_preview_panel_layout(app, root_ui, frame);
+    content::render_preview_panel_layout(app, root_ui, frame, overlays.right);
     let preview_ms = t_preview.elapsed().as_millis();
 
     let t_central = std::time::Instant::now();

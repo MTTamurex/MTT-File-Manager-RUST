@@ -1,26 +1,23 @@
+use super::style::{PAGE_DESCRIPTION_SIZE, PAGE_TITLE_SIZE, SPACE_XL, SPACE_XS};
 use crate::ui::theme;
 use eframe::egui::{self, RichText};
 
-/// A separated subsection within a settings page.
-pub fn subsection_header(ui: &mut egui::Ui, title: &str, description: &str) {
-    ui.add_space(8.0);
-    ui.separator();
-    ui.add_space(12.0);
+/// Page title and the one-line purpose of the page.
+pub fn section_header(ui: &mut egui::Ui, title: &str, description: &str) {
+    let colors = theme::settings_colors(ui.ctx());
     ui.label(
         RichText::new(title)
-            .size(18.0)
+            .size(PAGE_TITLE_SIZE)
             .strong()
-            .color(theme::text_color(ui.ctx())),
+            .color(colors.text),
     );
-    if !description.is_empty() {
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(description)
-                .size(13.0)
-                .color(theme::secondary_text_color(ui.ctx())),
-        );
-    }
-    ui.add_space(12.0);
+    ui.add_space(SPACE_XS);
+    ui.label(
+        RichText::new(description)
+            .size(PAGE_DESCRIPTION_SIZE)
+            .color(colors.secondary),
+    );
+    ui.add_space(SPACE_XL);
 }
 
 #[cfg(test)]
@@ -28,11 +25,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn settings_headers_have_distinct_sizes_and_a_subsection_separator() {
+    fn page_header_title_is_larger_than_its_description() {
         let ctx = egui::Context::default();
         let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            super::super::section_header(ui, "Page title", "Page description");
-            subsection_header(ui, "Subsection title", "Subsection description");
+            section_header(ui, "Page title", "Page description");
         });
         let text_sizes: Vec<_> = output
             .shapes
@@ -45,13 +41,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(text_sizes.contains(&("Page title", 22.0)));
-        assert!(text_sizes.contains(&("Subsection title", 18.0)));
-        assert!(text_sizes.contains(&("Page description", 13.0)));
-        assert!(text_sizes.contains(&("Subsection description", 13.0)));
-        assert!(output.shapes.iter().any(|shape| matches!(
-            &shape.shape,
-            egui::Shape::LineSegment { points, .. } if points[0].y == points[1].y
-        )));
+        assert!(text_sizes.contains(&("Page title", PAGE_TITLE_SIZE)));
+        assert!(text_sizes.contains(&("Page description", PAGE_DESCRIPTION_SIZE)));
     }
 }

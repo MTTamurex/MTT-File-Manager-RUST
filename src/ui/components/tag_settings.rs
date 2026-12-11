@@ -33,11 +33,14 @@ pub fn render_tag_settings_section(
 ) -> TagSettingsOutput {
     settings_ui::section_header(ui, &t!("settings.tags"), &t!("settings.tags_description"));
 
-    let mut show_tags_changed = false;
-    if settings_ui::toggle_row(ui, &t!("settings.show_tags_sidebar"), &mut app.show_tags) {
-        show_tags_changed = true;
-    }
-    ui.add_space(16.0);
+    let show_tags_changed =
+        settings_ui::Group::new(&t!("settings.group_tag_display")).show(ui, |card| {
+            card.row(|ui| {
+                settings_ui::SettingRow::new(&t!("settings.show_tags_sidebar"))
+                    .icon(settings_ui::SettingsIcon::Tag)
+                    .toggle(ui, &mut app.show_tags)
+            })
+        });
 
     render_browser(app, ui);
 

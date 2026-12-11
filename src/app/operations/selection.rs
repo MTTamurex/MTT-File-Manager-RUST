@@ -821,6 +821,7 @@ impl ImageViewerApp {
     /// Audio continues playing when hidden (video only hidden visually).
     /// This NEVER pauses, stops, or clears the media - just visual hide/show.
     pub fn update_video_visibility(&mut self) {
+        let panel_visible = self.preview_panel_visible();
         if let Some(crate::ui::components::media_preview::MediaPreview::Video(player)) =
             &mut self.media_preview
         {
@@ -836,7 +837,7 @@ impl ImageViewerApp {
                 .as_ref()
                 .is_some_and(|f| f.path == player.path);
 
-            let visible = is_owner && self.show_preview_panel && selected_path_matches;
+            let visible = is_owner && panel_visible && selected_path_matches;
 
             player.set_visibility(visible);
         }

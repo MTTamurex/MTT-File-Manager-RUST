@@ -9,7 +9,7 @@ fn render_frame(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(1000.0, 1400.0),
+                egui::vec2(1000.0, 2600.0),
             )),
             ..Default::default()
         },
@@ -37,7 +37,7 @@ fn capture_hint_and_validation_errors_do_not_move_reset_buttons() {
     let ctx = egui::Context::default();
     let mut shortcuts = ShortcutBindings::default();
     let mut editor = ShortcutEditorState::default();
-    // Let the grid remember its column widths before comparing frames.
+    // Let the layout settle before comparing frames.
     for _ in 0..3 {
         render_frame(&ctx, &mut shortcuts, &mut editor);
     }

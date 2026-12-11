@@ -1,10 +1,9 @@
-use crate::app::{tab_preferences::NewTabLocation, ImageViewerApp};
-use crate::ui::components::settings_ui;
+use crate::app::tab_preferences::{NewTabLocation, TabPreferences};
+use crate::ui::components::settings_ui::{self, SettingRow, SettingsIcon};
 use eframe::egui;
 use rust_i18n::t;
 
-pub fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) -> bool {
-    settings_ui::subsection_header(ui, &t!("settings.tabs"), &t!("settings.new_tab_location"));
+pub fn render_location_row(ui: &mut egui::Ui, prefs: &mut TabPreferences) -> bool {
     let choices = [
         (NewTabLocation::Current, t!("settings.new_tab_current")),
         (NewTabLocation::Computer, t!("settings.startup_computer")),
@@ -15,68 +14,50 @@ pub fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) -> bool {
         ),
         (NewTabLocation::Custom, t!("settings.startup_custom")),
     ];
-    let prefs = &mut app.tab_preferences;
-    let mut changed = false;
-    let selected = choices
-        .iter()
-        .find(|(value, _)| *value == prefs.location)
-        .unwrap();
-    egui::ComboBox::from_id_salt("new_tab_location")
-        .selected_text(selected.1.as_ref())
-        .show_ui(ui, |ui| {
-            for (value, label) in &choices {
-                changed |= ui
-                    .selectable_value(&mut prefs.location, *value, label.as_ref())
-                    .changed();
-            }
-        });
-    if prefs.location == NewTabLocation::Custom {
-        ui.add_space(6.0);
-        ui.label(if prefs.custom_path.is_empty() {
-            t!("settings.startup_no_folder").into_owned()
-        } else {
-            prefs.custom_path.clone()
-        });
-        if ui.button(t!("settings.startup_choose_folder")).clicked() {
-            if let Some(path) = rfd::FileDialog::new().pick_folder() {
-                prefs.custom_path = path.to_string_lossy().into_owned();
-                changed = true;
-            }
-        }
-    }
-    ui.add_space(12.0);
-    changed |= settings_ui::toggle_row(
-        ui,
-        &t!("settings.activate_new_tabs"),
-        &mut prefs.activate_new_tabs,
-    );
-    let mut description = egui::text::LayoutJob::default();
-    egui::RichText::new(t!("settings.activate_new_tabs_description"))
-        .size(13.0)
-        .color(crate::ui::theme::secondary_text_color(ui.ctx()))
-        .append_to(
-            &mut description,
-            ui.style(),
-            egui::FontSelection::Default,
-            egui::Align::BOTTOM,
+    let custom = prefs.location == NewTabLocation::Custom;
+    let (combo_changed, path_changed) = SettingRow::new(&t!("settings.new_tab_location"))
+        .icon(SettingsIcon::Folder)
+        .show_with_body(
+            ui,
+            |ui| {
+                let mut changed = false;
+                let selected = choices
+                    .iter()
+                    .find(|(value, _)| *value == prefs.location)
+                    .unwrap();
+                egui::ComboBox::from_id_salt("new_tab_location")
+                    .selected_text(selected.1.as_ref())
+                    .show_ui(ui, |ui| {
+                        for (value, label) in &choices {
+                            changed |= ui
+                                .selectable_value(&mut prefs.location, *value, label.as_ref())
+                                .changed();
+                        }
+                    });
+                changed
+            },
+            |ui| custom && super::startup_date_settings::custom_folder(ui, &mut prefs.custom_path),
         );
-    egui::RichText::new(format!("\n{}", t!("settings.activate_new_tabs_ctrl_hint")))
-        .size(13.0)
-        .strong()
-        .append_to(
-            &mut description,
-            ui.style(),
-            egui::FontSelection::Default,
-            egui::Align::BOTTOM,
+    combo_changed || path_changed
+}
+
+pub fn render_activate_row(ui: &mut egui::Ui, prefs: &mut TabPreferences) -> bool {
+    let title = t!("settings.activate_new_tabs");
+    let (changed, ()) = SettingRow::new(&title)
+        .icon(SettingsIcon::Tabs)
+        .description(&t!("settings.activate_new_tabs_description"))
+        .show_with_body(
+            ui,
+            |ui| settings_ui::toggle_switch(ui, &mut prefs.activate_new_tabs, &title).changed(),
+            |ui| settings_ui::hint(ui, &t!("settings.activate_new_tabs_ctrl_hint")),
         );
-    ui.label(description);
-    ui.add_space(12.0);
-    changed |= settings_ui::toggle_row(
-        ui,
-        &t!("settings.archives_in_new_tab"),
-        &mut prefs.archives_in_new_tab,
-    );
     changed
+}
+
+pub fn render_archives_row(ui: &mut egui::Ui, prefs: &mut TabPreferences) -> bool {
+    SettingRow::new(&t!("settings.archives_in_new_tab"))
+        .icon(SettingsIcon::Archive)
+        .toggle(ui, &mut prefs.archives_in_new_tab)
 }
 
 #[cfg(test)]

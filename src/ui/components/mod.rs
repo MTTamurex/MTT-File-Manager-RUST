@@ -11,6 +11,7 @@ pub(crate) mod cleanup_review_list;
 mod copy_engine_settings;
 pub(crate) mod copy_progress_panel;
 pub mod default_file_manager_settings;
+pub mod diagnostics_settings;
 pub mod drag_move_confirmation_modal;
 mod explorer_settings;
 pub(crate) mod folder_export;

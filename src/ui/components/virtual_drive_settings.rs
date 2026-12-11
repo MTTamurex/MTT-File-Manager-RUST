@@ -5,8 +5,8 @@ use crate::infrastructure::virtual_drive_config::{
     detect_virtual_drives as detect_virtual_drives_from_system, get_all_overrides,
     remove_drive_override, set_drive_override, DiskTypeOverride,
 };
-use crate::ui::theme;
-use eframe::egui::{self, RichText};
+use crate::ui::components::settings_ui::{self, Group, SettingRow, SettingsIcon};
+use eframe::egui;
 use rust_i18n::t;
 
 /// Info about a detected virtual drive
@@ -19,81 +19,35 @@ struct VirtualDriveInfo {
 }
 
 pub fn render_virtual_drive_settings_section(ui: &mut egui::Ui) {
-    super::settings_ui::section_header(
+    settings_ui::section_header(
         ui,
         &t!("settings.virtual_drives"),
         &t!("vdrive_settings.description"),
     );
-    ui.label(
-        RichText::new(t!("vdrive_settings.ssd_desc"))
-            .size(13.0)
-            .color(theme::secondary_text_color(ui.ctx())),
-    );
-    ui.label(
-        RichText::new(t!("vdrive_settings.hdd_desc"))
-            .size(13.0)
-            .color(theme::secondary_text_color(ui.ctx())),
-    );
-    ui.add_space(16.0);
+    settings_ui::hint(ui, &t!("vdrive_settings.ssd_desc"));
+    settings_ui::hint(ui, &t!("vdrive_settings.hdd_desc"));
+    ui.add_space(settings_ui::SPACE_MD);
 
     let virtual_drives = load_virtual_drives();
-
-    if virtual_drives.is_empty() {
-        ui.colored_label(
-            egui::Color32::from_rgb(200, 200, 0),
-            t!("vdrive_settings.no_drives"),
-        );
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new(t!("vdrive_settings.typical_drives")).color(theme::text_color(ui.ctx())),
-        );
-        ui.label(
-            RichText::new("• Cryptomator (CryptoFS)").color(theme::secondary_text_color(ui.ctx())),
-        );
-        ui.label(RichText::new("• Dokan").color(theme::secondary_text_color(ui.ctx())));
-        ui.label(RichText::new("• WinFsp").color(theme::secondary_text_color(ui.ctx())));
-    } else {
-        egui::Grid::new("virtual_drives_grid")
-            .striped(true)
-            .min_col_width(60.0)
-            .show(ui, |ui| {
-                ui.label(
-                    RichText::new(t!("vdrive_settings.col_drive"))
-                        .strong()
-                        .color(theme::text_color(ui.ctx())),
-                );
-                ui.label(
-                    RichText::new(t!("vdrive_settings.col_label"))
-                        .strong()
-                        .color(theme::text_color(ui.ctx())),
-                );
-                ui.label(
-                    RichText::new(t!("vdrive_settings.col_system"))
-                        .strong()
-                        .color(theme::text_color(ui.ctx())),
-                );
-                ui.label(
-                    RichText::new(t!("vdrive_settings.col_optimization"))
-                        .strong()
-                        .color(theme::text_color(ui.ctx())),
-                );
-                ui.label(
-                    RichText::new(t!("vdrive_settings.col_actions"))
-                        .strong()
-                        .color(theme::text_color(ui.ctx())),
-                );
-                ui.end_row();
-
-                for drive_info in &virtual_drives {
-                    render_drive_row(ui, drive_info);
-                }
-            });
-    }
-
-    ui.add_space(16.0);
-    ui.separator();
-    ui.add_space(8.0);
-    ui.label(RichText::new(t!("vdrive_settings.config_info")).color(theme::text_color(ui.ctx())));
+    Group::new(&t!("settings.group_drives"))
+        .description(&t!("vdrive_settings.config_info"))
+        .show(ui, |card| {
+            if virtual_drives.is_empty() {
+                card.row(|ui| {
+                    SettingRow::new(&t!("vdrive_settings.no_drives"))
+                        .icon(SettingsIcon::Drive)
+                        .description(&t!("vdrive_settings.typical_drives"))
+                        .stacked(ui, |ui| {
+                            for name in ["Cryptomator (CryptoFS)", "Dokan", "WinFsp"] {
+                                settings_ui::hint(ui, &format!("• {name}"));
+                            }
+                        })
+                });
+            }
+            for drive_info in &virtual_drives {
+                card.row(|ui| render_drive_row(ui, drive_info));
+            }
+        });
 }
 
 /// Detect all virtual drives in the system
@@ -113,54 +67,25 @@ fn load_virtual_drives() -> Vec<VirtualDriveInfo> {
     virtual_drives
 }
 
-/// Render a single drive configuration row
+/// One drive: its optimization (SSD or HDD) and, when overridden, a reset.
 fn render_drive_row(ui: &mut egui::Ui, drive_info: &VirtualDriveInfo) {
-    // Drive letter
-    ui.label(RichText::new(format!("{}:\\", drive_info.letter)).color(theme::text_color(ui.ctx())));
-
-    // Label
-    ui.label(RichText::new(&drive_info.label).color(theme::text_color(ui.ctx())));
-
-    // File system
-    ui.label(RichText::new(&drive_info.file_system).color(theme::text_color(ui.ctx())));
-
-    // Current setting
+    let title = if drive_info.label.is_empty() {
+        format!("{}:\\", drive_info.letter)
+    } else {
+        format!("{}:\\ {}", drive_info.letter, drive_info.label)
+    };
+    let mut description = drive_info.file_system.clone();
+    if drive_info.current_override.is_none() {
+        description = format!("{description} {}", t!("vdrive_settings.default_label"));
+    }
     let current_type = drive_info.current_override.unwrap_or(DiskTypeOverride::SSD);
-    let is_ssd = matches!(current_type, DiskTypeOverride::SSD);
-
-    ui.horizontal(|ui| {
-        if ui
-            .selectable_label(is_ssd, "SSD")
-            .on_hover_text(t!("vdrive_settings.ssd_hint"))
-            .clicked()
-        {
-            if let Err(e) = set_drive_override(drive_info.letter, DiskTypeOverride::SSD) {
-                log::error!("[Config] Failed to set SSD override: {}", e);
-            } else {
-                io_priority::invalidate_drive_cache(drive_info.letter);
-            }
-        }
-
-        if ui
-            .selectable_label(!is_ssd, "HDD")
-            .on_hover_text(t!("vdrive_settings.hdd_hint"))
-            .clicked()
-        {
-            if let Err(e) = set_drive_override(drive_info.letter, DiskTypeOverride::HDD) {
-                log::error!("[Config] Failed to set HDD override: {}", e);
-            } else {
-                io_priority::invalidate_drive_cache(drive_info.letter);
-            }
-        }
-    });
-
-    // Actions
-    ui.horizontal(|ui| {
-        if drive_info.current_override.is_some() {
-            if ui
-                .button("🗑")
-                .on_hover_text(t!("vdrive_settings.remove"))
-                .clicked()
+    let selected = usize::from(!matches!(current_type, DiskTypeOverride::SSD));
+    SettingRow::new(&title)
+        .icon(SettingsIcon::Drive)
+        .description(description.trim())
+        .show(ui, |ui| {
+            if drive_info.current_override.is_some()
+                && ui.button(t!("vdrive_settings.remove")).clicked()
             {
                 if let Err(e) = remove_drive_override(drive_info.letter) {
                     log::error!("[Config] Failed to remove override: {}", e);
@@ -168,10 +93,22 @@ fn render_drive_row(ui: &mut egui::Ui, drive_info: &VirtualDriveInfo) {
                     io_priority::invalidate_drive_cache(drive_info.letter);
                 }
             }
-        } else {
-            ui.label(&*t!("vdrive_settings.default_label"));
-        }
-    });
-
-    ui.end_row();
+            let choice = settings_ui::segmented_choice(
+                ui,
+                &[&t!("vdrive_settings.ssd"), &t!("vdrive_settings.hdd")],
+                selected,
+            );
+            if let Some(index) = choice {
+                let target = if index == 0 {
+                    DiskTypeOverride::SSD
+                } else {
+                    DiskTypeOverride::HDD
+                };
+                if let Err(e) = set_drive_override(drive_info.letter, target) {
+                    log::error!("[Config] Failed to set {:?} override: {}", target, e);
+                } else {
+                    io_priority::invalidate_drive_cache(drive_info.letter);
+                }
+            }
+        });
 }

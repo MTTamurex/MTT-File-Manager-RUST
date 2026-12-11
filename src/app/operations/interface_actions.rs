@@ -20,4 +20,43 @@ impl ImageViewerApp {
         }
         self.update_video_visibility();
     }
+
+    /// An auto-hidden sidebar that is not pinned opens over the content.
+    pub(crate) fn left_sidebar_overlay_open(&self) -> bool {
+        self.explorer_preferences.autohide_left_sidebar
+            && !self.show_left_sidebar
+            && self.sidebar_reveal.left.is_open()
+    }
+
+    pub(crate) fn preview_panel_overlay_open(&self) -> bool {
+        self.explorer_preferences.autohide_preview_panel
+            && !self.show_preview_panel
+            && self.sidebar_reveal.right.is_open()
+    }
+
+    /// The details panel is on screen, pinned or opened over the content.
+    pub(crate) fn preview_panel_visible(&self) -> bool {
+        self.show_preview_panel || self.preview_panel_overlay_open()
+    }
+
+    pub(crate) fn toggle_left_sidebar_autohide(&mut self) {
+        let prefs = &mut self.explorer_preferences;
+        prefs.autohide_left_sidebar = !prefs.autohide_left_sidebar;
+        self.save_preferences();
+    }
+
+    pub(crate) fn toggle_preview_panel_autohide(&mut self) {
+        let prefs = &mut self.explorer_preferences;
+        prefs.autohide_preview_panel = !prefs.autohide_preview_panel;
+        self.save_preferences();
+    }
+
+    /// Opening or closing the details panel over the content changes what it
+    /// shows, like the pin button does.
+    pub(crate) fn preview_panel_overlay_changed(&mut self) {
+        if self.preview_panel_overlay_open() && self.needs_selected_preview_preparation() {
+            self.update_selected_thumbnail();
+        }
+        self.update_video_visibility();
+    }
 }

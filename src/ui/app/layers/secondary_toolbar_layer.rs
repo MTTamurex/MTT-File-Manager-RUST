@@ -71,7 +71,7 @@ pub(crate) fn render_secondary_toolbar_layer(app: &mut ImageViewerApp, root_ui: 
                         .label(crate::app::shortcuts::ShortcutAction::ToggleLeftSidebar)
                 );
 
-                if widgets::toggle_icon_button_sized(
+                let sidebar_button = widgets::toggle_icon_button_sized(
                     ui,
                     &mut app.svg_icon_manager,
                     "sidebar_left_panel",
@@ -80,11 +80,20 @@ pub(crate) fn render_secondary_toolbar_layer(app: &mut ImageViewerApp, root_ui: 
                     toggle_icon_size,
                     toggle_padding,
                     1.0,
-                )
-                .clicked()
-                {
+                );
+                if sidebar_button.clicked() {
                     app.toggle_left_sidebar();
                 }
+                sidebar_button.context_menu(|ui| {
+                    let mut autohide = app.explorer_preferences.autohide_left_sidebar;
+                    if ui
+                        .checkbox(&mut autohide, rust_i18n::t!("toolbar.auto_hide"))
+                        .clicked()
+                    {
+                        app.toggle_left_sidebar_autohide();
+                        ui.close();
+                    }
+                });
 
                 ui.add_space(toggle_gap);
 

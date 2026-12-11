@@ -1,6 +1,6 @@
 //! Settings page that turns MTT indexing on or off per drive.
 
-use eframe::egui::{self, RichText};
+use eframe::egui;
 use mtt_search_protocol::{IndexingDriveSelection, VolumeStatus};
 use rust_i18n::t;
 
@@ -10,8 +10,7 @@ use crate::infrastructure::folder_size_policy::{self, FolderSizeDrives};
 use crate::infrastructure::indexing_drives;
 use crate::infrastructure::user_session_search::SessionVolumeStatus;
 use crate::infrastructure::windows::DriveType;
-use crate::ui::components::settings_ui;
-use crate::ui::theme;
+use crate::ui::components::settings_ui::{self, Group, SettingRow, SettingsIcon};
 
 struct DriveRow {
     letter: char,
@@ -38,60 +37,58 @@ pub fn render_indexing_settings_section(ui: &mut egui::Ui, app: &mut ImageViewer
         &t!("settings.indexing"),
         &t!("settings.indexing_description"),
     );
-    secondary_label(ui, &t!("settings.indexing_effects"));
-    ui.add_space(12.0);
-
     let save_state = app.global_search.indexing_save.clone();
     let (pending, error) = {
         let state = save_state.lock();
         (state.pending, state.error.clone())
     };
-
     let can_change = app.global_search.available && indexing_drives::is_known() && !pending;
     if !app.global_search.available || !indexing_drives::is_known() {
-        warning_label(ui, &t!("settings.indexing_service_unavailable"));
-        ui.add_space(8.0);
+        settings_ui::warning_hint(ui, &t!("settings.indexing_service_unavailable"));
     }
     if pending {
-        secondary_label(ui, &t!("settings.indexing_saving"));
-        ui.add_space(8.0);
+        settings_ui::hint(ui, &t!("settings.indexing_saving"));
     }
     if let Some(error) = error {
-        warning_label(ui, &t!("settings.indexing_save_failed", error = error));
-        ui.add_space(8.0);
+        settings_ui::warning_hint(ui, &t!("settings.indexing_save_failed", error = error));
     }
+    ui.add_space(settings_ui::SPACE_MD);
 
     let selection = indexing_drives::selection();
     let folder_sizes = folder_size_policy::current();
     let mut change = None;
-    settings_ui::card_frame(ui.ctx()).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        render_all_drives(ui, selection, folder_sizes, can_change, &mut change);
-    });
-    ui.add_space(6.0);
+    Group::new(&t!("settings.group_all_drives"))
+        .description(&t!("settings.indexing_effects"))
+        .show(ui, |card| {
+            render_all_drives(card, selection, folder_sizes, can_change, &mut change);
+        });
 
     let drives = local_drives(app);
-    if drives.is_empty() {
-        secondary_label(ui, &t!("settings.indexing_no_drives"));
-    }
     let statuses = IndexStatuses {
         service: &app.global_search.status_volumes,
         session: &app.global_search.session_status_volumes,
     };
-    for drive in &drives {
-        settings_ui::card_frame(ui.ctx()).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            render_drive(
-                ui,
-                drive,
-                (selection, folder_sizes),
-                &statuses,
-                can_change,
-                &mut change,
-            );
-        });
-        ui.add_space(6.0);
-    }
+    Group::new(&t!("settings.group_drives")).show(ui, |card| {
+        if drives.is_empty() {
+            card.row(|ui| {
+                SettingRow::new(&t!("settings.indexing_no_drives"))
+                    .icon(SettingsIcon::Drive)
+                    .stacked(ui, |_| ())
+            });
+        }
+        for drive in &drives {
+            card.row(|ui| {
+                render_drive(
+                    ui,
+                    drive,
+                    (selection, folder_sizes),
+                    &statuses,
+                    can_change,
+                    &mut change,
+                )
+            });
+        }
+    });
 
     match change {
         Some(Change::Indexing(selection)) => request_change(ui.ctx(), selection, &save_state),
@@ -105,33 +102,38 @@ pub fn render_indexing_settings_section(ui: &mut egui::Ui, app: &mut ImageViewer
 
 /// Switches for every drive at once, drives attached later included.
 fn render_all_drives(
-    ui: &mut egui::Ui,
+    card: &mut settings_ui::Card,
     selection: IndexingDriveSelection,
     folder_sizes: FolderSizeDrives,
     can_change: bool,
     change: &mut Option<Change>,
 ) {
     let mut all_indexed = selection.all_enabled();
-    let toggled = ui
-        .add_enabled_ui(can_change, |ui| {
-            settings_ui::toggle_row(ui, &t!("settings.indexing_all_drives"), &mut all_indexed)
-        })
-        .inner;
+    let toggled = card.row(|ui| {
+        let title = t!("settings.indexing_all_drives");
+        SettingRow::new(&title)
+            .icon(SettingsIcon::Database)
+            .description(&t!("settings.indexing_all_drives_description"))
+            .show(ui, |ui| {
+                ui.add_enabled_ui(can_change, |ui| {
+                    settings_ui::toggle_switch(ui, &mut all_indexed, &title).changed()
+                })
+                .inner
+            })
+    });
     if toggled {
         *change = Some(Change::Indexing(IndexingDriveSelection::all(all_indexed)));
     }
-    secondary_label(ui, &t!("settings.indexing_all_drives_description"));
-    ui.add_space(8.0);
-
     let mut all_sizes = folder_sizes.all_on();
-    if settings_ui::toggle_row(
-        ui,
-        &t!("settings.indexing_all_folder_sizes"),
-        &mut all_sizes,
-    ) {
+    let toggled = card.row(|ui| {
+        SettingRow::new(&t!("settings.indexing_all_folder_sizes"))
+            .icon(SettingsIcon::Folders)
+            .description(&t!("settings.indexing_folder_sizes_description"))
+            .toggle(ui, &mut all_sizes)
+    });
+    if toggled {
         *change = Some(Change::FolderSizes(FolderSizeDrives::all(all_sizes)));
     }
-    secondary_label(ui, &t!("settings.indexing_folder_sizes_description"));
 }
 
 fn render_drive(
@@ -145,26 +147,36 @@ fn render_drive(
     let disabled = indexing_drives::is_disabled(drive.letter);
     let mut enabled = !disabled;
     let title = drive_title(drive);
-    let toggled = ui
-        .add_enabled_ui(can_change, |ui| {
-            settings_ui::toggle_row(ui, &title, &mut enabled)
-        })
-        .inner;
+    let status = drive_status(drive.letter, disabled, statuses);
+    let (toggled, sizes_toggled) = SettingRow::new(&title)
+        .icon(SettingsIcon::Drive)
+        .description(&status)
+        .show_with_body(
+            ui,
+            |ui| {
+                ui.add_enabled_ui(can_change, |ui| {
+                    settings_ui::toggle_switch(ui, &mut enabled, &title).changed()
+                })
+                .inner
+            },
+            |ui| {
+                if !disabled {
+                    return None;
+                }
+                let mut sizes = folder_sizes.is_on(drive.letter);
+                settings_ui::toggle_row(ui, &t!("settings.indexing_drive_folder_sizes"), &mut sizes)
+                    .then_some(sizes)
+            },
+        );
     if toggled {
         *change = Some(Change::Indexing(
             selection.with_drive(drive.letter, enabled),
         ));
     }
-    secondary_label(ui, &drive_status(drive.letter, disabled, statuses));
-
-    if disabled {
-        ui.add_space(4.0);
-        let mut sizes = folder_sizes.is_on(drive.letter);
-        if settings_ui::toggle_row(ui, &t!("settings.indexing_drive_folder_sizes"), &mut sizes) {
-            *change = Some(Change::FolderSizes(
-                folder_sizes.with_drive(drive.letter, sizes),
-            ));
-        }
+    if let Some(sizes) = sizes_toggled {
+        *change = Some(Change::FolderSizes(
+            folder_sizes.with_drive(drive.letter, sizes),
+        ));
     }
 }
 
@@ -280,22 +292,6 @@ fn request_change(
         state.pending = false;
         state.error = Some(error.to_string());
     }
-}
-
-fn secondary_label(ui: &mut egui::Ui, text: &str) {
-    ui.label(
-        RichText::new(text)
-            .size(12.5)
-            .color(theme::secondary_text_color(ui.ctx())),
-    );
-}
-
-fn warning_label(ui: &mut egui::Ui, text: &str) {
-    ui.label(
-        RichText::new(text)
-            .size(12.5)
-            .color(ui.visuals().warn_fg_color),
-    );
 }
 
 #[cfg(test)]

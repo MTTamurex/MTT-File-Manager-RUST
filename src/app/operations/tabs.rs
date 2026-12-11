@@ -239,7 +239,7 @@ impl ImageViewerApp {
         // no thumbnail work to prepare. Reconcile the owner's preview as well.
         self.close_embedded_preview_for_selection_change();
 
-        if self.show_preview_panel && self.needs_selected_preview_preparation() {
+        if self.preview_panel_visible() && self.needs_selected_preview_preparation() {
             self.update_selected_thumbnail();
         }
 

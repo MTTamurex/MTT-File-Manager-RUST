@@ -1,12 +1,11 @@
 use crate::app::navigation_state::SettingsSection;
 use crate::app::ImageViewerApp;
-use crate::ui::components::settings_ui;
 use crate::ui::theme;
-use eframe::egui::{self, Color32, Margin, RichText, Stroke};
-use rust_i18n::t;
+use eframe::egui::{self, Color32, Margin, Stroke};
 
 const BACKDROP_ALPHA: u8 = 72;
-const SIDEBAR_WIDTH: f32 = 200.0;
+const SIDEBAR_WIDTH: f32 = 220.0;
+const WINDOW_RADIUS: f32 = 10.0;
 
 mod body_scroll;
 mod content_scroll;
@@ -98,24 +97,13 @@ pub fn render_settings_window(
     }
 
     let dark_mode = ctx.global_style().visuals.dark_mode;
-    let bg_color = if dark_mode {
-        theme::palette::surface(ctx, Color32::from_rgb(43, 43, 43))
-    } else {
-        Color32::from_rgb(246, 246, 246)
-    };
+    let colors = theme::settings_colors(ctx);
 
     let frame = egui::Frame::new()
         .inner_margin(Margin::same(0))
-        .corner_radius(10.0)
-        .fill(bg_color)
-        .stroke(Stroke::new(
-            1.0,
-            if dark_mode {
-                theme::palette::border(ctx, Color32::from_gray(70))
-            } else {
-                Color32::from_gray(220)
-            },
-        ))
+        .corner_radius(WINDOW_RADIUS)
+        .fill(colors.sidebar)
+        .stroke(Stroke::new(1.0, colors.card_border))
         .shadow(egui::epaint::Shadow {
             spread: 8,
             blur: 24,
@@ -140,6 +128,10 @@ pub fn render_settings_window(
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
 
             render_settings_title_bar(ui, app, dark_mode, &mut keep_open);
+            let (divider, _) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+            ui.painter()
+                .hline(divider.x_range(), divider.center().y, (1.0, colors.card_border));
             geometry::block_content_drag(ui);
 
             body_scroll::show(ui, |ui| ui.horizontal_top(|ui| {
@@ -150,7 +142,7 @@ pub fn render_settings_window(
                     |ui| {
                         egui::Frame::new()
                             .inner_margin(Margin {
-                                left: 16,
+                                left: 12,
                                 right: 12,
                                 top: 4,
                                 bottom: 8,
@@ -172,26 +164,26 @@ pub fn render_settings_window(
 
                 let (sep_rect, _) =
                     ui.allocate_exact_size(egui::vec2(1.0, panel_height), egui::Sense::hover());
-                ui.painter().rect_filled(
-                    sep_rect,
-                    0.0,
-                    if dark_mode {
-                        theme::palette::border(ui.ctx(), Color32::from_gray(65))
-                    } else {
-                        Color32::from_gray(225)
-                    },
-                );
+                ui.painter().rect_filled(sep_rect, 0.0, colors.card_border);
 
                 let content_size = egui::vec2(ui.available_width(), panel_height);
                 ui.allocate_ui_with_layout(
                     content_size,
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
+                        ui.painter().rect_filled(
+                            ui.max_rect(),
+                            egui::CornerRadius {
+                                se: WINDOW_RADIUS as u8,
+                                ..Default::default()
+                            },
+                            colors.content,
+                        );
                         egui::Frame::new()
                             .inner_margin(Margin {
-                                left: 24,
-                                right: 20,
-                                top: 12,
+                                left: 28,
+                                right: 24,
+                                top: 20,
                                 bottom: 16,
                             })
                             .show(ui, |ui| {
@@ -218,33 +210,9 @@ pub fn render_settings_window(
                                             theme_changed |= crate::ui::components::appearance_settings::render_appearance_page(ui, app);
                                         }
                                         SettingsSection::Diagnostics => {
-                                            settings_ui::section_header(ui, &t!("settings.diagnostics"), &t!("settings.diagnostics_description"));
-                                            if settings_ui::toggle_row(ui, &t!("settings.diagnostics_enable"), &mut app.diagnostic_mode) {
-                                                diagnostic_mode_changed = true;
-                                            }
-                                            ui.add_space(10.0);
-                                            if ui.button(t!("settings.diagnostics_open_folder")).clicked() {
-                                                open_diagnostic_folder = true;
-                                            }
-                                            ui.add_space(12.0);
-                                            ui.group(|ui| {
-                                                ui.set_width(ui.available_width());
-                                                ui.label(
-                                                    RichText::new(
-                                                        t!("settings.diagnostics_privacy_title").to_string(),
-                                                    )
-                                                    .strong()
-                                                    .color(theme::text_color(ui.ctx())),
-                                                );
-                                                ui.add_space(4.0);
-                                                ui.label(RichText::new(t!("settings.diagnostics_privacy_scope")).color(theme::secondary_text_color(ui.ctx())));
-                                                ui.add_space(4.0);
-                                                ui.label(RichText::new(t!("settings.diagnostics_privacy_excludes")).color(theme::secondary_text_color(ui.ctx())));
-                                                ui.add_space(4.0);
-                                                ui.label(RichText::new(t!("settings.diagnostics_privacy_transmission")).color(theme::secondary_text_color(ui.ctx())));
-                                            });
-                                            ui.add_space(6.0);
-                                            ui.label(RichText::new(t!("settings.diagnostics_note")).color(theme::secondary_text_color(ui.ctx())));
+                                            let diagnostics = crate::ui::components::diagnostics_settings::render(ui, &mut app.diagnostic_mode);
+                                            diagnostic_mode_changed |= diagnostics.mode_changed;
+                                            open_diagnostic_folder |= diagnostics.open_folder;
                                         }
                                         SettingsSection::Graphics => {
                                             let (backend, interpolation) = crate::ui::components::backend_settings::render_backend_settings_section(

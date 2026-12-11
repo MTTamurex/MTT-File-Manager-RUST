@@ -2,9 +2,8 @@
 //! under it offers to delete that kind of stored preview to free disk space.
 
 use crate::infrastructure::disk_cache::{ClearOutcome, ThumbnailDiskCache};
-use crate::ui::components::settings_ui;
-use crate::ui::theme;
-use eframe::egui::{self, RichText};
+use crate::ui::components::settings_ui::{self, Card, SettingRow, SettingsIcon};
+use eframe::egui;
 use parking_lot::Mutex;
 use rust_i18n::t;
 use std::sync::Arc;
@@ -25,55 +24,61 @@ enum ClearState {
 
 type SharedClearState = Arc<Mutex<ClearState>>;
 
-pub(super) fn render(ui: &mut egui::Ui, app: &mut crate::app::ImageViewerApp) {
-    let thumbnails = settings_ui::toggle_row(
-        ui,
-        &t!("settings.show_thumbnails"),
-        &mut app.show_thumbnails,
-    );
-    if thumbnails {
-        switch_changed(ui.ctx(), CacheKind::Thumbnails);
-        if !app.show_thumbnails {
-            app.stop_thumbnail_work();
+pub(super) fn render(card: &mut Card, app: &mut crate::app::ImageViewerApp) {
+    let disk_cache = app.disk_cache.clone();
+    // Cover images stay while the other kind of preview may still show them.
+    let keep_covers_for_thumbnails = app.show_folder_previews;
+    let thumbnails = card.row(|ui| {
+        let (changed, ()) = SettingRow::new(&t!("settings.show_thumbnails"))
+            .icon(SettingsIcon::Image)
+            .toggle_with_body(ui, &mut app.show_thumbnails, |ui, on| {
+                if !on {
+                    render_clear_row(
+                        ui,
+                        &disk_cache,
+                        CacheKind::Thumbnails,
+                        keep_covers_for_thumbnails,
+                    );
+                }
+            });
+        if changed {
+            switch_changed(ui.ctx(), CacheKind::Thumbnails);
         }
+        changed
+    });
+    if thumbnails && !app.show_thumbnails {
+        app.stop_thumbnail_work();
     }
-    if !app.show_thumbnails {
-        // Cover images stay while folder previews still use them.
-        let keep_folder_covers = app.show_folder_previews;
-        render_clear_row(
-            ui,
-            &app.disk_cache,
-            CacheKind::Thumbnails,
-            keep_folder_covers,
-        );
-    }
-    let folder_previews = settings_ui::toggle_row(
-        ui,
-        &t!("settings.show_folder_previews"),
-        &mut app.show_folder_previews,
-    );
-    if folder_previews {
-        switch_changed(ui.ctx(), CacheKind::FolderPreviews);
-        if !app.show_folder_previews {
-            app.stop_folder_preview_work();
+    let keep_covers_for_folders = app.show_thumbnails;
+    let folder_previews = card.row(|ui| {
+        let (changed, ()) = SettingRow::new(&t!("settings.show_folder_previews"))
+            .icon(SettingsIcon::Folder)
+            .toggle_with_body(ui, &mut app.show_folder_previews, |ui, on| {
+                if !on {
+                    render_clear_row(
+                        ui,
+                        &disk_cache,
+                        CacheKind::FolderPreviews,
+                        keep_covers_for_folders,
+                    );
+                }
+            });
+        if changed {
+            switch_changed(ui.ctx(), CacheKind::FolderPreviews);
         }
-    }
-    if !app.show_folder_previews {
-        // Cover images stay while thumbnails may show them.
-        let keep_folder_covers = app.show_thumbnails;
-        render_clear_row(
-            ui,
-            &app.disk_cache,
-            CacheKind::FolderPreviews,
-            keep_folder_covers,
-        );
+        if changed || thumbnails {
+            crate::ui::media_previews::remember(
+                ui.ctx(),
+                app.show_thumbnails,
+                app.show_folder_previews,
+            );
+        }
+        changed
+    });
+    if folder_previews && !app.show_folder_previews {
+        app.stop_folder_preview_work();
     }
     if thumbnails || folder_previews {
-        crate::ui::media_previews::remember(
-            ui.ctx(),
-            app.show_thumbnails,
-            app.show_folder_previews,
-        );
         app.save_preferences();
         app.save_preferences_async();
     }
@@ -95,7 +100,6 @@ fn render_clear_row(
     kind: CacheKind,
     keep_folder_covers: bool,
 ) {
-    const INDENT: f32 = 36.0;
     let (hint, button) = match kind {
         CacheKind::Thumbnails => (
             t!("settings.thumbnail_cache_hint"),
@@ -108,52 +112,42 @@ fn render_clear_row(
     };
     let shared = shared_state(ui.ctx(), kind);
     let state = *shared.lock();
+    settings_ui::hint(ui, &hint);
+    ui.add_space(4.0);
     ui.horizontal(|ui| {
-        ui.add_space(INDENT);
-        ui.vertical(|ui| {
-            ui.label(
-                RichText::new(hint)
-                    .size(12.0)
-                    .color(theme::secondary_text_color(ui.ctx())),
+        let running = matches!(state, ClearState::Running);
+        if ui
+            .add_enabled(!running, egui::Button::new(button.as_ref()))
+            .clicked()
+        {
+            start_clear(
+                ui.ctx(),
+                disk_cache.clone(),
+                kind,
+                keep_folder_covers,
+                shared.clone(),
             );
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let running = matches!(state, ClearState::Running);
-                if ui
-                    .add_enabled(!running, egui::Button::new(button.as_ref()))
-                    .clicked()
-                {
-                    start_clear(
-                        ui.ctx(),
-                        disk_cache.clone(),
-                        kind,
-                        keep_folder_covers,
-                        shared.clone(),
-                    );
-                }
-                match state {
-                    ClearState::Idle => {}
-                    ClearState::Running => {
-                        ui.spinner();
-                        ui.label(t!("settings.cache_clearing"));
-                    }
-                    ClearState::Done(outcome) if outcome.space_reclaimed => {
-                        ui.label(t!(
-                            "settings.cache_cleared",
-                            size = crate::infrastructure::windows::format_size(outcome.freed_bytes)
-                        ));
-                    }
-                    ClearState::Done(_) => {
-                        ui.label(t!("settings.cache_cleared_space_pending"));
-                    }
-                    ClearState::Failed => {
-                        ui.label(t!("settings.cache_clear_failed"));
-                    }
-                }
-            });
-        });
+        }
+        match state {
+            ClearState::Idle => {}
+            ClearState::Running => {
+                ui.spinner();
+                ui.label(t!("settings.cache_clearing"));
+            }
+            ClearState::Done(outcome) if outcome.space_reclaimed => {
+                ui.label(t!(
+                    "settings.cache_cleared",
+                    size = crate::infrastructure::windows::format_size(outcome.freed_bytes)
+                ));
+            }
+            ClearState::Done(_) => {
+                ui.label(t!("settings.cache_cleared_space_pending"));
+            }
+            ClearState::Failed => {
+                ui.label(t!("settings.cache_clear_failed"));
+            }
+        }
     });
-    ui.add_space(6.0);
 }
 
 fn shared_state(ctx: &egui::Context, kind: CacheKind) -> SharedClearState {

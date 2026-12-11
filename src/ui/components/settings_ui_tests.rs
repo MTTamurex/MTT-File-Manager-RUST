@@ -195,7 +195,7 @@ fn keyboard_activates(
     key: egui::Key,
     mut render: impl FnMut(&mut egui::Ui) -> (egui::Id, bool),
 ) -> bool {
-    let ctx = egui::Context::default();
+    let ctx = context_with_icon_font();
     let id = std::cell::Cell::new(egui::Id::NULL);
     let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
         let (widget_id, _) = render(ui);
@@ -215,7 +215,7 @@ fn keyboard_activates(
 fn custom_controls_are_keyboard_operable() {
     assert!(keyboard_activates(egui::Key::Enter, |ui| {
         let id = ui.next_auto_id();
-        (id, nav_item(ui, "Navigation", false))
+        (id, nav_item(ui, SettingsIcon::Sliders, "Navigation", false))
     }));
 
     assert!(keyboard_activates(egui::Key::Enter, |ui| {
@@ -329,13 +329,13 @@ fn radio_navigation_consumes_all_matching_arrow_keys() {
 
 #[test]
 fn custom_controls_expose_accessibility_semantics() {
-    let ctx = egui::Context::default();
+    let ctx = context_with_icon_font();
     ctx.enable_accesskit();
     let mut row_value = true;
     let mut switch_value = false;
     let output = ctx.run_ui(egui::RawInput::default(), |ui| {
         ui.set_width(400.0);
-        nav_item(ui, "Navigation", true);
+        nav_item(ui, SettingsIcon::Sliders, "Navigation", true);
         segmented_choice(ui, &["Segment one", "Segment two"], 0);
         choice_list(ui, &["Choice one", "Choice two"], 1);
         toggle_row(ui, "Row toggle", &mut row_value);

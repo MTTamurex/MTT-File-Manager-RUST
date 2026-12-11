@@ -564,6 +564,7 @@ impl ImageViewerApp {
             selected_metadata: None,
             show_left_sidebar: initial_show_left_sidebar,
             show_preview_panel: initial_show_preview_panel,
+            sidebar_reveal: Default::default(),
             show_recycle_bin,  // Loaded from SQLite
             show_quick_access, // Loaded from SQLite
             minimize_to_tray,

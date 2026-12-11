@@ -159,6 +159,20 @@ icon_packs!(
     "close",
     "eject",
     "sync",
+    // Settings window.
+    "activity",
+    "calendar",
+    "check_circle",
+    "cpu",
+    "database",
+    "folders",
+    "keyboard",
+    "message",
+    "palette",
+    "shield_check",
+    "tabs",
+    "transfer",
+    "zap",
 );
 
 #[cfg(test)]

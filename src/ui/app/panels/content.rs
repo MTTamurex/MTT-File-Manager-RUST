@@ -20,15 +20,19 @@ thread_local! {
     static FOLDER_ENTRY_CACHE: RefCell<Option<(String, u64, u64, u64, FileEntry)>> = const { RefCell::new(None) };
 }
 
+/// `overlay`: where the auto-hidden panel opens over the content, when it is
+/// not pinned.
 pub(super) fn render_preview_panel_layout(
     app: &mut ImageViewerApp,
     root_ui: &mut egui::Ui,
     frame: &eframe::Frame,
+    overlay: Option<egui::Rect>,
 ) {
-    if !app.show_preview_panel {
+    let visible = app.show_preview_panel || overlay.is_some();
+    if !visible {
         observe_panel_folder_size(&mut app.folder_size_state, None, None, false, false);
     }
-    if app.show_preview_panel {
+    if visible {
         let multi_selection_size = app.selected_size_summary();
         if multi_selection_size.pending_folders > 0 {
             root_ui
@@ -66,344 +70,410 @@ pub(super) fn render_preview_panel_layout(
             .sidebar_right_width
             .clamp(super::RIGHT_SIDEBAR_MIN, super::RIGHT_SIDEBAR_MAX);
 
-        // Use exact_width + resizable(false) to FORCE the width from app state
-        // Resize is handled via manual drag handles rendered separately
-        let _right_panel_response = egui::Panel::right("preview_panel")
-            .exact_size(target_width)
-            .resizable(false) // Resize handled manually via drag handles
-            .frame(egui::Frame {
-                fill: if dark_mode {
-                    crate::ui::theme::palette::surface(root_ui.ctx(), egui::Color32::from_rgb(45, 45, 45))
-                } else {
-                    egui::Color32::WHITE
-                },
-                inner_margin: egui::Margin {
-                    left: 12,
-                    right: 12,
-                    top: 8,
-                    bottom: 8,
-                },
-                ..Default::default()
-            })
-            .show(root_ui, |ui| {
-                use crate::ui::preview_panel::{render_preview_panel, PreviewPanelAction};
+        let panel_frame = egui::Frame {
+            fill: if dark_mode {
+                crate::ui::theme::palette::surface(
+                    root_ui.ctx(),
+                    egui::Color32::from_rgb(45, 45, 45),
+                )
+            } else {
+                egui::Color32::WHITE
+            },
+            inner_margin: egui::Margin {
+                left: 12,
+                right: 12,
+                top: 8,
+                bottom: 8,
+            },
+            ..Default::default()
+        };
+        let contents = |ui: &mut egui::Ui| {
+            use crate::ui::preview_panel::{render_preview_panel, PreviewPanelAction};
 
-                egui::ScrollArea::vertical()
-                    .id_salt("preview_scroll")
-                    .show(ui, |ui| {
-                        ui.set_max_width(ui.available_width());
+            egui::ScrollArea::vertical()
+                .id_salt("preview_scroll")
+                .show(ui, |ui| {
+                    ui.set_max_width(ui.available_width());
 
-                        let effective_file = calculate_effective_file(app);
-                        if effective_file.is_none() {
-                            observe_panel_folder_size(&mut app.folder_size_state, None, None, false, false);
+                    let effective_file = calculate_effective_file(app);
+                    if effective_file.is_none() {
+                        observe_panel_folder_size(
+                            &mut app.folder_size_state,
+                            None,
+                            None,
+                            false,
+                            false,
+                        );
+                    }
+
+                    if let Some(file) = effective_file {
+                        if !defer_preview_work {
+                            app.prepare_selected_preview_for_file(&file);
                         }
 
-                        if let Some(file) = effective_file {
-                            if !defer_preview_work {
-                                app.prepare_selected_preview_for_file(&file);
-                            }
+                        let tab_id = app.tab_manager.active().id;
+                        let selected_metadata =
+                            app.selected_metadata.as_ref().and_then(|(p, meta)| {
+                                if p == &file.path {
+                                    Some(meta)
+                                } else {
+                                    None
+                                }
+                            });
 
-                            let tab_id = app.tab_manager.active().id;
-                            let selected_metadata =
-                                app.selected_metadata.as_ref().and_then(|(p, meta)| {
-                                    if p == &file.path {
-                                        Some(meta)
-                                    } else {
-                                        None
-                                    }
-                                });
+                        // Detect tag view for custom preview behavior
+                        let is_tag_view = crate::domain::special_paths::tag_id_from_view_path(
+                            &file.path.to_string_lossy(),
+                        )
+                        .is_some();
+                        let tag_id = if is_tag_view {
+                            crate::domain::special_paths::tag_id_from_view_path(
+                                &file.path.to_string_lossy(),
+                            )
+                        } else {
+                            None
+                        };
 
-                            // Detect tag view for custom preview behavior
-                            let is_tag_view = crate::domain::special_paths::tag_id_from_view_path(&file.path.to_string_lossy()).is_some();
-                            let tag_id = if is_tag_view {
-                                crate::domain::special_paths::tag_id_from_view_path(&file.path.to_string_lossy())
-                            } else {
-                                None
-                            };
-
-                            // Tag and search views list items of many folders.
-                            let is_listing_view = is_tag_view
-                                || crate::domain::special_paths::is_search_view_path(&file.path.to_string_lossy());
-                            let (folder_summary, is_folder_size_loading, is_folder_size_failed) = if is_listing_view {
+                        // Tag and search views list items of many folders.
+                        let is_listing_view = is_tag_view
+                            || crate::domain::special_paths::is_search_view_path(
+                                &file.path.to_string_lossy(),
+                            );
+                        let (folder_summary, is_folder_size_loading, is_folder_size_failed) =
+                            if is_listing_view {
                                 // Tag view: skip folder_size_state, use pre-computed tag counts
                                 (None, false, false)
                             } else if file.is_dir
                                 && file.drive_info.is_none()
-                                && !crate::infrastructure::folder_size_policy::sizes_available(&file.path)
+                                && !crate::infrastructure::folder_size_policy::sizes_available(
+                                    &file.path,
+                                )
                             {
                                 // Folder sizes are off on this drive: shown as unavailable.
                                 (None, false, true)
                             } else if file.is_dir {
-                                let (summary, loading) = app
-                                    .folder_size_state
-                                    .summary_for_panel_render(&file.path);
+                                let (summary, loading) =
+                                    app.folder_size_state.summary_for_panel_render(&file.path);
                                 let failed = app
                                     .folder_size_state
                                     .is_failure_shown(&file.path, std::time::Instant::now());
-                                (summary, loading, failed && !app.folder_size_state.panel_stale_cache.contains(&file.path))
+                                (
+                                    summary,
+                                    loading,
+                                    failed
+                                        && !app
+                                            .folder_size_state
+                                            .panel_stale_cache
+                                            .contains(&file.path),
+                                )
                             } else {
                                 (None, false, false)
                             };
-                            observe_panel_folder_size(
-                                &mut app.folder_size_state,
-                                (file.is_dir && !is_listing_view).then_some(file.path.as_path()),
-                                folder_summary,
-                                is_folder_size_loading,
-                                is_folder_size_failed,
-                            );
+                        observe_panel_folder_size(
+                            &mut app.folder_size_state,
+                            (file.is_dir && !is_listing_view).then_some(file.path.as_path()),
+                            folder_summary,
+                            is_folder_size_loading,
+                            is_folder_size_failed,
+                        );
 
-                            // Tag view specific info (color, folder/file counts)
-                            let tag_color = tag_id
-                                .and_then(|id| app.tag_definitions.get(&id))
-                                .map(|tag| tag.color.to_color32());
-                            let (tag_folder_count, tag_file_count) = if is_listing_view {
-                                let mut folders = 0usize;
-                                let mut files = 0usize;
-                                for entry in app.all_items.iter() {
-                                    if entry.is_dir {
-                                        folders += 1;
-                                    } else {
-                                        files += 1;
-                                    }
+                        // Tag view specific info (color, folder/file counts)
+                        let tag_color = tag_id
+                            .and_then(|id| app.tag_definitions.get(&id))
+                            .map(|tag| tag.color.to_color32());
+                        let (tag_folder_count, tag_file_count) = if is_listing_view {
+                            let mut folders = 0usize;
+                            let mut files = 0usize;
+                            for entry in app.all_items.iter() {
+                                if entry.is_dir {
+                                    folders += 1;
+                                } else {
+                                    files += 1;
                                 }
-                                (Some(folders), Some(files))
-                            } else {
-                                (None, None)
-                            };
-
-                            let is_owner = app.media_preview_owner_tab_id == Some(tab_id);
-
-                            let can_hash_file = crate::app::file_hash::can_hash_file(&file);
-                            if can_hash_file {
-                                if app.last_file_hash_selection.as_ref() != Some(&file.path) {
-                                    app.selected_file_hash = None;
-                                    app.last_file_hash_selection = Some(file.path.clone());
-                                }
-                            } else {
-                                app.selected_file_hash = None;
-                                app.last_file_hash_selection = None;
                             }
+                            (Some(folders), Some(files))
+                        } else {
+                            (None, None)
+                        };
 
-                            let file_hash_status = if can_hash_file {
-                                let status = crate::app::file_hash::file_hash_status(&file);
-                                crate::app::file_hash::selected_hash_result(
-                                    &app.selected_file_hash,
-                                    &file.path,
-                                    status,
-                                )
-                            } else {
-                                None
-                            };
-                            let is_file_hash_loading =
-                                app.file_hash_loading.contains(&file.path);
+                        let is_owner = app.media_preview_owner_tab_id == Some(tab_id);
 
-                            // This PC details panel: aggregated fixed-drive storage
-                            // (used, total) from the background-refreshed cache.
-                            let computer_storage = if app.navigation_state.is_computer_view {
-                                app.drive_state.local_storage_totals()
-                            } else {
-                                None
-                            };
+                        let can_hash_file = crate::app::file_hash::can_hash_file(&file);
+                        if can_hash_file {
+                            if app.last_file_hash_selection.as_ref() != Some(&file.path) {
+                                app.selected_file_hash = None;
+                                app.last_file_hash_selection = Some(file.path.clone());
+                            }
+                        } else {
+                            app.selected_file_hash = None;
+                            app.last_file_hash_selection = None;
+                        }
 
-// Resolution guard for preview panel: accept textures that are
-                            // large enough for the detail panel, OR that are the best available
-                            // when we've already attempted the required quality bucket (some
-                            // video thumbnails can't be extracted at higher resolutions).
-                            let preview_min_size = crate::domain::thumbnail::detail_preview_size(&file.path);
-                            let required_preview_bucket = crate::workers::thumbnail::processing::get_bucket_size(
+                        let file_hash_status = if can_hash_file {
+                            let status = crate::app::file_hash::file_hash_status(&file);
+                            crate::app::file_hash::selected_hash_result(
+                                &app.selected_file_hash,
+                                &file.path,
+                                status,
+                            )
+                        } else {
+                            None
+                        };
+                        let is_file_hash_loading = app.file_hash_loading.contains(&file.path);
+
+                        // This PC details panel: aggregated fixed-drive storage
+                        // (used, total) from the background-refreshed cache.
+                        let computer_storage = if app.navigation_state.is_computer_view {
+                            app.drive_state.local_storage_totals()
+                        } else {
+                            None
+                        };
+
+                        // Resolution guard for preview panel: accept textures that are
+                        // large enough for the detail panel, OR that are the best available
+                        // when we've already attempted the required quality bucket (some
+                        // video thumbnails can't be extracted at higher resolutions).
+                        let preview_min_size =
+                            crate::domain::thumbnail::detail_preview_size(&file.path);
+                        let required_preview_bucket =
+                            crate::workers::thumbnail::processing::get_bucket_size(
                                 app.effective_thumbnail_request_size_px(preview_min_size),
                             );
-                            let attempted_bucket = app.cache_manager.attempted_thumbnail_bucket_for(&file.path);
-                            let texture_cache_peek = app.cache_manager.texture_cache.peek(&file.path).cloned().filter(|tex| {
+                        let attempted_bucket =
+                            app.cache_manager.attempted_thumbnail_bucket_for(&file.path);
+                        let texture_cache_peek = app
+                            .cache_manager
+                            .texture_cache
+                            .peek(&file.path)
+                            .cloned()
+                            .filter(|tex| {
                                 let s = tex.size();
                                 let large_enough = s[0].max(s[1]) as u32 >= preview_min_size;
-                                let best_effort = attempted_bucket.is_some_and(|bucket| bucket >= required_preview_bucket);
+                                let best_effort = attempted_bucket
+                                    .is_some_and(|bucket| bucket >= required_preview_bucket);
                                 large_enough || best_effort
                             });
 
-                            let action = render_preview_panel(
-                                ui,
-                                &file,
-                                app.multi_selection.len(),
-                                multi_selection_size,
-                                app.selected_thumbnail.as_ref(),
-                                app.selected_gif.as_mut(),
-                                app.media_preview.as_mut(), // Always pass mut if it exists, visibility is controlled by HWND
-                                selected_metadata,
-                                texture_cache_peek,
-                                app.cache_manager
-                                    .folder_preview_cache
-                                    .get(&file.path)
-                                    .cloned(),
-                                app.cache_manager
-                                    .folder_preview_loading
-                                    .contains(&file.path),
-                                app.metadata_loading.contains(&file.path),
-                                folder_summary,
-                                is_folder_size_loading,
-                                is_folder_size_failed,
-                                app.folder_size_state.delete_activity.affects(&file.path),
-                                &mut app.live_file_size_cache,
-                                &mut app.live_file_size_loading,
-                                &app.live_file_size_req_sender,
-                                file_hash_status,
-                                is_file_hash_loading,
-                                app.navigation_state.is_recycle_bin_view,
-                                &mut app.item_icon_loader,
-                                &mut app.svg_icon_manager,
-                                Some(frame),
-                                is_owner,
-                                app.cache_manager.is_failed(&file.path),
-                                tag_color,
-                                tag_folder_count,
-                                tag_file_count,
-                                computer_storage,
-                            );
+                        let action = render_preview_panel(
+                            ui,
+                            &file,
+                            app.multi_selection.len(),
+                            multi_selection_size,
+                            app.selected_thumbnail.as_ref(),
+                            app.selected_gif.as_mut(),
+                            app.media_preview.as_mut(), // Always pass mut if it exists, visibility is controlled by HWND
+                            selected_metadata,
+                            texture_cache_peek,
+                            app.cache_manager
+                                .folder_preview_cache
+                                .get(&file.path)
+                                .cloned(),
+                            app.cache_manager
+                                .folder_preview_loading
+                                .contains(&file.path),
+                            app.metadata_loading.contains(&file.path),
+                            folder_summary,
+                            is_folder_size_loading,
+                            is_folder_size_failed,
+                            app.folder_size_state.delete_activity.affects(&file.path),
+                            &mut app.live_file_size_cache,
+                            &mut app.live_file_size_loading,
+                            &app.live_file_size_req_sender,
+                            file_hash_status,
+                            is_file_hash_loading,
+                            app.navigation_state.is_recycle_bin_view,
+                            &mut app.item_icon_loader,
+                            &mut app.svg_icon_manager,
+                            Some(frame),
+                            is_owner,
+                            app.cache_manager.is_failed(&file.path),
+                            tag_color,
+                            tag_folder_count,
+                            tag_file_count,
+                            computer_storage,
+                        );
 
-                            if let Some(act) = action {
-                                match act {
-                                    PreviewPanelAction::RequestPlay(path) => {
-                                        app.request_video_preview_playback(path);
-                                    }
-                                    PreviewPanelAction::CalculateFileHash(path) => {
-                                        app.enqueue_file_hash_for_selected(path);
-                                    }
-                                    PreviewPanelAction::AnalyzeDrive(letter) => {
-                                        app.open_disk_analysis(letter);
-                                    }
-                                    PreviewPanelAction::DetachVideo { path, position, volume } => {
-                                        // Replace any standalone player without blocking the UI.
-                                        // The preview is destroyed only after spawn succeeds.
-                                        let _ = app.queue_standalone_video_player(
-                                            path,
-                                            position,
-                                            Some(volume),
+                        if let Some(act) = action {
+                            match act {
+                                PreviewPanelAction::RequestPlay(path) => {
+                                    app.request_video_preview_playback(path);
+                                }
+                                PreviewPanelAction::CalculateFileHash(path) => {
+                                    app.enqueue_file_hash_for_selected(path);
+                                }
+                                PreviewPanelAction::AnalyzeDrive(letter) => {
+                                    app.open_disk_analysis(letter);
+                                }
+                                PreviewPanelAction::DetachVideo {
+                                    path,
+                                    position,
+                                    volume,
+                                } => {
+                                    // Replace any standalone player without blocking the UI.
+                                    // The preview is destroyed only after spawn succeeds.
+                                    let _ = app.queue_standalone_video_player(
+                                        path,
+                                        position,
+                                        Some(volume),
+                                    );
+                                }
+                                PreviewPanelAction::RefreshThumbnail(path) => {
+                                    // Check if it's a folder or a file
+                                    let is_folder = app
+                                        .selected_file
+                                        .as_ref()
+                                        .map(|f| f.is_dir && !f.is_archive())
+                                        .unwrap_or(false);
+
+                                    if is_folder {
+                                        // Handle folder preview refresh
+                                        log::debug!(
+                                            "[REFRESH FOLDER PREVIEW] Starting refresh for: {:?}",
+                                            path
+                                        );
+                                        // Clear folder preview cache
+                                        app.cache_manager.invalidate_folder_preview(&path);
+                                        log::debug!(
+                                            "[REFRESH FOLDER PREVIEW] Folder preview cache cleared"
+                                        );
+                                        app.cache_manager.finish_folder_preview_loading(&path);
+                                        log::debug!(
+                                            "[REFRESH FOLDER PREVIEW] Loading state cleared"
+                                        );
+                                        // Re-request folder preview
+                                        app.request_folder_preview_load(path.clone());
+                                        log::debug!(
+                                            "[REFRESH FOLDER PREVIEW] Request sent for: {:?}",
+                                            path
+                                        );
+                                        app.notifications.push(
+                                            crate::application::AppNotification::info(
+                                                rust_i18n::t!("panels.refreshing_preview")
+                                                    .to_string(),
+                                            ),
+                                        );
+                                    } else {
+                                        // Handle file thumbnail refresh (existing logic)
+                                        log::debug!(
+                                            "[REFRESH THUMBNAIL] Starting refresh for: {:?}",
+                                            path
+                                        );
+                                        // Clear all caches before retrying. This is synchronous on purpose:
+                                        // a manual refresh must not race the worker and re-use the old SQLite blob.
+                                        app.disk_cache.remove_cache_for_path(&path);
+                                        log::debug!("[REFRESH THUMBNAIL] Disk cache cleared");
+                                        let was_loading =
+                                            app.cache_manager.loading_set.contains(&path);
+                                        let queued_removed = app
+                                            .thumbnail_queue
+                                            .remove_paths(std::slice::from_ref(&path));
+                                        app.cache_manager.texture_cache.pop(&path);
+                                        app.selected_thumbnail = None;
+                                        app.cache_manager.forget_attempted_thumbnail_bucket(&path);
+                                        app.cache_manager.forget_thumbnail_request_cooldown(&path);
+                                        log::debug!("[REFRESH THUMBNAIL] Texture cache cleared");
+                                        app.cache_manager.loading_set.remove(&path);
+                                        app.cache_manager.finish_pending_upload(&path);
+                                        app.pending_thumbnails.retain(|thumb| thumb.path != path);
+                                        if was_loading || queued_removed > 0 {
+                                            app.bump_thumbnail_request_epoch(&path);
+                                        }
+                                        log::debug!("[REFRESH THUMBNAIL] Loading set cleared");
+                                        // CRITICAL: Also clear RAM cache (rgba_data_cache) or
+                                        // request_thumbnail_load will return early without re-extracting
+                                        app.cache_manager.pop_rgba_data(&path);
+                                        log::debug!("[REFRESH THUMBNAIL] RGBA cache cleared");
+                                        // Clear failure cache so it will be retried
+                                        crate::workers::thumbnail::clear_failure_cache(&path);
+                                        log::debug!("[REFRESH THUMBNAIL] Failure cache cleared");
+                                        // Force regeneration by passing modified=0 (will trigger new extraction)
+                                        app.request_thumbnail_load_with_modified(
+                                            path.clone(),
+                                            512,
+                                            0,
+                                        );
+                                        log::debug!(
+                                            "[REFRESH THUMBNAIL] Request sent to worker for: {:?}",
+                                            path
+                                        );
+                                        app.notifications.push(
+                                            crate::application::AppNotification::info(
+                                                rust_i18n::t!("panels.refreshing_thumbnail")
+                                                    .to_string(),
+                                            ),
                                         );
                                     }
-                                    PreviewPanelAction::RefreshThumbnail(path) => {
-                                        // Check if it's a folder or a file
-                                        let is_folder = app
-                                            .selected_file
-                                            .as_ref()
-                                            .map(|f| f.is_dir && !f.is_archive())
-                                            .unwrap_or(false);
-
-                                        if is_folder {
-                                            // Handle folder preview refresh
-                                            log::debug!(
-                                                "[REFRESH FOLDER PREVIEW] Starting refresh for: {:?}",
-                                                path
-                                            );
-                                            // Clear folder preview cache
-                                            app.cache_manager.invalidate_folder_preview(&path);
-                                            log::debug!("[REFRESH FOLDER PREVIEW] Folder preview cache cleared");
-                                            app.cache_manager.finish_folder_preview_loading(&path);
-                                            log::debug!("[REFRESH FOLDER PREVIEW] Loading state cleared");
-                                            // Re-request folder preview
-                                            app.request_folder_preview_load(path.clone());
-                                            log::debug!(
-                                                "[REFRESH FOLDER PREVIEW] Request sent for: {:?}",
-                                                path
-                                            );
-                                            app.notifications.push(
-                                                crate::application::AppNotification::info(
-                                                    rust_i18n::t!("panels.refreshing_preview").to_string(),
-                                                ),
+                                }
+                                PreviewPanelAction::LoadFolderPreview(path) => {
+                                    app.request_folder_preview_load(path);
+                                }
+                                PreviewPanelAction::CalculateFolderSize(path) => {
+                                    // Prevent CalculateFolderSize for virtual tag view paths (::tag::)
+                                    let is_tag_path =
+                                        crate::domain::special_paths::tag_id_from_view_path(
+                                            &path.to_string_lossy(),
+                                        )
+                                        .is_some();
+                                    if !is_tag_path {
+                                        // Wait for navigation and scrolling, not thumbnail
+                                        // queues: deferred uploads can remain pending
+                                        // indefinitely even when the UI is idle.
+                                        let ui_busy = should_defer_folder_size_walk(
+                                            app.is_loading_folder,
+                                            app.thumbnail_scroll_is_settling(),
+                                        );
+                                        if ui_busy {
+                                            app.folder_size_state
+                                                .panel_wait_trace
+                                                .note_block(&path, "ui_busy");
+                                            // egui may sleep once scrolling stops; ensure
+                                            // the deferred action is evaluated again.
+                                            ctx.request_repaint_after(
+                                                std::time::Duration::from_millis(100),
                                             );
                                         } else {
-                                            // Handle file thumbnail refresh (existing logic)
-                                            log::debug!(
-                                                "[REFRESH THUMBNAIL] Starting refresh for: {:?}",
-                                                path
-                                            );
-                                            // Clear all caches before retrying. This is synchronous on purpose:
-                                            // a manual refresh must not race the worker and re-use the old SQLite blob.
-                                            app.disk_cache.remove_cache_for_path(&path);
-                                            log::debug!("[REFRESH THUMBNAIL] Disk cache cleared");
-                                            let was_loading = app.cache_manager.loading_set.contains(&path);
-                                            let queued_removed = app.thumbnail_queue.remove_paths(std::slice::from_ref(&path));
-                                            app.cache_manager.texture_cache.pop(&path);
-                                            app.selected_thumbnail = None;
-                                            app.cache_manager.forget_attempted_thumbnail_bucket(&path);
-                                            app.cache_manager.forget_thumbnail_request_cooldown(&path);
-                                            log::debug!("[REFRESH THUMBNAIL] Texture cache cleared");
-                                            app.cache_manager.loading_set.remove(&path);
-                                            app.cache_manager.finish_pending_upload(&path);
-                                            app.pending_thumbnails.retain(|thumb| thumb.path != path);
-                                            if was_loading || queued_removed > 0 {
-                                                app.bump_thumbnail_request_epoch(&path);
-                                            }
-                                            log::debug!("[REFRESH THUMBNAIL] Loading set cleared");
-                                            // CRITICAL: Also clear RAM cache (rgba_data_cache) or
-                                            // request_thumbnail_load will return early without re-extracting
-                                            app.cache_manager.pop_rgba_data(&path);
-                                            log::debug!("[REFRESH THUMBNAIL] RGBA cache cleared");
-                                            // Clear failure cache so it will be retried
-                                            crate::workers::thumbnail::clear_failure_cache(&path);
-                                            log::debug!("[REFRESH THUMBNAIL] Failure cache cleared");
-                                            // Force regeneration by passing modified=0 (will trigger new extraction)
-                                            app.request_thumbnail_load_with_modified(
-                                                path.clone(),
-                                                512,
-                                                0,
-                                            );
-                                            log::debug!(
-                                                "[REFRESH THUMBNAIL] Request sent to worker for: {:?}",
-                                                path
-                                            );
-                                            app.notifications.push(
-                                                crate::application::AppNotification::info(
-                                                    rust_i18n::t!("panels.refreshing_thumbnail").to_string(),
-                                                ),
+                                            app.folder_size_state.request_panel_refresh(
+                                                path,
+                                                std::time::Instant::now(),
                                             );
                                         }
-                                    }
-                                    PreviewPanelAction::LoadFolderPreview(path) => {
-                                        app.request_folder_preview_load(path);
-                                    }
-                                    PreviewPanelAction::CalculateFolderSize(path) => {
-                                        // Prevent CalculateFolderSize for virtual tag view paths (::tag::)
-                                        let is_tag_path = crate::domain::special_paths::tag_id_from_view_path(&path.to_string_lossy()).is_some();
-                                        if !is_tag_path {
-                                             // Wait for navigation and scrolling, not thumbnail
-                                             // queues: deferred uploads can remain pending
-                                             // indefinitely even when the UI is idle.
-                                             let ui_busy = should_defer_folder_size_walk(
-                                                 app.is_loading_folder,
-                                                 app.thumbnail_scroll_is_settling(),
-                                             );
-                                             if ui_busy {
-                                                 app.folder_size_state
-                                                     .panel_wait_trace
-                                                     .note_block(&path, "ui_busy");
-                                                 // egui may sleep once scrolling stops; ensure
-                                                 // the deferred action is evaluated again.
-                                                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
-                                             } else {
-                                                 app.folder_size_state.request_panel_refresh(
-                                                     path,
-                                                    std::time::Instant::now(),
-                                                );
-                                            }
-                                        }
-                                    }
-                                    PreviewPanelAction::VolumeChanged(vol) => {
-                                        app.session_volume = vol;
-                                    }
-                                    PreviewPanelAction::NavigateTo(target) => {
-                                        app.navigate_to(&target.to_string_lossy());
                                     }
                                 }
+                                PreviewPanelAction::VolumeChanged(vol) => {
+                                    app.session_volume = vol;
+                                }
+                                PreviewPanelAction::NavigateTo(target) => {
+                                    app.navigate_to(&target.to_string_lossy());
+                                }
                             }
-                        } else {
-                            ui.vertical_centered(|ui| {
-                                ui.add_space(100.0);
-                                ui.label(rust_i18n::t!("panels.no_selection"));
-                                ui.label(rust_i18n::t!("panels.select_hint"));
-                            });
                         }
-                    });
-            });
+                    } else {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(100.0);
+                            ui.label(rust_i18n::t!("panels.no_selection"));
+                            ui.label(rust_i18n::t!("panels.select_hint"));
+                        });
+                    }
+                });
+        };
+        match overlay {
+            Some(rect) => super::autohide::show_overlay(
+                &ctx,
+                "preview_panel_overlay",
+                rect,
+                panel_frame,
+                contents,
+            ),
+            // exact_size + resizable(false) force the width from app state;
+            // the manual drag handles resize it.
+            None => {
+                egui::Panel::right("preview_panel")
+                    .exact_size(target_width)
+                    .resizable(false)
+                    .frame(panel_frame)
+                    .show(root_ui, contents);
+            }
+        }
     }
 }
 

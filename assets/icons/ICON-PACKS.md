@@ -42,13 +42,18 @@ in `src/embedded_assets/icon_packs.rs`; a missing file fails the build.
 
 | Semantic name | Lucide | Phosphor (regular) | Fluent (`_24_regular`) | Tabler (outline) | Solar (`-line-duotone`) |
 | --- | --- | --- | --- | --- | --- |
+| `activity` | `activity` | `pulse` | `pulse` | `activity` | `pulse-2` |
 | `broom` | `brush-cleaning` | `broom` | `broom` | `eraser` | `broom` |
+| `calendar` | `calendar` | `calendar-blank` | `calendar_ltr` | `calendar` | `calendar` |
+| `check_circle` | `circle-check` | `check-circle` | `checkmark_circle` | `circle-check` | `check-circle` |
 | `close` | `x` | `x` | `dismiss` | `x` | `close-circle` |
 | `cloud` | `cloud` | `cloud` | `cloud` | `cloud` | `cloud` |
 | `compress` | `archive` | `archive` | `archive` | `archive` | `archive-down-minimalistic` |
 | `computer` | `computer` | `desktop-tower` | `desktop_tower` | `device-desktop` | `laptop` |
 | `copy` | `copy` | `copy` | `copy` | `copy` | `copy` |
+| `cpu` | `cpu` | `cpu` | `developer_board` | `cpu` | `cpu` |
 | `cut` | `scissors` | `scissors` | `cut` | `cut` | `scissors` |
+| `database` | `database` | `database` | `database` | `database` | `database` |
 | `delete` | `trash` | `trash` | `delete` | `trash` | `trash-bin-trash` |
 | `desktop` | `monitor` | `desktop` | `desktop` | `device-imac` | `monitor` |
 | `disk_analysis` | `chart-pie` | `chart-pie` | `data_pie` | `chart-pie` | `pie-chart-2` |
@@ -82,16 +87,19 @@ in `src/embedded_assets/icon_packs.rs`; a missing file fails the build.
 | `folder` | `folder` | `folder` | `folder` | `folder` | `folder` |
 | `folder_filled` | `folder` | `folder` | `folder` | `folder` | `folder` |
 | `folder_new` | `folder-plus` | `folder-plus` | `folder_add` | `folder-plus` | `add-folder` |
+| `folders` | `folders` | `folders` | `folder_multiple` | `folders` | `folders` |
 | `group` | `layers` | `stack` | `group_list` | `stack-2` | `layers-minimalistic` |
 | `headphones` | `headphones` | `headphones` | `headphones` | `headphones` | `headphones-round` |
 | `home` | `house` | `house` | `home` | `home` | `home` |
 | `image` | `image` | `image` | `image` | `photo` | `gallery` |
 | `info` | `info` | `info` | `info` | `info-circle` | `info-circle` |
 | `invert_selection` | `arrow-right-left` | `selection-inverse` | `arrow_swap` | `arrows-exchange` | `transfer-horizontal` |
+| `keyboard` | `keyboard` | `keyboard` | `keyboard` | `keyboard` | `keyboard` |
 | `languages` | `languages` | `translate` | `translate` | `language` | `translate` |
 | `lock` | `lock` | `lock` | `lock_closed` | `lock` | `lock` |
 | `lock_open` | `lock-open` | `lock-open` | `lock_open` | `lock-open` | `lock-unlocked` |
 | `maximize` | `maximize` | `arrows-out` | `full_screen_maximize` | `maximize` | `full-screen` |
+| `message` | `message-circle` | `chat-circle` | `chat` | `message-circle` | `chat-round` |
 | `minimize` | `minimize` | `arrows-in` | `full_screen_minimize` | `minimize` | `quit-full-screen` |
 | `minimize_2` | `minimize-2` | `arrows-in-simple` | `arrow_minimize` | `arrows-minimize` | `minimize` |
 | `music` | `list-music` | `music-notes` | `music_note_2` | `music` | `music-notes` |
@@ -99,6 +107,7 @@ in `src/embedded_assets/icon_packs.rs`; a missing file fails the build.
 | `nav_forward` | `arrow-right` | `arrow-right` | `arrow_right` | `arrow-right` | `arrow-right` |
 | `nav_up` | `arrow-up` | `arrow-up` | `arrow_up` | `arrow-up` | `arrow-up` |
 | `network` | `network` | `network` | `globe` | `network` | `global` |
+| `palette` | `palette` | `palette` | `color` | `palette` | `palette-2` |
 | `paste` | `clipboard-paste` | `clipboard` | `clipboard_paste` | `clipboard` | `clipboard` |
 | `pause` | `pause` | `pause` | `pause` | `player-pause` | `pause` |
 | `pictures` | `images` | `images` | `image_multiple` | `library-photo` | `gallery-wide` |
@@ -113,11 +122,14 @@ in `src/embedded_assets/icon_packs.rs`; a missing file fails the build.
 | `select_all` | `list-checks` | `selection-all` | `select_all_on` | `select-all` | `checklist` |
 | `select_none` | `list-x` | `selection-slash` | `select_all_off` | `deselect` | `list-cross` |
 | `settings` | `settings` | `gear` | `settings` | `settings` | `settings` |
+| `shield_check` | `shield-check` | `shield-check` | `shield_checkmark` | `shield-check` | `shield-check` |
 | `sidebar_left_panel` | `panel-left` | `sidebar-simple` | `panel_left` | `layout-sidebar` | `panel-left` |
 | `sort` | `arrow-up-down` | `arrows-down-up` | `arrow_sort` | `arrows-sort` | `sort-vertical` |
 | `sync` | `refresh-ccw` | `arrows-clockwise` | `arrow_sync` | `refresh-dot` | `restart` |
+| `tabs` | `app-window` | `tabs` | `tab_desktop` | `browser` | `window-frame` |
 | `tag` | `tag` | `tag` | `tag` | `tag` | `tag` |
 | `terminal` | `square-terminal` | `terminal-window` | `window_console` (20 px) | `terminal-2` | `programming` |
+| `transfer` | `arrow-left-right` | `arrows-left-right` | `arrow_swap` | `arrows-left-right` | `transfer-horizontal` |
 | `videos` | `film` | `film-strip` | `video` | `video` | `video-library` |
 | `view_columns` | `columns-3` | `columns` | `column_triple` | `columns-3` | `columns-3` |
 | `view_details` | `table` | `table` | `table` | `table` | `table` |
@@ -126,3 +138,4 @@ in `src/embedded_assets/icon_packs.rs`; a missing file fails the build.
 | `view_miller` | `columns-4` | `kanban` | `panel_left_text` | `layout-columns` | `columns-4` |
 | `vol_high` | `volume-2` | `speaker-high` | `speaker_2` | `volume` | `volume-loud` |
 | `vol_mute` | `volume-x` | `speaker-x` | `speaker_mute` | `volume-off` | `volume-cross` |
+| `zap` | `zap` | `lightning` | `flash` | `bolt` | `bolt` |

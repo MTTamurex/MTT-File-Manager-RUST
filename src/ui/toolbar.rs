@@ -23,6 +23,7 @@ pub enum ToolbarAction {
     NavigateToRecycleBin,
     ToggleViewMode,
     TogglePreviewPanel,
+    TogglePreviewPanelAutoHide,
     ChangeSortMode(SortMode),
     ToggleSortDescending,
     ChangeZoom(f32),
@@ -64,6 +65,7 @@ pub fn render_toolbar(
     _sort_descending: bool,
     _thumbnail_size: &mut f32,
     show_preview_panel: bool,
+    preview_panel_autohide: bool,
     _is_renaming: bool,
     computer_icon: Option<&egui::TextureHandle>,
     svg_manager: &mut SvgIconManager,
@@ -120,7 +122,7 @@ pub fn render_toolbar(
             ui.add_space(4.0);
 
             // Detalhes (Preview Panel Toggle)
-            if widgets::toggle_icon_button(
+            let details_button = widgets::toggle_icon_button(
                 ui,
                 svg_manager,
                 theme::ICON_DETAILS,
@@ -130,11 +132,20 @@ pub fn render_toolbar(
                     t!("toolbar.details"),
                     shortcuts.label(crate::app::shortcuts::ShortcutAction::TogglePreviewPanel)
                 ),
-            )
-            .clicked()
-            {
+            );
+            if details_button.clicked() {
                 action = Some(ToolbarAction::TogglePreviewPanel);
             }
+            details_button.context_menu(|ui| {
+                let mut autohide = preview_panel_autohide;
+                if ui
+                    .checkbox(&mut autohide, t!("toolbar.auto_hide"))
+                    .clicked()
+                {
+                    action = Some(ToolbarAction::TogglePreviewPanelAutoHide);
+                    ui.close();
+                }
+            });
 
             ui.separator();
 
