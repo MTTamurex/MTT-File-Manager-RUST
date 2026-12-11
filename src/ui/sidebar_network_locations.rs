@@ -110,7 +110,7 @@ pub(super) fn render_network_locations(
                 .icon_loader
                 .get_or_load_network_location_icon(
                     ui.ctx(),
-                    crate::domain::icon_area::IconArea::Sidebar,
+                    crate::domain::icon_area::IconArea::ListPlaces,
                 )
                 .or_else(|| ctx.icon_loader.native_folder_icon().cloned());
             if let Some(icon) = icon {

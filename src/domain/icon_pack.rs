@@ -7,16 +7,18 @@ pub enum IconPack {
     Phosphor,
     Fluent,
     Tabler,
+    Solar,
 }
 
 impl IconPack {
     pub const PREFERENCE_KEY: &'static str = "icon_pack";
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Windows,
         Self::Lucide,
         Self::Phosphor,
         Self::Fluent,
         Self::Tabler,
+        Self::Solar,
     ];
 
     pub fn from_preference(value: &str) -> Self {
@@ -25,6 +27,7 @@ impl IconPack {
             "phosphor" => Self::Phosphor,
             "fluent" => Self::Fluent,
             "tabler" => Self::Tabler,
+            "solar" => Self::Solar,
             _ => Self::Windows,
         }
     }
@@ -36,6 +39,7 @@ impl IconPack {
             Self::Phosphor => "phosphor",
             Self::Fluent => "fluent",
             Self::Tabler => "tabler",
+            Self::Solar => "solar",
         }
     }
 
@@ -62,7 +66,7 @@ impl IconPack {
     }
 }
 
-/// Line weight of the third-party packs. Stroke packs (Lucide, Tabler) change
+/// Line weight of the third-party packs. Stroke packs (Lucide, Tabler, Solar) change
 /// their stroke width; filled packs switch to a lighter upstream variant.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum IconWeight {
@@ -167,7 +171,12 @@ mod tests {
             IconPack::Fluent.drawn_weight(IconWeight::Thin),
             IconWeight::Medium
         );
-        for pack in [IconPack::Lucide, IconPack::Phosphor, IconPack::Tabler] {
+        for pack in [
+            IconPack::Lucide,
+            IconPack::Phosphor,
+            IconPack::Tabler,
+            IconPack::Solar,
+        ] {
             assert_eq!(pack.weights(), &IconWeight::ALL);
             assert_eq!(pack.drawn_weight(IconWeight::Thin), IconWeight::Thin);
         }

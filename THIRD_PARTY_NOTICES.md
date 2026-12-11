@@ -185,8 +185,22 @@ Source:
 License:
 - MIT License. Full text: `third_party_licenses/TABLER-ICONS-LICENSE.txt`.
 
+### Solar Icon Set
+
+Files:
+- `assets/icons/solar/*.svg` (embedded in the executable)
+
+Source:
+- Solar Icon Set by 480 Design, Line Duotone style:
+  https://www.figma.com/community/file/1166831539721848736
+- Taken from the npm package `@iconify-json/solar` 1.2.18.
+
+License:
+- Creative Commons Attribution 4.0 International (CC BY 4.0).
+  Attribution and changes: `third_party_licenses/SOLAR-ICONS-NOTICE.txt`.
+
 Notes:
-- Upstream commits and the semantic-name mapping for all four icon packs are
+- Upstream versions and the semantic-name mapping for all five icon packs are
   recorded in `assets/icons/ICON-PACKS.md`.
 
 ## Runtime components distributed with builds or installer

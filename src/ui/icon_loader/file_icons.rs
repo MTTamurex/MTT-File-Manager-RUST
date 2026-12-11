@@ -102,7 +102,18 @@ impl IconLoader {
         if let Some(texture) = crate::ui::icon_pack::file_texture(ctx, path, is_folder, size) {
             return Some(texture);
         }
+        self.get_or_load_shell_icon_sized(ctx, path, size, is_folder, allow_blocking)
+    }
 
+    /// Windows shell icon for a path, whatever icon pack is selected.
+    pub(super) fn get_or_load_shell_icon_sized(
+        &mut self,
+        ctx: &egui::Context,
+        path: &Path,
+        size: IconSize,
+        is_folder: bool,
+        allow_blocking: bool,
+    ) -> Option<egui::TextureHandle> {
         // PERF FIX (A-3): Build cache_key lazily — only when we actually need it for
         // icon_cache insertion. For the hot path (extension cache hit), we avoid the
         // per-frame String allocation entirely.

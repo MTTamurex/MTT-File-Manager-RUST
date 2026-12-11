@@ -26,6 +26,7 @@ macro_rules! icon_packs {
                 (IconPack::Windows, _) => None,
                 (IconPack::Lucide, _) => folder!("lucide"),
                 (IconPack::Tabler, _) => folder!("tabler"),
+                (IconPack::Solar, _) => folder!("solar"),
                 (IconPack::Phosphor, IconWeight::Regular) => folder!("phosphor"),
                 (IconPack::Phosphor, IconWeight::Medium) => folder!("phosphor-light"),
                 (IconPack::Phosphor, IconWeight::Thin) => folder!("phosphor-thin"),
@@ -37,7 +38,16 @@ macro_rules! icon_packs {
     };
 }
 
-/// Stroke width on the 24-unit grid of the stroke packs (upstream draws 2).
+/// Stroke width the stroke packs draw upstream; `None` for the filled packs.
+fn upstream_stroke_width(pack: IconPack) -> Option<&'static str> {
+    match pack {
+        IconPack::Lucide | IconPack::Tabler => Some("2"),
+        IconPack::Solar => Some("1.5"),
+        IconPack::Windows | IconPack::Phosphor | IconPack::Fluent => None,
+    }
+}
+
+/// Stroke width of `weight` on the 24-unit grid shared by the stroke packs.
 fn stroke_width(weight: IconWeight) -> &'static str {
     match weight {
         IconWeight::Thin => "1",
@@ -49,13 +59,13 @@ fn stroke_width(weight: IconWeight) -> &'static str {
 /// SVG bytes of `name` in `style`; `None` for the Windows pack or an unknown name.
 pub fn svg(style: IconStyle, name: &str) -> Option<Cow<'static, [u8]>> {
     let bytes = raw(style.pack, style.weight, name)?;
-    let is_stroke_pack = matches!(style.pack, IconPack::Lucide | IconPack::Tabler);
-    if !is_stroke_pack || style.weight == IconWeight::Regular {
+    let width = stroke_width(style.weight);
+    let Some(upstream) = upstream_stroke_width(style.pack).filter(|up| *up != width) else {
         return Some(Cow::Borrowed(bytes));
-    }
+    };
     let text = std::str::from_utf8(bytes).ok()?.replace(
-        "stroke-width=\"2\"",
-        &format!("stroke-width=\"{}\"", stroke_width(style.weight)),
+        &format!("stroke-width=\"{upstream}\""),
+        &format!("stroke-width=\"{width}\""),
     );
     Some(Cow::Owned(text.into_bytes()))
 }
@@ -161,7 +171,7 @@ mod tests {
 
     #[test]
     fn stroke_packs_thin_their_strokes() {
-        for pack in [IconPack::Lucide, IconPack::Tabler] {
+        for pack in [IconPack::Lucide, IconPack::Tabler, IconPack::Solar] {
             for weight in IconWeight::ALL {
                 let svg = svg(style(pack, weight), "folder").unwrap();
                 let text = std::str::from_utf8(&svg).unwrap();

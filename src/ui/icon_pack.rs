@@ -141,8 +141,13 @@ mod tests {
     fn changing_the_weight_redraws_pack_textures() {
         let ctx = egui::Context::default();
         remember(&ctx, style(IconPack::Lucide), IconAreas::ALL);
-        let medium =
-            id_texture(&ctx, IconArea::Sidebar, IconId::Computer, IconSize::Large).unwrap();
+        let medium = id_texture(
+            &ctx,
+            IconArea::ListPlaces,
+            IconId::Computer,
+            IconSize::Large,
+        )
+        .unwrap();
         remember(
             &ctx,
             IconStyle {
@@ -151,7 +156,13 @@ mod tests {
             },
             IconAreas::ALL,
         );
-        let thin = id_texture(&ctx, IconArea::Sidebar, IconId::Computer, IconSize::Large).unwrap();
+        let thin = id_texture(
+            &ctx,
+            IconArea::ListPlaces,
+            IconId::Computer,
+            IconSize::Large,
+        )
+        .unwrap();
         assert_ne!(medium.id(), thin.id());
     }
 
@@ -159,10 +170,22 @@ mod tests {
     fn windows_pack_draws_no_pack_textures() {
         let ctx = egui::Context::default();
         remember(&ctx, style(IconPack::Windows), IconAreas::ALL);
-        assert!(id_texture(&ctx, IconArea::Sidebar, IconId::Computer, IconSize::Large).is_none());
+        assert!(id_texture(
+            &ctx,
+            IconArea::ListPlaces,
+            IconId::Computer,
+            IconSize::Large
+        )
+        .is_none());
         assert!(folder_texture(&ctx, IconArea::Folders).is_none());
         remember(&ctx, style(IconPack::Lucide), IconAreas::ALL);
-        assert!(id_texture(&ctx, IconArea::Sidebar, IconId::Computer, IconSize::Large).is_some());
+        assert!(id_texture(
+            &ctx,
+            IconArea::ListPlaces,
+            IconId::Computer,
+            IconSize::Large
+        )
+        .is_some());
         assert!(folder_texture(&ctx, IconArea::Folders).is_some());
         remember(&ctx, style(IconPack::Windows), IconAreas::ALL);
     }
@@ -186,10 +209,6 @@ mod tests {
             assert_eq!(
                 file_texture(&ctx, folder, true, IconSize::Large).is_none(),
                 off == IconArea::Folders
-            );
-            assert_eq!(
-                folder_texture(&ctx, IconArea::Sidebar).is_none(),
-                off == IconArea::Sidebar
             );
             // A network root listed among folders is a place.
             assert_eq!(

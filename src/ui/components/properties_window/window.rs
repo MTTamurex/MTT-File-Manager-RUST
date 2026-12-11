@@ -7,6 +7,7 @@ use crate::app::properties::model::{Dialog, Request, Tab, WindowModel};
 use crate::app::properties::MIN_SIZE;
 use crate::infrastructure::windows::file_properties::drive;
 use crate::infrastructure::windows::file_properties::hashes::Algorithm;
+use crate::infrastructure::windows::file_properties::security::sheet::SheetButton;
 use crate::ui::theme;
 use eframe::egui;
 use rust_i18n::t;
@@ -18,6 +19,7 @@ pub enum Intent {
     StartHash(Algorithm),
     CancelHash,
     DiskCleanup,
+    EditSecurity(SheetButton),
 }
 
 pub fn show(ui: &mut egui::Ui, shared: &Shared, waker: &Waker) {
@@ -76,6 +78,9 @@ fn run(intent: Intent, shared: &Shared, waker: &Waker) {
         Intent::Apply { recursive } => actions::apply(shared, waker, recursive),
         Intent::StartHash(algorithm) => actions::start_hash(shared, waker, algorithm),
         Intent::CancelHash => actions::cancel_hash(shared),
+        Intent::EditSecurity(page) => {
+            crate::app::properties::security_editor::open(shared, waker, page)
+        }
         Intent::DiskCleanup => {
             let facts = shared.lock().drive.ready().cloned();
             if let Some(Err(error)) = facts.map(|facts| drive::launch_disk_cleanup(&facts)) {
@@ -249,7 +254,7 @@ fn page(ui: &mut egui::Ui, model: &mut WindowModel, intents: &mut Vec<Intent>) {
     match model.tab {
         Tab::General => general::show(ui, model, intents),
         Tab::Signatures => signatures::show(ui, model),
-        Tab::Security => security::show(ui, model),
+        Tab::Security => security::show(ui, model, intents),
         Tab::Details => details::show(ui, model),
         Tab::Hashes => hashes::show(ui, model, intents),
     }

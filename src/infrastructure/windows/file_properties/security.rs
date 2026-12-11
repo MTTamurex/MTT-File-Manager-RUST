@@ -1,6 +1,7 @@
 //! Who owns a file or folder and what each account may do with it, for the
-//! Security tab. Nothing here changes permissions.
+//! Security tab. Changes are made in Windows' own Security page (`sheet`).
 mod rights;
+pub mod sheet;
 
 pub use rights::{Permission, Rights};
 
@@ -20,6 +21,7 @@ use windows::Win32::Security::{
 };
 use windows::Win32::Storage::FileSystem::{
     FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
+    WRITE_DAC,
 };
 
 /// `AceType` of the two entry kinds the grid shows.
@@ -30,6 +32,8 @@ const DENY_ENTRY: u8 = 1;
 pub struct SecurityInfo {
     pub owner: Option<String>,
     pub access: Access,
+    /// This account may change the permissions without administrator rights.
+    pub can_change: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,8 +101,20 @@ pub fn read(path: &Path, is_dir: bool) -> Result<SecurityInfo, String> {
             } else {
                 Access::Listed(accounts(list, is_dir))
             },
+            can_change: may_change_permissions(path),
         })
     }
+}
+
+/// Whether Windows grants this account WRITE_DAC on the item, as Explorer
+/// checks before marking Edit with a shield. Only a handle is opened.
+fn may_change_permissions(path: &Path) -> bool {
+    std::fs::OpenOptions::new()
+        .access_mode(WRITE_DAC.0)
+        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(path)
+        .is_ok()
 }
 
 /// Sums the list's entries per account, as Explorer's grid does. Entries that

@@ -195,7 +195,7 @@ pub fn render_sidebar_this_pc(
         // Icon
         let computer_icon = crate::ui::icon_pack::id_texture(
             ui.ctx(),
-            crate::domain::icon_area::IconArea::Sidebar,
+            crate::domain::icon_area::IconArea::ListPlaces,
             crate::ui::icon_pack::IconId::Computer,
             crate::domain::file_entry::IconSize::Large,
         )
@@ -358,9 +358,10 @@ pub fn render_quick_access(ui: &mut egui::Ui, ctx: &mut SidebarContext) -> Optio
                 let mut cursor_x = rect.min.x + 12.0;
 
                 // Recycle Bin has a dedicated shell extraction path to match Explorer.
-                let recycle_icon = ctx
-                    .icon_loader
-                    .ensure_recycle_bin_icon(ui.ctx(), crate::domain::icon_area::IconArea::Sidebar);
+                let recycle_icon = ctx.icon_loader.ensure_recycle_bin_icon(
+                    ui.ctx(),
+                    crate::domain::icon_area::IconArea::ListPlaces,
+                );
 
                 if let Some(icon) = recycle_icon {
                     let icon_rect = Rect::from_center_size(
@@ -651,7 +652,7 @@ pub fn render_sidebar_drives(
                 // Try to load real drive icon (via IconLoader)
                 let drive_icon = ctx.icon_loader.get_or_load_drive_icon(
                     ui.ctx(),
-                    crate::domain::icon_area::IconArea::Sidebar,
+                    crate::domain::icon_area::IconArea::ListPlaces,
                     disk_path,
                 );
 

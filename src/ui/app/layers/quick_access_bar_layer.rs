@@ -148,7 +148,7 @@ pub(crate) fn render_quick_access_bar_layer(app: &mut ImageViewerApp, root_ui: &
                                 pointer.is_some_and(|position| rect.contains(position));
                             let can_drop_here =
                                 can_drop_items_to_recycle_bin && pointer_over_recycle_bin;
-                            let icon = app.item_icon_loader.ensure_recycle_bin_icon(ui.ctx(), crate::domain::icon_area::IconArea::Tabs);
+                            let icon = app.item_icon_loader.ensure_recycle_bin_icon(ui.ctx(), crate::domain::icon_area::IconArea::Folders);
                             paint_chip(
                                 ui,
                                 rect,
@@ -254,7 +254,7 @@ pub(crate) fn render_quick_access_bar_layer(app: &mut ImageViewerApp, root_ui: &
                                         && app.navigation_state.current_path == *path;
                                     let icon = app
                                         .item_icon_loader
-                                        .get_or_load_folder_navigation_icon(ui.ctx(), crate::domain::icon_area::IconArea::Tabs, path);
+                                        .get_or_load_folder_navigation_icon(ui.ctx(), crate::domain::icon_area::IconArea::Folders, path);
                                     paint_chip(
                                         ui,
                                         rect,

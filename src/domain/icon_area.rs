@@ -4,16 +4,14 @@
 /// shell icons or the app's default artwork.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IconArea {
-    /// Files in the lists and item panels (details, Properties, search, drag).
+    /// Files in the lists and item panels (details, Properties, search, drag),
+    /// and archives opened as folders in tabs.
     Files,
-    /// Folders in the lists and item panels.
+    /// Folders in the lists, item panels, sidebar, tabs and the Quick Access bar.
     Folders,
-    /// Drives, network, cloud, This PC and Recycle Bin inside the lists and item panels.
+    /// Drives, network, cloud, This PC and Recycle Bin inside the lists, item
+    /// panels, sidebar, tabs and the Quick Access bar.
     ListPlaces,
-    /// Folder tree, drives, pinned folders, network, cloud and Recycle Bin in the sidebar.
-    Sidebar,
-    /// Tabs and the Quick Access bar.
-    Tabs,
     /// Toolbar, context menus, settings and other interface buttons.
     Buttons,
     /// Pin, eject, sync status, tags and notification symbols.
@@ -23,12 +21,10 @@ pub enum IconArea {
 }
 
 impl IconArea {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 6] = [
         Self::Files,
         Self::Folders,
         Self::ListPlaces,
-        Self::Sidebar,
-        Self::Tabs,
         Self::Buttons,
         Self::Symbols,
         Self::Tray,
@@ -39,8 +35,6 @@ impl IconArea {
             Self::Files => "files",
             Self::Folders => "folders",
             Self::ListPlaces => "list_places",
-            Self::Sidebar => "sidebar",
-            Self::Tabs => "tabs",
             Self::Buttons => "buttons",
             Self::Symbols => "symbols",
             Self::Tray => "tray",
@@ -64,7 +58,7 @@ impl Default for IconAreas {
 
 impl IconAreas {
     pub const PREFERENCE_KEY: &'static str = "icon_pack_areas";
-    pub const ALL: Self = Self(u8::MAX);
+    pub const ALL: Self = Self((1 << IconArea::ALL.len()) - 1);
     pub const NONE: Self = Self(0);
 
     pub fn contains(self, area: IconArea) -> bool {

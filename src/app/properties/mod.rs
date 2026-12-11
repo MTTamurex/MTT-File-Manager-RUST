@@ -2,6 +2,7 @@
 pub mod actions;
 pub mod loader;
 pub mod model;
+pub mod security_editor;
 
 use crate::infrastructure::windows::file_properties::PropertiesTarget;
 use eframe::egui;

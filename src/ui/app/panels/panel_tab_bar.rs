@@ -220,7 +220,7 @@ pub(super) fn render_panel_tab_bar(
                                     } else if path == COMPUTER_VIEW_ID {
                                         crate::ui::icon_pack::id_texture(
                                             ui.ctx(),
-                                            crate::domain::icon_area::IconArea::Tabs,
+                                            crate::domain::icon_area::IconArea::Folders,
                                             crate::ui::icon_pack::IconId::Computer,
                                             crate::domain::file_entry::IconSize::Large,
                                         )
@@ -228,12 +228,12 @@ pub(super) fn render_panel_tab_bar(
                                     } else if path == RECYCLE_BIN_VIEW_ID {
                                         icon_loader.ensure_recycle_bin_icon(
                                             ui.ctx(),
-                                            crate::domain::icon_area::IconArea::Tabs,
+                                            crate::domain::icon_area::IconArea::Folders,
                                         )
                                     } else {
                                         icon_loader.get_or_load_folder_navigation_icon(
                                             ui.ctx(),
-                                            crate::domain::icon_area::IconArea::Tabs,
+                                            crate::domain::icon_area::IconArea::Folders,
                                             path,
                                         )
                                     };
@@ -261,7 +261,7 @@ pub(super) fn render_panel_tab_bar(
                                     );
                                 } else if let Some(texture) = svg_icons.get_icon_in(
                                     ui.ctx(),
-                                    crate::domain::icon_area::IconArea::Tabs,
+                                    crate::domain::icon_area::IconArea::Folders,
                                     icon_name,
                                     32,
                                     icon_color,

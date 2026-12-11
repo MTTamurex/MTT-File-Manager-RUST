@@ -1,7 +1,9 @@
 use crate::domain::file_entry::IconSize;
 use windows::Win32::UI::Shell::{
-    SHGetStockIconInfo, SHGSI_ICONLOCATION, SHSTOCKICONINFO, SIID_SERVERSHARE,
+    SHGetStockIconInfo, SHGSI_ICON, SHGSI_ICONLOCATION, SHGSI_LARGEICON, SHSTOCKICONINFO,
+    SIID_SERVERSHARE, SIID_SHIELD,
 };
+use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
 
 /// Extract the native shared-network-folder icon from Windows' local resources.
 pub fn extract_network_location_icon(
@@ -25,4 +27,20 @@ pub fn extract_network_location_icon(
     }
     let index = info.iIcon;
     super::file_icons::extract_icon_resource(&format!("{path},{index}"), size)
+}
+
+/// Windows' shield, marking an action that asks for administrator rights.
+/// The large size, so it stays sharp when drawn small on high-DPI screens.
+pub fn extract_shield_icon() -> Result<(Vec<u8>, u32, u32), Box<dyn std::error::Error>> {
+    let mut info = SHSTOCKICONINFO {
+        cbSize: std::mem::size_of::<SHSTOCKICONINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `info` is sized for the call; the icon it returns is ours to destroy.
+    unsafe {
+        SHGetStockIconInfo(SIID_SHIELD, SHGSI_ICON | SHGSI_LARGEICON, &mut info)?;
+        let pixels = crate::infrastructure::windows::bitmap_conversion::hicon_to_rgba(info.hIcon);
+        let _ = DestroyIcon(info.hIcon);
+        pixels
+    }
 }

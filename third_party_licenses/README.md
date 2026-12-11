@@ -46,6 +46,8 @@ notes, and third-party license texts.
 - `FLUENTUI-SYSTEM-ICONS-LICENSE.txt` - MIT license for the embedded Fluent UI
   System Icons pack.
 - `TABLER-ICONS-LICENSE.txt` - MIT license for the embedded Tabler Icons pack.
+- `SOLAR-ICONS-NOTICE.txt` - Attribution and CC BY 4.0 license pointer for the
+  embedded Solar icon pack.
 - `SOURCE-AVAILABILITY.md` - Source repository and upstream source-location
   notes for public installer releases, especially GPL/LGPL components.
 - `PROVENANCE.md` - Current known binary identities, hashes, and release

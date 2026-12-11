@@ -176,7 +176,7 @@ pub fn render_cloud_roots(
 
             let icon = ctx.icon_loader.get_or_load_cloud_root_icon(
                 ui.ctx(),
-                crate::domain::icon_area::IconArea::Sidebar,
+                crate::domain::icon_area::IconArea::ListPlaces,
                 &root.path,
                 root.icon_resource.as_deref(),
             );

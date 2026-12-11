@@ -14,6 +14,7 @@ pub(super) fn render(ui: &mut egui::Ui, app: &mut crate::app::ImageViewerApp) {
         t!("settings.icon_pack_phosphor"),
         t!("settings.icon_pack_fluent"),
         t!("settings.icon_pack_tabler"),
+        t!("settings.icon_pack_solar"),
     ];
     let labels: Vec<&str> = labels.iter().map(|label| label.as_ref()).collect();
     let selected = IconPack::ALL
@@ -101,8 +102,6 @@ fn area_label(area: IconArea) -> std::borrow::Cow<'static, str> {
         IconArea::Files => t!("settings.icon_area_files"),
         IconArea::Folders => t!("settings.icon_area_folders"),
         IconArea::ListPlaces => t!("settings.icon_area_list_places"),
-        IconArea::Sidebar => t!("settings.icon_area_sidebar"),
-        IconArea::Tabs => t!("settings.icon_area_tabs"),
         IconArea::Buttons => t!("settings.icon_area_buttons"),
         IconArea::Symbols => t!("settings.icon_area_symbols"),
         IconArea::Tray => t!("settings.icon_area_tray"),

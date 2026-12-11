@@ -188,6 +188,8 @@ pub struct WindowModel {
     pub edits: Edits,
     pub baseline: Edits,
     pub applying: bool,
+    /// A Windows permission dialog is open over the window.
+    pub editing_security: bool,
     /// OK was pressed: close once the changes are saved.
     pub close_when_applied: bool,
     pub error: Option<String>,
@@ -226,6 +228,7 @@ impl WindowModel {
             edits: Edits::default(),
             baseline: Edits::default(),
             applying: false,
+            editing_security: false,
             close_when_applied: false,
             error: None,
             requests: Vec::new(),

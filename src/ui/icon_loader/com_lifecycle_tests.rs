@@ -65,12 +65,12 @@ fn drive_and_folder_workers_finish_when_unrelated_mta_threads_exit() {
         let mut loader = IconLoader::new();
         loader.get_or_load_drive_icon(
             &ctx,
-            crate::domain::icon_area::IconArea::Sidebar,
+            crate::domain::icon_area::IconArea::ListPlaces,
             drive_path,
         );
         loader.get_or_load_folder_path_icon(
             &ctx,
-            crate::domain::icon_area::IconArea::Sidebar,
+            crate::domain::icon_area::IconArea::Folders,
             folder_path,
         );
         // The extraction threads must own COM, not borrow this MTA's lifetime.

@@ -34,12 +34,12 @@ fn interaction_fixture_resolves_icons_without_native_workers() {
     let ctx = egui::Context::default();
     let mut loader = IconLoader::with_cached_test_icons(&ctx, &[r"C:\", r"C:\Cloud"]);
     assert!(loader
-        .get_or_load_drive_icon(&ctx, crate::domain::icon_area::IconArea::Sidebar, r"C:\")
+        .get_or_load_drive_icon(&ctx, crate::domain::icon_area::IconArea::ListPlaces, r"C:\")
         .is_some());
     assert!(loader
         .get_or_load_cloud_root_icon(
             &ctx,
-            crate::domain::icon_area::IconArea::Sidebar,
+            crate::domain::icon_area::IconArea::ListPlaces,
             r"C:\Cloud",
             None
         )
@@ -47,12 +47,12 @@ fn interaction_fixture_resolves_icons_without_native_workers() {
     assert!(loader
         .get_or_load_folder_path_icon(
             &ctx,
-            crate::domain::icon_area::IconArea::Sidebar,
+            crate::domain::icon_area::IconArea::Folders,
             r"C:\Cloud"
         )
         .is_some());
     assert!(loader
-        .get_or_load_network_location_icon(&ctx, crate::domain::icon_area::IconArea::Sidebar)
+        .get_or_load_network_location_icon(&ctx, crate::domain::icon_area::IconArea::ListPlaces)
         .is_some());
     assert_eq!(loader.auxiliary_icon_thread_count(), 0);
     assert!(!loader.has_pending_auxiliary_icon_work());

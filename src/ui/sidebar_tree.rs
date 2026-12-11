@@ -212,7 +212,7 @@ fn render_tree_node(
             .then(|| {
                 ctx.icon_loader.get_or_load_registered_folder_icon(
                     ui.ctx(),
-                    crate::domain::icon_area::IconArea::Sidebar,
+                    crate::domain::icon_area::IconArea::Folders,
                     &node_path_text,
                 )
             })
@@ -224,7 +224,7 @@ fn render_tree_node(
                 .or_else(|| {
                     ctx.icon_loader.get_or_load_folder_path_icon(
                         ui.ctx(),
-                        crate::domain::icon_area::IconArea::Sidebar,
+                        crate::domain::icon_area::IconArea::Folders,
                         &node_path_text,
                     )
                 })
@@ -232,7 +232,7 @@ fn render_tree_node(
         } else {
             crate::ui::icon_pack::folder_texture(
                 ui.ctx(),
-                crate::domain::icon_area::IconArea::Sidebar,
+                crate::domain::icon_area::IconArea::Folders,
             )
             .or_else(|| ctx.icon_loader.native_folder_icon().cloned())
         };

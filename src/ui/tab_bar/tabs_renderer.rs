@@ -135,17 +135,18 @@ pub(super) fn render_tabs(
         } else if tab.is_computer_view {
             crate::ui::icon_pack::id_texture(
                 ui.ctx(),
-                crate::domain::icon_area::IconArea::Tabs,
+                crate::domain::icon_area::IconArea::Folders,
                 crate::ui::icon_pack::IconId::Computer,
                 crate::domain::file_entry::IconSize::Large,
             )
             .or_else(|| computer_icon.cloned())
         } else if tab.path == RECYCLE_BIN_VIEW_ID {
-            icon_loader.ensure_recycle_bin_icon(ui.ctx(), crate::domain::icon_area::IconArea::Tabs)
+            icon_loader
+                .ensure_recycle_bin_icon(ui.ctx(), crate::domain::icon_area::IconArea::Folders)
         } else {
             icon_loader.get_or_load_folder_navigation_icon(
                 ui.ctx(),
-                crate::domain::icon_area::IconArea::Tabs,
+                crate::domain::icon_area::IconArea::Folders,
                 &tab.path,
             )
         };
@@ -171,7 +172,7 @@ pub(super) fn render_tabs(
             );
         } else if let Some(texture) = svg_icons.get_icon_in(
             ui.ctx(),
-            crate::domain::icon_area::IconArea::Tabs,
+            crate::domain::icon_area::IconArea::Folders,
             icon_name,
             render_size,
             icon_color,
@@ -288,7 +289,7 @@ pub(super) fn render_tabs(
 
             if let Some(tex) = svg_icons.get_icon_in(
                 ui.ctx(),
-                crate::domain::icon_area::IconArea::Tabs,
+                crate::domain::icon_area::IconArea::Folders,
                 icon_name,
                 32,
                 icon_color,

@@ -95,7 +95,7 @@ pub(super) fn render(
                     let mut cursor_x = rect.min.x + 12.0;
                     let folder_icon = ctx.icon_loader.get_or_load_folder_navigation_icon(
                         ui.ctx(),
-                        crate::domain::icon_area::IconArea::Sidebar,
+                        crate::domain::icon_area::IconArea::Folders,
                         &pinned.path,
                     );
                     if let Some(icon) = folder_icon {

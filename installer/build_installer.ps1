@@ -144,6 +144,7 @@ $requiredFiles = @(
     "$RepoRoot\third_party_licenses\PHOSPHOR-LICENSE.txt",
     "$RepoRoot\third_party_licenses\FLUENTUI-SYSTEM-ICONS-LICENSE.txt",
     "$RepoRoot\third_party_licenses\TABLER-ICONS-LICENSE.txt",
+    "$RepoRoot\third_party_licenses\SOLAR-ICONS-NOTICE.txt",
     "$RepoRoot\appicon.ico",
     "$RepoRoot\appicon.png",
     "$RepoRoot\installer\cleanup_context_menu.ps1",
