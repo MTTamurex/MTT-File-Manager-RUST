@@ -297,7 +297,8 @@ toolbar:
   clear_search: "Очистить поиск"
   path_placeholder: "Путь..."
   close_history: "Закрыть недавнюю историю"
-  details: "Подробности"
+  show_details_panel: "Всегда показывать панель сведений"
+  hide_details_panel: "Скрыть панель сведений"
 status_bar:
   loading: "Загрузка..."
   item_one: "1 элемент"
@@ -935,7 +936,7 @@ vdrive_settings:
   close: "Закрыть"
   default_label: "(по умолчанию)"
 secondary_toolbar:
-  show_sidebar: "Показать боковую панель"
+  show_sidebar: "Всегда показывать боковую панель"
   hide_sidebar: "Скрыть боковую панель"
   lock_unavailable: "Блокировка недоступна в этом представлении"
   locked: "Представление заблокировано — нажмите для управления"

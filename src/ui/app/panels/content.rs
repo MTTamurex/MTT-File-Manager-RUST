@@ -460,6 +460,7 @@ pub(super) fn render_preview_panel_layout(
             Some(rect) => super::autohide::show_overlay(
                 &ctx,
                 "preview_panel_overlay",
+                super::autohide::OverlaySide::Right,
                 rect,
                 panel_frame,
                 contents,

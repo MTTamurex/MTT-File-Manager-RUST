@@ -297,7 +297,8 @@ toolbar:
   clear_search: "Clear search"
   path_placeholder: "Path..."
   close_history: "Close recent history"
-  details: "Details"
+  show_details_panel: "Always show details panel"
+  hide_details_panel: "Hide details panel"
 status_bar:
   loading: "Loading..."
   item_one: "1 item"
@@ -935,7 +936,7 @@ vdrive_settings:
   close: "Close"
   default_label: "(default)"
 secondary_toolbar:
-  show_sidebar: "Show sidebar"
+  show_sidebar: "Always show sidebar"
   hide_sidebar: "Hide sidebar"
   lock_unavailable: "Lock unavailable in this view"
   locked: "View locked — click to manage"

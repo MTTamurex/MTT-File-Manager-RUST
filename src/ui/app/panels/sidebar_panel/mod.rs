@@ -54,7 +54,14 @@ pub(super) fn render(
         ))
     };
     let inner = match overlay {
-        Some(rect) => super::autohide::show_overlay(&ctx, "sidebar_overlay", rect, frame, contents),
+        Some(rect) => super::autohide::show_overlay(
+            &ctx,
+            "sidebar_overlay",
+            super::autohide::OverlaySide::Left,
+            rect,
+            frame,
+            contents,
+        ),
         None => {
             egui::Panel::left("sidebar")
                 .exact_size(target_width)

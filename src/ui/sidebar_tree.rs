@@ -124,8 +124,12 @@ fn render_tree_node(
     let content_min_width = indent + ARROW_WIDTH + ICON_SIZE + 4.0 + text_width + 8.0; // right padding
     let row_width = ui.available_width().max(content_min_width);
     let row_height = crate::ui::fonts::layout::row_height(ui, ROW_HEIGHT, 12.0, 6.0);
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(row_width, row_height), Sense::click());
+    let (row_id, rect) = ui.allocate_space(egui::vec2(row_width, row_height));
+    // Rows shorter than the widest one end at the original viewport edge;
+    // after a horizontal scroll their highlight and hit area must still reach
+    // the visible right edge of the sidebar.
+    let row_rect = rect.with_max_x(rect.max.x.max(ui.clip_rect().max.x));
+    let response = ui.interact(row_rect, row_id, Sense::click());
     let name_left = rect.min.x + indent + ARROW_WIDTH + ICON_SIZE + 4.0;
     let name_rect = Rect::from_min_max(
         Pos2::new(name_left, rect.min.y),
@@ -140,7 +144,7 @@ fn render_tree_node(
             navigation_selected,
         ) || (response.secondary_clicked() && !ctx.is_renaming && !ctx.is_item_dragging);
 
-    if ui.is_rect_visible(rect) {
+    if ui.is_rect_visible(row_rect) {
         let hidden_opacity = if node.is_hidden { 0.5 } else { 1.0 };
 
         // Detect if the pointer is hovering this row during an external item drag.
@@ -149,24 +153,27 @@ fn render_tree_node(
         let drag_hover = ctx.is_item_dragging
             && ui
                 .input(|inp| inp.pointer.hover_pos())
-                .map(|p| rect.contains(p))
+                .map(|p| row_rect.contains(p))
                 .unwrap_or(false);
 
         // Row background
         if drag_hover {
             // Blue border to indicate valid drop target (matches content panel style)
             ui.painter().rect_stroke(
-                rect,
+                row_rect,
                 0.0,
                 egui::Stroke::new(2.0, Color32::from_rgb(24, 122, 255)),
                 egui::StrokeKind::Inside,
             );
         } else if is_selected {
             ui.painter()
-                .rect_filled(rect, 0.0, crate::ui::theme::selection_color(ui.ctx()));
+                .rect_filled(row_rect, 0.0, crate::ui::theme::selection_color(ui.ctx()));
         } else if response.hovered() && !ctx.is_item_dragging {
-            ui.painter()
-                .rect_filled(rect, 0.0, crate::ui::theme::selection_hover_color(ui.ctx()));
+            ui.painter().rect_filled(
+                row_rect,
+                0.0,
+                crate::ui::theme::selection_hover_color(ui.ctx()),
+            );
         }
 
         let mut cursor_x = rect.min.x + indent;
@@ -332,7 +339,7 @@ fn render_tree_node(
     if ctx.is_item_dragging && action.is_none() {
         let pointer_over = ui
             .input(|inp| inp.pointer.hover_pos())
-            .map(|p| rect.contains(p))
+            .map(|p| row_rect.contains(p))
             .unwrap_or(false);
         let released = ui.input(|inp| inp.pointer.primary_released());
 

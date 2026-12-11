@@ -129,7 +129,11 @@ pub fn render_toolbar(
                 show_preview_panel,
                 &format!(
                     "{} ({})",
-                    t!("toolbar.details"),
+                    if show_preview_panel {
+                        t!("toolbar.hide_details_panel")
+                    } else {
+                        t!("toolbar.show_details_panel")
+                    },
                     shortcuts.label(crate::app::shortcuts::ShortcutAction::TogglePreviewPanel)
                 ),
             );

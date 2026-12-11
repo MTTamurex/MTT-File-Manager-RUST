@@ -297,7 +297,8 @@ toolbar:
   clear_search: "Limpar busca"
   path_placeholder: "Caminho..."
   close_history: "Fechar histórico recente"
-  details: "Detalhes"
+  show_details_panel: "Sempre mostrar o painel de detalhes"
+  hide_details_panel: "Esconder painel de detalhes"
 status_bar:
   loading: "Carregando..."
   item_one: "1 item"
@@ -935,7 +936,7 @@ vdrive_settings:
   close: "Fechar"
   default_label: "(padrão)"
 secondary_toolbar:
-  show_sidebar: "Mostrar sidebar"
+  show_sidebar: "Sempre mostrar sidebar"
   hide_sidebar: "Esconder sidebar"
   lock_unavailable: "Bloqueio indisponível nesta vista"
   locked: "Vista bloqueada — clique para gerenciar"

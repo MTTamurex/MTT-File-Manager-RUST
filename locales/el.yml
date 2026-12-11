@@ -297,7 +297,8 @@ toolbar:
   clear_search: "Εκκαθάριση αναζήτησης"
   path_placeholder: "Διαδρομή..."
   close_history: "Κλείσιμο πρόσφατου ιστορικού"
-  details: "Λεπτομέρειες"
+  show_details_panel: "Μόνιμη εμφάνιση του πίνακα λεπτομερειών"
+  hide_details_panel: "Απόκρυψη πίνακα λεπτομερειών"
 status_bar:
   loading: "Φόρτωση..."
   item_one: "1 στοιχείο"
@@ -935,7 +936,7 @@ vdrive_settings:
   close: "Κλείσιμο"
   default_label: "(προεπιλογή)"
 secondary_toolbar:
-  show_sidebar: "Εμφάνιση πλαϊνής γραμμής"
+  show_sidebar: "Μόνιμη εμφάνιση πλαϊνής γραμμής"
   hide_sidebar: "Απόκρυψη πλαϊνής γραμμής"
   lock_unavailable: "Το κλείδωμα δεν είναι διαθέσιμο σε αυτήν την προβολή"
   locked: "Η προβολή είναι κλειδωμένη — κλικ για διαχείριση"
