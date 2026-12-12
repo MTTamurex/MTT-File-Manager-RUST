@@ -5,7 +5,7 @@
 use crate::app::global_search_state::{GlobalSearchInteractionTarget, RowOrder};
 use crate::app::state::ImageViewerApp;
 use crate::domain::file_entry::IconSize;
-use crate::ui::components::settings_ui::{self, SettingsIcon};
+use crate::ui::components::settings_ui::SettingsIcon;
 use crate::ui::theme;
 use crate::workers::global_search_worker::SearchSource;
 use eframe::egui;
@@ -15,10 +15,11 @@ use super::actions::{self, ResultAction};
 
 const COMFORTABLE_HEIGHT: f32 = 46.0;
 const COMPACT_HEIGHT: f32 = 30.0;
-const ACTION_SIZE: f32 = 24.0;
+const ACTION_SIZE: f32 = 26.0;
 const ACTION_GAP: f32 = 2.0;
 const PADDING_X: f32 = 10.0;
 
+mod action_button;
 mod interactions;
 mod name_text;
 mod rename;
@@ -135,38 +136,6 @@ fn request_icon(
     texture
 }
 
-/// A square icon button drawn on the row; only rows that show actions call it.
-fn action_button(
-    ui: &mut egui::Ui,
-    rect: egui::Rect,
-    id: egui::Id,
-    icon: SettingsIcon,
-    label: &str,
-    on_selection: bool,
-) -> egui::Response {
-    let response = ui
-        .interact(rect, id, egui::Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(label);
-    let colors = theme::settings_colors(ui.ctx());
-    let active = response.hovered() || response.has_focus();
-    if active {
-        ui.painter().rect_filled(rect, 5.0, colors.control_hover);
-    }
-    let color = if active {
-        colors.accent
-    } else if on_selection {
-        theme::selection_text_color(ui.ctx())
-    } else {
-        colors.secondary
-    };
-    settings_ui::paint_icon(ui.painter(), icon, rect.center(), 15.0, color);
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
-    });
-    response
-}
-
 /// Highlights reproduce the engine's own matching. Everything's regex
 /// engine differs from PCRE2, and a virtual Everything list uses Everything's
 /// own syntax, which only matches like MTT for plain words.
@@ -258,11 +227,7 @@ pub(super) fn render_result_row(
     let actions_rect = open_rect.union(folder_rect);
     // The action buttons sit on top of the row and take its hover; the row
     // still counts as hovered while the pointer is on them.
-    let pointer_on_actions = ui
-        .ctx()
-        .pointer_hover_pos()
-        .is_some_and(|pos| actions_rect.contains(pos) && ui.clip_rect().contains(pos))
-        && ui.ui_contains_pointer();
+    let pointer_on_actions = ui.rect_contains_pointer(actions_rect);
     let row_hovered = row_resp.hovered() || pointer_on_actions;
 
     let surface = row_rect.shrink2(egui::vec2(4.0, 1.0));
@@ -313,26 +278,29 @@ pub(super) fn render_result_row(
         );
     }
 
-    if !is_renaming && (is_selected || row_hovered) {
-        if action_button(
+    if !is_renaming {
+        let show_actions = is_selected || row_hovered;
+        if action_button::render(
             ui,
             open_rect,
             ui.id().with(("global_search_open_file", source_idx)),
             SettingsIcon::ExternalLink,
             &labels.open,
             is_selected,
+            show_actions,
         )
         .clicked()
         {
             *activate_result = Some(ResultAction::OpenFile(full_path.clone(), is_dir));
         }
-        if action_button(
+        if action_button::render(
             ui,
             folder_rect,
             ui.id().with(("global_search_open_folder", source_idx)),
             SettingsIcon::Folder,
             &labels.show_in_folder,
             is_selected,
+            show_actions,
         )
         .clicked()
         {
