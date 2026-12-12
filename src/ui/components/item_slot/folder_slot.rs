@@ -148,9 +148,10 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
                     .or_else(|| ctx.icon_loader.folder_icon().cloned())
             })
         };
-        if let Some(icon) = icon {
+        if let Some(icon) = &icon {
             paint_texture_centered(ui, icon.id(), icon.size_vec2(), special_rect, icon_tint);
         }
+        ctx.drawn.icon = icon;
     } else {
         // Normal folders use composed previews only when a media cover was discovered.
         // We never prematurely clear loading state — the worker always returns a result.
@@ -180,9 +181,12 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
             }
         }
 
+        // The card shows the plain folder icon, never the composed preview.
+        ctx.drawn.icon = ctx.icon_loader.folder_icon().cloned();
         if let Some(tex) = native_preview {
             // If we have the native preview, draw maintaining aspect ratio and centering
             paint_texture_centered(ui, tex.id(), tex.size_vec2(), visual_folder_rect, icon_tint);
+            ctx.drawn.shows_thumbnail = true;
         } else {
             // If no native preview
             let is_virtual_path = ctx.is_recycle_bin_view

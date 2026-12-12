@@ -166,6 +166,10 @@ pub(super) fn render_file_slot<O: ItemSlotOperations>(
             drew_something = true;
         }
     }
+    ctx.drawn = SlotVisual {
+        icon: file_icon.clone(),
+        shows_thumbnail: drew_something,
+    };
 
     if !drew_something {
         // Render Windows Shell icon directly — it IS the final content for this file type.

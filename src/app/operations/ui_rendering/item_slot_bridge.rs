@@ -84,6 +84,7 @@ impl ImageViewerApp {
                     &item.path,
                 ),
                 tag_definitions: &self.tag_definitions,
+                drawn: Default::default(),
             };
 
             // Create simple ops struct that collects operations

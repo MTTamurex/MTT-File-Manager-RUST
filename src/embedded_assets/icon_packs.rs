@@ -165,6 +165,7 @@ icon_packs!(
     "activity",
     "calendar",
     "check_circle",
+    "clock",
     "cpu",
     "database",
     "folders",

@@ -46,6 +46,7 @@ in `src/embedded_assets/icon_packs.rs`; a missing file fails the build.
 | `broom` | `brush-cleaning` | `broom` | `broom` | `eraser` | `broom` |
 | `calendar` | `calendar` | `calendar-blank` | `calendar_ltr` | `calendar` | `calendar` |
 | `check_circle` | `circle-check` | `check-circle` | `checkmark_circle` | `circle-check` | `check-circle` |
+| `clock` | `clock` | `clock` | `clock` | `clock` | `clock-circle` |
 | `close` | `x` | `x` | `dismiss` | `x` | `close-circle` |
 | `cloud` | `cloud` | `cloud` | `cloud` | `cloud` | `cloud` |
 | `compress` | `archive` | `archive` | `archive` | `archive` | `archive-down-minimalistic` |

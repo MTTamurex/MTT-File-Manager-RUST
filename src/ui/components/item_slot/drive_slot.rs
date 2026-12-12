@@ -39,6 +39,7 @@ pub(super) fn render_drive_slot<O: ItemSlotOperations>(
         egui::vec2(icon_size, icon_size),
     );
     let visual_icon_rect = scaled_visual_rect(icon_rect, ctx.hover_scale);
+    ctx.drawn.icon = drive_icon.clone();
 
     if let Some(tex) = drive_icon {
         ui.put(

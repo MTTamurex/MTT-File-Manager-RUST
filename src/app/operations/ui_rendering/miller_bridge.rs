@@ -61,6 +61,8 @@ impl ImageViewerApp {
         let mut pending_nav: Option<String> = None;
         let allow_kb = !self.suppress_file_panel_keyboard
             && !self.global_search.active
+            && self.folder_export.is_none()
+            && self.batch_rename_state.is_none()
             && !self.navigation_state.show_settings_window
             && self.renaming_state.is_none()
             && self.rectangle_selection_state.is_none()

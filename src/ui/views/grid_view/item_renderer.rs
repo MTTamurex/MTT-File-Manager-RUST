@@ -1,7 +1,7 @@
 use super::{GridViewContext, PendingOperations, TOOLTIP_DELAY_SECS};
 use crate::domain::file_entry::FileEntry;
+use crate::ui::components::item_slot::SlotVisual;
 use eframe::egui::{self, Color32, Rect, Sense, Ui};
-use rust_i18n::t;
 
 #[derive(Clone, Copy)]
 struct TooltipLiveFileStat {
@@ -43,13 +43,6 @@ fn resolve_tooltip_live_size(ui: &Ui, item: &FileEntry, ctx: &mut GridViewContex
     });
 
     resolved
-}
-
-fn render_drive_tooltip(ui: &mut Ui, item: &FileEntry) {
-    let Some(drive) = &item.drive_info else {
-        return;
-    };
-    crate::ui::views::file_tooltip::drive_rows(ui, drive);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -190,141 +183,8 @@ pub(super) fn render_grid_item(
         );
     }
 
-    if response.hovered() && !ctx.is_item_dragging && !rectangle_select_active {
-        // Suppress tooltips while the context menu is open
-        if !ctx.hover_preview || crate::ui::context_menu::should_suppress_tooltips(ui.ctx()) {
-            let hover_id = response.id.with("grid_hover_start").with(&item.path);
-            ui.ctx().data_mut(|d| d.remove::<f64>(hover_id));
-        } else {
-            let current_time = ui.input(|i| i.time);
-            // PERF FIX: Scope hover timing by widget and path so dual-panel
-            // duplicates do not reset each other, while navigation still resets
-            // stale timers for reused item indices.
-            let hover_id = response.id.with("grid_hover_start").with(&item.path);
-            let hover_start_time = ui
-                .ctx()
-                .data_mut(|d| *d.get_temp_mut_or_insert_with(hover_id, || current_time));
-            let hover_duration = (current_time - hover_start_time) as f32;
-
-            if hover_duration < TOOLTIP_DELAY_SECS {
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_secs_f32(
-                        TOOLTIP_DELAY_SECS - hover_duration + 0.01,
-                    ));
-            }
-
-            if hover_duration >= TOOLTIP_DELAY_SECS {
-                if let Some(mouse_pos) = ui.input(|i| i.pointer.hover_pos()) {
-                    let is_recycle = ctx.is_recycle_bin_view;
-                    let tooltip_layer =
-                        egui::LayerId::new(egui::Order::Tooltip, response.id.with("tooltip"));
-                    let tooltip_id = response.id.with("tooltip");
-                    let tooltip_response = crate::ui::video_overlay::without_shadow_if_needed(
-                        ui.ctx(),
-                        tooltip_id,
-                        || {
-                            egui::Tooltip::always_open(
-                                ui.ctx().clone(),
-                                tooltip_layer,
-                                response.id,
-                                mouse_pos,
-                            )
-                            .show(|ui: &mut Ui| {
-                                ui.set_max_width(300.0);
-                                ui.vertical(|ui| {
-                                    crate::ui::views::file_tooltip::header(
-                                        ui,
-                                        crate::ui::components::item_slot::display_name_for_item(
-                                            item,
-                                        )
-                                        .as_ref(),
-                                    );
-                                    if item.drive_info.is_some() {
-                                        render_drive_tooltip(ui, item);
-                                        return;
-                                    }
-                                    crate::ui::views::file_tooltip::info_row(
-                                        ui,
-                                        &t!("file_info.type"),
-                                        &get_file_type_string(item),
-                                    );
-                                    if !item.is_dir || item.is_archive() {
-                                        crate::ui::views::file_tooltip::info_row(
-                                            ui,
-                                            &t!("file_info.size"),
-                                            &crate::infrastructure::windows::format_size(
-                                                resolve_tooltip_live_size(ui, item, ctx),
-                                            ),
-                                        );
-                                    }
-                                    let (date_lbl, date_val) = if is_recycle {
-                                        (
-                                            t!("list_view.date_deleted").to_string(),
-                                            if item.modified > 0 {
-                                                crate::infrastructure::windows::format_date(
-                                                    item.modified,
-                                                )
-                                            } else {
-                                                item.deletion_date()
-                                                    .map(crate::infrastructure::windows::format_metadata_date)
-                                                    .unwrap_or_else(|| "-".to_string())
-                                            },
-                                        )
-                                    } else {
-                                        (
-                                            t!("list_view.date_modified").to_string(),
-                                            crate::infrastructure::windows::format_date(
-                                                item.modified,
-                                            ),
-                                        )
-                                    };
-                                    crate::ui::views::file_tooltip::info_row(
-                                        ui, &date_lbl, &date_val,
-                                    );
-                                    if !is_recycle {
-                                        if let Some(created) = item.created {
-                                            crate::ui::views::file_tooltip::info_row(
-                                                ui,
-                                                &t!("file_info.date_created"),
-                                                &crate::infrastructure::windows::format_date(
-                                                    created,
-                                                ),
-                                            );
-                                        }
-                                    }
-                                    if let Some(tag_ids) =
-                                        crate::domain::file_tag::tag_ids_for_path(
-                                            ctx.tag_assignments,
-                                            &item.path,
-                                        )
-                                    {
-                                        crate::ui::views::file_tooltip::tags_row(
-                                            ui,
-                                            tag_ids,
-                                            ctx.tag_definitions,
-                                        );
-                                    }
-                                });
-                            })
-                        },
-                    );
-                    if let Some(tooltip_response) = tooltip_response {
-                        crate::ui::video_overlay::register_rect(
-                            ui.ctx(),
-                            tooltip_id,
-                            tooltip_response.response.rect,
-                        );
-                    }
-                } // if let Some(mouse_pos)
-            }
-        }
-    } else {
-        let hover_id = response.id.with("grid_hover_start").with(&item.path);
-        ui.ctx().data_mut(|d| d.remove::<f64>(hover_id));
-    }
-
     let inner_rect = rect.shrink(3.0);
-    let rename_name_rect = render_item_slot_for_grid(
+    let (rename_name_rect, drawn) = render_item_slot_for_grid(
         ui,
         inner_rect,
         index,
@@ -337,6 +197,9 @@ pub(super) fn render_grid_item(
     );
     // Hover zoom can reach the inset border; paint it above the item content.
     crate::ui::clipboard_feedback::paint(ui, rect, &item.path);
+    // The card goes on the tooltip layer; it runs after the slot so it knows
+    // whether the slot already shows the thumbnail.
+    render_item_tooltip(ui, &response, item, ctx, rectangle_select_active, &drawn);
     if !ctx.is_recycle_bin_view
         && !ctx.global_search_active
         && !is_renaming
@@ -355,6 +218,70 @@ pub(super) fn render_grid_item(
             }
         }
     }
+}
+
+/// Hover card of a grid item after the hover delay. The thumbnail is left
+/// out when the slot already shows it.
+fn render_item_tooltip(
+    ui: &mut Ui,
+    response: &egui::Response,
+    item: &FileEntry,
+    ctx: &mut GridViewContext,
+    rectangle_select_active: bool,
+    drawn: &SlotVisual,
+) {
+    let hover_id = response.id.with("grid_hover_start").with(&item.path);
+    // Suppress tooltips while the context menu is open
+    if !response.hovered()
+        || ctx.is_item_dragging
+        || rectangle_select_active
+        || !ctx.hover_preview
+        || crate::ui::context_menu::should_suppress_tooltips(ui.ctx())
+    {
+        ui.ctx().data_mut(|d| d.remove::<f64>(hover_id));
+        return;
+    }
+    let current_time = ui.input(|i| i.time);
+    // PERF FIX: Scope hover timing by widget and path so dual-panel
+    // duplicates do not reset each other, while navigation still resets
+    // stale timers for reused item indices.
+    let hover_start_time = ui
+        .ctx()
+        .data_mut(|d| *d.get_temp_mut_or_insert_with(hover_id, || current_time));
+    let hover_duration = (current_time - hover_start_time) as f32;
+    if hover_duration < TOOLTIP_DELAY_SECS {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f32(
+                TOOLTIP_DELAY_SECS - hover_duration + 0.01,
+            ));
+        return;
+    }
+
+    let thumbnail = if item.drive_info.is_some() {
+        None
+    } else {
+        crate::ui::views::file_tooltip::tooltip_thumbnail(drawn.shows_thumbnail, || {
+            crate::ui::views::file_tooltip::cached_media_thumbnail(
+                ui.ctx(),
+                item,
+                ctx.texture_cache,
+            )
+        })
+    };
+    let size = (item.drive_info.is_none() && (!item.is_dir || item.is_archive()))
+        .then(|| resolve_tooltip_live_size(ui, item, ctx));
+    let card = crate::ui::views::file_tooltip::entry_card(
+        crate::ui::views::file_tooltip::EntryCardInput {
+            item,
+            is_recycle_bin: ctx.is_recycle_bin_view,
+            icon: drawn.icon.as_ref(),
+            size,
+            thumbnail: thumbnail.as_ref(),
+            tag_ids: crate::domain::file_tag::tag_ids_for_path(ctx.tag_assignments, &item.path),
+            tag_definitions: ctx.tag_definitions,
+        },
+    );
+    crate::ui::views::file_tooltip::show(ui, response.id, &card);
 }
 
 pub(super) fn render_section_header(ui: &mut Ui, title: &str) {
@@ -379,7 +306,7 @@ fn render_item_slot_for_grid(
     is_scrolling: bool,
     allow_thumbnail_requests: bool,
     hover_scale: f32,
-) -> Option<Rect> {
+) -> (Option<Rect>, SlotVisual) {
     use crate::ui::components::item_slot::{render_item_slot, ItemSlotContext};
 
     let is_renaming = ctx
@@ -393,7 +320,7 @@ fn render_item_slot_for_grid(
         None
     };
 
-    let rename_name_rect = {
+    let (rename_name_rect, drawn) = {
         let renaming_text = renaming_text_clone.as_mut();
 
         let mut item_slot_ctx = ItemSlotContext {
@@ -431,6 +358,7 @@ fn render_item_slot_for_grid(
                 &item.path,
             ),
             tag_definitions: ctx.tag_definitions,
+            drawn: Default::default(),
         };
 
         struct SimpleOps<'a> {
@@ -482,7 +410,10 @@ fn render_item_slot_for_grid(
         } else {
             render_item_slot(ui, rect, &mut item_slot_ctx, &mut simple_ops);
         }
-        item_slot_ctx.rename_name_rect
+        (
+            item_slot_ctx.rename_name_rect,
+            std::mem::take(&mut item_slot_ctx.drawn),
+        )
     };
 
     if let Some(new_text) = renaming_text_clone {
@@ -492,7 +423,7 @@ fn render_item_slot_for_grid(
             }
         }
     }
-    rename_name_rect
+    (rename_name_rect, drawn)
 }
 
 fn thumbnail_directory_index(
@@ -500,25 +431,6 @@ fn thumbnail_directory_index(
     thumbnail_priority_index: usize,
 ) -> Option<usize> {
     requested_index.map(|_| thumbnail_priority_index)
-}
-
-fn get_file_type_string(item: &FileEntry) -> String {
-    if let Some(label) = crate::domain::file_entry::archive_type_label(&item.name) {
-        return label;
-    }
-    if item.is_dir {
-        return rust_i18n::t!("file_types.folder").to_string();
-    }
-
-    if let Some(ext) = item.path.extension() {
-        return rust_i18n::t!(
-            "file_info.file_generic",
-            ext = ext.to_string_lossy().to_uppercase()
-        )
-        .to_string();
-    }
-
-    rust_i18n::t!("file_info.file_unknown").to_string()
 }
 
 #[cfg(test)]

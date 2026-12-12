@@ -21,7 +21,7 @@ pub(super) fn render(
     response: &egui::Response,
     text_color: Color32,
     opacity: f32,
-) {
+) -> Option<egui::TextureHandle> {
     let rect = Rect::from_min_size(
         row.min + egui::vec2(widths.name_offset, 0.0),
         egui::vec2(widths.name, row.height()),
@@ -32,7 +32,7 @@ pub(super) fn render(
     let tint = Color32::WHITE.gamma_multiply(
         opacity * crate::ui::clipboard_feedback::icon_opacity(ui.ctx(), &item.path),
     );
-    super::item_renderer_details::render_item_icon(ui, item, ctx, ops, rect, tint);
+    let icon = super::item_renderer_details::render_item_icon(ui, item, ctx, ops, rect, tint);
     let tag_color = first_tag_color(item, ctx);
     let tag_offset = if tag_color.is_some() { 12.0 } else { 0.0 };
     if let Some(color) = tag_color {
@@ -130,4 +130,5 @@ pub(super) fn render(
         );
     }
     ui.set_clip_rect(old_clip);
+    icon
 }

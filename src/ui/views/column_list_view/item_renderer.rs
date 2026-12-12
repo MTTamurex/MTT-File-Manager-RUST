@@ -275,13 +275,9 @@ fn render_column_item(
             );
         }
 
-        if !ctx.is_item_dragging && ctx.rectangle_selection_state.is_none() {
-            render_item_tooltip(ui, &response, item, ctx, ctx.is_recycle_bin_view);
-        }
-
         crate::ui::clipboard_feedback::paint(ui, visual_rect, &item.path);
         let opacity = if item.is_hidden { 0.5 } else { 1.0 };
-        render_item_icon(
+        let icon = render_item_icon(
             ui,
             item,
             ctx,
@@ -291,6 +287,17 @@ fn render_column_item(
                 opacity * crate::ui::clipboard_feedback::icon_opacity(ui.ctx(), &item.path),
             ),
         );
+        // Tooltip layer: drawn after the icon so the card reuses it.
+        if !ctx.is_item_dragging && ctx.rectangle_selection_state.is_none() {
+            render_item_tooltip(
+                ui,
+                &response,
+                item,
+                ctx,
+                ctx.is_recycle_bin_view,
+                icon.as_ref(),
+            );
+        }
         render_column_item_name(ui, index, item, rect, is_selected, opacity, ctx, ops);
     });
 }

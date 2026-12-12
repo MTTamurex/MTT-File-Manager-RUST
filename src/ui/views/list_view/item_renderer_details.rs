@@ -1,13 +1,10 @@
 //! Tooltip and icon rendering for list view items
 
 use eframe::egui::{self, Color32, Pos2, Rect, Ui};
-use rust_i18n::t;
 
-use super::helpers::get_file_type_string;
 use super::ListViewContext;
 use super::ListViewOperations;
 use crate::domain::file_entry::FileEntry;
-use crate::infrastructure::windows::{format_date, format_size};
 
 #[derive(Clone, Copy)]
 struct TooltipLiveFileStat {
@@ -51,158 +48,90 @@ fn resolve_tooltip_live_size(ui: &egui::Ui, item: &FileEntry, ctx: &mut ListView
     resolved
 }
 
-fn render_drive_tooltip(ui: &mut Ui, item: &FileEntry) {
-    let Some(drive) = &item.drive_info else {
-        return;
-    };
-    crate::ui::views::file_tooltip::drive_rows(ui, drive);
-}
-
 // PERFORMANCE: Tooltip debounce to avoid creation/destruction during scroll
 use super::super::common::{snap_rect_to_physical_pixels, TOOLTIP_DELAY_SECS};
 
-/// Renders tooltip with debounce for a list item
+/// Renders the hover card of a list item after the hover delay. `icon` is the
+/// icon the row drew; list rows never draw thumbnails.
 pub(crate) fn render_item_tooltip(
     ui: &mut Ui,
     response: &egui::Response,
     item: &FileEntry,
     ctx: &mut ListViewContext,
     is_recycle_bin: bool,
+    icon: Option<&egui::TextureHandle>,
 ) {
+    let hover_id = response.id.with("list_hover_start").with(&item.path);
     // Suppress tooltips while the context menu is open
-    if !ctx.hover_preview || crate::ui::context_menu::should_suppress_tooltips(ui.ctx()) {
-        let hover_id = response.id.with("list_hover_start").with(&item.path);
+    if !ctx.hover_preview
+        || crate::ui::context_menu::should_suppress_tooltips(ui.ctx())
+        || !response.hovered()
+    {
         ui.ctx().data_mut(|data| data.remove::<f64>(hover_id));
         return;
     }
-    if response.hovered() {
-        let current_time = ui.input(|i| i.time);
-        // PERF FIX: Scope hover timing by widget and path so dual-panel
-        // duplicates do not reset each other, while navigation still resets
-        // stale timers for reused item indices.
-        let hover_id = response.id.with("list_hover_start").with(&item.path);
+    let current_time = ui.input(|i| i.time);
+    // PERF FIX: Scope hover timing by widget and path so dual-panel
+    // duplicates do not reset each other, while navigation still resets
+    // stale timers for reused item indices.
+    let hover_start_time = ui
+        .ctx()
+        .data_mut(|d| *d.get_temp_mut_or_insert_with(hover_id, || current_time));
+    let hover_duration = (current_time - hover_start_time) as f32;
 
-        // Track hover start time using egui's memory
-        let hover_start_time = ui
-            .ctx()
-            .data_mut(|d| *d.get_temp_mut_or_insert_with(hover_id, || current_time));
-
-        let hover_duration = (current_time - hover_start_time) as f32;
-
-        // Request repaint when approaching tooltip delay to ensure it appears
-        if hover_duration < TOOLTIP_DELAY_SECS {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_secs_f32(
-                    TOOLTIP_DELAY_SECS - hover_duration + 0.01,
-                ));
-        }
-
-        // Only show tooltip if hover duration exceeds threshold
-        if hover_duration >= TOOLTIP_DELAY_SECS {
-            if let Some(mouse_pos) = ui.input(|i| i.pointer.hover_pos()) {
-                let tooltip_layer =
-                    egui::LayerId::new(egui::Order::Tooltip, response.id.with("tooltip"));
-                let tooltip_id = response.id.with("tooltip");
-                let tooltip_response = crate::ui::video_overlay::without_shadow_if_needed(
-                    ui.ctx(),
-                    tooltip_id,
-                    || {
-                        egui::Tooltip::always_open(
-                            ui.ctx().clone(),
-                            tooltip_layer,
-                            response.id,
-                            mouse_pos,
-                        )
-                        .show(|ui: &mut Ui| {
-                            ui.set_max_width(300.0);
-                            ui.vertical(|ui| {
-                                crate::ui::views::file_tooltip::header(
-                                    ui,
-                                    crate::ui::components::item_slot::display_name_for_item(item)
-                                        .as_ref(),
-                                );
-                                if item.drive_info.is_some() {
-                                    render_drive_tooltip(ui, item);
-                                    return;
-                                }
-                                // Thumbnail preview for media files
-                                if !item.is_dir
-                                    && item.is_media()
-                                    && crate::ui::media_previews::thumbnails_enabled(ui.ctx())
-                                {
-                                    if let Some(tex) = ctx.texture_cache.get(&item.path).cloned() {
-                                        crate::ui::views::file_tooltip::media_preview(ui, &tex);
-                                    }
-                                }
-                                crate::ui::views::file_tooltip::info_row(
-                                    ui,
-                                    &t!("file_info.type"),
-                                    &get_file_type_string(item),
-                                );
-                                if !item.is_dir || item.is_archive() {
-                                    crate::ui::views::file_tooltip::info_row(
-                                        ui,
-                                        &t!("file_info.size"),
-                                        &format_size(resolve_tooltip_live_size(ui, item, ctx)),
-                                    );
-                                }
-                                let date_lbl = if is_recycle_bin {
-                                    t!("list_view.date_deleted")
-                                } else {
-                                    t!("list_view.date_modified")
-                                };
-                                let date_val = if is_recycle_bin {
-                                    if item.modified > 0 {
-                                        format_date(item.modified)
-                                    } else {
-                                        item.deletion_date()
-                                            .map(crate::infrastructure::windows::format_metadata_date)
-                                            .unwrap_or_else(|| "-".to_string())
-                                    }
-                                } else {
-                                    format_date(item.modified)
-                                };
-                                crate::ui::views::file_tooltip::info_row(ui, &date_lbl, &date_val);
-                                if !is_recycle_bin {
-                                    if let Some(created) = item.created {
-                                        crate::ui::views::file_tooltip::info_row(
-                                            ui,
-                                            &t!("file_info.date_created"),
-                                            &format_date(created),
-                                        );
-                                    }
-                                }
-                                if let Some(tag_ids) = crate::domain::file_tag::tag_ids_for_path(
-                                    ctx.tag_assignments,
-                                    &item.path,
-                                ) {
-                                    crate::ui::views::file_tooltip::tags_row(
-                                        ui,
-                                        tag_ids,
-                                        ctx.tag_definitions,
-                                    );
-                                }
-                            });
-                        })
-                    },
-                );
-                if let Some(tooltip_response) = tooltip_response {
-                    crate::ui::video_overlay::register_rect(
-                        ui.ctx(),
-                        tooltip_id,
-                        tooltip_response.response.rect,
-                    );
-                }
-            } // if let Some(mouse_pos)
-        }
-    } else {
-        // Clear hover time when not hovering
-        let hover_id = response.id.with("list_hover_start").with(&item.path);
-        ui.ctx().data_mut(|d| d.remove::<f64>(hover_id));
+    // Request repaint when approaching tooltip delay to ensure it appears
+    if hover_duration < TOOLTIP_DELAY_SECS {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f32(
+                TOOLTIP_DELAY_SECS - hover_duration + 0.01,
+            ));
+        return;
     }
+
+    let thumbnail = if item.drive_info.is_some() {
+        None
+    } else {
+        crate::ui::views::file_tooltip::tooltip_thumbnail(false, || {
+            crate::ui::views::file_tooltip::cached_media_thumbnail(
+                ui.ctx(),
+                item,
+                ctx.texture_cache,
+            )
+        })
+    };
+    let size = (item.drive_info.is_none() && (!item.is_dir || item.is_archive()))
+        .then(|| resolve_tooltip_live_size(ui, item, ctx));
+    let card = crate::ui::views::file_tooltip::entry_card(
+        crate::ui::views::file_tooltip::EntryCardInput {
+            item,
+            is_recycle_bin,
+            icon,
+            size,
+            thumbnail: thumbnail.as_ref(),
+            tag_ids: crate::domain::file_tag::tag_ids_for_path(ctx.tag_assignments, &item.path),
+            tag_definitions: ctx.tag_definitions,
+        },
+    );
+    crate::ui::views::file_tooltip::show(ui, response.id, &card);
 }
 
-/// Renders the item icon (drive, folder, or file)
+/// Paints `icon` in `rect` and hands it back for the row's hover card.
+fn paint_icon(
+    ui: &Ui,
+    icon: egui::TextureHandle,
+    rect: Rect,
+    tint: Color32,
+) -> Option<egui::TextureHandle> {
+    ui.painter().image(
+        icon.id(),
+        rect,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        tint,
+    );
+    Some(icon)
+}
+
+/// Renders the item icon (drive, folder, or file) and returns the icon drawn.
 pub(crate) fn render_item_icon(
     ui: &mut Ui,
     item: &FileEntry,
@@ -210,7 +139,7 @@ pub(crate) fn render_item_icon(
     ops: &mut dyn ListViewOperations,
     rect: Rect,
     tint: Color32,
-) {
+) -> Option<egui::TextureHandle> {
     let icon_size_px = 16.0;
     let icon_rect = snap_rect_to_physical_pixels(
         ui.ctx(),
@@ -221,20 +150,14 @@ pub(crate) fn render_item_icon(
     );
 
     if let Some(drive_info) = &item.drive_info {
-        if let Some(drive_icon) = ctx.item_icon_loader.get_or_load_drive_icon(
+        let drive_icon = ctx.item_icon_loader.get_or_load_drive_icon(
             ui.ctx(),
             crate::domain::icon_area::IconArea::ListPlaces,
             &item.path.to_string_lossy(),
-        ) {
-            ui.painter().image(
-                drive_icon.id(),
-                icon_rect,
-                Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
-                tint,
-            );
-            crate::ui::drive_health_badge::paint_health_badge(ui.painter(), icon_rect, drive_info);
-        }
-        return;
+        )?;
+        let drawn = paint_icon(ui, drive_icon, icon_rect, tint);
+        crate::ui::drive_health_badge::paint_health_badge(ui.painter(), icon_rect, drive_info);
+        return drawn;
     }
 
     if item.is_dir && (ctx.is_computer_view || !item.is_archive()) {
@@ -245,16 +168,8 @@ pub(crate) fn render_item_icon(
                     ui.ctx(),
                     crate::domain::icon_area::IconArea::ListPlaces,
                 )
-                .or_else(|| ctx.folder_icon_texture.cloned());
-            if let Some(icon) = icon {
-                ui.painter().image(
-                    icon.id(),
-                    icon_rect,
-                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                    tint,
-                );
-            }
-            return;
+                .or_else(|| ctx.folder_icon_texture.cloned())?;
+            return paint_icon(ui, icon, icon_rect, tint);
         }
         let path_lower = item.path.to_string_lossy().to_lowercase();
         let is_virtual_archive =
@@ -265,13 +180,7 @@ pub(crate) fn render_item_icon(
                 ctx.item_icon_loader
                     .get_or_load_icon(ui.ctx(), &item.path, true, false)
             {
-                ui.painter().image(
-                    folder_icon.id(),
-                    icon_rect,
-                    Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
-                    tint,
-                );
-                return;
+                return paint_icon(ui, folder_icon, icon_rect, tint);
             }
         }
 
@@ -303,61 +212,22 @@ pub(crate) fn render_item_icon(
                     .or_else(|| ctx.folder_icon_texture.cloned())
             });
             if let Some(special_icon) = icon {
-                ui.painter().image(
-                    special_icon.id(),
-                    icon_rect,
-                    Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
-                    tint,
-                );
-                return;
+                return paint_icon(ui, special_icon, icon_rect, tint);
             }
         }
 
-        if let Some(folder_icon) = ctx.folder_icon_texture {
-            ui.painter().image(
-                folder_icon.id(),
-                icon_rect,
-                Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
-                tint,
-            );
-        }
-        return;
+        let folder_icon = ctx.folder_icon_texture.cloned()?;
+        return paint_icon(ui, folder_icon, icon_rect, tint);
     }
 
-    if item.is_archive() {
-        if let Some(file_icon) =
-            ctx.item_icon_loader
-                .get_or_load_icon(ui.ctx(), &item.path, false, false)
-        {
-            ui.painter().image(
-                file_icon.id(),
-                icon_rect,
-                Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
-                tint,
-            );
-        } else if !ctx
-            .loading_icons
-            .contains(&item.path, crate::domain::file_entry::IconSize::Large)
-            && !ctx
-                .failed_icons
-                .contains(&item.path, crate::domain::file_entry::IconSize::Large)
-        {
-            ops.request_icon_load(item.path.clone());
-        }
-        return;
-    }
-
+    // Files and archives (folders returned above) use their file icon.
     if let Some(file_icon) =
         ctx.item_icon_loader
-            .get_or_load_icon(ui.ctx(), &item.path, item.is_dir, false)
+            .get_or_load_icon(ui.ctx(), &item.path, false, false)
     {
-        ui.painter().image(
-            file_icon.id(),
-            icon_rect,
-            Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
-            tint,
-        );
-    } else if !ctx
+        return paint_icon(ui, file_icon, icon_rect, tint);
+    }
+    if !ctx
         .loading_icons
         .contains(&item.path, crate::domain::file_entry::IconSize::Large)
         && !ctx
@@ -366,4 +236,5 @@ pub(crate) fn render_item_icon(
     {
         ops.request_icon_load(item.path.clone());
     }
+    None
 }

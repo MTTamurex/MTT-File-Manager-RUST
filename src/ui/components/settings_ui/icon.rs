@@ -42,6 +42,7 @@ settings_icons! {
     Audio => "file_audio", "\u{ecf7}"; // file-music-line
     Calendar => "calendar", "\u{eb27}"; // calendar-line
     CheckCircle => "check_circle", "\u{eb81}"; // checkbox-circle-line
+    Clock => "clock", "\u{f20f}"; // time-line
     Clipboard => "paste", "\u{eb91}"; // clipboard-line
     Close => "close", "\u{eb99}"; // close-line
     Columns => "view_columns", "\u{ee8d}"; // layout-column-line

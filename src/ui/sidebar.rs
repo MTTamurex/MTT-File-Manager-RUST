@@ -883,40 +883,19 @@ pub fn render_sidebar_drives(
                                 crate::ui::views::common::TOOLTIP_DELAY_SECS - hover_duration
                                     + 0.01,
                             ));
-                    } else if let Some(drive) = ctx.drive_info_cache.get(disk_path.as_str()) {
-                        if let Some(mouse_pos) = ui.input(|i| i.pointer.hover_pos()) {
-                            let tooltip_layer = egui::LayerId::new(
-                                egui::Order::Tooltip,
-                                response.id.with("tooltip"),
+                    } else {
+                        let icon = ctx.icon_loader.get_or_load_drive_icon(
+                            ui.ctx(),
+                            crate::domain::icon_area::IconArea::ListPlaces,
+                            disk_path,
+                        );
+                        if let Some(drive) = ctx.drive_info_cache.get(disk_path.as_str()) {
+                            let card = crate::ui::views::file_tooltip::drive_card(
+                                std::borrow::Cow::Borrowed(disk_label.as_str()),
+                                drive,
+                                icon.as_ref(),
                             );
-                            let tooltip_id = response.id.with("tooltip");
-                            let tooltip_response =
-                                crate::ui::video_overlay::without_shadow_if_needed(
-                                    ui.ctx(),
-                                    tooltip_id,
-                                    || {
-                                        egui::Tooltip::always_open(
-                                            ui.ctx().clone(),
-                                            tooltip_layer,
-                                            response.id,
-                                            mouse_pos,
-                                        )
-                                        .show(
-                                            |ui: &mut egui::Ui| {
-                                                crate::ui::views::file_tooltip::drive_tooltip_body(
-                                                    ui, disk_label, drive,
-                                                );
-                                            },
-                                        )
-                                    },
-                                );
-                            if let Some(tooltip_response) = tooltip_response {
-                                crate::ui::video_overlay::register_rect(
-                                    ui.ctx(),
-                                    tooltip_id,
-                                    tooltip_response.response.rect,
-                                );
-                            }
+                            crate::ui::views::file_tooltip::show(ui, response.id, &card);
                         }
                     }
                 }

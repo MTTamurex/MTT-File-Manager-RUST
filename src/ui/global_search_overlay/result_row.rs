@@ -310,7 +310,7 @@ pub(super) fn render_result_row(
         egui::pos2(content.left() + icon_size / 2.0, content.center().y),
         egui::Vec2::splat(icon_size),
     );
-    if let Some(icon) = icon_tex {
+    if let Some(icon) = &icon_tex {
         ui.painter().image(
             icon.id(),
             icon_rect,
@@ -472,6 +472,7 @@ pub(super) fn render_result_row(
         size,
         &file_type,
         &tag_ids,
+        icon_tex.as_ref(),
         !is_renaming && !pointer_on_actions,
     );
 

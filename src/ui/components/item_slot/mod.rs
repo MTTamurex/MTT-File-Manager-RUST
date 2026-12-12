@@ -123,6 +123,18 @@ pub struct ItemSlotContext<'a> {
     pub item_tag_ids: Option<&'a [i64]>,
     /// Tag definitions for color lookup.
     pub tag_definitions: &'a FxHashMap<i64, FileTag>,
+    /// Output: what the slot drew, read by the item's hover card.
+    pub drawn: SlotVisual,
+}
+
+/// What a slot drew for its item, so the hover card neither repeats a
+/// thumbnail that is already on screen nor looks the icon up again.
+#[derive(Default)]
+pub struct SlotVisual {
+    /// The item's regular icon (never its thumbnail or folder preview).
+    pub icon: Option<egui::TextureHandle>,
+    /// Whether the slot shows the item's thumbnail instead of its icon.
+    pub shows_thumbnail: bool,
 }
 
 fn scaled_visual_rect(rect: egui::Rect, scale: f32) -> egui::Rect {
