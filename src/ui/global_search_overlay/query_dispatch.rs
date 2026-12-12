@@ -53,6 +53,38 @@ pub(super) fn schedule_typed_query(search: &mut GlobalSearchState, typed_at: Ins
     search.pending_query_dispatch_at = Some(typed_at);
 }
 
+/// A changed query or search mode. A change of mode is a new query even if
+/// the text is unchanged.
+pub(super) fn query_edited(search: &mut GlobalSearchState) {
+    if search.query.is_empty() {
+        search.invalidate_search();
+    } else {
+        schedule_typed_query(search, Instant::now());
+    }
+}
+
+/// With no query there is nothing to show: drop results that arrive anyway.
+/// The advanced filters stay as they are; only Reset filters clears them.
+pub(super) fn clear_while_empty(search: &mut GlobalSearchState) {
+    if !search.query.is_empty() {
+        return;
+    }
+    search.regex_error = None;
+    search.result_source = None;
+    search.release_transient_results();
+    search.clear_transient_caches();
+    search.loading = false;
+    search.requested_offset = 0;
+    search.requested_limit = INITIAL_PAGE_LIMIT;
+    search.pending_query_dispatch_at = None;
+    search.pending_query_typed_at = None;
+    search.first_page_to_render = None;
+    search.scroll_offset_y = 0.0;
+    search.last_scroll_offset_y = 0.0;
+    search.in_flight_query = None;
+    search.in_flight_started_at = None;
+}
+
 pub(super) fn sync_everything_tags(app: &mut ImageViewerApp) {
     let selection = if app.global_search.engine == SearchEngine::Everything
         && !app.global_search.query.is_empty()

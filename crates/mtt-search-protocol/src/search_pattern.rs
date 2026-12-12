@@ -54,4 +54,18 @@ impl NameMatcher {
             Self::Regex(query) => query.matches(name),
         }
     }
+
+    /// Byte ranges of `name` that explain the match, for highlighting.
+    pub fn match_ranges(&mut self, name: &str) -> Vec<std::ops::Range<usize>> {
+        match self {
+            Self::Text(query) => query.match_ranges(name),
+            Self::Regex(query) => query
+                .find(name)
+                .ok()
+                .flatten()
+                .filter(|range| !range.is_empty())
+                .into_iter()
+                .collect(),
+        }
+    }
 }

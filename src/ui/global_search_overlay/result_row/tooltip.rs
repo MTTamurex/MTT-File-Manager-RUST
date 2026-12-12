@@ -71,6 +71,14 @@ pub(super) fn render(
                             &t!("file_info.type"),
                             file_type,
                         );
+                        // The row truncates the folder; the tooltip shows it whole.
+                        if let Some(folder) = std::path::Path::new(full_path).parent() {
+                            crate::ui::views::file_tooltip::info_row(
+                                ui,
+                                &t!("search.tooltip_location"),
+                                &folder.to_string_lossy(),
+                            );
+                        }
                         if !is_directory {
                             crate::ui::views::file_tooltip::info_row(
                                 ui,

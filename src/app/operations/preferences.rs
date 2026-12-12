@@ -145,6 +145,7 @@ impl ImageViewerApp {
             self.startup_location.preference_value().to_owned(),
         ));
         prefs.push(("startup_custom_path", self.startup_custom_path.clone()));
+        self.global_search.view.append_preferences(&mut prefs);
         prefs.push((
             "new_tab_location",
             self.tab_preferences.location.preference_value().to_owned(),

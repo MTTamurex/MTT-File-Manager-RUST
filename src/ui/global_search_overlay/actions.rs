@@ -18,11 +18,6 @@ pub(super) enum ResultAction {
 }
 
 #[inline]
-pub(super) fn format_result_meta(file_type: &str) -> String {
-    file_type.to_string()
-}
-
-#[inline]
 pub(super) fn filtered_contains(filtered_indices: &[usize], source_idx: usize) -> bool {
     // Linear search: indices are no longer numerically sorted when date
     // sorting is active, so binary_search would return incorrect results.

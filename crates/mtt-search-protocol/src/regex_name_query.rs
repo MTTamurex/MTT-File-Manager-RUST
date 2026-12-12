@@ -2,6 +2,7 @@ use pcre2_oxide::raw::{
     compile, match_pattern, Code, CompileContext, MatchContext, MatchData, PCRE2_AUTO_CALLOUT,
     PCRE2_CASELESS, PCRE2_ERROR_CALLOUT, PCRE2_ERROR_NOMATCH, PCRE2_UCP, PCRE2_UTF,
 };
+use std::ops::Range;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
@@ -62,6 +63,11 @@ impl RegexNameQuery {
     }
 
     pub fn matches(&mut self, name: &str) -> Result<bool, &'static str> {
+        self.find(name).map(|found| found.is_some())
+    }
+
+    /// Byte range of the first match in `name`; may be empty (`^`, lookarounds).
+    pub fn find(&mut self, name: &str) -> Result<Option<Range<usize>>, &'static str> {
         self.callouts.store(0, Ordering::Relaxed);
         match match_pattern(
             &self.code,
@@ -71,8 +77,14 @@ impl RegexNameQuery {
             &mut self.data,
             Some(&self.context),
         ) {
-            result if result >= 0 => Ok(true),
-            PCRE2_ERROR_NOMATCH => Ok(false),
+            result if result >= 0 => {
+                let ovector = self.data.ovector();
+                // Never trust the offsets to form a valid slice of `name`.
+                let start = ovector[0].min(name.len());
+                let end = ovector[1].clamp(start, name.len());
+                Ok(Some(start..end))
+            }
+            PCRE2_ERROR_NOMATCH => Ok(None),
             _ => Err(REGEX_MATCH_FAILED),
         }
     }
@@ -92,6 +104,18 @@ mod tests {
             RegexNameQuery::new(" ").unwrap().matches("file name"),
             Ok(true)
         );
+    }
+
+    #[test]
+    fn find_reports_the_byte_range_of_the_first_match() {
+        let mut matcher = RegexNameQuery::new(r"s\d+e\d+").unwrap();
+        let name = "Café S01E02.mkv";
+        let range = matcher.find(name).unwrap().unwrap();
+        assert_eq!(&name[range], "S01E02");
+        assert_eq!(matcher.find("notes.txt"), Ok(None));
+        let mut lookbehind = RegexNameQuery::new(r"(?<=copy-)\w+").unwrap();
+        let range = lookbehind.find("copy-file.txt").unwrap().unwrap();
+        assert_eq!(&"copy-file.txt"[range], "file");
     }
 
     #[test]

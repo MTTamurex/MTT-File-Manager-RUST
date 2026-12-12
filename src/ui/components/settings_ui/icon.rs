@@ -37,7 +37,9 @@ macro_rules! settings_icons {
 
 settings_icons! {
     Activity => "activity", "\u{eeab}"; // line-chart-line
+    Application => "file_executable", "\u{ea44}"; // apps-line
     Archive => "compress", "\u{ea48}"; // archive-line
+    Audio => "file_audio", "\u{ecf7}"; // file-music-line
     Calendar => "calendar", "\u{eb27}"; // calendar-line
     CheckCircle => "check_circle", "\u{eb81}"; // checkbox-circle-line
     Close => "close", "\u{eb99}"; // close-line
@@ -47,6 +49,7 @@ settings_icons! {
     Database => "database", "\u{ec16}"; // database-2-line
     Delete => "delete", "\u{ec2a}"; // delete-bin-line
     Display => "desktop", "\u{ebca}"; // computer-line
+    Document => "file_document", "\u{ed0f}"; // file-text-line
     Drive => "drive", "\u{edf9}"; // hard-drive-2-line
     ExternalLink => "external-link", "\u{ecaf}"; // external-link-line
     Eye => "eye", "\u{ecb5}"; // eye-line
@@ -72,6 +75,7 @@ settings_icons! {
     Pin => "pin", "\u{f039}"; // pushpin-line
     Play => "play", "\u{f009}"; // play-circle-line
     RecycleBin => "recycle_bin", "\u{f05e}"; // recycle-line
+    Search => "search", "\u{f0d1}"; // search-line
     Refresh => "refresh", "\u{f064}"; // refresh-line
     Rename => "rename", "\u{ec86}"; // edit-line
     Sort => "sort", "\u{ea74}"; // arrow-up-down-line
@@ -158,6 +162,49 @@ pub fn icon_button(ui: &mut egui::Ui, icon: SettingsIcon, label: &str) -> egui::
     }
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    response
+}
+
+/// Square on/off button showing only `icon`; `label` is its tooltip and
+/// accessible name. The selected state has a tinted surface and an outline.
+pub fn icon_toggle_button(
+    ui: &mut egui::Ui,
+    icon: SettingsIcon,
+    selected: bool,
+    label: &str,
+) -> egui::Response {
+    const SIZE: f32 = 26.0;
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(SIZE), egui::Sense::click());
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(label);
+    if ui.is_rect_visible(rect) {
+        let colors = theme::settings_colors(ui.ctx());
+        let active = response.hovered() || response.has_focus();
+        if selected {
+            ui.painter().rect(
+                rect,
+                6.0,
+                super::accent_tint(ui.ctx()),
+                egui::Stroke::new(1.0, colors.accent),
+                egui::StrokeKind::Inside,
+            );
+        } else if active {
+            ui.painter().rect_filled(rect, 6.0, colors.control_hover);
+        }
+        let color = if selected || active {
+            colors.accent
+        } else {
+            colors.secondary
+        };
+        paint_icon(ui.painter(), icon, rect.center(), 16.0, color);
+        if response.has_focus() && !selected {
+            super::paint_focus_outline(ui, rect, 6.0);
+        }
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), selected, label)
     });
     response
 }

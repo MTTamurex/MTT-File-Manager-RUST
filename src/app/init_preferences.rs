@@ -76,6 +76,8 @@ pub(super) struct StartupPreferences {
     pub(super) tab_preferences: crate::app::tab_preferences::TabPreferences,
     pub(super) date_format: crate::domain::date_format::DateFormat,
     pub(super) global_search_engine: crate::workers::global_search_worker::SearchEngine,
+    pub(super) global_search_view:
+        crate::app::global_search_state::view_preferences::ViewPreferences,
     pub(super) cleanup_age_hours: u64,
     pub(super) cleanup_delete_mode: crate::domain::cleanup::CleanupDeleteMode,
     pub(super) cleanup_history: Vec<crate::domain::cleanup::CleanupRunSummary>,
@@ -439,6 +441,8 @@ impl StartupPreferences {
                         .get(crate::workers::global_search_worker::ENGINE_PREFERENCE)
                         .map(String::as_str),
                 ),
+            global_search_view:
+                crate::app::global_search_state::view_preferences::ViewPreferences::load(&prefs),
             date_format: crate::domain::date_format::DateFormat::from_preference(
                 prefs
                     .get("date_format")

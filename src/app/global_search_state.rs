@@ -255,12 +255,19 @@ pub struct GlobalSearchState {
     pub tooltip_receiver: Receiver<TooltipResponse>,
     pub tooltip_metadata_inflight: HashSet<String>,
     pub tooltip_thumbnail_inflight: HashSet<String>,
+
+    /// Saved layout choices; changing them never runs a search.
+    pub(crate) view: view_preferences::ViewPreferences,
+    pub(crate) highlighter: match_highlight::MatchHighlighter,
 }
 
+pub(crate) mod advanced_filters;
+pub(crate) mod match_highlight;
 mod result_refinement;
 pub(crate) mod service_filter;
 #[cfg(test)]
 mod tag_cache_tests;
+pub(crate) mod view_preferences;
 
 impl GlobalSearchState {
     pub(crate) fn invalidate_search(&mut self) {
@@ -414,6 +421,8 @@ impl GlobalSearchState {
             tooltip_receiver,
             tooltip_metadata_inflight: HashSet::new(),
             tooltip_thumbnail_inflight: HashSet::new(),
+            view: Default::default(),
+            highlighter: Default::default(),
         }
     }
 

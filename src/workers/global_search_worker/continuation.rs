@@ -5,6 +5,12 @@ use mtt_search_protocol::search_pattern::SearchMode;
 use super::{PageCursor, SearchCancellation, SearchJob, SearchSource, MAX_SEARCH_RESULTS};
 use crate::app::global_search_state::service_filter::ServiceFilterSpec;
 
+/// Items per follow-up page. One response must stay under the client's
+/// response size cap (1 MiB): a single page of every remaining result
+/// exceeds it when paths are long, and the search then stops after its
+/// first page.
+const PREFETCH_PAGE_LIMIT: u32 = 1_000;
+
 /// The search a delivered page left off at.
 pub(super) struct Delivered<'a> {
     pub query: &'a str,
@@ -24,7 +30,8 @@ pub(super) fn next_job(page: Delivered<'_>) -> Option<SearchJob> {
     let next = page.next_page.filter(|_| page.delivered > 0)?;
     let limit = MAX_SEARCH_RESULTS
         .checked_sub(loaded)
-        .filter(|&left| left > 0)?;
+        .filter(|&left| left > 0)?
+        .min(PREFETCH_PAGE_LIMIT);
     Some(SearchJob {
         query: page.query.to_owned(),
         mode: page.mode,
@@ -67,7 +74,9 @@ mod tests {
         let cursor = PageCursor::Session(7);
         let job = next_job(delivered(&cancellation, Some(&cursor), 100, 400)).unwrap();
         assert_eq!(job.offset, 500);
-        assert_eq!(job.limit, MAX_SEARCH_RESULTS - 500);
+        assert_eq!(job.limit, PREFETCH_PAGE_LIMIT);
+        let last = next_job(delivered(&cancellation, Some(&cursor), 9_000, 500)).unwrap();
+        assert_eq!(last.limit, MAX_SEARCH_RESULTS - 9_500);
         assert_eq!(job.page, Some(cursor.clone()));
 
         assert!(next_job(delivered(&cancellation, Some(&cursor), 9_000, 1_000)).is_none());

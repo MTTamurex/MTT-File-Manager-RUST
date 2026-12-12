@@ -59,17 +59,11 @@ impl ImageViewerApp {
         self.global_search.last_scroll_offset_y = 0.0;
         self.global_search.session_total_indexed = 0;
         self.global_search.category = crate::app::global_search_state::GlobalSearchCategory::All;
-        self.global_search.drive_filter = None;
         self.global_search.sort_mode =
             crate::app::global_search_state::GlobalSearchSortMode::Relevance;
         self.global_search.sort_descending = false;
-        self.global_search.min_size_mb = None;
-        self.global_search.max_size_mb = None;
-        self.global_search.created_after = None;
-        self.global_search.created_before = None;
-        self.global_search.created_after_text.clear();
-        self.global_search.created_before_text.clear();
-        self.global_search.tag_filter = GlobalSearchTagFilter::All;
+        self.global_search.reset_advanced_filters();
+        crate::ui::global_search_overlay::reset_popups(&self.ui_ctx);
 
         self.sync_global_search_status_tracking();
         self.request_global_search_status_refresh();

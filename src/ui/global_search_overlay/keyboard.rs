@@ -5,6 +5,24 @@ use crate::app::shortcuts::{ShortcutAction, ShortcutBindings};
 use eframe::egui;
 use std::path::PathBuf;
 
+const SEARCH_INPUT_KEY: &str = "global_search_input_widget";
+
+pub(super) fn remember_search_input(ctx: &egui::Context, id: egui::Id) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new(SEARCH_INPUT_KEY), id));
+}
+
+/// Enter and the preview key act on results unless another control has
+/// keyboard focus: that control handles the key itself.
+pub(super) fn result_keys_allowed(ctx: &egui::Context) -> bool {
+    match ctx.memory(|memory| memory.focused()) {
+        None => true,
+        Some(focused) => {
+            ctx.data(|data| data.get_temp::<egui::Id>(egui::Id::new(SEARCH_INPUT_KEY)))
+                == Some(focused)
+        }
+    }
+}
+
 pub(super) fn selection_action(
     state: &mut GlobalSearchState,
     shortcuts: &ShortcutBindings,

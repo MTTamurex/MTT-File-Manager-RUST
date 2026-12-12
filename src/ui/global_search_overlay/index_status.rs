@@ -4,8 +4,8 @@
 //! index of drives the service cannot see (for example encrypted virtual
 //! drives). The status combines both.
 
-use eframe::egui;
 use rust_i18n::t;
+use std::borrow::Cow;
 use std::time::Duration;
 
 use super::filters::format_exact_number;
@@ -48,61 +48,87 @@ struct Counts {
     app_drives: usize,
 }
 
-pub(super) fn render(ui: &mut egui::Ui, search: &GlobalSearchState) {
-    let service_starting =
-        search.opened_at.elapsed() < Duration::from_secs(SERVICE_STARTUP_GRACE_SECS);
-    let headline = headline(&counts(search), service_starting);
-    let (text, color) = match headline {
-        Headline::ServiceStarting => service_label(true),
-        Headline::ServiceOffline => service_label(false),
+/// One piece of the status line; `problem` pieces use the error color.
+pub(super) struct StatusPart {
+    pub(super) text: Cow<'static, str>,
+    pub(super) problem: bool,
+}
+
+pub(super) fn status(search: &GlobalSearchState) -> Vec<StatusPart> {
+    let part = |text, problem| StatusPart { text, problem };
+    match current(search) {
+        Headline::ServiceStarting => vec![part(t!("search.service_starting"), false)],
+        Headline::ServiceOffline => vec![part(t!("search.service_offline"), true)],
         Headline::AppIndexOnly {
             count,
             service_starting,
         } => {
             // Searches still cover the app's own drives; say both.
-            ui.label(
-                egui::RichText::new(t!(
-                    "search.indexed_files",
-                    count = format_exact_number(count)
-                ))
-                .size(11.0)
-                .color(egui::Color32::from_gray(120)),
-            );
-            service_label(service_starting)
+            let service = if service_starting {
+                part(t!("search.service_starting"), false)
+            } else {
+                part(t!("search.service_offline"), true)
+            };
+            vec![
+                part(
+                    t!("search.indexed_files", count = format_exact_number(count)),
+                    false,
+                ),
+                service,
+            ]
         }
-        Headline::IndexingOff => (t!("search.indexing_off"), egui::Color32::from_gray(120)),
-        Headline::Preparing => (t!("search.index_preparing"), egui::Color32::from_gray(120)),
-        Headline::Indexing(count) => (
+        Headline::IndexingOff => vec![part(t!("search.indexing_off"), false)],
+        Headline::Preparing => vec![part(t!("search.index_preparing"), false)],
+        Headline::Indexing(count) => vec![part(
             t!("search.indexing_files", count = format_exact_number(count)),
-            egui::Color32::from_gray(120),
-        ),
-        Headline::Indexed(count) => (
+            false,
+        )],
+        Headline::Indexed(count) => vec![part(
             t!("search.indexed_files", count = format_exact_number(count)),
-            egui::Color32::from_gray(120),
-        ),
-    };
-    ui.label(egui::RichText::new(text).size(11.0).color(color));
+            false,
+        )],
+    }
 }
 
-fn service_label(starting: bool) -> (std::borrow::Cow<'static, str>, egui::Color32) {
-    if starting {
-        (t!("search.service_starting"), egui::Color32::from_gray(120))
-    } else {
-        (
-            t!("search.service_offline"),
-            egui::Color32::from_rgb(200, 80, 80),
-        )
+/// What a search with no results says about the MTT service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ServiceState {
+    Ready,
+    Starting,
+    Offline,
+    /// Results may be missing until the index is complete.
+    Indexing,
+}
+
+pub(super) fn service_state(search: &GlobalSearchState) -> ServiceState {
+    match current(search) {
+        Headline::ServiceStarting => ServiceState::Starting,
+        Headline::ServiceOffline => ServiceState::Offline,
+        Headline::Preparing | Headline::Indexing(_) => ServiceState::Indexing,
+        Headline::AppIndexOnly { .. } | Headline::IndexingOff | Headline::Indexed(_) => {
+            ServiceState::Ready
+        }
+    }
+}
+
+fn current(search: &GlobalSearchState) -> Headline {
+    let service_starting =
+        search.opened_at.elapsed() < Duration::from_secs(SERVICE_STARTUP_GRACE_SECS);
+    headline(&counts(search), service_starting)
+}
+
+/// Whether the last search, or the next one, uses the MTT index.
+pub(super) fn searches_mtt(search: &GlobalSearchState) -> bool {
+    match search.result_source {
+        Some(source) => source != SearchSource::Everything,
+        None => search.engine == SearchEngine::Mtt,
     }
 }
 
 /// Whether an empty MTT result means there was nothing to search: no drive
 /// is indexed, by the service or by this app.
 pub(super) fn mtt_searches_nothing(search: &GlobalSearchState) -> bool {
-    let searched_mtt = match search.result_source {
-        Some(source) => source != SearchSource::Everything,
-        None => search.engine == SearchEngine::Mtt,
-    };
-    searched_mtt && headline(&counts(search), false) == Headline::IndexingOff
+    searches_mtt(search) && headline(&counts(search), false) == Headline::IndexingOff
 }
 
 fn counts(search: &GlobalSearchState) -> Counts {

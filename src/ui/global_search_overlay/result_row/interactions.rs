@@ -70,8 +70,7 @@ pub(super) fn maybe_start_drag(
     ordered_indices: &[usize],
     is_directory: bool,
     is_renaming: bool,
-    folder_button_rect: egui::Rect,
-    open_button_rect: egui::Rect,
+    actions_rect: egui::Rect,
     icon: Option<egui::TextureHandle>,
 ) {
     let (press_origin, pointer_pos, primary_down) = ctx.input(|input| {
@@ -81,9 +80,7 @@ pub(super) fn maybe_start_drag(
             input.pointer.button_down(egui::PointerButton::Primary),
         )
     });
-    let pressed_action_button = press_origin.is_some_and(|origin| {
-        folder_button_rect.contains(origin) || open_button_rect.contains(origin)
-    });
+    let pressed_action_button = press_origin.is_some_and(|origin| actions_rect.contains(origin));
     if is_renaming
         || pressed_action_button
         || !should_start_item_drag(

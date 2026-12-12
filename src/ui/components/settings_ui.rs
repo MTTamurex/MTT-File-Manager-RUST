@@ -17,6 +17,7 @@ mod headers;
 mod icon;
 mod nav;
 mod row;
+mod status_message;
 mod style;
 pub use badge::Badge;
 pub use choice_list::{choice_list, choice_list_with_details};
@@ -25,12 +26,13 @@ pub use group::{Card, Group};
 pub use headers::section_header;
 #[cfg(test)]
 pub(crate) use icon::context_with_icon_font;
-pub use icon::{icon_button, icon_tile, paint_icon, SettingsIcon};
+pub use icon::{icon_button, icon_tile, icon_toggle_button, paint_icon, SettingsIcon};
 pub use nav::nav_item;
 pub use row::{hint, warning_hint, SettingRow};
+pub use status_message::{status_message, StatusVisual, Tone};
 pub(crate) use style::SPACE_MD;
 
-fn accent_tint(ctx: &egui::Context) -> Color32 {
+pub(crate) fn accent_tint(ctx: &egui::Context) -> Color32 {
     if let Some(p) = theme::current_palette(ctx) {
         return p.selection;
     }
@@ -41,7 +43,7 @@ fn accent_tint(ctx: &egui::Context) -> Color32 {
     }
 }
 
-fn hover_fill(ctx: &egui::Context) -> Color32 {
+pub(crate) fn hover_fill(ctx: &egui::Context) -> Color32 {
     if let Some(p) = theme::current_palette(ctx) {
         return p.hover;
     }
@@ -52,7 +54,7 @@ fn hover_fill(ctx: &egui::Context) -> Color32 {
     }
 }
 
-fn paint_focus_outline(ui: &egui::Ui, rect: Rect, radius: f32) {
+pub(crate) fn paint_focus_outline(ui: &egui::Ui, rect: Rect, radius: f32) {
     ui.painter().rect_stroke(
         rect,
         radius,

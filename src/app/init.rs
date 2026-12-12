@@ -277,6 +277,7 @@ impl ImageViewerApp {
             date_format,
             tab_preferences,
             global_search_engine,
+            global_search_view,
             cleanup_age_hours,
             cleanup_delete_mode,
             cleanup_history,
@@ -1012,6 +1013,7 @@ impl ImageViewerApp {
             global_search: {
                 let mut search = GlobalSearchState::new(global_search_tx, global_search_res_rx);
                 search.engine = global_search_engine;
+                search.view = global_search_view;
                 search
             },
             initial_indexing_notice:
