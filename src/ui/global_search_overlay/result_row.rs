@@ -280,30 +280,27 @@ pub(super) fn render_result_row(
 
     if !is_renaming {
         let show_actions = is_selected || row_hovered;
+        let action_id = action_button::result_id(row_resp.id, &full_path, is_dir);
         if action_button::render(
             ui,
             open_rect,
-            ui.id().with(("global_search_open_file", source_idx)),
+            action_id.with("open_file"),
             SettingsIcon::ExternalLink,
             &labels.open,
             is_selected,
             show_actions,
-        )
-        .clicked()
-        {
+        ) {
             *activate_result = Some(ResultAction::OpenFile(full_path.clone(), is_dir));
         }
         if action_button::render(
             ui,
             folder_rect,
-            ui.id().with(("global_search_open_folder", source_idx)),
+            action_id.with("open_folder"),
             SettingsIcon::Folder,
             &labels.show_in_folder,
             is_selected,
             show_actions,
-        )
-        .clicked()
-        {
+        ) {
             *activate_result = Some(ResultAction::OpenFolder(full_path.clone(), is_dir));
         }
     }
