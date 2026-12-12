@@ -6,6 +6,7 @@ fn sized_options(root: &std::path::Path) -> Options {
         field: Field::Column(ColumnId::Size),
         label: "Size".into(),
         enabled: true,
+        group: ColumnGroup::General,
     });
     options
 }

@@ -203,3 +203,21 @@ fn render_inner(
     }
     Ok(())
 }
+
+/// The header line of a CSV, TSV or text report, produced by the real
+/// renderer so the preview cannot drift from the export.
+pub(crate) fn header_preview(options: &Options) -> String {
+    debug_assert!(options.format != Format::Html);
+    let listing = Listing {
+        rows: Vec::new(),
+        skipped: 0,
+    };
+    let mut bytes = Vec::new();
+    if render(&mut bytes, options, &listing, &Progress::default()).is_err() {
+        return String::new();
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    text.trim_start_matches('\u{feff}')
+        .trim_end_matches(['\r', '\n'])
+        .to_owned()
+}

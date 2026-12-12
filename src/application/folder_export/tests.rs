@@ -20,11 +20,13 @@ fn options(root: &std::path::Path) -> Options {
                 field: Field::Column(ColumnId::Name),
                 label: "Name".into(),
                 enabled: true,
+                group: ColumnGroup::General,
             },
             ExportColumn {
                 field: Field::RelativePath,
                 label: "Relative path".into(),
                 enabled: true,
+                group: ColumnGroup::General,
             },
         ],
         sort: SortMode::Name,
@@ -373,6 +375,7 @@ fn tag_columns_export_values_and_sort_missing_values_last_in_both_directions() {
         field: Field::Column(ColumnId::Tags),
         label: "Tags".into(),
         enabled: true,
+        group: ColumnGroup::General,
     });
     for descending in [false, true] {
         options.descending = descending;
@@ -380,4 +383,15 @@ fn tag_columns_export_values_and_sort_missing_values_last_in_both_directions() {
         assert_eq!(listing.rows[0].name, "file2.txt");
         assert!(csv.contains("\"Tag\""));
     }
+}
+
+#[test]
+fn header_preview_matches_the_report_header_without_reading_items() {
+    let mut options = options(std::path::Path::new("missing-folder"));
+    options.csv_separator = CsvSeparator::Semicolon;
+    assert_eq!(header_preview(&options), "\"Name\";\"Relative path\"");
+    options.format = Format::Tsv;
+    assert_eq!(header_preview(&options), "\"Name\"\t\"Relative path\"");
+    options.format = Format::Text;
+    assert_eq!(header_preview(&options), "Name  Relative path");
 }

@@ -27,6 +27,7 @@ fn files_only_shallow_export_does_not_calculate_excluded_directories() {
         field: Field::Column(ColumnId::Size),
         label: "Size".into(),
         enabled: true,
+        group: ColumnGroup::General,
     });
     let (listing, _) = output(&options);
     assert_eq!(listing.rows[0].size, None);

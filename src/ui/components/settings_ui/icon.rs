@@ -42,6 +42,7 @@ settings_icons! {
     Audio => "file_audio", "\u{ecf7}"; // file-music-line
     Calendar => "calendar", "\u{eb27}"; // calendar-line
     CheckCircle => "check_circle", "\u{eb81}"; // checkbox-circle-line
+    Clipboard => "paste", "\u{eb91}"; // clipboard-line
     Close => "close", "\u{eb99}"; // close-line
     Columns => "view_columns", "\u{ee8d}"; // layout-column-line
     Copy => "copy", "\u{ecd5}"; // file-copy-line
@@ -51,6 +52,7 @@ settings_icons! {
     Display => "desktop", "\u{ebca}"; // computer-line
     Document => "file_document", "\u{ed0f}"; // file-text-line
     Drive => "drive", "\u{edf9}"; // hard-drive-2-line
+    Export => "export_listing", "\u{ed15}"; // file-upload-line
     ExternalLink => "external-link", "\u{ecaf}"; // external-link-line
     Eye => "eye", "\u{ecb5}"; // eye-line
     File => "file", "\u{eceb}"; // file-line
@@ -76,6 +78,8 @@ settings_icons! {
     Play => "play", "\u{f009}"; // play-circle-line
     RecycleBin => "recycle_bin", "\u{f05e}"; // recycle-line
     Search => "search", "\u{f0d1}"; // search-line
+    SelectAll => "select_all", "\u{eb89}"; // checkbox-multiple-line
+    SelectNone => "select_none", "\u{eb87}"; // checkbox-multiple-blank-line
     Refresh => "refresh", "\u{f064}"; // refresh-line
     Rename => "rename", "\u{ec86}"; // edit-line
     Sort => "sort", "\u{ea74}"; // arrow-up-down-line

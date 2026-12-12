@@ -11,14 +11,46 @@ pub(crate) struct FolderExportState {
     pub selected_paths: Vec<PathBuf>,
     pub selected_only: bool,
     pub clipboard: bool,
+    /// Filter text of the column picker; never changes the report.
+    pub column_query: String,
     pub job: Option<Job>,
-    pub status: Option<String>,
+    /// Outcome of the last export, shown until the configuration changes.
+    pub status: Option<ExportStatus>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ExportStatus {
+    Completed {
+        count: usize,
+        skipped: usize,
+        clipboard: bool,
+    },
+    ClipboardFailed,
+    Failed(ExportError),
 }
 
 pub(crate) fn available(app: &ImageViewerApp) -> bool {
     !crate::domain::special_paths::is_virtual_path(&app.navigation_state.current_path)
         && !app.current_location_is_archive_namespace()
         && std::path::Path::new(&app.navigation_state.current_path).is_absolute()
+}
+
+fn column(app: &ImageViewerApp, field: Field, enabled: bool) -> ExportColumn {
+    let canonical = match field {
+        Field::Column(id @ ColumnId::Property(_)) => app
+            .columns
+            .catalog
+            .iter()
+            .find(|column| column.id == id)
+            .map(|column| column.canonical_name.as_str()),
+        _ => None,
+    };
+    ExportColumn {
+        field,
+        label: column_label(app, field),
+        enabled,
+        group: ColumnGroup::classify(field, canonical),
+    }
 }
 
 fn column_label(app: &ImageViewerApp, field: Field) -> String {
@@ -63,11 +95,7 @@ impl FolderExportState {
                     ColumnId::TotalSpace | ColumnId::FreeSpace | ColumnId::OriginalLocation
                 )
             })
-            .map(|column| ExportColumn {
-                field: Field::Column(column.id),
-                label: column_label(app, Field::Column(column.id)),
-                enabled: column.visible,
-            })
+            .map(|setting| column(app, Field::Column(setting.id), setting.visible))
             .collect();
         for field in [
             Field::Column(ColumnId::Name),
@@ -78,11 +106,7 @@ impl FolderExportState {
             Field::RelativePath,
         ] {
             if !columns.iter().any(|column| column.field == field) {
-                columns.push(ExportColumn {
-                    field,
-                    label: column_label(app, field),
-                    enabled: field == Field::Column(ColumnId::Name),
-                });
+                columns.push(column(app, field, field == Field::Column(ColumnId::Name)));
             }
         }
         let sort = match app.sort_mode {
@@ -117,6 +141,7 @@ impl FolderExportState {
             selected_paths,
             selected_only: false,
             clipboard: false,
+            column_query: String::new(),
             job: None,
             status: None,
         }

@@ -1,10 +1,14 @@
 //! Read-only folder listing export. Files are committed only after successful generation.
 mod collect;
+mod columns;
 mod render;
 mod sizes;
 #[cfg(test)]
 mod tests;
 pub(crate) mod worker;
+pub(crate) use render::header_preview;
+
+pub(crate) use columns::{is_required, ColumnGroup};
 
 use crate::domain::{
     date_format::DateFormat,
@@ -87,6 +91,8 @@ pub(crate) struct ExportColumn {
     pub field: Field,
     pub label: String,
     pub enabled: bool,
+    /// Where the column is listed in the picker; unused by the report.
+    pub group: ColumnGroup,
 }
 
 #[derive(Clone)]

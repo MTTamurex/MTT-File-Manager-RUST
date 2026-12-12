@@ -5,6 +5,15 @@ use crate::domain::{
     list_columns::ColumnId,
 };
 
+fn column(id: ColumnId, label: &str, enabled: bool, group: ColumnGroup) -> ExportColumn {
+    ExportColumn {
+        field: Field::Column(id),
+        label: label.into(),
+        enabled,
+        group,
+    }
+}
+
 fn state() -> FolderExportState {
     FolderExportState {
         options: Options {
@@ -18,16 +27,9 @@ fn state() -> FolderExportState {
             folder_sizes: Default::default(),
             tree: true,
             columns: vec![
-                ExportColumn {
-                    field: Field::Column(ColumnId::Name),
-                    label: "Name".into(),
-                    enabled: true,
-                },
-                ExportColumn {
-                    field: Field::Column(ColumnId::Size),
-                    label: "Size".into(),
-                    enabled: true,
-                },
+                column(ColumnId::Name, "Name", true, ColumnGroup::General),
+                column(ColumnId::Size, "Size", true, ColumnGroup::General),
+                column(ColumnId::Date, "Modified", false, ColumnGroup::Dates),
             ],
             sort: SortMode::Name,
             descending: false,
@@ -39,248 +41,197 @@ fn state() -> FolderExportState {
         selected_paths: vec!["file.txt".into()],
         selected_only: false,
         clipboard: false,
+        column_query: String::new(),
         job: None,
         status: None,
     }
 }
 
-struct Snapshot {
-    text: Vec<(String, egui::Pos2, f32)>,
-    rect: egui::Rect,
-    body_size: f32,
-}
-
-fn render(width: f32, expanded: bool) -> Snapshot {
-    let ctx = egui::Context::default();
-    let mut state = state();
-    let mut rect = egui::Rect::NOTHING;
-    let mut body_size = 0.0;
-    let mut draw = |events, time| {
+/// Every text painted by one frame of the dialog, with its position.
+fn render(state: &mut FolderExportState, size: egui::Vec2) -> Vec<(String, egui::Pos2)> {
+    let ctx = crate::ui::components::settings_ui::context_with_icon_font();
+    let mut draw = || {
         ctx.run_ui(
             egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1100.0, 2000.0),
-                )),
-                events,
-                time: Some(time),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
                 ..Default::default()
             },
             |ui| {
-                ui.set_width(width);
-                body_size = egui::TextStyle::Body.resolve(ui.style()).size;
-                controls::render(ui, &mut state);
-                rect = ui.min_rect();
+                contents(ui, state);
             },
         )
     };
-    let mut output = draw(Vec::new(), 0.0);
-    if expanded {
-        let mut time = 0.1;
-        for label in [t!("export_listing.columns"), t!("export_listing.sorting")] {
-            let position = output
-                .shapes
-                .iter()
-                .find_map(|shape| match &shape.shape {
-                    egui::Shape::Text(text) if text.galley.job.text == label => {
-                        Some(text.pos + egui::vec2(5.0, 5.0))
-                    }
-                    _ => None,
-                })
-                .expect("advanced section header");
-            for pressed in [true, false] {
-                let _ = draw(
-                    vec![
-                        egui::Event::PointerMoved(position),
-                        egui::Event::PointerButton {
-                            pos: position,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ],
-                    time,
-                );
-                time += 0.1;
-            }
-            // Let the native collapsing animation finish before measuring.
-            time += 1.0;
-            output = draw(Vec::new(), time);
-        }
-    }
-    let text = output
+    // The first frame measures text; the second lays out with those sizes.
+    draw();
+    draw()
         .shapes
         .into_iter()
         .filter_map(|shape| match shape.shape {
-            egui::Shape::Text(text) => Some((
-                text.galley.job.text.clone(),
-                text.pos,
-                text.galley.job.sections[0].format.font_id.size,
-            )),
+            egui::Shape::Text(text) => Some((text.galley.job.text.clone(), text.pos)),
             _ => None,
         })
-        .collect();
-    Snapshot {
-        text,
-        rect,
-        body_size,
+        .collect()
+}
+
+fn find<'a>(texts: &'a [(String, egui::Pos2)], text: &str) -> Option<&'a egui::Pos2> {
+    texts
+        .iter()
+        .find(|(painted, _)| painted == text)
+        .map(|(_, position)| position)
+}
+
+#[test]
+fn wide_dialog_shows_three_panels_side_by_side() {
+    let texts = render(&mut state(), egui::vec2(1000.0, 680.0));
+    let settings = find(&texts, &t!("export_listing.settings")).unwrap();
+    let available = find(&texts, &t!("export_listing.available")).unwrap();
+    let order = find(&texts, &t!("export_listing.order")).unwrap();
+    assert!((settings.y - available.y).abs() < 2.0);
+    assert!((available.y - order.y).abs() < 2.0);
+    assert!(settings.x + 200.0 < available.x);
+    assert!(available.x + 200.0 < order.x);
+}
+
+#[test]
+fn narrow_dialog_stacks_export_order_below_available_columns() {
+    let texts = render(&mut state(), egui::vec2(600.0, 680.0));
+    let available = find(&texts, &t!("export_listing.available")).unwrap();
+    let order = find(&texts, &t!("export_listing.order")).unwrap();
+    assert!(order.y > available.y + 100.0);
+    assert!((order.x - available.x).abs() < 2.0);
+}
+
+#[test]
+fn export_order_lists_only_selected_columns_in_order() {
+    let mut state = state();
+    state.options.move_exported(1, 0);
+    let texts = render(&mut state, egui::vec2(1000.0, 680.0));
+    let order_x = find(&texts, &t!("export_listing.order")).unwrap().x;
+    let in_order = |label: &str| {
+        texts
+            .iter()
+            .find(|(text, position)| text == label && position.x >= order_x - 1.0)
+            .map(|(_, position)| position.y)
+    };
+    assert!(in_order("Size").unwrap() < in_order("Name").unwrap());
+    assert!(in_order("Modified").is_none());
+}
+
+#[test]
+fn search_filters_available_columns_but_not_the_export_order() {
+    let mut state = state();
+    state.column_query = "modif".into();
+    let texts = render(&mut state, egui::vec2(1000.0, 680.0));
+    let available_x = find(&texts, &t!("export_listing.available")).unwrap().x;
+    let order_x = find(&texts, &t!("export_listing.order")).unwrap().x;
+    let in_available = |label: &str| {
+        texts
+            .iter()
+            .any(|(text, position)| text == label && (available_x..order_x).contains(&position.x))
+    };
+    assert!(in_available("Modified"));
+    assert!(!in_available("Size"));
+    assert!(texts
+        .iter()
+        .any(|(text, position)| text == "Size" && position.x >= order_x));
+}
+
+#[test]
+fn primary_action_follows_the_destination() {
+    let mut state = state();
+    let texts = render(&mut state, egui::vec2(1000.0, 680.0));
+    assert!(find(&texts, &t!("export_listing.export_report")).is_some());
+    state.clipboard = true;
+    let texts = render(&mut state, egui::vec2(1000.0, 680.0));
+    assert!(find(&texts, &t!("export_listing.copy_report")).is_some());
+    assert!(find(&texts, &t!("export_listing.export_report")).is_none());
+}
+
+#[test]
+fn footer_reports_ready_or_the_last_result() {
+    let mut state = state();
+    let texts = render(&mut state, egui::vec2(1000.0, 680.0));
+    assert!(find(&texts, &t!("export_listing.ready")).is_some());
+    state.status = Some(ExportStatus::Failed(ExportError::Write));
+    let texts = render(&mut state, egui::vec2(1000.0, 680.0));
+    assert!(find(&texts, &t!("export_listing.failed")).is_some());
+    assert!(find(&texts, &t!("export_listing.ready")).is_none());
+}
+
+#[test]
+fn preview_shows_the_real_csv_header() {
+    let texts = render(&mut state(), egui::vec2(1000.0, 680.0));
+    assert!(find(&texts, "\"Name\";\"Size\"").is_some());
+}
+
+#[test]
+fn content_fits_the_dialog_without_horizontal_overflow() {
+    for width in [600.0, 1000.0] {
+        let texts = render(&mut state(), egui::vec2(width, 680.0));
+        let close = find(&texts, &t!("export_listing.close")).unwrap();
+        assert!(close.x < width, "footer button pushed outside at {width}");
     }
 }
 
 #[test]
-fn compact_export_layout_keeps_top_columns_and_hides_advanced_options() {
-    let snapshot = render(680.0, false);
-    let source = snapshot
-        .text
-        .iter()
-        .find(|(text, _, _)| text == &t!("export_listing.source_content"))
-        .unwrap();
-    let output = snapshot
-        .text
-        .iter()
-        .find(|(text, _, _)| text == &t!("export_listing.format_destination"))
-        .unwrap();
-    assert!((source.1.y - output.1.y).abs() < 1.0);
-    assert!(output.1.x - source.1.x > 300.0);
-    assert!(
-        snapshot.rect.height() <= 470.0,
-        "default export controls are too tall"
+fn drag_left_over_from_a_closed_dialog_is_discarded() {
+    let ctx = crate::ui::components::settings_ui::context_with_icon_font();
+    ctx.data_mut(|data| data.insert_temp(order::drag_id(), 0usize));
+    let mut state = state();
+    let _ = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 680.0),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            contents(ui, &mut state);
+        },
     );
-    assert!(!snapshot.text.iter().any(|(text, _, _)| text == "Size"));
-    assert!(!snapshot
-        .text
-        .iter()
-        .any(|(text, _, _)| text == &t!("export_listing.sort_by")));
+    assert_eq!(
+        ctx.data(|data| data.get_temp::<usize>(order::drag_id())),
+        None
+    );
+    assert_eq!(state.options.exported_indices(), [0, 1]);
 }
 
 #[test]
-fn narrow_export_layout_stacks_sections_without_horizontal_overflow() {
-    let snapshot = render(360.0, false);
-    let source = snapshot
-        .text
-        .iter()
-        .find(|(text, _, _)| text == &t!("export_listing.source_content"))
-        .unwrap();
-    let output = snapshot
-        .text
-        .iter()
-        .find(|(text, _, _)| text == &t!("export_listing.format_destination"))
-        .unwrap();
-    assert!(output.1.y > source.1.y + 150.0);
-    assert!((output.1.x - source.1.x).abs() < 1.0);
-    assert!(
-        snapshot.rect.width() <= 361.0,
-        "export controls exceeded their available width"
-    );
+fn backdrop_makes_the_dialog_the_modal_layer() {
+    let ctx = egui::Context::default();
+    for _ in 0..2 {
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| chrome::backdrop(ui.ctx()));
+    }
+    let layer = ctx.memory(|memory| memory.top_modal_layer());
+    assert_eq!(layer.map(|layer| layer.order), Some(egui::Order::Middle));
 }
 
 #[test]
-fn size_explanation_uses_readable_body_font() {
-    let snapshot = render(680.0, false);
-    let hint = snapshot
-        .text
-        .iter()
-        .find(|(text, _, _)| text == &t!("export_listing.sizes_hint"))
-        .unwrap();
-    assert_eq!(hint.2, snapshot.body_size);
-}
-
-#[test]
-fn advanced_options_remain_available_and_compact_when_expanded() {
-    let snapshot = render(680.0, true);
-    assert!(snapshot.text.iter().any(|(text, _, _)| text == "Size"));
-    assert!(snapshot
-        .text
-        .iter()
-        .any(|(text, _, _)| text == &t!("export_listing.sort_by")));
-    assert!(
-        snapshot.rect.height() <= 720.0,
-        "expanded export controls are too tall"
-    );
-    assert!(
-        snapshot.rect.width() <= 681.0,
-        "expanded export controls overflow horizontally"
-    );
-}
-
-#[test]
-fn footer_stays_next_to_separator_instead_of_filling_remaining_height() {
-    for busy in [false, true] {
-        let ctx = egui::Context::default();
-        let mut footer_rect = egui::Rect::NOTHING;
-        let mut separator_bottom = 0.0;
-        let mut content_bottom = 0.0;
-        let output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1000.0, 1400.0),
-                )),
-                ..Default::default()
-            },
-            |ui| {
-                ui.set_width(680.0);
-                ui.spacing_mut().item_spacing = egui::vec2(10.0, 6.0);
-                ui.label("Content");
-                separator_bottom = ui.separator().rect.bottom();
-                footer_rect = footer::render(ui, busy, true).response.rect;
-                content_bottom = ui.min_rect().bottom();
-            },
-        );
-        assert!(
-            footer_rect.height() <= 40.0,
-            "footer consumed the remaining window height"
-        );
-        assert!(footer_rect.top() - separator_bottom <= 8.0);
-        assert!(content_bottom - footer_rect.bottom() <= 1.0);
-        for shape in output.shapes {
-            if let egui::Shape::Text(text) = shape.shape {
-                if text.galley.job.text != "Content" {
-                    assert!(
-                        text.pos.y - separator_bottom <= 24.0,
-                        "button was pushed away from the separator"
-                    );
+fn footer_buttons_share_one_size_whatever_their_labels() {
+    for clipboard in [false, true] {
+        let ctx = crate::ui::components::settings_ui::context_with_icon_font();
+        let mut state = state();
+        state.clipboard = clipboard;
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(900.0);
+            footer::render(ui, &state);
+        });
+        let fill = crate::ui::theme::settings_colors(&ctx).accent;
+        let sizes: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect)
+                    if rect.rect.width() >= 90.0
+                        && (rect.fill == fill || rect.stroke.width > 0.0) =>
+                {
+                    Some(rect.rect.size())
                 }
-            }
-        }
-    }
-}
-
-#[test]
-fn footer_buttons_have_equal_dimensions_with_default_and_large_fonts() {
-    for font_size in [14.0, 32.0] {
-        for busy in [false, true] {
-            let ctx = egui::Context::default();
-            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                ui.set_width(680.0);
-                ui.style_mut().text_styles.insert(
-                    egui::TextStyle::Button,
-                    egui::FontId::proportional(font_size),
-                );
-                footer::render(ui, busy, true);
-            });
-            let sizes: Vec<_> = output
-                .shapes
-                .iter()
-                .filter_map(|shape| match &shape.shape {
-                    egui::Shape::Rect(rect)
-                        if rect.rect.width() >= 100.0
-                            && (35.0..80.0).contains(&rect.rect.height()) =>
-                    {
-                        Some(rect.rect.size())
-                    }
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(sizes.len(), 2, "expected both footer button backgrounds");
-            assert!(
-                (sizes[0].x - sizes[1].x).abs() < 1.0,
-                "footer button widths differ"
-            );
-            assert!(
-                (sizes[0].y - sizes[1].y).abs() < 1.0,
-                "footer button heights differ"
-            );
-        }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sizes.len(), 2, "expected both footer buttons: {sizes:?}");
+        assert!((sizes[0] - sizes[1]).length() < 1.0, "{sizes:?}");
     }
 }
