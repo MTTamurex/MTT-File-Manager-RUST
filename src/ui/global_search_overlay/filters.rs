@@ -129,6 +129,14 @@ pub(crate) fn available_drives(results: &[mtt_search_protocol::SearchResultItem]
     drives
 }
 
+/// Drive letters of a `GetLogicalDrives` mask (bit 0 = A:).
+pub(super) fn drives_from_mask(mask: u32) -> Vec<char> {
+    (0..26u8)
+        .filter(|bit| mask & (1 << bit) != 0)
+        .map(|bit| char::from(b'A' + bit))
+        .collect()
+}
+
 pub(super) fn drive_choices(available: &[char], selected: Option<char>) -> Vec<char> {
     let mut choices = available.to_vec();
     if let Some(drive) = selected {
@@ -248,6 +256,12 @@ mod tests {
     }
 
     use super::{build_filtered_indices, extract_drive_letter};
+
+    #[test]
+    fn logical_drive_mask_maps_bits_to_letters() {
+        assert_eq!(super::drives_from_mask((1 << 2) | (1 << 25)), ['C', 'Z']);
+        assert!(super::drives_from_mask(0).is_empty());
+    }
     use crate::app::global_search_state::{
         CreatedMetadataState, GlobalSearchCategory, GlobalSearchTagFilter,
     };

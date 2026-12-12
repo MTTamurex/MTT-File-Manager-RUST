@@ -161,10 +161,16 @@ fn drive_choice(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
         app.tag_assignments_epoch,
         &app.expanded_global_tag_filter(),
     );
-    let drives = filters::drive_choices(
-        &app.global_search.cached_available_drives,
-        app.global_search.drive_filter,
-    );
+    // A virtual Everything list has no local results to take drives from;
+    // Everything indexes every drive, so offer the system's drives.
+    let available = if app.global_search.everything_view.is_active() {
+        filters::drives_from_mask(
+            crate::infrastructure::windows::drives::get_logical_drives_bitmask(),
+        )
+    } else {
+        app.global_search.cached_available_drives.clone()
+    };
+    let drives = filters::drive_choices(&available, app.global_search.drive_filter);
     let search = &mut app.global_search;
     // The ID includes the drives so egui creates a fresh popup (no cached
     // size) whenever the drive list changes.
