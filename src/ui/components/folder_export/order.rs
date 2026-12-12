@@ -223,8 +223,11 @@ fn handle(ui: &mut egui::Ui, rect: Rect, id: egui::Id) -> egui::Response {
     let label = t!("export_listing.reorder");
     let response = ui
         .interact(rect, id, Sense::click_and_drag())
-        .on_hover_cursor(egui::CursorIcon::Grab)
         .on_hover_text(label.as_ref());
+    // egui only focuses on Tab; a click must also arm the ↑/↓ reorder keys.
+    if response.clicked() || response.drag_started() {
+        response.request_focus();
+    }
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label.as_ref())
     });
@@ -259,4 +262,42 @@ fn keyboard_offset(ui: &mut egui::Ui) -> isize {
         ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
     }
     down as isize - up as isize
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{pos2, vec2};
+
+    #[test]
+    fn clicking_the_handle_focuses_it() {
+        let ctx = kit::context_with_icon_font();
+        let id = egui::Id::new("clicked_handle");
+        let render = |events| {
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(24.0, 30.0));
+                    handle(ui, rect, id);
+                },
+            );
+        };
+        let click = |pressed| egui::Event::PointerButton {
+            pos: pos2(20.0, 20.0),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        render(vec![]);
+        assert_eq!(ctx.memory(|memory| memory.focused()), None);
+        render(vec![
+            egui::Event::PointerMoved(pos2(20.0, 20.0)),
+            click(true),
+        ]);
+        render(vec![click(false)]);
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(id));
+    }
 }
