@@ -225,11 +225,6 @@ pub fn run_standalone(path: PathBuf) -> eframe::Result<()> {
     let instance_guard = std::rc::Rc::new(std::cell::RefCell::new(None));
     let guard_for_creator = std::rc::Rc::clone(&instance_guard);
 
-    let title_name = path
-        .file_name()
-        .map(|v| v.to_string_lossy().to_string())
-        .unwrap_or_else(|| rust_i18n::t!("imageviewer.title").to_string());
-
     let startup_preview = None;
 
     let (startup_sequence_rx, initial_sequence) = {
@@ -268,7 +263,7 @@ pub fn run_standalone(path: PathBuf) -> eframe::Result<()> {
     };
 
     let mut viewport = eframe::egui::ViewportBuilder::default()
-        .with_title(rust_i18n::t!("imageviewer.title_with_file", name = title_name).to_string())
+        .with_title(rust_i18n::t!("imageviewer.title").to_string())
         .with_inner_size([1200.0, 850.0])
         .with_visible(false)
         .with_resizable(true)
@@ -299,6 +294,11 @@ pub fn run_standalone(path: PathBuf) -> eframe::Result<()> {
                 return Ok(Box::new(instance::ForwardedApp));
             };
             *guard_for_creator.borrow_mut() = Some(guard);
+            // Toolbar icons draw from the "icons" family before the system
+            // fonts finish loading in the background.
+            cc.egui_ctx
+                .set_fonts(crate::app::init_workers::font_definitions_with_embedded_icons());
+            crate::viewer_runtime::apply_saved_icon_style(&cc.egui_ctx);
             Ok(Box::new(app::DedicatedImageViewerApp::new(
                 initial_sequence,
                 external_open_rx,

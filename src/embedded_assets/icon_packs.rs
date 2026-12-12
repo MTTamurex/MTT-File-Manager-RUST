@@ -176,6 +176,15 @@ icon_packs!(
     "tabs",
     "transfer",
     "zap",
+    // Image viewer.
+    "chevron_left",
+    "chevron_right",
+    "crop",
+    "maximize_2",
+    "rotate_ccw",
+    "rotate_cw",
+    "zoom_in",
+    "zoom_out",
 );
 
 #[cfg(test)]

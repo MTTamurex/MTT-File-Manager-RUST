@@ -123,9 +123,20 @@ fn is_supported_image(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn paths_eq_case_insensitive(a: &Path, b: &Path) -> bool {
-    a.to_string_lossy()
-        .eq_ignore_ascii_case(&b.to_string_lossy())
+/// Same file path regardless of ASCII case or of `/` versus `\` separators.
+pub(super) fn paths_eq_case_insensitive(a: &Path, b: &Path) -> bool {
+    let mut left = a.components();
+    let mut right = b.components();
+    loop {
+        match (left.next(), right.next()) {
+            (None, None) => return true,
+            (Some(x), Some(y))
+                if x.as_os_str()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&y.as_os_str().to_string_lossy()) => {}
+            _ => return false,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -133,6 +144,27 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
+
+    #[test]
+    fn path_equality_ignores_case_and_separator_style() {
+        let windows = Path::new(r"C:\Users\user\Pictures\photo.jpg");
+        assert!(paths_eq_case_insensitive(
+            windows,
+            Path::new("C:/Users/user/Pictures/photo.jpg")
+        ));
+        assert!(paths_eq_case_insensitive(
+            windows,
+            Path::new(r"c:\users\USER\pictures\PHOTO.JPG")
+        ));
+        assert!(!paths_eq_case_insensitive(
+            windows,
+            Path::new(r"C:\Users\user\Pictures\photo2.jpg")
+        ));
+        assert!(!paths_eq_case_insensitive(
+            windows,
+            Path::new(r"C:\Users\user\photo.jpg")
+        ));
+    }
 
     fn touch(path: &Path) {
         fs::write(path, b"test").expect("write test file");

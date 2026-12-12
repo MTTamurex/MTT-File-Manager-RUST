@@ -43,12 +43,15 @@ settings_icons! {
     Calendar => "calendar", "\u{eb27}"; // calendar-line
     Back => "nav_back", "\u{ea64}"; // arrow-left-line
     CheckCircle => "check_circle", "\u{eb81}"; // checkbox-circle-line
+    ChevronLeft => "chevron_left", "\u{ea64}"; // arrow-left-s-line
+    ChevronRight => "chevron_right", "\u{ea6e}"; // arrow-right-s-line
     Clock => "clock", "\u{f20f}"; // time-line
     Clipboard => "paste", "\u{eb91}"; // clipboard-line
     Close => "close", "\u{eb99}"; // close-line
     Columns => "view_columns", "\u{ee8d}"; // layout-column-line
     Copy => "copy", "\u{ecd5}"; // file-copy-line
     Cpu => "cpu", "\u{ebf0}"; // cpu-line
+    Crop => "crop", "\u{ec02}"; // crop-line
     Cut => "cut", "\u{f0c1}"; // scissors-cut-line
     Database => "database", "\u{ec16}"; // database-2-line
     Delete => "delete", "\u{ec2a}"; // delete-bin-line
@@ -61,12 +64,14 @@ settings_icons! {
     ExternalLink => "external-link", "\u{ecaf}"; // external-link-line
     Eye => "eye", "\u{ecb5}"; // eye-line
     File => "file", "\u{eceb}"; // file-line
+    Fit => "maximize", "\u{ed9c}"; // fullscreen-line
     Folder => "folder", "\u{ed54}"; // folder-3-line
     FolderFilled => "folder_filled", "\u{ed61}"; // folder-fill
     FolderNew => "folder_new", "\u{ed5a}"; // folder-add-line
     Folders => "folders", "\u{ed8a}"; // folders-line
     Font => "file_font", "\u{ed8d}"; // font-size
     Forward => "nav_forward", "\u{ea6e}"; // arrow-right-line
+    FullScreen => "maximize_2", "\u{f4d1}"; // expand-diagonal-line
     Grid => "view_grid", "\u{ee90}"; // layout-grid-line
     Grip => "grip", "\u{f38f}"; // draggable
     Home => "home", "\u{ee1d}"; // home-4-line
@@ -87,6 +92,8 @@ settings_icons! {
     Pin => "pin", "\u{f039}"; // pushpin-line
     Play => "play", "\u{f009}"; // play-circle-line
     RecycleBin => "recycle_bin", "\u{f05e}"; // recycle-line
+    RotateLeft => "rotate_ccw", "\u{ea3c}"; // anticlockwise-line
+    RotateRight => "rotate_cw", "\u{eb95}"; // clockwise-line
     Search => "search", "\u{f0d1}"; // search-line
     SearchComputer => "search_computer", "\u{f0d1}"; // search-line
     SelectAll => "select_all", "\u{eb89}"; // checkbox-multiple-line
@@ -107,6 +114,8 @@ settings_icons! {
     Video => "videos", "\u{f282}"; // video-line
     Warning => "warning", "\u{ea21}"; // alert-line
     Zap => "zap", "\u{ed3d}"; // flashlight-line
+    ZoomIn => "zoom_in", "\u{f2db}"; // zoom-in-line
+    ZoomOut => "zoom_out", "\u{f2dd}"; // zoom-out-line
 }
 
 /// Paints `icon` centred at `center`, `size` points wide.

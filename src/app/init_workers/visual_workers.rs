@@ -22,7 +22,7 @@ struct IconPersistRequest {
     height: u32,
 }
 
-pub(in crate::app) fn font_definitions_with_embedded_icons() -> egui::FontDefinitions {
+pub(crate) fn font_definitions_with_embedded_icons() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
         "remix_icon".to_owned(),

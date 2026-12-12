@@ -1,6 +1,6 @@
 //! Shared UI kit for the settings window: page headers, sidebar navigation,
-//! grouped setting cards and rows, badges, segmented/radio choice controls and
-//! switch toggles.
+//! grouped setting cards and rows, badges, segmented/radio choice controls,
+//! switch toggles and compact toolbar buttons.
 
 use crate::ui::theme;
 use eframe::egui::{
@@ -19,6 +19,7 @@ mod nav;
 mod row;
 mod status_message;
 mod style;
+mod tool_button;
 pub use badge::Badge;
 pub use choice_list::{choice_list, choice_list_with_details};
 pub(crate) use group::use_card_control_colors;
@@ -31,6 +32,7 @@ pub use nav::nav_item;
 pub use row::{hint, warning_hint, SettingRow};
 pub use status_message::{status_message, StatusVisual, Tone};
 pub(crate) use style::SPACE_MD;
+pub use tool_button::{tool_separator, ToolButton};
 
 pub(crate) fn accent_tint(ctx: &egui::Context) -> Color32 {
     if let Some(p) = theme::current_palette(ctx) {

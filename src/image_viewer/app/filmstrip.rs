@@ -1,4 +1,5 @@
 use crate::image_viewer::loader;
+use crate::ui::components::settings_ui::{self, SettingsIcon};
 use crate::ui::theme;
 use eframe::egui;
 use eframe::egui::scroll_area::ScrollBarVisibility;
@@ -8,9 +9,17 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 // Filmstrip constants
-pub(super) const FILMSTRIP_THUMB_SIZE: f32 = 80.0;
-const FILMSTRIP_SPACING: f32 = 4.0;
-const FILMSTRIP_PANEL_HEIGHT: f32 = 88.0;
+/// Thumbnail slots are 4:3, the shape of most photos; other shapes fit inside.
+const FILMSTRIP_THUMB_WIDTH: f32 = 108.0;
+const FILMSTRIP_THUMB_HEIGHT: f32 = 80.0;
+const FILMSTRIP_SPACING: f32 = 6.0;
+/// Space between the strip's edges and the thumbnails.
+const FILMSTRIP_PADDING: i8 = 6;
+const FILMSTRIP_PANEL_HEIGHT: f32 = FILMSTRIP_THUMB_HEIGHT + 2.0 * FILMSTRIP_PADDING as f32;
+const FILMSTRIP_ITEM_RADIUS: f32 = 6.0;
+/// Gap between a slot's edge and its thumbnail, so the selection ring never covers the image.
+const FILMSTRIP_ITEM_INSET: f32 = 4.0;
+const FILMSTRIP_PLACEHOLDER_ICON: f32 = 20.0;
 const FILMSTRIP_OVERSCAN: usize = 20;
 const FILMSTRIP_MAX_CACHED: usize = 96;
 pub(super) const FILMSTRIP_DECODE_MAX_SIDE: u32 = 160;
@@ -122,27 +131,24 @@ impl super::DedicatedImageViewerApp {
         let ctx = root_ui.ctx().clone();
         let total = self.sequence.entries.len();
         let current = self.current_index;
-        let item_w = FILMSTRIP_THUMB_SIZE + FILMSTRIP_SPACING;
+        let item_w = FILMSTRIP_THUMB_WIDTH + FILMSTRIP_SPACING;
         let total_content_w = total as f32 * item_w + FILMSTRIP_SPACING;
 
+        let colors = theme::settings_colors(&ctx);
+        let frame = egui::Frame::new()
+            .fill(colors.sidebar)
+            .inner_margin(egui::Margin::symmetric(8, FILMSTRIP_PADDING));
         egui::Panel::bottom("filmstrip_panel")
             .exact_size(FILMSTRIP_PANEL_HEIGHT)
+            .frame(frame)
             .show(root_ui, |ui| {
-                let panel_bg = if ui.visuals().dark_mode {
-                    theme::palette::surface(ui.ctx(), egui::Color32::from_gray(30))
-                } else {
-                    egui::Color32::from_rgb(238, 238, 238)
-                };
-                ui.painter().rect_filled(ui.max_rect(), 0.0, panel_bg);
-                let sep_color = if ui.visuals().dark_mode {
-                    theme::palette::border(ui.ctx(), egui::Color32::from_gray(60))
-                } else {
-                    egui::Color32::from_gray(225)
-                };
+                let strip = ui
+                    .max_rect()
+                    .expand2(egui::vec2(8.0, f32::from(FILMSTRIP_PADDING)));
                 ui.painter().hline(
-                    ui.max_rect().x_range(),
-                    ui.max_rect().min.y,
-                    egui::Stroke::new(1.0, sep_color),
+                    strip.x_range(),
+                    strip.top(),
+                    egui::Stroke::new(1.0, colors.card_border),
                 );
 
                 let viewport_width = ui.available_width().max(0.0);
@@ -184,7 +190,7 @@ impl super::DedicatedImageViewerApp {
                     for idx in start..end {
                         let rect = Rect::from_min_size(
                             egui::pos2(content_left + idx as f32 * item_w, top),
-                            egui::vec2(FILMSTRIP_THUMB_SIZE, FILMSTRIP_THUMB_SIZE),
+                            egui::vec2(FILMSTRIP_THUMB_WIDTH, FILMSTRIP_THUMB_HEIGHT),
                         );
 
                         let response = ui.interact(
@@ -254,57 +260,53 @@ impl super::DedicatedImageViewerApp {
     }
 
     fn paint_filmstrip_item(&self, ui: &mut egui::Ui, idx: usize, rect: Rect, hovered: bool) {
+        let colors = theme::settings_colors(ui.ctx());
         let is_current = idx == self.current_index;
-        let bg_color = if is_current {
-            if ui.visuals().dark_mode {
-                theme::palette::raised(ui.ctx(), egui::Color32::from_gray(50))
-            } else {
-                egui::Color32::WHITE
-            }
-        } else if hovered {
-            if ui.visuals().dark_mode {
-                theme::palette::hover(ui.ctx(), egui::Color32::from_gray(45))
-            } else {
-                egui::Color32::from_gray(228)
-            }
-        } else {
-            egui::Color32::TRANSPARENT
-        };
-        ui.painter().rect_filled(rect, 4.0, bg_color);
-
-        if let Some(tex) = self.filmstrip.thumbnails.get(&idx) {
-            let tex_size = tex.size_vec2();
-            let scale = if tex_size.x > 0.0 && tex_size.y > 0.0 {
-                let sx = (FILMSTRIP_THUMB_SIZE - 4.0) / tex_size.x;
-                let sy = (FILMSTRIP_THUMB_SIZE - 4.0) / tex_size.y;
-                sx.min(sy)
-            } else {
-                1.0
-            };
-            let draw_size = tex_size * scale;
-            let image_rect = Rect::from_center_size(rect.center(), draw_size);
-            ui.painter().image(
-                tex.id(),
-                image_rect,
-                Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                egui::Color32::WHITE,
-            );
-        }
-
+        let painter = ui.painter();
+        // Every slot keeps the same size; only its surface changes.
         if is_current {
-            ui.painter().rect_stroke(
+            painter.rect(
                 rect,
-                4.0,
-                egui::Stroke::new(2.0, theme::accent_color(ui.ctx())),
-                egui::StrokeKind::Outside,
+                FILMSTRIP_ITEM_RADIUS,
+                settings_ui::accent_tint(ui.ctx()),
+                egui::Stroke::new(2.0, colors.accent),
+                egui::StrokeKind::Inside,
             );
+        } else {
+            let fill = if hovered { colors.control } else { colors.card };
+            painter.rect_filled(rect, FILMSTRIP_ITEM_RADIUS, fill);
         }
+
+        let Some(tex) = self.filmstrip.thumbnails.get(&idx) else {
+            settings_ui::paint_icon(
+                painter,
+                SettingsIcon::Image,
+                rect.center(),
+                FILMSTRIP_PLACEHOLDER_ICON,
+                colors.secondary.gamma_multiply(0.6),
+            );
+            return;
+        };
+        let tex_size = tex.size_vec2();
+        let room = rect.shrink(FILMSTRIP_ITEM_INSET).size();
+        let scale = if tex_size.x > 0.0 && tex_size.y > 0.0 {
+            (room.x / tex_size.x).min(room.y / tex_size.y)
+        } else {
+            1.0
+        };
+        let image_rect = Rect::from_center_size(rect.center(), tex_size * scale);
+        painter.image(
+            tex.id(),
+            image_rect,
+            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            egui::Color32::WHITE,
+        );
     }
 }
 
 fn centered_scroll_offset(current: usize, content_width: f32, viewport_width: f32) -> f32 {
-    let item_width = FILMSTRIP_THUMB_SIZE + FILMSTRIP_SPACING;
-    let current_center = current as f32 * item_width + FILMSTRIP_THUMB_SIZE * 0.5;
+    let item_width = FILMSTRIP_THUMB_WIDTH + FILMSTRIP_SPACING;
+    let current_center = current as f32 * item_width + FILMSTRIP_THUMB_WIDTH * 0.5;
     let max_offset = (content_width - viewport_width).max(0.0);
     (current_center - viewport_width * 0.5).clamp(0.0, max_offset)
 }
@@ -341,19 +343,19 @@ mod tests {
 
     #[test]
     fn centered_offset_tracks_viewport_width() {
-        let content_width = 40.0 * (FILMSTRIP_THUMB_SIZE + FILMSTRIP_SPACING) + FILMSTRIP_SPACING;
+        let content_width = 40.0 * (FILMSTRIP_THUMB_WIDTH + FILMSTRIP_SPACING) + FILMSTRIP_SPACING;
 
         let windowed = centered_scroll_offset(20, content_width, 800.0);
         let maximized = centered_scroll_offset(20, content_width, 1400.0);
 
         assert!(maximized < windowed);
-        assert_eq!(windowed, 1320.0);
-        assert_eq!(maximized, 1020.0);
+        assert_eq!(windowed, 1934.0);
+        assert_eq!(maximized, 1634.0);
     }
 
     #[test]
     fn centered_offset_clamps_at_content_edges() {
-        let content_width = 20.0 * (FILMSTRIP_THUMB_SIZE + FILMSTRIP_SPACING) + FILMSTRIP_SPACING;
+        let content_width = 20.0 * (FILMSTRIP_THUMB_WIDTH + FILMSTRIP_SPACING) + FILMSTRIP_SPACING;
 
         assert_eq!(centered_scroll_offset(0, content_width, 800.0), 0.0);
         assert_eq!(

@@ -21,6 +21,8 @@ Normalisation:
 - Tabler: the leading `<!-- tags ... -->` metadata comment is removed.
 - Solar: each icon body is taken from the Iconify JSON and wrapped in a
   24×24 `<svg>` element; the paths are unmodified.
+  `rotate_ccw` has no upstream counterpart, so it wraps the `restart` body
+  in a horizontal mirror (`<g transform="matrix(-1 0 0 1 24 0)">`).
 - Lucide and Phosphor: unmodified.
 
 Icon weight (Thin / Medium / Regular setting):
@@ -46,6 +48,8 @@ in `src/embedded_assets/icon_packs.rs`; a missing file fails the build.
 | `broom` | `brush-cleaning` | `broom` | `broom` | `eraser` | `broom` |
 | `calendar` | `calendar` | `calendar-blank` | `calendar_ltr` | `calendar` | `calendar` |
 | `check_circle` | `circle-check` | `check-circle` | `checkmark_circle` | `circle-check` | `check-circle` |
+| `chevron_left` | `chevron-left` | `caret-left` | `chevron_left` | `chevron-left` | `alt-arrow-left` |
+| `chevron_right` | `chevron-right` | `caret-right` | `chevron_right` | `chevron-right` | `alt-arrow-right` |
 | `clock` | `clock` | `clock` | `clock` | `clock` | `clock-circle` |
 | `close` | `x` | `x` | `dismiss` | `x` | `close-circle` |
 | `cloud` | `cloud` | `cloud` | `cloud` | `cloud` | `cloud` |
@@ -53,6 +57,7 @@ in `src/embedded_assets/icon_packs.rs`; a missing file fails the build.
 | `computer` | `computer` | `desktop-tower` | `desktop_tower` | `device-desktop` | `laptop` |
 | `copy` | `copy` | `copy` | `copy` | `copy` | `copy` |
 | `cpu` | `cpu` | `cpu` | `developer_board` | `cpu` | `cpu` |
+| `crop` | `crop` | `crop` | `crop` | `crop` | `crop` |
 | `cut` | `scissors` | `scissors` | `cut` | `cut` | `scissors` |
 | `database` | `database` | `database` | `database` | `database` | `database` |
 | `delete` | `trash` | `trash` | `delete` | `trash` | `trash-bin-trash` |
@@ -101,6 +106,7 @@ in `src/embedded_assets/icon_packs.rs`; a missing file fails the build.
 | `lock` | `lock` | `lock` | `lock_closed` | `lock` | `lock` |
 | `lock_open` | `lock-open` | `lock-open` | `lock_open` | `lock-open` | `lock-unlocked` |
 | `maximize` | `maximize` | `arrows-out` | `full_screen_maximize` | `maximize` | `full-screen` |
+| `maximize_2` | `maximize-2` | `arrows-out-simple` | `arrow_maximize` | `arrows-maximize` | `maximize` |
 | `message` | `message-circle` | `chat-circle` | `chat` | `message-circle` | `chat-round` |
 | `minimize` | `minimize` | `arrows-in` | `full_screen_minimize` | `minimize` | `quit-full-screen` |
 | `minimize_2` | `minimize-2` | `arrows-in-simple` | `arrow_minimize` | `arrows-minimize` | `minimize` |
@@ -119,6 +125,8 @@ in `src/embedded_assets/icon_packs.rs`; a missing file fails the build.
 | `recycle_bin` | `trash` | `trash-simple` | `bin_recycle` | `recycle` | `trash-bin-minimalistic` |
 | `refresh` | `refresh-cw` | `arrow-clockwise` | `arrow_clockwise` | `refresh` | `refresh` |
 | `rename` | `pencil` | `pencil-simple` | `rename` | `pencil` | `pen` |
+| `rotate_ccw` | `rotate-ccw` | `arrow-counter-clockwise` | `arrow_rotate_counterclockwise` | `rotate` | `restart` (mirrored) |
+| `rotate_cw` | `rotate-cw` | `arrow-clockwise` | `arrow_rotate_clockwise` | `rotate-clockwise` | `restart` |
 | `search` | `search` | `magnifying-glass` | `search` | `search` | `magnifer` |
 | `search_computer` | `scan-search` | `binoculars` | `globe_search` | `device-desktop-search` | `database-search` |
 | `select_all` | `list-checks` | `selection-all` | `select_all_on` | `select-all` | `checklist` |
@@ -142,3 +150,5 @@ in `src/embedded_assets/icon_packs.rs`; a missing file fails the build.
 | `vol_mute` | `volume-x` | `speaker-x` | `speaker_mute` | `volume-off` | `volume-cross` |
 | `warning` | `triangle-exclamation-point` | `warning` | `warning` | `alert-triangle` | `danger-triangle` |
 | `zap` | `zap` | `lightning` | `flash` | `bolt` | `bolt` |
+| `zoom_in` | `zoom-in` | `magnifying-glass-plus` | `zoom_in` | `zoom-in` | `magnifer-zoom-in` |
+| `zoom_out` | `zoom-out` | `magnifying-glass-minus` | `zoom_out` | `zoom-out` | `magnifer-zoom-out` |

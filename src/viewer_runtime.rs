@@ -23,7 +23,9 @@ use std::time::{Duration, Instant};
 pub(crate) mod backend;
 #[cfg(target_os = "windows")]
 mod dx12_window;
+mod icons;
 mod renderer;
+pub use icons::{apply_saved_icon_style, poll_saved_icon_style};
 pub use renderer::run_viewer_native;
 
 const THEME_POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -43,24 +45,34 @@ fn state_db_path() -> Option<PathBuf> {
 /// pragmas, prepared-statement cache) which on cold start can cost tens of
 /// MB of resident memory in each viewer process.
 fn read_pref_readonly(key: &str) -> Option<String> {
-    let db_path = state_db_path()?;
-    if !db_path.exists() {
-        return None;
-    }
-    let conn = rusqlite::Connection::open_with_flags(
+    let [value] = read_prefs_readonly([key]);
+    value
+}
+
+/// Reads several preferences through one read-only connection; a missing key
+/// (or database) yields `None` in its slot.
+fn read_prefs_readonly<const N: usize>(keys: [&str; N]) -> [Option<String>; N] {
+    let mut values = std::array::from_fn(|_| None);
+    let Some(db_path) = state_db_path().filter(|path| path.exists()) else {
+        return values;
+    };
+    let Ok(conn) = rusqlite::Connection::open_with_flags(
         &db_path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .ok()?;
-    let value: Option<String> = conn
-        .query_row(
-            "SELECT value FROM user_preferences WHERE key = ?",
-            rusqlite::params![key],
-            |row| row.get(0),
-        )
-        .ok();
+    ) else {
+        return values;
+    };
+    for (slot, key) in values.iter_mut().zip(keys) {
+        *slot = conn
+            .query_row(
+                "SELECT value FROM user_preferences WHERE key = ?",
+                rusqlite::params![key],
+                |row| row.get(0),
+            )
+            .ok();
+    }
     // Connection drops here, releasing any cached pages.
-    value
+    values
 }
 
 /// Apply the saved UI language to `rust_i18n` for this viewer process.
@@ -162,7 +174,7 @@ fn viewer_font_cell() -> &'static Arc<Mutex<ViewerFontState>> {
         let spawn = std::thread::Builder::new()
             .name("viewer-font-loader".to_owned())
             .spawn(move || {
-                let mut fonts = egui::FontDefinitions::default();
+                let mut fonts = crate::app::init_workers::font_definitions_with_embedded_icons();
                 crate::ui::fonts::install_system_fonts(&mut fonts);
                 let selected = read_pref_readonly(crate::ui::fonts::selection::PREFERENCE_KEY)
                     .unwrap_or_default();

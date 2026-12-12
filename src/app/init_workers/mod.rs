@@ -26,8 +26,9 @@ pub(super) use pipeline_workers::{
     spawn_file_operation_worker, spawn_global_search_worker, spawn_prefetching_workers,
     PrefetchWorkerHandles,
 };
+pub(crate) use visual_workers::font_definitions_with_embedded_icons;
 pub(super) use visual_workers::{
-    font_definitions_with_embedded_icons, spawn_async_font_loader, spawn_file_hash_worker,
-    spawn_icon_worker, spawn_live_file_size_worker, spawn_metadata_worker,
+    spawn_async_font_loader, spawn_file_hash_worker, spawn_icon_worker,
+    spawn_live_file_size_worker, spawn_metadata_worker,
 };
 pub(crate) use visual_workers::{IconRequest, IconResponse};

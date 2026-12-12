@@ -1,5 +1,5 @@
 use crate::image_viewer::cache::{LoadPriority, PrefetchEngine, WindowCache};
-use crate::image_viewer::indexer::{self, ImageSequence};
+use crate::image_viewer::indexer::{self, paths_eq_case_insensitive, ImageSequence};
 use crate::image_viewer::loader;
 use eframe::egui;
 use rust_i18n::t;
@@ -12,7 +12,10 @@ mod crop;
 mod crop_selection;
 mod filmstrip;
 mod gif_export;
+mod header;
 mod rendering;
+mod status_bar;
+mod toolbar;
 mod wallpaper;
 
 use actions::{CopyImageOutcome, DeleteImageOutcome};
@@ -57,9 +60,11 @@ pub struct DedicatedImageViewerApp {
     pub(super) last_error: Option<String>,
     pub(super) zoom_factor: f32,
     pub(super) zoom_percent_display: f32,
+    /// Scale that fits the current image in the canvas (at most 1.0), from
+    /// the last frame; `zoom_factor` is relative to it.
+    pub(super) fit_scale: f32,
     pub(super) rotation: u16,
     pub(super) image_resolution: Option<(u32, u32)>,
-    pub(super) current_window_title: String,
     pub(super) repaint_ctx_set: bool,
     pub(super) viewport_revealed: bool,
     #[cfg(target_os = "windows")]
@@ -127,15 +132,6 @@ impl DedicatedImageViewerApp {
         let start_index = sequence
             .current_index
             .min(sequence.entries.len().saturating_sub(1));
-        let initial_window_title = if sequence.entries.is_empty() {
-            rust_i18n::t!("imageviewer.title").to_string()
-        } else {
-            let current_filename = sequence.entries[start_index]
-                .file_name()
-                .map(|name| name.to_string_lossy().to_string())
-                .unwrap_or_else(|| rust_i18n::t!("imageviewer.title").to_string());
-            rust_i18n::t!("imageviewer.title_with_file", name = current_filename).to_string()
-        };
         let cache = Self::build_initial_cache(&sequence, start_index);
 
         let app = Self {
@@ -154,9 +150,9 @@ impl DedicatedImageViewerApp {
             last_error: None,
             zoom_factor: 1.0,
             zoom_percent_display: 100.0,
+            fit_scale: 1.0,
             rotation: 0,
             image_resolution: None,
-            current_window_title: initial_window_title,
             repaint_ctx_set: false,
             viewport_revealed: false,
             #[cfg(target_os = "windows")]
@@ -1048,6 +1044,7 @@ impl eframe::App for DedicatedImageViewerApp {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // Load system fonts on a background thread and apply once ready.
         crate::viewer_runtime::poll_viewer_fonts(ctx);
+        crate::viewer_runtime::poll_saved_icon_style(ctx);
 
         if ctx.input(|input| input.viewport().close_requested())
             && (self.delete_in_progress || self.should_cancel_crop_close())
@@ -1105,7 +1102,6 @@ impl eframe::App for DedicatedImageViewerApp {
             self.try_show_cached_current(ctx);
         }
         self.handle_shortcuts(ctx);
-        self.sync_window_title(ctx);
         self.poll_copy_current_image();
         self.poll_delete_current_image(ctx);
 
@@ -1174,18 +1170,18 @@ impl eframe::App for DedicatedImageViewerApp {
         }
 
         if self.sequence.entries.is_empty() {
-            self.render_top_bar(ui);
-            self.render_bottom_bar(ui);
+            self.render_header(ui);
+            self.render_status_bar(ui);
             self.render_center(ui);
             return;
         }
 
-        // Skip top_bar and filmstrip rendering until first texture is ready.
-        // This isolates whether layout churn during startup is causing the visual artifact.
+        // Skip the header and filmstrip until the first texture is
+        // ready, so layout churn during startup cannot flash in the window.
         if self.viewport_revealed {
-            self.render_top_bar(ui);
+            self.render_header(ui);
         }
-        self.render_bottom_bar(ui);
+        self.render_status_bar(ui);
         if self.viewport_revealed {
             self.render_filmstrip(ui);
         }
@@ -1205,11 +1201,6 @@ fn take_copy_shortcut(input: &mut egui::InputState) -> bool {
     } else {
         input.key_pressed(egui::Key::C) && input.modifiers.ctrl
     }
-}
-
-fn paths_eq_case_insensitive(a: &std::path::Path, b: &std::path::Path) -> bool {
-    a.to_string_lossy()
-        .eq_ignore_ascii_case(&b.to_string_lossy())
 }
 
 #[cfg(test)]
