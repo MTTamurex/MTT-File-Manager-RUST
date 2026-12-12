@@ -5,7 +5,7 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Component, Path, Prefix};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, HANDLE};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, HANDLE, MAX_PATH};
 use windows::Win32::Globalization::{
     CompareStringOrdinal, CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN,
 };
@@ -108,6 +108,22 @@ fn wide_path(path: &Path) -> std::io::Result<Vec<u16>> {
         .collect())
 }
 
+/// The batch worker uses the shell's undo-capable rename except for case-only
+/// changes, which use extended paths with MoveFileExW.
+pub(crate) fn batch_rename_path_lengths_supported(source: &Path, destination: &Path) -> bool {
+    let paths = [source, destination];
+    if paths
+        .iter()
+        .all(|path| path.as_os_str().encode_wide().count() < MAX_PATH as usize)
+    {
+        return true;
+    }
+    is_case_only_rename(source, destination)
+        && paths
+            .iter()
+            .all(|path| wide_path(path).is_ok_and(|wide| wide.len() <= 32_767))
+}
+
 /// Resolves the spelling of a single directory entry without following links.
 fn stored_name(path: &Path) -> io::Result<OsString> {
     let path = wide_path(path)?;
@@ -129,6 +145,11 @@ fn stored_name(path: &Path) -> io::Result<OsString> {
         .next()
         .unwrap_or_default();
     Ok(OsString::from_wide(name))
+}
+
+pub(crate) fn batch_rename_source_available(source: &Path) -> bool {
+    // Rename the directory entry itself, including a link whose target is missing.
+    source.symlink_metadata().is_ok()
 }
 
 pub(crate) fn rename_destination_unavailable(source: &Path, destination: &Path) -> bool {

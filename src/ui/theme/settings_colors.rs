@@ -25,6 +25,8 @@ pub struct SettingsColors {
     pub accent: Color32,
     /// Caution text and badges (experimental features, irreversible actions).
     pub warning: Color32,
+    pub success: Color32,
+    pub error: Color32,
 }
 
 pub fn settings_colors(ctx: &Context) -> SettingsColors {
@@ -84,6 +86,12 @@ pub fn settings_colors(ctx: &Context) -> SettingsColors {
         secondary,
         accent,
         warning,
+        success: if dark {
+            Color32::from_rgb(115, 215, 155)
+        } else {
+            Color32::from_rgb(24, 111, 64)
+        },
+        error: ctx.global_style().visuals.error_fg_color,
     }
 }
 

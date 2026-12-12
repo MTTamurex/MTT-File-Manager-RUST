@@ -9,6 +9,7 @@ use windows::Win32::Foundation::HWND;
 use crate::domain::organizer_operation::OrganizerOperationId;
 use crate::domain::organizer_rule::OrganizerConflictPolicy;
 mod batch_outcome;
+mod batch_rename;
 mod cleanup;
 mod clipboard_file;
 pub(crate) use cleanup::CleanupDeleteItem;
@@ -882,7 +883,7 @@ fn run_file_operation_loop(
                     handlers::handle_rename(path, new_name, hwnd, &result_sender);
                 }
                 FileOperationRequest::RenameBatch { renames, hwnd } => {
-                    handlers::handle_rename_batch(renames, hwnd, &result_sender);
+                    batch_rename::handle_rename_batch(renames, hwnd, &result_sender);
                     return CompletionBehavior::SendFinishedNoRefresh;
                 }
                 FileOperationRequest::Copy {

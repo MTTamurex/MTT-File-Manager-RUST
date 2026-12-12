@@ -1,8 +1,51 @@
-use eframe::egui::{Pos2, Rect};
+use super::{settings_ui, SettingsIcon};
+use eframe::egui::{self, Pos2, Rect};
+use rust_i18n::t;
 use std::path::PathBuf;
 
 const AUTO_SCROLL_MARGIN: f32 = 30.0;
 const AUTO_SCROLL_SPEED: f32 = 8.0;
+
+pub(super) fn handle(ui: &mut egui::Ui, rect: Rect, id: egui::Id) -> egui::Response {
+    let label = t!("batch_rename.reorder");
+    let response = ui
+        .interact(rect, id, egui::Sense::click_and_drag())
+        .on_hover_cursor(egui::CursorIcon::Grab)
+        .on_hover_text(label.as_ref());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label.as_ref())
+    });
+    let colors = crate::ui::theme::settings_colors(ui.ctx());
+    let color = if response.hovered() || response.has_focus() {
+        colors.accent
+    } else {
+        colors.secondary
+    };
+    settings_ui::paint_icon(ui.painter(), SettingsIcon::Grip, rect.center(), 16.0, color);
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            3.0,
+            egui::Stroke::new(1.0, color),
+            egui::StrokeKind::Inside,
+        );
+    }
+    response
+}
+
+pub(super) fn keyboard_offset(ui: &mut egui::Ui) -> isize {
+    let (up, down) = ui.input_mut(|input| {
+        (
+            input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+            input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+        )
+    });
+    if up || down {
+        // egui determines directional focus before widgets consume key events.
+        ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+    }
+    down as isize - up as isize
+}
 
 pub(super) fn scroll_delta(pointer: Pos2, viewport: Rect) -> f32 {
     if !viewport.is_positive() || !viewport.contains(pointer) {
@@ -46,6 +89,44 @@ pub(super) fn finish_drop(
 mod tests {
     use super::*;
     use eframe::egui::{pos2, vec2};
+
+    #[test]
+    fn reorder_key_keeps_focus_on_the_handle() {
+        let ctx = settings_ui::context_with_icon_font();
+        let first = egui::Id::new("first_handle");
+        let second = egui::Id::new("second_handle");
+        let render_handles = |ui: &mut egui::Ui| {
+            let (first_rect, _) = ui.allocate_exact_size(vec2(24.0, 30.0), egui::Sense::hover());
+            let (second_rect, _) = ui.allocate_exact_size(vec2(24.0, 30.0), egui::Sense::hover());
+            let focused = handle(ui, first_rect, first).has_focus();
+            handle(ui, second_rect, second);
+            if focused {
+                keyboard_offset(ui)
+            } else {
+                0
+            }
+        };
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            render_handles(ui);
+        });
+        ctx.memory_mut(|memory| memory.request_focus(first));
+        for _ in 0..2 {
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::ArrowDown,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+                |ui| assert_eq!(render_handles(ui), 1),
+            );
+            assert_eq!(ctx.memory(|memory| memory.focused()), Some(first));
+        }
+    }
 
     #[test]
     fn short_viewport_scrolls_toward_the_nearer_edge() {

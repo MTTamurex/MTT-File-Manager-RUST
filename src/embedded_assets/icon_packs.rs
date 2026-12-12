@@ -125,6 +125,8 @@ icon_packs!(
     "view_miller",
     "vol_high",
     "vol_mute",
+    "grip",
+    "warning",
     // File types.
     "file",
     "file_archive",

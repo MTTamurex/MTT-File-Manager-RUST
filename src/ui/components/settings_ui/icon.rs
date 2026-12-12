@@ -40,6 +40,7 @@ settings_icons! {
     Archive => "compress", "\u{ea48}"; // archive-line
     Calendar => "calendar", "\u{eb27}"; // calendar-line
     CheckCircle => "check_circle", "\u{eb81}"; // checkbox-circle-line
+    Close => "close", "\u{eb99}"; // close-line
     Columns => "view_columns", "\u{ee8d}"; // layout-column-line
     Copy => "copy", "\u{ecd5}"; // file-copy-line
     Cpu => "cpu", "\u{ebf0}"; // cpu-line
@@ -55,6 +56,7 @@ settings_icons! {
     Folders => "folders", "\u{ed8a}"; // folders-line
     Font => "file_font", "\u{ed8d}"; // font-size
     Grid => "view_grid", "\u{ee90}"; // layout-grid-line
+    Grip => "grip", "\u{f38f}"; // draggable
     Home => "home", "\u{ee1d}"; // home-4-line
     Image => "image", "\u{ee4b}"; // image-line
     Info => "info", "\u{ee59}"; // information-line
@@ -66,10 +68,13 @@ settings_icons! {
     Message => "message", "\u{eb51}"; // chat-3-line
     Minimize => "minimize_2", "\u{ee4d}"; // inbox-archive-line
     Palette => "palette", "\u{efc5}"; // palette-line
+    Pause => "pause", "\u{efd8}"; // pause-line
     Pin => "pin", "\u{f039}"; // pushpin-line
     Play => "play", "\u{f009}"; // play-circle-line
     RecycleBin => "recycle_bin", "\u{f05e}"; // recycle-line
     Refresh => "refresh", "\u{f064}"; // refresh-line
+    Rename => "rename", "\u{ec86}"; // edit-line
+    Sort => "sort", "\u{ea74}"; // arrow-up-down-line
     ShieldCheck => "shield_check", "\u{f100}"; // shield-check-line
     Sidebar => "sidebar_left_panel", "\u{ee94}"; // layout-left-line
     Sliders => "properties", "\u{ec9d}"; // equalizer-line
@@ -79,6 +84,7 @@ settings_icons! {
     Terminal => "terminal", "\u{f1f6}"; // terminal-box-line
     Transfer => "transfer", "\u{ea62}"; // arrow-left-right-line
     Video => "videos", "\u{f282}"; // video-line
+    Warning => "warning", "\u{ea21}"; // alert-line
     Zap => "zap", "\u{ed3d}"; // flashlight-line
 }
 

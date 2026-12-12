@@ -20,11 +20,12 @@ mod row;
 mod style;
 pub use badge::Badge;
 pub use choice_list::{choice_list, choice_list_with_details};
+pub(crate) use group::use_card_control_colors;
 pub use group::{Card, Group};
 pub use headers::section_header;
 #[cfg(test)]
 pub(crate) use icon::context_with_icon_font;
-pub use icon::{icon_button, SettingsIcon};
+pub use icon::{icon_button, icon_tile, paint_icon, SettingsIcon};
 pub use nav::nav_item;
 pub use row::{hint, warning_hint, SettingRow};
 pub(crate) use style::SPACE_MD;
@@ -312,28 +313,22 @@ fn paint_switch(ui: &mut egui::Ui, track: Rect, on: bool, hovered: bool) {
 
 /// Text input styled for use inside cards (visible fill + border on any background).
 pub fn text_edit(ui: &mut egui::Ui, width: f32, text: &mut String) -> egui::Response {
-    let dark_mode = ui.visuals().dark_mode;
+    text_field(ui, width, egui::TextEdit::singleline(text))
+}
+
+pub fn text_field(ui: &mut egui::Ui, width: f32, field: egui::TextEdit<'_>) -> egui::Response {
     ui.scope(|ui| {
-        let input_fill =
-            theme::current_palette(ui.ctx()).map_or(Color32::from_gray(43), |p| p.input);
-        let border = theme::palette::border(ui.ctx(), Color32::from_gray(85));
-        let widget = &mut ui.visuals_mut().widgets.inactive;
-        widget.bg_fill = if dark_mode {
-            input_fill
-        } else {
-            Color32::from_rgb(247, 247, 247)
-        };
-        widget.bg_stroke = Stroke::new(
-            1.0,
-            if dark_mode {
-                border
-            } else {
-                Color32::from_gray(208)
-            },
-        );
-        ui.add_sized(Vec2::new(width, 26.0), egui::TextEdit::singleline(text))
+        let height = ui.spacing().interact_size.y.max(26.0);
+        use_text_field_colors(ui);
+        ui.add_sized([width, height], field)
     })
     .inner
+}
+
+pub(crate) fn use_text_field_colors(ui: &mut egui::Ui) {
+    let colors = theme::settings_colors(ui.ctx());
+    ui.visuals_mut().text_edit_bg_color = Some(theme::input_bg_color(ui.ctx()));
+    ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, colors.card_border);
 }
 
 /// Title of a block inside a card (rule form, history, conflicts).

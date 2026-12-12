@@ -8,6 +8,7 @@ mod rename_paths;
 mod search_delete;
 mod shfile_ops;
 pub(crate) use rename_paths::{
+    batch_rename_path_lengths_supported, batch_rename_source_available,
     directory_is_case_sensitive, rename_destination_unavailable, RenameDestinationKey,
 };
 pub(crate) use shfile_ops::rename_to_with_shell_after_destination_check;

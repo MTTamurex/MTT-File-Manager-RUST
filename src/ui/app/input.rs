@@ -477,17 +477,17 @@ pub fn handle_input(app: &mut ImageViewerApp, ctx: &egui::Context) {
             super::quick_search::handle_quick_search(app, ctx);
         }
     } else {
-        // During rename or batch-rename modal: ESC cancels the operation
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            if app.batch_rename_state.is_some() {
-                app.batch_rename_state = None;
-            } else if app.pending_drag_move_confirmation.is_some() {
-                app.cancel_pending_drag_move();
-            } else if app.sidebar_folder_rename.is_some() {
-                app.cancel_sidebar_folder_rename();
-            } else {
-                app.renaming_state = None;
-                app.focus_rename = false;
+            // Batch Rename handles Escape itself so its popups can close first.
+            if app.batch_rename_state.is_none() {
+                if app.pending_drag_move_confirmation.is_some() {
+                    app.cancel_pending_drag_move();
+                } else if app.sidebar_folder_rename.is_some() {
+                    app.cancel_sidebar_folder_rename();
+                } else {
+                    app.renaming_state = None;
+                    app.focus_rename = false;
+                }
             }
             user_active = true;
         }

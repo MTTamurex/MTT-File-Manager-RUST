@@ -89,6 +89,7 @@ in `src/embedded_assets/icon_packs.rs`; a missing file fails the build.
 | `folder_new` | `folder-plus` | `folder-plus` | `folder_add` | `folder-plus` | `add-folder` |
 | `folders` | `folders` | `folders` | `folder_multiple` | `folders` | `folders` |
 | `group` | `layers` | `stack` | `group_list` | `stack-2` | `layers-minimalistic` |
+| `grip` | `grip-vertical` | `dots-six-vertical` | `re_order_dots_vertical` | `grip-vertical` | `menu-dots-vertical` |
 | `headphones` | `headphones` | `headphones` | `headphones` | `headphones` | `headphones-round` |
 | `home` | `house` | `house` | `home` | `home` | `home` |
 | `image` | `image` | `image` | `image` | `photo` | `gallery` |
@@ -138,4 +139,5 @@ in `src/embedded_assets/icon_packs.rs`; a missing file fails the build.
 | `view_miller` | `columns-4` | `kanban` | `panel_left_text` | `layout-columns` | `columns-4` |
 | `vol_high` | `volume-2` | `speaker-high` | `speaker_2` | `volume` | `volume-loud` |
 | `vol_mute` | `volume-x` | `speaker-x` | `speaker_mute` | `volume-off` | `volume-cross` |
+| `warning` | `triangle-exclamation-point` | `warning` | `warning` | `alert-triangle` | `danger-triangle` |
 | `zap` | `zap` | `lightning` | `flash` | `bolt` | `bolt` |

@@ -83,7 +83,7 @@ impl Card<'_> {
 
 /// Widgets keep egui's fill, which some themes share with the card itself;
 /// give them a fill that stands out from the card.
-fn use_card_control_colors(ui: &mut egui::Ui, colors: &theme::SettingsColors) {
+pub(crate) fn use_card_control_colors(ui: &mut egui::Ui, colors: &theme::SettingsColors) {
     let widgets = &mut ui.visuals_mut().widgets;
     for (widget, fill) in [
         (&mut widgets.inactive, colors.control),
