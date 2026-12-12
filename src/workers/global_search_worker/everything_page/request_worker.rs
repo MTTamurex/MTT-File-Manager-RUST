@@ -261,7 +261,7 @@ mod tests {
     }
 
     #[test]
-    fn everything_publishes_hundreds_of_rows_in_one_response() {
+    fn everything_publishes_the_first_page_before_loading_the_rest() {
         let (send, receive) = mpsc::channel();
         let mut job = everything_job();
         let result = |index| mtt_search_protocol::SearchResultItem {
@@ -287,22 +287,31 @@ mod tests {
             &send,
             &eframe::egui::Context::default(),
         ));
-        assert!(matches!(
-            receive.try_recv().unwrap(),
-            GlobalSearchResponse::EverythingProgress { .. }
-        ));
+        // The first rows reach the UI as soon as Everything answers.
         assert!(matches!(
             receive.try_recv().unwrap(),
             GlobalSearchResponse::Results {
                 source: SearchSource::Everything,
                 items,
                 offset: 0,
-                limit: MAX_SEARCH_RESULTS,
+                next_page: Some(_),
+                prefetching: true,
+                ..
+            } if items.len() == 3
+        ));
+        // The rest follows after them, without the duplicate.
+        assert!(matches!(
+            receive.try_recv().unwrap(),
+            GlobalSearchResponse::Results {
+                source: SearchSource::Everything,
+                items,
+                offset: 3,
+                limit,
                 next_page: None,
                 total_matches: Some(750),
                 prefetching: false,
                 ..
-            } if items.len() == 750
+            } if items.len() == 747 && limit == MAX_SEARCH_RESULTS - 3
         ));
         assert!(receive.try_recv().is_err());
     }
@@ -335,7 +344,7 @@ mod tests {
                 &send,
                 &eframe::egui::Context::default(),
             ));
-            let _progress = receive.try_recv().unwrap();
+            let _first_page = receive.try_recv().unwrap();
             match receive.try_recv().unwrap() {
                 GlobalSearchResponse::Results {
                     total_matches,
@@ -377,7 +386,11 @@ mod tests {
         assert_eq!(job.source, SearchSource::MttFallback(Unavailable::Missing));
         assert!(matches!(
             receive.try_recv().unwrap(),
-            GlobalSearchResponse::EverythingProgress { .. }
+            GlobalSearchResponse::Results {
+                offset: 25,
+                prefetching: true,
+                ..
+            }
         ));
         assert!(matches!(
             receive.try_recv().unwrap(),

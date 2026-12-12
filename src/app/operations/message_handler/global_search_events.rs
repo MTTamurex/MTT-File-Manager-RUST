@@ -55,6 +55,7 @@ impl ImageViewerApp {
                     trace,
                     cancellation,
                 } => {
+                    let page_len = items.len() as u32;
                     // Only apply if the query still matches (user may have typed more)
                     if !cancellation.is_cancelled() && query == self.global_search.query {
                         if source == SearchSource::Everything
@@ -116,7 +117,9 @@ impl ImageViewerApp {
                             self.global_search.in_flight_query = None;
                             self.global_search.in_flight_started_at = None;
                         }
-                        self.global_search.requested_offset = offset;
+                        // Where the next page starts: once a page of this query
+                        // arrived, its rows are current, not a refreshing list.
+                        self.global_search.requested_offset = offset.saturating_add(page_len);
                         self.global_search.requested_limit = limit;
                         self.global_search.next_page = next_page;
                         self.global_search.result_source = Some(source);

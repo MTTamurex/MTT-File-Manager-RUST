@@ -111,16 +111,11 @@ fn index_names(query: &NameQuery) -> String {
         .map(|alternative| {
             let mut runs: Vec<_> = alternative
                 .into_iter()
-                .flat_map(necessary_literal_runs)
+                .flat_map(literal_run_terms)
                 .collect();
             runs.sort_unstable();
             runs.dedup();
-            (!runs.is_empty()).then(|| {
-                runs.iter()
-                    .map(|run| format!("\"{run}\""))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
+            (!runs.is_empty()).then(|| runs.join(" "))
         })
         .collect::<Option<Vec<_>>>()
     else {
@@ -139,10 +134,77 @@ fn index_names(query: &NameQuery) -> String {
     branches.join("|")
 }
 
+/// Everything matches case-insensitively, but two characters lowercase to
+/// ASCII that Everything does not fold: the Kelvin sign to `k`, and dotted
+/// capital I to `i` + a combining dot (which can only satisfy a trailing `i`).
+/// Each literal run becomes an exact term listing those spellings, so
+/// Everything returns only real candidates.
+const KELVIN_SIGN: char = '\u{212A}';
+const DOTTED_CAPITAL_I: char = '\u{130}';
+/// Above this many spellings a run is weakened instead (see
+/// `necessary_literal_runs`): still correct, only less selective.
+const MAX_RUN_SPELLINGS: usize = 16;
+
+fn literal_run_terms(text: &str) -> Vec<String> {
+    text.split(|c: char| !is_literal_char(c))
+        .filter(|run| !run.is_empty())
+        .flat_map(|run| match run_spellings(run) {
+            Some(spellings) => vec![quoted_union(&spellings)],
+            None => necessary_literal_runs(run)
+                .map(|run| format!("\"{run}\""))
+                .collect(),
+        })
+        .collect()
+}
+
+fn is_literal_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '(' | ')')
+}
+
+/// Every spelling whose lowercase contains `run`, or `None` when there are
+/// more than `MAX_RUN_SPELLINGS`.
+fn run_spellings(run: &str) -> Option<Vec<String>> {
+    let last = run.chars().count().saturating_sub(1);
+    let mut spellings = vec![String::new()];
+    for (index, c) in run.chars().enumerate() {
+        let alternatives: &[char] = match c {
+            'k' => &['k', KELVIN_SIGN],
+            'i' if index == last => &['i', DOTTED_CAPITAL_I],
+            _ => std::slice::from_ref(&c),
+        };
+        if spellings.len() * alternatives.len() > MAX_RUN_SPELLINGS {
+            return None;
+        }
+        spellings = spellings
+            .iter()
+            .flat_map(|prefix| {
+                alternatives.iter().map(move |alternative| {
+                    let mut spelling = prefix.clone();
+                    spelling.push(*alternative);
+                    spelling
+                })
+            })
+            .collect();
+    }
+    Some(spellings)
+}
+
+fn quoted_union(spellings: &[String]) -> String {
+    let quoted: Vec<_> = spellings
+        .iter()
+        .map(|spelling| format!("\"{spelling}\""))
+        .collect();
+    if quoted.len() == 1 {
+        quoted.concat()
+    } else {
+        format!("<{}>", quoted.join("|"))
+    }
+}
+
 fn necessary_literal_runs(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| {
         // Kelvin sign lowercases to `k`.
-        c == 'k' || !(c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '(' | ')'))
+        c == 'k' || !is_literal_char(c)
     })
     .map(|run| {
         // Dotted capital I lowercases to `i` + a combining dot. It can
@@ -263,13 +325,16 @@ mod tests {
     #[test]
     fn safe_filename_candidates_preserve_alternatives_and_literal_operators() {
         let query = |text| index_names(&NameQuery::new(text));
-        assert_eq!(query("*.mp4; *.mkv"), r#"<".m" "v">|".mp4""#);
+        assert_eq!(query("*.mp4; *.mkv"), "\".mp4\"|<\".mkv\"|\".m\u{212A}v\">");
         assert_eq!(query("red blue;*.pdf"), r#"".pdf"|<"blue" "red">"#);
         assert_eq!(query("report.pdf"), r#""report.pdf""#);
         assert_eq!(query("foo;?"), "");
         assert_eq!(query("AND"), r#""and""#);
         assert_eq!(query("<literal> ext:foo"), r#""ext" "foo" "literal""#);
-        assert_eq!(query("İK"), "");
+        assert_eq!(
+            query("\u{130}\u{212A}"),
+            "<\"i\"|\"\u{130}\"> <\"k\"|\"\u{212A}\">"
+        );
     }
 
     #[test]
@@ -279,11 +344,15 @@ mod tests {
         assert_eq!(query("*.tif;*.tiff"), r#"".tif"|".tiff""#);
         assert!(!NameQuery::new("tif").matches("tİf"));
         assert!(NameQuery::new("ti").matches("tİ"));
-        assert_eq!(query("ti"), r#""t""#);
-        assert_eq!(query("ti*f"), r#""f" "t""#);
-        assert_eq!(query("ii"), r#""i""#);
+        // Exact spellings instead of a weaker candidate: "ti" no longer
+        // asks Everything for every name containing "t".
+        assert_eq!(query("ti"), "<\"ti\"|\"t\u{130}\">");
+        assert_eq!(query("ti*f"), "\"f\" <\"ti\"|\"t\u{130}\">");
+        assert_eq!(query("ii"), "<\"ii\"|\"i\u{130}\">");
         assert!(NameQuery::new("ii").matches("iİ"));
-        assert_eq!(query("sketch"), r#""etch" "s""#);
+        assert_eq!(query("sketch"), "<\"sketch\"|\"s\u{212A}etch\">");
+        // Too many spellings: the run is weakened, as before.
+        assert_eq!(query("kkkkkab"), "\"ab\"");
         assert!(NameQuery::new("sketch").matches("sKetch"));
     }
 
