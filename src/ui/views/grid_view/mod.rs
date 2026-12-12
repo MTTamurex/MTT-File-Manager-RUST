@@ -506,13 +506,13 @@ pub fn render_grid_view(
         );
     }
 
-    scroll::render_custom_scrollbar(
+    crate::ui::floating_scrollbar::show(
         ui,
+        ui.id().with("scrollbar"),
         viewport_rect,
-        viewport_h,
         total_content_height,
-        current_scroll,
         max_scroll,
+        current_scroll,
         ctx.mut_scroll_offset_y,
     );
     let t_after_scrollbar = std::time::Instant::now();

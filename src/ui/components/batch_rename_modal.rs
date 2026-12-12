@@ -118,7 +118,6 @@ fn contents(
     confirming: bool,
     normalize: impl FnOnce(&Path, String) -> String,
 ) -> (bool, bool, bool) {
-    ui.spacing_mut().scroll.floating = false;
     let colors = theme::settings_colors(ui.ctx());
     settings_ui::use_card_control_colors(ui, &colors);
     let item_spacing = ui.spacing().item_spacing.y;

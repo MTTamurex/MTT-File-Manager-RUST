@@ -174,7 +174,6 @@ fn escape_pressed(ctx: &egui::Context) -> bool {
 /// Lays out the dialog inside the window. Returns the footer action and
 /// whether the header's close button was clicked.
 fn contents(ui: &mut egui::Ui, state: &mut FolderExportState) -> (footer::Action, bool) {
-    ui.spacing_mut().scroll.floating = false;
     let colors = crate::ui::theme::settings_colors(ui.ctx());
     crate::ui::components::settings_ui::use_card_control_colors(ui, &colors);
     crate::ui::components::settings_ui::use_text_field_colors(ui);

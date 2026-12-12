@@ -149,8 +149,6 @@ fn table(
     ui.scope(|ui| {
         settings_ui::use_text_field_colors(ui);
         ui.visuals_mut().clip_rect_margin = 0.0;
-        // The scrollbar track blends into the table instead of a dark gutter.
-        ui.visuals_mut().extreme_bg_color = colors.content;
         let widgets = &mut ui.visuals_mut().widgets;
         for widget in [
             &mut widgets.inactive,

@@ -18,8 +18,6 @@ pub(super) fn render(
     if opening {
         scroll = scroll.vertical_scroll_offset(0.0);
     }
-    // The scrollbar track blends into the panel instead of a dark gutter.
-    ui.visuals_mut().extreme_bg_color = theme::settings_colors(ui.ctx()).sidebar;
     scroll
         .show(ui, |ui| {
             egui::Frame::new()

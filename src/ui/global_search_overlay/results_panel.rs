@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use super::actions::{self, ResultAction};
 use super::layout::TOOLBAR_HEIGHT;
 use super::query_dispatch::deadline_reached;
-use super::scrollbar::{self, SCROLLBAR_GAP, SCROLLBAR_WIDTH};
+use super::scrollbar;
 use super::{result_row, results_toolbar, search_status, tagged_results};
 
 const SCROLL_SENSITIVITY: f32 = 5.0;
@@ -177,7 +177,7 @@ pub(super) fn render_results_panel(
     // Reserve space for the scrollbar so rows don't extend underneath it.
     let has_scrollbar = total_content_height > viewport_h;
     let available_w = if has_scrollbar {
-        viewport_rect.width() - SCROLLBAR_WIDTH - SCROLLBAR_GAP - 2.0
+        viewport_rect.width() - crate::ui::floating_scrollbar::LANE_WIDTH
     } else {
         viewport_rect.width()
     };
@@ -321,15 +321,12 @@ pub(super) fn render_results_panel(
         );
     }
 
-    // Custom scrollbar (same as list view).
-    if total_content_height > viewport_h
-        && max_scroll > 0.0
-        && app.global_search.rename_state.is_none()
-    {
-        scrollbar::render_scrollbar(
+    // The list view's scroll bar.
+    if app.global_search.rename_state.is_none() {
+        crate::ui::floating_scrollbar::show(
             ui,
+            ui.id().with("global_search_scrollbar"),
             viewport_rect,
-            viewport_h,
             total_content_height,
             max_scroll,
             current_scroll,

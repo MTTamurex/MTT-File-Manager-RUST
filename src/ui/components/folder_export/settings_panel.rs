@@ -7,8 +7,6 @@ use crate::ui::theme;
 pub(super) fn render(ui: &mut egui::Ui, state: &mut FolderExportState) {
     chrome::panel_title(ui, &t!("export_listing.settings"));
     ui.add_space(8.0);
-    // The scrollbar track blends into the panel instead of a dark gutter.
-    ui.visuals_mut().extreme_bg_color = theme::settings_colors(ui.ctx()).sidebar;
     egui::ScrollArea::vertical()
         .id_salt("export_settings")
         .auto_shrink([false; 2])

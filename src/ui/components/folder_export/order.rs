@@ -30,7 +30,6 @@ pub(super) fn render(ui: &mut egui::Ui, state: &mut FolderExportState) {
         .data(|data| data.get_temp::<f32>(preview_height_id))
         .unwrap_or(80.0);
     let list_height = ui.available_height() - preview_height;
-    ui.visuals_mut().extreme_bg_color = colors.sidebar;
     if list_height >= 3.0 * (ROW_HEIGHT + ROW_GAP) {
         egui::ScrollArea::vertical()
             .id_salt("export_order_list")

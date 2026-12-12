@@ -192,7 +192,6 @@ fn list(
     searching: bool,
 ) -> Option<(usize, bool)> {
     let colors = theme::settings_colors(ui.ctx());
-    ui.visuals_mut().extreme_bg_color = colors.content;
     let mut toggled = None;
     egui::ScrollArea::vertical()
         .id_salt("export_available_columns")
