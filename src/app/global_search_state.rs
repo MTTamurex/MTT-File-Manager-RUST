@@ -259,9 +259,14 @@ pub struct GlobalSearchState {
     /// Saved layout choices; changing them never runs a search.
     pub(crate) view: view_preferences::ViewPreferences,
     pub(crate) highlighter: match_highlight::MatchHighlighter,
+    /// The Everything engine's virtual result list, when it serves the search.
+    pub(crate) everything_view: everything_view::EverythingView,
 }
 
 pub(crate) mod advanced_filters;
+pub(crate) mod everything_view;
+pub(crate) mod row_order;
+pub(crate) use row_order::RowOrder;
 pub(crate) mod match_highlight;
 mod result_refinement;
 pub(crate) mod service_filter;
@@ -423,6 +428,7 @@ impl GlobalSearchState {
             tooltip_thumbnail_inflight: HashSet::new(),
             view: Default::default(),
             highlighter: Default::default(),
+            everything_view: Default::default(),
         }
     }
 
@@ -632,19 +638,14 @@ impl GlobalSearchState {
         self.interaction_target = GlobalSearchInteractionTarget::Results;
     }
 
-    pub fn select_result_range(&mut self, ordered_indices: &[usize], source_index: usize) {
+    pub(crate) fn select_result_range(&mut self, order: &RowOrder, source_index: usize) {
         self.rename_state = None;
         let anchor = self.selection_anchor.or(self.selected_index);
-        let Some(target_position) = ordered_indices.iter().position(|&idx| idx == source_index)
-        else {
+        let Some(target_position) = order.position(source_index) else {
             self.select_single_result(source_index);
             return;
         };
-        let Some(anchor_position) = anchor.and_then(|idx| {
-            ordered_indices
-                .iter()
-                .position(|&candidate| candidate == idx)
-        }) else {
+        let Some(anchor_position) = anchor.and_then(|idx| order.position(idx)) else {
             self.select_single_result(source_index);
             return;
         };
@@ -652,14 +653,54 @@ impl GlobalSearchState {
         let start = anchor_position.min(target_position);
         let end = anchor_position.max(target_position);
         self.selected_indices.clear();
-        self.selected_indices
-            .extend(ordered_indices[start..=end].iter().copied());
+        self.selected_indices.extend(order.range(start..end + 1));
         self.selected_index = Some(source_index);
         self.interaction_target = GlobalSearchInteractionTarget::Results;
     }
 
+    /// The result at `index`: a loaded row of the virtual Everything list, or
+    /// an entry of the local results.
+    pub(crate) fn result(&self, index: usize) -> Option<&mtt_search_protocol::SearchResultItem> {
+        if self.everything_view.is_active() {
+            self.everything_view.row(index).map(|row| &row.item)
+        } else {
+            self.results.get(index)
+        }
+    }
+
+    /// The result showing `path`.
+    pub(crate) fn index_of_path(&self, path: &std::path::Path) -> Option<usize> {
+        if self.everything_view.is_active() {
+            self.everything_view.position_of(path)
+        } else {
+            self.results
+                .iter()
+                .position(|result| std::path::Path::new(&result.full_path) == path)
+        }
+    }
+
+    /// Whether every selected result has its data at hand. A virtual list
+    /// may still be reading some; acting on part of a selection would be
+    /// wrong, so selection actions wait for this.
+    pub(crate) fn selection_loaded(&self) -> bool {
+        !self.everything_view.is_active()
+            || self
+                .selected_indices
+                .iter()
+                .all(|&index| self.everything_view.row(index).is_some())
+    }
+
+    /// How many results the current search has on screen.
+    pub(crate) fn result_count(&self) -> usize {
+        if self.everything_view.is_active() {
+            self.everything_view.total().unwrap_or(0) as usize
+        } else {
+            self.results.len()
+        }
+    }
+
     pub fn retain_valid_result_selection(&mut self) {
-        let result_count = self.results.len();
+        let result_count = self.result_count();
         self.selected_indices.retain(|idx| *idx < result_count);
         if self.selected_index.is_some_and(|idx| idx >= result_count) {
             self.selected_index = self.selected_indices.iter().copied().next();
@@ -1061,7 +1102,7 @@ mod tests {
         );
 
         state.selection_anchor = Some(4);
-        state.select_result_range(&[2, 4, 6, 8, 10], 8);
+        state.select_result_range(&super::RowOrder::from(vec![2, 4, 6, 8, 10]), 8);
         assert_eq!(state.selected_indices, [4, 6, 8].into_iter().collect());
         assert_eq!(state.selected_index, Some(8));
     }

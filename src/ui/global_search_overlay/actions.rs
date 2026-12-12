@@ -17,20 +17,6 @@ pub(super) enum ResultAction {
     CommitRename(PathBuf, String),
 }
 
-#[inline]
-pub(super) fn filtered_contains(filtered_indices: &[usize], source_idx: usize) -> bool {
-    // Linear search: indices are no longer numerically sorted when date
-    // sorting is active, so binary_search would return incorrect results.
-    filtered_indices.contains(&source_idx)
-}
-
-#[inline]
-pub(super) fn filtered_position(filtered_indices: &[usize], source_idx: usize) -> Option<usize> {
-    // Linear search: indices are no longer numerically sorted when date
-    // sorting is active, so binary_search would return incorrect results.
-    filtered_indices.iter().position(|&idx| idx == source_idx)
-}
-
 pub(super) fn normalize_path_for_compare(path: &str) -> String {
     let lower = path.to_lowercase();
     let stripped = lower.strip_prefix(r"\\?\").unwrap_or(&lower);
@@ -136,7 +122,7 @@ pub(crate) fn begin_search_result_rename(app: &mut ImageViewerApp, source_index:
     if app.global_search.selected_indices.len() != 1 {
         return;
     }
-    let Some(result) = app.global_search.results.get(source_index) else {
+    let Some(result) = app.global_search.result(source_index) else {
         return;
     };
     let path = PathBuf::from(&result.full_path);

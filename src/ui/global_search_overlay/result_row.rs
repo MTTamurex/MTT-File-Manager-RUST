@@ -2,7 +2,7 @@
 //! and folder, tag mark, and the Open / Show in folder actions, which appear
 //! on the selected or hovered row.
 
-use crate::app::global_search_state::GlobalSearchInteractionTarget;
+use crate::app::global_search_state::{GlobalSearchInteractionTarget, RowOrder};
 use crate::app::state::ImageViewerApp;
 use crate::domain::file_entry::IconSize;
 use crate::ui::components::settings_ui::{self, SettingsIcon};
@@ -167,12 +167,29 @@ fn action_button(
     response
 }
 
-/// Highlights reproduce the engine's own matching; Everything's regex
-/// engine differs from PCRE2, so its regex results are not highlighted.
+/// Highlights reproduce the engine's own matching. Everything's regex
+/// engine differs from PCRE2, and a virtual Everything list uses Everything's
+/// own syntax, which only matches like MTT for plain words.
 fn highlight_allowed(app: &ImageViewerApp) -> bool {
     let search = &app.global_search;
+    if search.everything_view.is_active() {
+        return super::everything_list::plain_words(search);
+    }
     !(search.search_mode == SearchMode::Regex
         && search.result_source == Some(SearchSource::Everything))
+}
+
+/// A quiet bar where the name of a row being read will appear.
+fn paint_placeholder(ui: &egui::Ui, row_rect: egui::Rect, compact: bool) {
+    let colors = theme::settings_colors(ui.ctx());
+    let content = row_rect.shrink2(egui::vec2(PADDING_X, 0.0));
+    let height = if compact { 8.0 } else { 10.0 };
+    let bar = egui::Rect::from_min_size(
+        egui::pos2(content.left(), content.center().y - height / 2.0),
+        egui::vec2((content.width() * 0.45).max(40.0), height),
+    );
+    ui.painter()
+        .rect_filled(bar, height / 2.0, colors.separator);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -181,7 +198,7 @@ pub(super) fn render_result_row(
     app: &mut ImageViewerApp,
     ctx: &egui::Context,
     source_idx: usize,
-    ordered_indices: &[usize],
+    ordered_indices: &RowOrder,
     row_rect: egui::Rect,
     hover_color: egui::Color32,
     icon_request_budget: &mut usize,
@@ -189,7 +206,7 @@ pub(super) fn render_result_row(
     activate_result: &mut Option<ResultAction>,
 ) {
     let Some((full_path, result_name, is_dir, size)) =
-        app.global_search.results.get(source_idx).map(|result| {
+        app.global_search.result(source_idx).map(|result| {
             (
                 result.full_path.clone(),
                 result.name.clone(),
@@ -198,6 +215,10 @@ pub(super) fn render_result_row(
             )
         })
     else {
+        // A virtual row whose page is still being read.
+        if app.global_search.everything_view.is_active() {
+            paint_placeholder(ui, row_rect, app.global_search.view.compact_rows);
+        }
         return;
     };
     let compact = app.global_search.view.compact_rows;

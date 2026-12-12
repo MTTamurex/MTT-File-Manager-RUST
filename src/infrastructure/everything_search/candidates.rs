@@ -413,6 +413,7 @@ mod tests {
             is_dir: false,
             size: Some(32),
             created: Some(100),
+            modified: None,
         };
         let mut filters = Filters {
             created: (Some(100), Some(100)),

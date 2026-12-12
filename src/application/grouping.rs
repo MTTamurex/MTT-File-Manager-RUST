@@ -495,10 +495,10 @@ fn compare_type_groups(left: &TypeGroup, right: &TypeGroup) -> Ordering {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct CivilDate {
-    year: i64,
-    month: i64,
-    day: i64,
+pub(crate) struct CivilDate {
+    pub(crate) year: i64,
+    pub(crate) month: i64,
+    pub(crate) day: i64,
 }
 
 impl CivilDate {
@@ -507,7 +507,8 @@ impl CivilDate {
     }
 }
 
-fn unix_to_local_date(timestamp: u64) -> Option<CivilDate> {
+/// The local calendar date of a Unix timestamp.
+pub(crate) fn unix_to_local_date(timestamp: u64) -> Option<CivilDate> {
     let ticks = timestamp
         .checked_mul(HUNDRED_NS_PER_SEC)?
         .checked_add(UNIX_TO_FILETIME_TICKS)?;

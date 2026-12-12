@@ -69,6 +69,9 @@ pub(super) fn clear_while_empty(search: &mut GlobalSearchState) {
     if !search.query.is_empty() {
         return;
     }
+    if search.everything_view.is_active() {
+        search.everything_view.stop();
+    }
     search.regex_error = None;
     search.result_source = None;
     search.release_transient_results();
@@ -177,6 +180,9 @@ pub(super) fn dispatch_if_due(search: &mut GlobalSearchState, ctx: &egui::Contex
     }
 
     search.clear_result_selection();
+    if super::everything_list::try_start(search, ctx) {
+        return;
+    }
     if search.uses_everything_regex()
         && matches!(search.result_source, Some(SearchSource::MttFallback(_)))
     {
@@ -229,6 +235,8 @@ mod tests {
         let (_, responses) = std::sync::mpsc::channel();
         let mut search = GlobalSearchState::new(sender, responses);
         search.engine = SearchEngine::Everything;
+        // App tags keep Everything on the loaded list, filtered by the app.
+        search.tag_filter = GlobalSearchTagFilter::Any;
         search.query = "different".into();
         search.result_source = Some(SearchSource::Everything);
         search.scroll_offset_y = 120.0;
@@ -256,6 +264,30 @@ mod tests {
         search.time_out_search();
         assert!(search.results.is_empty());
         assert!(!search.refreshing_everything_results());
+    }
+
+    #[test]
+    fn everything_alone_serves_a_search_as_a_virtual_list() {
+        let (sender, requests) = std::sync::mpsc::channel();
+        let (_, responses) = std::sync::mpsc::channel();
+        let mut search = GlobalSearchState::new(sender, responses);
+        search.engine = SearchEngine::Everything;
+        search.query = "gi".into();
+
+        schedule_typed_query(&mut search, Instant::now());
+        dispatch_if_due(&mut search, &egui::Context::default());
+
+        assert!(search.everything_view.is_active());
+        assert_eq!(search.result_source, Some(SearchSource::Everything));
+        assert!(search.loading);
+        // The paged engine worker is not involved.
+        assert!(requests.try_recv().is_err());
+
+        search.engine = SearchEngine::Mtt;
+        schedule_typed_query(&mut search, Instant::now());
+        dispatch_if_due(&mut search, &egui::Context::default());
+        assert!(!search.everything_view.is_active());
+        assert!(requests.try_recv().is_ok());
     }
 
     #[test]

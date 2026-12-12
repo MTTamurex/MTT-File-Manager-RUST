@@ -29,7 +29,10 @@ fn count_text(search: &GlobalSearchState, shown: usize) -> Option<String> {
     if search.query.is_empty() || (shown == 0 && search.results.is_empty()) {
         return None;
     }
-    Some(if search.refreshing_everything_results() {
+    Some(if search.everything_view.is_active() {
+        // Everything's count is the whole list: no "of" total to add.
+        t!("search.results_count_partial", shown = shown).into_owned()
+    } else if search.refreshing_everything_results() {
         t!("search.searching").into_owned()
     } else if search.regex_error == Some(RegexSearchError::TimedOut) {
         t!("search.regex_timed_out").into_owned()

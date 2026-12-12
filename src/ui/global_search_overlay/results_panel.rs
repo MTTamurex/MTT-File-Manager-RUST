@@ -1,3 +1,4 @@
+use crate::app::global_search_state::RowOrder;
 use crate::app::shortcuts::ShortcutAction;
 use crate::app::state::ImageViewerApp;
 use eframe::egui;
@@ -30,14 +31,19 @@ pub(super) fn render_results_panel(
     }
     let rename_active_at_frame_start = app.global_search.rename_state.is_some();
 
-    // Use cached sorted indices to avoid O(N) recomputation every frame.
-    // Take ownership temporarily to avoid cloning; put back at the end.
-    app.global_search.ensure_sorted_indices(
-        app.tag_assignments_normalized.as_ref(),
-        app.tag_assignments_epoch,
-        &app.expanded_global_tag_filter(),
-    );
-    let filtered_indices = std::mem::take(&mut app.global_search.cached_sorted_indices);
+    let filtered_indices = if app.global_search.everything_view.is_active() {
+        // Everything filters and sorts; its rows are shown as they come.
+        RowOrder::Rows(app.global_search.result_count())
+    } else {
+        // Use cached sorted indices to avoid O(N) recomputation every frame.
+        // Take ownership temporarily to avoid cloning; put back at the end.
+        app.global_search.ensure_sorted_indices(
+            app.tag_assignments_normalized.as_ref(),
+            app.tag_assignments_epoch,
+            &app.expanded_global_tag_filter(),
+        );
+        RowOrder::Indices(std::mem::take(&mut app.global_search.cached_sorted_indices))
+    };
     let context_menu_open = app.context_menu.is_open;
     let refreshing = app.global_search.refreshing_everything_results();
 
@@ -71,7 +77,7 @@ pub(super) fn render_results_panel(
         if let Some(state) = search_status::empty_state(search, waiting, waiting_visible) {
             search_status::render(ui, list_rect, state);
         }
-        search.cached_sorted_indices = filtered_indices;
+        search.cached_sorted_indices = filtered_indices.into_indices();
         return;
     }
     app.global_search.empty_results_loading_since = None;
@@ -79,12 +85,12 @@ pub(super) fn render_results_panel(
     app.global_search.retain_valid_result_selection();
     app.global_search
         .selected_indices
-        .retain(|idx| actions::filtered_contains(&filtered_indices, *idx));
+        .retain(|idx| filtered_indices.contains(*idx));
     if app
         .global_search
         .rename_state
         .as_ref()
-        .is_some_and(|rename| !actions::filtered_contains(&filtered_indices, rename.source_index))
+        .is_some_and(|rename| !filtered_indices.contains(rename.source_index))
     {
         app.global_search.rename_state = None;
         app.global_search.interaction_target =
@@ -93,7 +99,7 @@ pub(super) fn render_results_panel(
     if app
         .global_search
         .selected_index
-        .is_some_and(|idx| !actions::filtered_contains(&filtered_indices, idx))
+        .is_some_and(|idx| !filtered_indices.contains(idx))
     {
         app.global_search.selected_index =
             app.global_search.selected_indices.iter().copied().next();
@@ -123,7 +129,7 @@ pub(super) fn render_results_panel(
             let current_filtered_pos = app
                 .global_search
                 .selected_index
-                .and_then(|sel| actions::filtered_position(&filtered_indices, sel));
+                .and_then(|sel| filtered_indices.position(sel));
 
             let page_step = ((viewport_h / row_height).floor() as usize).max(1);
             let new_filtered_pos = if arrow_down {
@@ -149,8 +155,9 @@ pub(super) fn render_results_panel(
                 }
             };
 
-            app.global_search
-                .select_single_result(filtered_indices[new_filtered_pos]);
+            if let Some(index) = filtered_indices.get(new_filtered_pos) {
+                app.global_search.select_single_result(index);
+            }
 
             // Auto-scroll to keep selected item visible.
             let item_top = new_filtered_pos as f32 * row_height;
@@ -203,7 +210,7 @@ pub(super) fn render_results_panel(
         .global_search
         .rename_state
         .as_ref()
-        .and_then(|rename| actions::filtered_position(&filtered_indices, rename.source_index))
+        .and_then(|rename| filtered_indices.position(rename.source_index))
     {
         let item_top = rename_position as f32 * row_height;
         let item_bottom = item_top + row_height;
@@ -259,6 +266,14 @@ pub(super) fn render_results_panel(
     } else {
         (vis_min_row, vis_max_row)
     };
+    if app.global_search.everything_view.is_active() {
+        // Read one screen ahead in both directions, so scrolling finds rows.
+        let screen = ((viewport_h / row_height) as usize).max(1);
+        app.global_search.everything_view.request_rows(
+            render_min_row.saturating_sub(screen)..(render_max_row + screen).min(total_rows),
+        );
+        super::everything_list::pin_selection(&mut app.global_search);
+    }
     let mut icon_request_budget = if is_scrolling { 2usize } else { 6usize };
     let labels = result_row::RowLabels {
         open: t!("search.open_file").into_owned(),
@@ -280,7 +295,7 @@ pub(super) fn render_results_panel(
     // Full row path for both idle and scrolling states. The HDD stutter was
     // coming from metadata and icon churn, not from drawing the widgets.
     for i in render_min_row..render_max_row {
-        let Some(&source_idx) = filtered_indices.get(i) else {
+        let Some(source_idx) = filtered_indices.get(i) else {
             continue;
         };
 
@@ -357,14 +372,14 @@ pub(super) fn render_results_panel(
         let selected_idx = app
             .global_search
             .selected_index
-            .filter(|idx| actions::filtered_contains(&filtered_indices, *idx))
-            .unwrap_or(filtered_indices[0]);
+            .filter(|idx| filtered_indices.contains(*idx))
+            .or(filtered_indices.first())
+            .unwrap_or_default();
         app.global_search.select_single_result(selected_idx);
 
         if let Some(full_path) = app
             .global_search
-            .results
-            .get(selected_idx)
+            .result(selected_idx)
             .filter(|r| !r.is_dir)
             .map(|r| r.full_path.clone())
         {
@@ -386,14 +401,14 @@ pub(super) fn render_results_panel(
         let selected_idx = app
             .global_search
             .selected_index
-            .filter(|idx| actions::filtered_contains(&filtered_indices, *idx))
-            .unwrap_or(filtered_indices[0]);
+            .filter(|idx| filtered_indices.contains(*idx))
+            .or(filtered_indices.first())
+            .unwrap_or_default();
         app.global_search.select_single_result(selected_idx);
 
         if let Some((full_path, is_dir)) = app
             .global_search
-            .results
-            .get(selected_idx)
+            .result(selected_idx)
             .map(|r| (r.full_path.clone(), r.is_dir))
         {
             activate_result = Some(ResultAction::OpenFolder(full_path, is_dir));
@@ -401,7 +416,7 @@ pub(super) fn render_results_panel(
     }
 
     // Restore the taken Vec so the cache is valid for the next frame.
-    app.global_search.cached_sorted_indices = filtered_indices;
+    app.global_search.cached_sorted_indices = filtered_indices.into_indices();
 
     if let Some(action) = activate_result.filter(|_| !refreshing) {
         match action {

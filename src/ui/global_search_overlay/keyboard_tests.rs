@@ -52,8 +52,12 @@ fn search_batch_delete_keeps_origins_and_excludes_hidden_selection() {
                 modifiers,
             }],
             |ctx| {
-                let action =
-                    selection_action(&mut state, &ShortcutBindings::default(), ctx, &[1, 0]);
+                let action = selection_action(
+                    &mut state,
+                    &ShortcutBindings::default(),
+                    ctx,
+                    &RowOrder::from(vec![1, 0]),
+                );
                 let Some(ResultAction::Delete(paths, permanently)) = action else {
                     panic!("expected delete");
                 };
@@ -65,10 +69,13 @@ fn search_batch_delete_keeps_origins_and_excludes_hidden_selection() {
                         PathBuf::from(r"C:\Folder\file.txt")
                     ]
                 );
-                assert!(
-                    selection_action(&mut state, &ShortcutBindings::default(), ctx, &[1, 0])
-                        .is_none()
-                );
+                assert!(selection_action(
+                    &mut state,
+                    &ShortcutBindings::default(),
+                    ctx,
+                    &RowOrder::from(vec![1, 0])
+                )
+                .is_none());
             },
         );
     }
@@ -86,8 +93,12 @@ fn search_batch_copy_and_cut_include_multiple_origins() {
                 egui::Event::Copy
             }],
             |ctx| {
-                let action =
-                    selection_action(&mut state, &ShortcutBindings::default(), ctx, &[0, 1]);
+                let action = selection_action(
+                    &mut state,
+                    &ShortcutBindings::default(),
+                    ctx,
+                    &RowOrder::from(vec![0, 1]),
+                );
                 let paths = match (cut, action) {
                     (true, Some(ResultAction::Cut(paths)))
                     | (false, Some(ResultAction::Copy(paths))) => paths,
@@ -105,7 +116,13 @@ fn search_delete_never_falls_back_to_first_result_without_selection() {
     let mut state = state();
     state.selected_indices.clear();
     frame(egui::Modifiers::SHIFT, vec![egui::Event::Cut], |ctx| {
-        assert!(selection_action(&mut state, &ShortcutBindings::default(), ctx, &[0, 1]).is_none());
+        assert!(selection_action(
+            &mut state,
+            &ShortcutBindings::default(),
+            ctx,
+            &RowOrder::from(vec![0, 1])
+        )
+        .is_none());
     });
 }
 
@@ -114,7 +131,12 @@ fn search_shift_delete_native_event_does_not_cut_files() {
     let mut state = state();
     frame(egui::Modifiers::SHIFT, vec![egui::Event::Cut], |ctx| {
         assert!(matches!(
-            selection_action(&mut state, &ShortcutBindings::default(), ctx, &[0, 1]),
+            selection_action(
+                &mut state,
+                &ShortcutBindings::default(),
+                ctx,
+                &RowOrder::from(vec![0, 1])
+            ),
             Some(ResultAction::Delete(_, true))
         ));
     });
@@ -140,10 +162,46 @@ fn search_file_shortcuts_do_not_escape_focused_filter_text_fields() {
             ..Default::default()
         },
         |ui| {
-            assert!(
-                selection_action(&mut state, &ShortcutBindings::default(), ui.ctx(), &[0, 1])
-                    .is_none()
-            );
+            assert!(selection_action(
+                &mut state,
+                &ShortcutBindings::default(),
+                ui.ctx(),
+                &RowOrder::from(vec![0, 1])
+            )
+            .is_none());
         },
     );
+}
+
+#[test]
+fn virtual_selection_actions_wait_until_every_selected_row_is_loaded() {
+    let (tx, _) = std::sync::mpsc::channel();
+    let (_, rx) = std::sync::mpsc::channel();
+    let mut state = GlobalSearchState::new(tx, rx);
+    state.everything_view =
+        crate::app::global_search_state::everything_view::test_view(5_000, 0..10);
+    // Row 4,000 was selected by range but never scrolled through.
+    state.selected_indices.extend([3, 4_000]);
+    assert!(!state.selection_loaded());
+    let order = RowOrder::Rows(5_000);
+    let key = |key| egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(egui::Modifiers::NONE, vec![key(egui::Key::Delete)], |ctx| {
+        assert!(selection_action(&mut state, &ShortcutBindings::default(), ctx, &order).is_none());
+        // The key is still consumed: it must not reach the main window.
+        assert!(!ctx.input(|input| input.key_pressed(egui::Key::Delete)));
+    });
+    state.selected_indices.remove(&4_000);
+    assert!(state.selection_loaded());
+    frame(egui::Modifiers::NONE, vec![key(egui::Key::Delete)], |ctx| {
+        assert!(matches!(
+            selection_action(&mut state, &ShortcutBindings::default(), ctx, &order),
+            Some(ResultAction::Delete(paths, false)) if paths.len() == 1
+        ));
+    });
 }

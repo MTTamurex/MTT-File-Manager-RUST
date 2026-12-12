@@ -91,8 +91,9 @@ pub(super) fn render(
                             &t!("file_info.date_modified"),
                             &crate::infrastructure::windows::format_date(modified_ts),
                         );
-                        if let Some(created_ts) =
-                            app.global_search.created_ts_for_index(source_index)
+                        if let Some(created_ts) = virtual_row(app, source_index)
+                            .and_then(|row| row.created)
+                            .or_else(|| app.global_search.created_ts_for_index(source_index))
                         {
                             crate::ui::views::file_tooltip::info_row(
                                 ui,
@@ -118,6 +119,10 @@ fn resolve_modified_timestamp(
     source_index: usize,
     full_path: &str,
 ) -> u64 {
+    // A virtual Everything row carries the date from Everything's index.
+    if let Some(modified) = virtual_row(app, source_index).and_then(|row| row.modified) {
+        return modified;
+    }
     if let Some(&cached_ts) = app.global_search.metadata_cache.get(full_path) {
         return cached_ts;
     }
@@ -185,4 +190,12 @@ fn resolve_thumbnail(
         .tooltip_sender
         .send(TooltipRequest::Thumbnail(full_path.to_string()));
     None
+}
+
+fn virtual_row(
+    app: &ImageViewerApp,
+    index: usize,
+) -> Option<&crate::app::global_search_state::everything_view::ViewRow> {
+    let view = &app.global_search.everything_view;
+    view.is_active().then(|| view.row(index)).flatten()
 }

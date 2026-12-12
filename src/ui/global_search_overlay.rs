@@ -13,6 +13,7 @@ mod active_filters;
 mod category_bar;
 pub(crate) mod date_filter;
 mod engine_picker;
+mod everything_list;
 mod filter_panel;
 pub(crate) mod filters;
 mod footer;
@@ -185,6 +186,8 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
                 }
                 filters_before.apply_changes(&mut app.global_search, ctx);
 
+                everything_list::poll(&mut app.global_search);
+                everything_list::follow_sort(&mut app.global_search, ctx);
                 query_dispatch::sync_everything_tags(app);
                 query_dispatch::refilter_if_changed(&mut app.global_search, ctx);
                 // Process this frame's edits and filters before dispatch.

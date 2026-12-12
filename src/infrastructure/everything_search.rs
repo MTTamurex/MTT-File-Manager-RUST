@@ -1,8 +1,9 @@
 //! Optional Everything index, queried in the interactive user's session.
 mod candidates;
-mod protocol;
+pub(crate) mod protocol;
 mod regex_prefilter;
 mod transport;
+pub(crate) mod window;
 
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -189,7 +190,10 @@ fn search_instance(
             instance,
             query,
             raw_offset,
-            filters.created != (None, None),
+            protocol::Fields {
+                created: filters.created != (None, None),
+                modified: false,
+            },
             Instant::now() + batch_timeout(pattern.mode),
             &cancelled,
         )?;

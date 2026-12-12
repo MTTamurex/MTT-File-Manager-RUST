@@ -12,16 +12,62 @@ pub(super) const IS_DB_LOADED: usize = 401;
 const FULL_PATH_AND_FILE_NAME: u32 = 4;
 const SIZE: u32 = 0x0000_0010;
 const DATE_CREATED: u32 = 0x0000_0020;
+const DATE_MODIFIED: u32 = 0x0000_0040;
 const REQUEST_FLAGS: u32 = FULL_PATH_AND_FILE_NAME | SIZE;
-fn request_flags(created: bool) -> u32 {
-    if created {
-        REQUEST_FLAGS | DATE_CREATED
-    } else {
-        REQUEST_FLAGS
+const ITEM_FOLDER: u32 = 1;
+/// 1970-01-01 as a FILETIME: 100 ns ticks since 1601-01-01.
+const UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
+
+/// Optional columns requested with every item, after its path and size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Fields {
+    pub(crate) created: bool,
+    pub(crate) modified: bool,
+}
+
+impl Fields {
+    fn flags(self) -> u32 {
+        let mut flags = REQUEST_FLAGS;
+        if self.created {
+            flags |= DATE_CREATED;
+        }
+        if self.modified {
+            flags |= DATE_MODIFIED;
+        }
+        flags
+    }
+
+    fn date_bytes(self) -> usize {
+        8 * (usize::from(self.created) + usize::from(self.modified))
     }
 }
-const ITEM_FOLDER: u32 = 1;
-const NAME_ASCENDING: u32 = 1;
+
+/// Orders Everything sorts natively (`EVERYTHING_IPC_SORT_*`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum Sort {
+    #[default]
+    NameAscending,
+    NameDescending,
+    ModifiedAscending,
+    ModifiedDescending,
+}
+
+impl Sort {
+    fn code(self) -> u32 {
+        match self {
+            Self::NameAscending => 1,
+            Self::NameDescending => 2,
+            Self::ModifiedAscending => 13,
+            Self::ModifiedDescending => 14,
+        }
+    }
+}
+
+fn filetime_to_unix(ticks: u64) -> Option<u64> {
+    ticks
+        .checked_sub(UNIX_EPOCH_TICKS)
+        .map(|ticks| ticks / 10_000_000)
+}
 const REGEX: u32 = 0x0000_0008;
 const HEADER_LEN: usize = 20;
 const ITEM_LEN: usize = 8;
@@ -34,6 +80,7 @@ pub(super) struct Entry {
     pub is_dir: bool,
     pub size: Option<u64>,
     pub created: Option<u64>,
+    pub modified: Option<u64>,
 }
 
 pub(super) struct Batch {
@@ -49,7 +96,8 @@ pub(super) fn encode_query(
     query: SearchPattern<'_>,
     offset: u32,
     count: u32,
-    created: bool,
+    fields: Fields,
+    sort: Sort,
 ) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(30 + query.text.len() * 2);
     let search_flags = match query.mode {
@@ -62,8 +110,8 @@ pub(super) fn encode_query(
         search_flags, // match filenames, case insensitive by default
         offset,
         count,
-        request_flags(created),
-        NAME_ASCENDING,
+        fields.flags(),
+        sort.code(),
     ] {
         bytes.extend(word.to_le_bytes());
     }
@@ -77,7 +125,8 @@ pub(super) fn decode_batch(
     bytes: &[u8],
     requested_offset: u32,
     requested_count: u32,
-    created: bool,
+    fields: Fields,
+    sort: Sort,
 ) -> Option<Batch> {
     let word = |offset: usize| {
         Some(u32::from_le_bytes(
@@ -88,7 +137,7 @@ pub(super) fn decode_batch(
     let count = word(4)?;
     let offset = word(8)?;
     let flags = word(12)?;
-    let sort = word(16)?;
+    let reply_sort = word(16)?;
     if count == 0 && requested_offset >= total {
         return Some(Batch {
             entries: Vec::new(),
@@ -101,8 +150,8 @@ pub(super) fn decode_batch(
         || count == 0
         || count > requested_count
         || next > total
-        || flags != request_flags(created)
-        || sort != NAME_ASCENDING
+        || flags != fields.flags()
+        || reply_sort != sort.code()
     {
         return None;
     }
@@ -121,7 +170,7 @@ pub(super) fn decode_batch(
         if length > 32_767 {
             return None;
         }
-        remaining = remaining.checked_sub(6 + length * 2 + 8 + usize::from(created) * 8)?;
+        remaining = remaining.checked_sub(6 + length * 2 + 8 + fields.date_bytes())?;
         let text_start = start.checked_add(4)?;
         let text_end = text_start.checked_add(length.checked_mul(2)?)?;
         let text = bytes.get(text_start..text_end)?;
@@ -135,14 +184,19 @@ pub(super) fn decode_batch(
                 .try_into()
                 .ok()?,
         );
-        let created = if created {
-            let start = size_start.checked_add(8)?;
-            u64::from_le_bytes(bytes.get(start..start.checked_add(8)?)?.try_into().ok()?)
-                .checked_sub(116_444_736_000_000_000)
-                .map(|ticks| ticks / 10_000_000)
-        } else {
-            None
+        let mut date_start = size_start.checked_add(8)?;
+        let mut date = |wanted: bool| -> Option<Option<u64>> {
+            if !wanted {
+                return Some(None);
+            }
+            let end = date_start.checked_add(8)?;
+            let ticks = u64::from_le_bytes(bytes.get(date_start..end)?.try_into().ok()?);
+            date_start = end;
+            Some(filetime_to_unix(ticks))
         };
+        // Everything returns the columns in flag order: created, then modified.
+        let created = date(fields.created)?;
+        let modified = date(fields.modified)?;
         let units: Vec<_> = text
             .as_chunks::<2>()
             .0
@@ -156,6 +210,7 @@ pub(super) fn decode_batch(
             is_dir: item_flags & ITEM_FOLDER != 0,
             size: u64::try_from(size).ok(),
             created,
+            modified,
         });
     }
     Some(Batch {
@@ -169,6 +224,11 @@ pub(super) fn decode_batch(
 mod tests {
     use super::*;
 
+    const NAME_ONLY: Fields = Fields {
+        created: false,
+        modified: false,
+    };
+
     #[test]
     fn regex_query_enables_the_ipc_flag_and_preserves_the_pattern() {
         let text = r"(?i)^café (report|notes) \(\d+\)\.pdf$";
@@ -176,7 +236,15 @@ mod tests {
             text,
             mode: SearchMode::Regex,
         };
-        let encoded = encode_query(1, 2, regex, 10, BATCH_SIZE, false);
+        let encoded = encode_query(
+            1,
+            2,
+            regex,
+            10,
+            BATCH_SIZE,
+            Fields::default(),
+            Sort::NameAscending,
+        );
         assert_eq!(&encoded[8..12], &REGEX.to_le_bytes());
         assert_eq!(
             encoded[28..]
@@ -190,7 +258,15 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(
-            &encode_query(1, 2, text.into(), 10, BATCH_SIZE, false)[8..12],
+            &encode_query(
+                1,
+                2,
+                text.into(),
+                10,
+                BATCH_SIZE,
+                Fields::default(),
+                Sort::NameAscending
+            )[8..12],
             &[0; 4]
         );
     }
@@ -198,7 +274,7 @@ mod tests {
     #[test]
     fn bounded_unicode_reply_distinguishes_end_from_bad_data() {
         let mut bytes = Vec::new();
-        for word in [3u32, 1, 1, REQUEST_FLAGS, NAME_ASCENDING, 0, 28, 8] {
+        for word in [3u32, 1, 1, REQUEST_FLAGS, 1, 0, 28, 8] {
             bytes.extend(word.to_le_bytes());
         }
         for unit in r"C:\aé.txt".encode_utf16().chain(std::iter::once(0)) {
@@ -207,32 +283,52 @@ mod tests {
         // The length field excludes the terminating NUL.
         bytes[28..32].copy_from_slice(&9u32.to_le_bytes());
         bytes.extend(42i64.to_le_bytes());
-        let batch = decode_batch(&bytes, 1, BATCH_SIZE, false).unwrap();
+        let batch = decode_batch(&bytes, 1, BATCH_SIZE, NAME_ONLY, Sort::NameAscending).unwrap();
         assert!(batch.has_more);
         assert_eq!(batch.total, 3);
         assert_eq!(batch.entries.len(), 1);
         assert_eq!(batch.entries[0].path, OsString::from(r"C:\aé.txt"));
         assert_eq!(batch.entries[0].size, Some(42));
         assert!(!batch.entries[0].is_dir);
-        assert!(decode_batch(&bytes, 0, BATCH_SIZE, false).is_none());
-        assert!(decode_batch(&bytes[..bytes.len() - 1], 1, BATCH_SIZE, false).is_none());
-        assert!(decode_batch(&[0; HEADER_LEN], 0, BATCH_SIZE, false)
-            .unwrap()
-            .entries
-            .is_empty());
+        assert!(decode_batch(&bytes, 0, BATCH_SIZE, NAME_ONLY, Sort::NameAscending).is_none());
+        assert!(decode_batch(
+            &bytes[..bytes.len() - 1],
+            1,
+            BATCH_SIZE,
+            NAME_ONLY,
+            Sort::NameAscending
+        )
+        .is_none());
+        assert!(decode_batch(
+            &[0; HEADER_LEN],
+            0,
+            BATCH_SIZE,
+            NAME_ONLY,
+            Sort::NameAscending
+        )
+        .unwrap()
+        .entries
+        .is_empty());
 
         bytes[HEADER_LEN..HEADER_LEN + 4].copy_from_slice(&ITEM_FOLDER.to_le_bytes());
         let size_start = bytes.len() - 8;
         bytes[size_start..].copy_from_slice(&(-1i64).to_le_bytes());
-        let batch = decode_batch(&bytes, 1, BATCH_SIZE, false).unwrap();
+        let batch = decode_batch(&bytes, 1, BATCH_SIZE, NAME_ONLY, Sort::NameAscending).unwrap();
         assert!(batch.entries[0].is_dir);
         assert_eq!(batch.entries[0].size, None);
 
-        bytes[12..16].copy_from_slice(&request_flags(true).to_le_bytes());
-        bytes.extend((116_444_736_000_000_000u64 + 42 * 10_000_000).to_le_bytes());
-        assert_eq!(
-            decode_batch(&bytes, 1, BATCH_SIZE, true).unwrap().entries[0].created,
-            Some(42)
-        );
+        let dates = Fields {
+            created: true,
+            modified: true,
+        };
+        bytes[12..16].copy_from_slice(&dates.flags().to_le_bytes());
+        bytes.extend((UNIX_EPOCH_TICKS + 42 * 10_000_000).to_le_bytes());
+        bytes.extend((UNIX_EPOCH_TICKS + 7 * 10_000_000).to_le_bytes());
+        let entry = &decode_batch(&bytes, 1, BATCH_SIZE, dates, Sort::NameAscending)
+            .unwrap()
+            .entries[0];
+        assert_eq!((entry.created, entry.modified), (Some(42), Some(7)));
+        // A reply in another order than requested is rejected.
+        assert!(decode_batch(&bytes, 1, BATCH_SIZE, dates, Sort::ModifiedDescending).is_none());
     }
 }

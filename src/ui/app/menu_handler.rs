@@ -777,9 +777,7 @@ pub fn handle_context_menu(app: &mut ImageViewerApp, ctx: &egui::Context) {
                             == crate::application::context_menu::ContextMenuOrigin::GlobalSearch
                         {
                             if let Some(source_index) =
-                                app.global_search.results.iter().position(|result| {
-                                    std::path::Path::new(&result.full_path) == path.as_path()
-                                })
+                                app.global_search.index_of_path(path.as_path())
                             {
                                 app.global_search.select_single_result(source_index);
                                 crate::ui::global_search_overlay::actions::begin_search_result_rename(

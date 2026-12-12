@@ -80,6 +80,7 @@ impl ImageViewerApp {
         self.global_search.invalidate_search();
         self.global_search.release_transient_results();
         self.global_search.everything_tags = None;
+        self.global_search.everything_view.stop();
         self.global_search.clear_transient_caches();
         self.global_search.focus_request = false;
         self.global_search.rename_state = None;
