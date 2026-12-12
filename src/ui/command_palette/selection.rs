@@ -8,12 +8,20 @@ pub(super) fn pointer_moved(state: &mut CommandPaletteState, ctx: &egui::Context
     moved
 }
 
-pub(super) fn select_hovered(state: &mut CommandPaletteState, index: usize, ctx: &egui::Context) {
+pub(super) fn select_row(state: &mut CommandPaletteState, index: usize, ctx: &egui::Context) {
     if state.selected != index {
         state.selected = index;
         state.reveal_selected = false;
-        // Earlier rows may already have been painted. Repaint this same frame
-        // so there is never an old keyboard highlight alongside the hovered row.
-        ctx.request_discard("command palette pointer selection changed");
+        // Earlier rows may already have painted the previous selection.
+        ctx.request_discard("command palette selection changed");
     }
+}
+
+pub(super) fn activated(response: &egui::Response) -> bool {
+    // egui resolves pointer clicks from the previous frame's hit targets.
+    response.clicked()
+        && (!response.clicked_by(egui::PointerButton::Primary)
+            || response
+                .interact_pointer_pos()
+                .is_some_and(|pos| response.interact_rect.contains(pos)))
 }

@@ -47,7 +47,7 @@ impl ShortcutEditorState {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShortcutBindings {
     bindings: [ShortcutBinding; ShortcutAction::COUNT],
 }

@@ -24,6 +24,7 @@ pub mod indexing_settings;
 pub(crate) mod inline_rename;
 mod instance_settings;
 pub mod item_slot;
+pub(crate) mod keycaps;
 pub mod language_settings;
 pub mod media_preview;
 pub mod mpv;

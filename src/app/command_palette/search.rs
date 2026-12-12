@@ -9,6 +9,29 @@ pub(crate) struct SearchEntry {
     pub inputs: String,
 }
 
+/// Results currently presented by the palette. Presentation changes don't rerun the search.
+#[derive(Default)]
+pub(crate) struct Results {
+    query: String,
+    locale: String,
+    shortcuts: ShortcutBindings,
+    pub entries: Vec<SearchEntry>,
+}
+
+impl Results {
+    pub fn update(&mut self, query: &str, shortcuts: &ShortcutBindings) -> bool {
+        let locale = rust_i18n::locale();
+        if self.query == query && self.locale == *locale && &self.shortcuts == shortcuts {
+            return false;
+        }
+        self.entries = entries(query, shortcuts);
+        query.clone_into(&mut self.query);
+        locale.clone_into(&mut self.locale);
+        self.shortcuts = shortcuts.clone();
+        true
+    }
+}
+
 pub(crate) fn normalize(text: &str) -> String {
     text.nfd()
         .filter(|c| !is_combining_mark(*c))

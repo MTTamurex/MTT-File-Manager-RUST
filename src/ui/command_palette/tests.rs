@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::components::settings_ui::context_with_icon_font as context;
 
 pub(super) fn key(key: egui::Key) -> egui::Event {
     egui::Event::Key {
@@ -12,7 +13,7 @@ pub(super) fn key(key: egui::Key) -> egui::Event {
 
 #[test]
 fn escape_consumes_input_and_restores_focus() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let previous = egui::Id::new("previous_focus");
     let mut state = CommandPaletteState::default();
     state.open(Some(previous));
@@ -39,7 +40,7 @@ fn escape_consumes_input_and_restores_focus() {
 
 #[test]
 fn disabled_enter_does_not_execute_and_background_shortcuts_are_blocked() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let mut state = CommandPaletteState::default();
     state.open(None);
     let _ =
@@ -67,7 +68,7 @@ fn disabled_enter_does_not_execute_and_background_shortcuts_are_blocked() {
 
 #[test]
 fn enabled_enter_returns_one_command_and_closes() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let mut state = CommandPaletteState::default();
     state.open(None);
     let context = CommandContext {
@@ -153,7 +154,7 @@ fn background_blocker_discards_text_clipboard_scroll_and_external_drops() {
 
 #[test]
 fn help_does_not_move_the_palette_when_selection_changes() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     ctx.global_style_mut(|style| style.animation_time = 0.0);
     let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 900.0));
     let mut state = CommandPaletteState::default();
@@ -197,7 +198,7 @@ fn help_does_not_move_the_palette_when_selection_changes() {
 
 #[test]
 fn space_types_in_the_query_instead_of_executing_selected_preview() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let mut state = CommandPaletteState::default();
     state.open(None);
     let context = CommandContext {
@@ -243,7 +244,7 @@ fn new_file_commands_execute_only_when_enabled_and_explicitly_confirmed() {
         Command::Delete,
     ] {
         for enabled in [true, false] {
-            let ctx = egui::Context::default();
+            let ctx = context();
             let mut state = CommandPaletteState::default();
             state.open(None);
             state.selected = crate::app::command_palette::catalog::COMMANDS
@@ -293,7 +294,7 @@ fn clipboard_and_delete_events_in_search_do_not_execute_file_commands() {
         egui::Event::Paste("filter text".into()),
         key(egui::Key::Delete),
     ] {
-        let ctx = egui::Context::default();
+        let ctx = context();
         let mut state = CommandPaletteState::default();
         state.open(None);
         let context = CommandContext {
@@ -338,7 +339,7 @@ fn clipboard_and_delete_events_in_search_do_not_execute_file_commands() {
 #[test]
 fn disk_analyzer_command_obeys_eligibility_before_accepting_enter() {
     for drive in [None, Some('D')] {
-        let ctx = egui::Context::default();
+        let ctx = context();
         let mut state = CommandPaletteState::default();
         state.open(None);
         state.query = t!(Command::DiskAnalysis.label_key()).to_string();

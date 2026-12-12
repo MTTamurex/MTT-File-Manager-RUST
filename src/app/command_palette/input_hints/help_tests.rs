@@ -14,23 +14,19 @@ fn every_command_has_distinct_translated_help_in_every_language() {
             assert!(!text.trim().is_empty());
             assert_ne!(text, t!(command.label_key(), locale = locale));
         }
-        let inputs = t!("command_help.inputs", locale = locale, inputs = "Ctrl+K");
-        assert!(inputs.contains("Ctrl+K"));
     }
 }
 
 #[test]
-fn every_command_has_help_and_keyboard_hints_follow_remappings() {
+fn keyboard_hints_follow_remappings_for_every_bindable_command() {
     let mut shortcuts = ShortcutBindings::default();
     for &command in COMMANDS {
-        let description = t!(command.help_key());
-        assert!(help(command, &shortcuts).starts_with(description.as_ref()));
         if let Some(action) = command.shortcut() {
             shortcuts.set(action, ShortcutBinding::ctrl_shift(eframe::egui::Key::K));
-            let text = help(command, &shortcuts);
+            let text = summary(command, &shortcuts);
             assert!(text.contains("Ctrl+Shift+K"), "{command:?}: {text}");
         }
     }
-    assert!(help(Command::DualPanel, &shortcuts).contains("Ctrl+Shift+D"));
-    assert!(!help(Command::ClearSelection, &shortcuts).contains("%{"));
+    assert_eq!(summary(Command::DualPanel, &shortcuts), "Ctrl+Shift+D");
+    assert!(summary(Command::ClearSelection, &shortcuts).is_empty());
 }

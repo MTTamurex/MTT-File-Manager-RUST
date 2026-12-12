@@ -41,6 +41,7 @@ settings_icons! {
     Archive => "compress", "\u{ea48}"; // archive-line
     Audio => "file_audio", "\u{ecf7}"; // file-music-line
     Calendar => "calendar", "\u{eb27}"; // calendar-line
+    Back => "nav_back", "\u{ea64}"; // arrow-left-line
     CheckCircle => "check_circle", "\u{eb81}"; // checkbox-circle-line
     Clock => "clock", "\u{f20f}"; // time-line
     Clipboard => "paste", "\u{eb91}"; // clipboard-line
@@ -48,41 +49,51 @@ settings_icons! {
     Columns => "view_columns", "\u{ee8d}"; // layout-column-line
     Copy => "copy", "\u{ecd5}"; // file-copy-line
     Cpu => "cpu", "\u{ebf0}"; // cpu-line
+    Cut => "cut", "\u{f0c1}"; // scissors-cut-line
     Database => "database", "\u{ec16}"; // database-2-line
     Delete => "delete", "\u{ec2a}"; // delete-bin-line
+    DiskAnalysis => "disk_analysis", "\u{eeab}"; // line-chart-line
     Display => "desktop", "\u{ebca}"; // computer-line
     Document => "file_document", "\u{ed0f}"; // file-text-line
     Drive => "drive", "\u{edf9}"; // hard-drive-2-line
+    DualPanel => "dual_panel", "\u{ee8d}"; // layout-column-line
     Export => "export_listing", "\u{ed15}"; // file-upload-line
     ExternalLink => "external-link", "\u{ecaf}"; // external-link-line
     Eye => "eye", "\u{ecb5}"; // eye-line
     File => "file", "\u{eceb}"; // file-line
     Folder => "folder", "\u{ed54}"; // folder-3-line
     FolderFilled => "folder_filled", "\u{ed61}"; // folder-fill
+    FolderNew => "folder_new", "\u{ed5a}"; // folder-add-line
     Folders => "folders", "\u{ed8a}"; // folders-line
     Font => "file_font", "\u{ed8d}"; // font-size
+    Forward => "nav_forward", "\u{ea6e}"; // arrow-right-line
     Grid => "view_grid", "\u{ee90}"; // layout-grid-line
     Grip => "grip", "\u{f38f}"; // draggable
     Home => "home", "\u{ee1d}"; // home-4-line
     Image => "image", "\u{ee4b}"; // image-line
     Info => "info", "\u{ee59}"; // information-line
+    InvertSelection => "invert_selection", "\u{eb89}"; // checkbox-multiple-line
     Keyboard => "keyboard", "\u{ee73}"; // keyboard-box-line
     Languages => "languages", "\u{f226}"; // translate-2
     Layers => "group", "\u{f181}"; // stack-line
     List => "view_list", "\u{eebe}"; // list-unordered
     Lock => "lock", "\u{eece}"; // lock-line
     Message => "message", "\u{eb51}"; // chat-3-line
+    Miller => "view_miller", "\u{ee8d}"; // layout-column-line
     Minimize => "minimize_2", "\u{ee4d}"; // inbox-archive-line
+    Mouse => "mouse", "\u{ef7d}"; // mouse-line (shared glyph until packs provide this icon)
     Palette => "palette", "\u{efc5}"; // palette-line
     Pause => "pause", "\u{efd8}"; // pause-line
     Pin => "pin", "\u{f039}"; // pushpin-line
     Play => "play", "\u{f009}"; // play-circle-line
     RecycleBin => "recycle_bin", "\u{f05e}"; // recycle-line
     Search => "search", "\u{f0d1}"; // search-line
+    SearchComputer => "search_computer", "\u{f0d1}"; // search-line
     SelectAll => "select_all", "\u{eb89}"; // checkbox-multiple-line
     SelectNone => "select_none", "\u{eb87}"; // checkbox-multiple-blank-line
     Refresh => "refresh", "\u{f064}"; // refresh-line
     Rename => "rename", "\u{ec86}"; // edit-line
+    Settings => "settings", "\u{f0ee}"; // settings-line
     Sort => "sort", "\u{ea74}"; // arrow-up-down-line
     ShieldCheck => "shield_check", "\u{f100}"; // shield-check-line
     Sidebar => "sidebar_left_panel", "\u{ee94}"; // layout-left-line
@@ -92,6 +103,7 @@ settings_icons! {
     Tag => "tag", "\u{f023}"; // price-tag-3-line
     Terminal => "terminal", "\u{f1f6}"; // terminal-box-line
     Transfer => "transfer", "\u{ea62}"; // arrow-left-right-line
+    Up => "nav_up", "\u{ea78}"; // arrow-up-line
     Video => "videos", "\u{f282}"; // video-line
     Warning => "warning", "\u{ea21}"; // alert-line
     Zap => "zap", "\u{ed3d}"; // flashlight-line
@@ -232,9 +244,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_settings_icon_exists_in_the_packs() {
+    fn every_pack_backed_settings_icon_exists_in_the_packs() {
         let names = crate::embedded_assets::icon_packs::NAMES;
         for &icon in SettingsIcon::ALL {
+            if icon == SettingsIcon::Mouse {
+                continue;
+            }
             assert!(names.contains(&icon.pack_name()), "{icon:?}");
         }
     }
