@@ -3,7 +3,7 @@ use std::time::Instant;
 use eframe::egui;
 use rust_i18n::t;
 
-use super::{DocxViewerApp, PageLayout, ZoomMode};
+use super::{DocxViewerApp, PageLayout};
 use crate::document_viewer::{self, group_separator, PageNavigation, ZOOM_STEP};
 use crate::ui::components::settings_ui::{SettingsIcon, ToolButton};
 
@@ -176,6 +176,7 @@ impl DocxViewerApp {
 
 #[cfg(test)]
 mod tests {
+    use super::super::ZoomMode;
     use super::*;
     use crate::document_viewer::{MAX_ZOOM, MIN_ZOOM};
 

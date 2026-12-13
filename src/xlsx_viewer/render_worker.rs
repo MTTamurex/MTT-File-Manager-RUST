@@ -8,9 +8,9 @@ use super::viewer_app::RenderKey;
 
 pub(super) enum WorkerEvent {
     Opened(OpenedWorkbook),
-    SheetSelected {
-        sheet_index: usize,
-        sheet_info: betteroffice_xlsx::SheetInfo,
+    SheetSelectionCompleted {
+        generation: u64,
+        result: Result<betteroffice_xlsx::SheetInfo, String>,
     },
     Rendered {
         generation: u64,
@@ -36,7 +36,10 @@ pub(super) enum WorkerEvent {
 }
 
 enum WorkerRequest {
-    SelectSheet(usize),
+    SelectSheet {
+        generation: u64,
+        sheet_index: usize,
+    },
     Render {
         generation: u64,
         key: RenderKey,
@@ -74,9 +77,12 @@ impl XlsxRenderWorker {
         }
     }
 
-    pub fn request_sheet(&self, sheet_index: usize) -> bool {
+    pub fn request_sheet(&self, generation: u64, sheet_index: usize) -> bool {
         self.request_tx
-            .try_send(WorkerRequest::SelectSheet(sheet_index))
+            .try_send(WorkerRequest::SelectSheet {
+                generation,
+                sheet_index,
+            })
             .is_ok()
     }
 
@@ -144,12 +150,12 @@ fn worker_loop(
 
     while let Ok(request) = request_rx.recv() {
         let event = match request {
-            WorkerRequest::SelectSheet(sheet_index) => match renderer.select_sheet(sheet_index) {
-                Ok(sheet_info) => WorkerEvent::SheetSelected {
-                    sheet_index,
-                    sheet_info,
-                },
-                Err(error) => WorkerEvent::Failed(error),
+            WorkerRequest::SelectSheet {
+                generation,
+                sheet_index,
+            } => WorkerEvent::SheetSelectionCompleted {
+                generation,
+                result: renderer.select_sheet(sheet_index),
             },
             WorkerRequest::Render { generation, key } => {
                 let result = renderer.render_viewport(key.sheet_index, key.viewport);

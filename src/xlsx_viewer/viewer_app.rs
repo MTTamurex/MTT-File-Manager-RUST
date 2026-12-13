@@ -15,6 +15,7 @@ use super::renderer::{XlsxSearchMatch, XlsxViewportTile};
 mod rendering;
 mod search;
 mod selection;
+mod sheet_tabs;
 mod toolbar;
 
 use selection::{DragSelection, SheetSelection};
@@ -52,6 +53,7 @@ pub(super) struct XlsxViewerApp {
     status: ViewerStatus,
     sheet_names: Vec<String>,
     selected_sheet: usize,
+    sheet_request_generation: u64,
     sheet_info: Option<betteroffice_xlsx::SheetInfo>,
     texture: Option<RenderedTexture>,
     render_error: Option<(RenderKey, String)>,
@@ -59,7 +61,7 @@ pub(super) struct XlsxViewerApp {
     next_render_generation: u64,
     latest_render_key: Option<RenderKey>,
     scroll_to_position: Option<(f32, f32)>,
-    pending_search_navigation: Option<(usize, (f32, f32))>,
+    pending_search_navigation: Option<(f32, f32)>,
     search_active: bool,
     search_query: String,
     search_input_focus_requested: bool,
@@ -70,6 +72,10 @@ pub(super) struct XlsxViewerApp {
     search_in_progress: bool,
     last_searched_query: String,
     zoom: f32,
+    zoom_preview: Option<f32>,
+    tab_layout: Option<sheet_tabs::TabLayout>,
+    tab_font_change_pass: Option<u64>,
+    tab_scroll_offset: f32,
     dark_mode: Option<bool>,
     native_hwnd: Option<isize>,
     last_theme_poll: Instant,
@@ -81,6 +87,7 @@ pub(super) struct XlsxViewerApp {
     drag_selection: Option<DragSelection>,
     selection: Option<SheetSelection>,
     selection_generation: u64,
+    copy_feedback_until: Option<Instant>,
 }
 
 impl XlsxViewerApp {
@@ -92,6 +99,7 @@ impl XlsxViewerApp {
             status: ViewerStatus::Opening,
             sheet_names: Vec::new(),
             selected_sheet: 0,
+            sheet_request_generation: 0,
             sheet_info: None,
             texture: None,
             render_error: None,
@@ -110,6 +118,10 @@ impl XlsxViewerApp {
             search_in_progress: false,
             last_searched_query: String::new(),
             zoom: 1.0,
+            zoom_preview: None,
+            tab_layout: None,
+            tab_font_change_pass: None,
+            tab_scroll_offset: 0.0,
             dark_mode: Some(dark_mode),
             native_hwnd: None,
             last_theme_poll: now,
@@ -121,6 +133,7 @@ impl XlsxViewerApp {
             drag_selection: None,
             selection: None,
             selection_generation: 0,
+            copy_feedback_until: None,
         }
     }
 
@@ -144,22 +157,14 @@ impl XlsxViewerApp {
                         opened.sheet_info.initial_scroll_y,
                     );
                     self.sheet_names = opened.sheet_info.sheet_names.clone();
+                    self.tab_layout = None;
                     self.selected_sheet = opened.sheet_info.active_sheet.0 as usize;
                     self.sheet_info = Some(opened.sheet_info);
                     self.scroll_to_position = Some(initial_scroll);
                     self.status = ViewerStatus::Ready;
                 }
-                WorkerEvent::SheetSelected {
-                    sheet_index,
-                    sheet_info,
-                } => {
-                    let initial_scroll = (sheet_info.initial_scroll_x, sheet_info.initial_scroll_y);
-                    self.selected_sheet = sheet_index;
-                    self.sheet_info = Some(sheet_info);
-                    self.texture = None;
-                    self.render_error = None;
-                    self.scroll_to_position = Some(initial_scroll);
-                    self.apply_pending_search_navigation(sheet_index);
+                WorkerEvent::SheetSelectionCompleted { generation, result } => {
+                    self.accept_sheet_selection(generation, result);
                 }
                 WorkerEvent::Rendered {
                     generation,
@@ -331,38 +336,58 @@ impl XlsxViewerApp {
         if sheet_index == self.selected_sheet || sheet_index >= self.sheet_names.len() {
             return;
         }
-        self.selection_generation = self.selection_generation.wrapping_add(1);
-        self.drag_selection = None;
-        self.selection = None;
+        let generation = self.sheet_request_generation.wrapping_add(1);
         let requested = self
             .worker
             .as_ref()
-            .is_some_and(|worker| worker.request_sheet(sheet_index));
-        if requested {
-            self.selected_sheet = sheet_index;
-            self.sheet_info = None;
-            self.texture = None;
-            self.render_error = None;
-            self.latest_render_key = None;
+            .is_some_and(|worker| worker.request_sheet(generation, sheet_index));
+        if !requested {
+            return;
         }
+
+        self.sheet_request_generation = generation;
+        self.selected_sheet = sheet_index;
+        self.sheet_info = None;
+        self.scroll_to_position = None;
+        self.pending_search_navigation = None;
+        self.texture = None;
+        self.render_error = None;
+        self.latest_render_key = None;
+        self.selection_generation = self.selection_generation.wrapping_add(1);
+        self.drag_selection = None;
+        self.selection = None;
+        self.copy_feedback_until = None;
     }
 
-    pub(super) fn select_sheet_for_search(&mut self, match_result: &XlsxSearchMatch) {
-        if match_result.sheet_index == self.selected_sheet {
+    pub(super) fn select_sheet_for_search(&mut self, match_result: &XlsxSearchMatch) -> bool {
+        self.select_sheet(match_result.sheet_index);
+        if self.selected_sheet != match_result.sheet_index {
+            return false;
+        }
+        if self.sheet_info.is_some() {
             self.scroll_to_position = Some(match_result.scroll_position);
         } else {
-            self.pending_search_navigation =
-                Some((match_result.sheet_index, match_result.scroll_position));
-            self.select_sheet(match_result.sheet_index);
+            self.pending_search_navigation = Some(match_result.scroll_position);
         }
+        true
     }
 
-    fn apply_pending_search_navigation(&mut self, sheet_index: usize) {
-        if let Some((pending_sheet, position)) = self.pending_search_navigation {
-            if pending_sheet == sheet_index {
-                self.scroll_to_position = Some(position);
-                self.pending_search_navigation = None;
+    fn accept_sheet_selection(
+        &mut self,
+        generation: u64,
+        result: Result<betteroffice_xlsx::SheetInfo, String>,
+    ) {
+        if generation != self.sheet_request_generation {
+            return;
+        }
+        let pending_position = self.pending_search_navigation.take();
+        match result {
+            Ok(sheet_info) => {
+                let initial_scroll = (sheet_info.initial_scroll_x, sheet_info.initial_scroll_y);
+                self.scroll_to_position = Some(pending_position.unwrap_or(initial_scroll));
+                self.sheet_info = Some(sheet_info);
             }
+            Err(error) => self.status = ViewerStatus::Failed(error),
         }
     }
 
@@ -380,11 +405,28 @@ impl XlsxViewerApp {
             Err(error) => log::warn!("[XLSX-VIEWER] could not copy selected range: {error}"),
         }
     }
+
+    fn show_workbook(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.handle_search_shortcuts(&ctx);
+        self.handle_selection_shortcuts(&ctx);
+        self.handle_keyboard(&ctx);
+        self.show_toolbar(ui);
+        self.show_status_bar(ui);
+        self.show_sheet_tabs(ui);
+        let reading_area = egui::CentralPanel::default()
+            .frame(egui::Frame::central_panel(ui.style()).inner_margin(0))
+            .show(ui, |ui| self.show_sheet(ui));
+        self.show_search_panel(&ctx, reading_area.response.rect);
+    }
 }
 
 impl eframe::App for XlsxViewerApp {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        crate::viewer_runtime::poll_viewer_fonts(ctx);
+        if crate::viewer_runtime::poll_viewer_fonts(ctx) {
+            self.invalidate_tabs_after_font_change(ctx);
+        }
+        crate::viewer_runtime::poll_saved_icon_style(ctx);
         if self.dark_mode.take().is_some() {
             crate::ui::theme::apply_viewer_visuals(ctx, crate::viewer_runtime::saved_theme_mode());
             use raw_window_handle::HasWindowHandle;
@@ -407,6 +449,7 @@ impl eframe::App for XlsxViewerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll_theme(&ctx);
+        super::sync_window_icon(&ctx, &self.file_path);
         ui.set_style(ctx.global_style());
 
         match &self.status {
@@ -435,12 +478,7 @@ impl eframe::App for XlsxViewerApp {
             ViewerStatus::Ready => {}
         }
 
-        self.handle_search_shortcuts(&ctx);
-        self.handle_selection_shortcuts(&ctx);
-        self.handle_keyboard(&ctx);
-        self.show_toolbar_frames(ui);
-        self.show_search_bar(ui);
-        egui::CentralPanel::default().show(ui, |ui| self.show_sheet(ui));
+        self.show_workbook(ui);
     }
 }
 
@@ -468,50 +506,4 @@ impl eframe::App for ErrorApp {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{ViewerStatus, XlsxViewerApp};
-    use betteroffice_xlsx::{SheetId, SheetInfo};
-    use std::path::PathBuf;
-
-    fn ready_app() -> XlsxViewerApp {
-        let mut app = XlsxViewerApp::new(PathBuf::new(), false);
-        app.status = ViewerStatus::Ready;
-        app.sheet_info = Some(SheetInfo {
-            sheet_ids: vec!["sheet:0".to_owned()],
-            sheet_names: vec!["Sheet".to_owned()],
-            active_sheet: SheetId(0),
-            content_width: 640.0,
-            content_height: 480.0,
-            frozen_rows: 0,
-            frozen_cols: 0,
-            initial_scroll_x: 0.0,
-            initial_scroll_y: 0.0,
-        });
-        app
-    }
-
-    #[test]
-    fn memory_trim_waits_for_viewer_work_to_finish() {
-        let mut app = ready_app();
-        assert!(!app.memory_trim_has_pending_work());
-
-        app.status = ViewerStatus::Opening;
-        assert!(app.memory_trim_has_pending_work());
-        app.status = ViewerStatus::Ready;
-
-        app.sheet_info = None;
-        assert!(app.memory_trim_has_pending_work());
-        app.sheet_info = ready_app().sheet_info;
-
-        app.pending_render = Some(1);
-        assert!(app.memory_trim_has_pending_work());
-        app.pending_render = None;
-
-        app.search_in_progress = true;
-        assert!(app.memory_trim_has_pending_work());
-        app.search_in_progress = false;
-
-        app.pending_search_navigation = Some((0, (0.0, 0.0)));
-        assert!(app.memory_trim_has_pending_work());
-    }
-}
+mod tests;

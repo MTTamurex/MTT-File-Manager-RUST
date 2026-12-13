@@ -7,6 +7,7 @@ const MAX_SELECTION_CELLS: u64 = 100_000;
 
 pub(super) struct CellSelection {
     pub sheet_index: usize,
+    #[cfg(test)]
     pub range: CellRange,
     pub bounds: XlsxCellBounds,
     pub text: String,
@@ -55,6 +56,7 @@ pub(super) fn select_range(
         .map_or((0, 0), |pane| (pane.rows, pane.cols));
     Ok(CellSelection {
         sheet_index,
+        #[cfg(test)]
         range,
         bounds: XlsxCellBounds {
             left: geometry.col_x(range.start.col),

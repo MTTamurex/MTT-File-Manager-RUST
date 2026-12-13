@@ -39,6 +39,10 @@ pub(crate) fn group_separator(ui: &mut egui::Ui) {
     ui.add_space(GROUP_SPACING - ITEM_SPACING);
 }
 
+pub(crate) fn group_separator_width() -> f32 {
+    2.0 * (GROUP_SPACING - ITEM_SPACING) + 1.0
+}
+
 pub(crate) fn sidebar_toggle(ui: &mut egui::Ui, visible: &mut bool) {
     let tooltip = if *visible {
         t!("pdfviewer.sidebar_hide")
@@ -149,12 +153,22 @@ pub(crate) fn status_bar(
     id: &'static str,
     contents: impl FnOnce(&mut egui::Ui),
 ) {
+    status_bar_with_margins(root_ui, id, 14, 10, contents);
+}
+
+pub(crate) fn status_bar_with_margins(
+    root_ui: &mut egui::Ui,
+    id: &'static str,
+    left: i8,
+    right: i8,
+    contents: impl FnOnce(&mut egui::Ui),
+) {
     let colors = theme::settings_colors(root_ui.ctx());
     let frame = egui::Frame::new()
         .fill(colors.sidebar)
         .inner_margin(egui::Margin {
-            left: 14,
-            right: 10,
+            left,
+            right,
             top: 2,
             bottom: 2,
         });
@@ -197,12 +211,22 @@ pub(crate) fn zoom_percentage(ui: &mut egui::Ui, zoom: f32) {
 }
 
 pub(crate) fn zoom_slider(ui: &mut egui::Ui, zoom: &mut f32, min: f32, max: f32) -> egui::Response {
-    ui.spacing_mut().slider_width = (ui.available_width() * 0.15).clamp(80.0, 140.0);
-    let slider = egui::Slider::new(zoom, min..=max)
-        .logarithmic(true)
-        .show_value(false)
-        .trailing_fill(true);
-    ui.add(slider).on_hover_text(t!("pdfviewer.current_zoom"))
+    let width = (ui.available_width() * 0.15).clamp(80.0, 140.0);
+    zoom_slider_control(
+        ui,
+        egui::Slider::new(zoom, min..=max).logarithmic(true),
+        width,
+    )
+}
+
+pub(crate) fn zoom_slider_control(
+    ui: &mut egui::Ui,
+    slider: egui::Slider<'_>,
+    width: f32,
+) -> egui::Response {
+    ui.spacing_mut().slider_width = width;
+    ui.add(slider.show_value(false).trailing_fill(true))
+        .on_hover_text(t!("pdfviewer.current_zoom"))
 }
 
 pub(crate) fn search_panel(

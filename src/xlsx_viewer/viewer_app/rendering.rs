@@ -264,7 +264,7 @@ fn search_highlight_style(is_current: bool) -> (egui::Color32, egui::Stroke) {
     }
 }
 
-fn search_match_rect(
+pub(super) fn search_match_rect(
     search_match: &XlsxSearchMatch,
     key: RenderKey,
     pixels_per_point: f32,

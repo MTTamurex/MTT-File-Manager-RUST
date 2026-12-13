@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use clipboard_win::{formats, Setter};
 use eframe::egui;
 use rust_i18n::t;
@@ -5,6 +7,8 @@ use rust_i18n::t;
 use super::super::cell_selection::CellSelection;
 use super::super::renderer::XlsxCellBounds;
 use super::{RenderKey, XlsxViewerApp};
+
+const COPY_FEEDBACK: Duration = Duration::from_millis(900);
 
 pub(super) struct DragSelection {
     sheet_index: usize,
@@ -16,7 +20,6 @@ pub(super) struct DragSelection {
 
 pub(super) struct SheetSelection {
     sheet_index: usize,
-    range: betteroffice_xlsx::CellRange,
     bounds: XlsxCellBounds,
     text: String,
     frozen_width: f32,
@@ -27,7 +30,6 @@ impl From<CellSelection> for SheetSelection {
     fn from(selection: CellSelection) -> Self {
         Self {
             sheet_index: selection.sheet_index,
-            range: selection.range,
             bounds: selection.bounds,
             text: selection.text,
             frozen_width: selection.frozen_width,
@@ -63,6 +65,7 @@ impl XlsxViewerApp {
                 ) {
                     self.selection_generation = self.selection_generation.wrapping_add(1);
                     self.selection = None;
+                    self.copy_feedback_until = None;
                     self.drag_selection = Some(DragSelection {
                         sheet_index: key.sheet_index,
                         anchor: point,
@@ -105,6 +108,7 @@ impl XlsxViewerApp {
             self.selection_generation = self.selection_generation.wrapping_add(1);
             self.drag_selection = None;
             self.selection = None;
+            self.copy_feedback_until = None;
         }
 
         self.paint_sheet_selection(
@@ -129,7 +133,10 @@ impl XlsxViewerApp {
     }
 
     pub(super) fn handle_selection_shortcuts(&mut self, ctx: &egui::Context) {
-        if !self.has_text_selection() || self.search_input_has_focus {
+        if !self.has_text_selection()
+            || self.search_input_has_focus
+            || (self.search_active && self.search_input_focus_requested)
+        {
             return;
         }
         let should_copy = ctx.input_mut(|input| {
@@ -145,9 +152,7 @@ impl XlsxViewerApp {
             }
         });
         if should_copy {
-            if let Err(error) = self.copy_selected_text() {
-                log::warn!("[XLSX-VIEWER] copy selection failed: {error}");
-            }
+            self.copy_selection_with_feedback(ctx);
         }
     }
 
@@ -157,7 +162,7 @@ impl XlsxViewerApp {
             .is_some_and(|selection| !selection.text.is_empty())
     }
 
-    pub(super) fn copy_selected_text(&self) -> Result<(), String> {
+    fn copy_selected_text(&self) -> Result<(), String> {
         let text = self
             .selection
             .as_ref()
@@ -172,18 +177,22 @@ impl XlsxViewerApp {
         Err(t!("operations.error_clipboard").to_string())
     }
 
-    pub(super) fn selection_summary(&self) -> String {
-        match self.selection.as_ref() {
-            Some(selection) if !selection.text.is_empty() => {
-                let rows = u64::from(selection.range.end.row - selection.range.start.row) + 1;
-                let cols = u64::from(selection.range.end.col - selection.range.start.col) + 1;
-                t!(
-                    "xlsxviewer.selection_ready",
-                    count = rows.saturating_mul(cols)
-                )
-                .to_string()
+    pub(super) fn copy_selection_with_feedback(&mut self, ctx: &egui::Context) {
+        self.update_copy_feedback(ctx, self.copy_selected_text());
+    }
+
+    pub(super) fn update_copy_feedback(&mut self, ctx: &egui::Context, result: Result<(), String>) {
+        self.copy_feedback_until = None;
+        match result {
+            Ok(()) => {
+                self.copy_feedback_until = Some(Instant::now() + COPY_FEEDBACK);
+                ctx.request_repaint();
+                ctx.request_repaint_after(COPY_FEEDBACK);
             }
-            _ => t!("xlsxviewer.selection_hint").to_string(),
+            Err(error) => {
+                ctx.request_repaint();
+                log::warn!("[XLSX-VIEWER] copy selection failed: {error}");
+            }
         }
     }
 
@@ -302,17 +311,13 @@ fn visible_axis_segments(
 }
 
 fn paint_selection(painter: &egui::Painter, rect: egui::Rect) {
-    painter.rect_filled(
-        rect,
-        1.0,
-        egui::Color32::from_rgba_unmultiplied(88, 156, 255, 58),
-    );
+    let accent = crate::ui::theme::settings_colors(painter.ctx()).accent;
     painter.rect(
         rect,
         1.0,
-        egui::Color32::TRANSPARENT,
-        egui::Stroke::new(1.0, egui::Color32::from_rgb(88, 156, 255)),
-        egui::StrokeKind::Outside,
+        accent.gamma_multiply(0.14),
+        egui::Stroke::new(1.5, accent),
+        egui::StrokeKind::Inside,
     );
 }
 

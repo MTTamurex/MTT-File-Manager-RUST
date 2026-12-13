@@ -13,10 +13,19 @@ pub(crate) enum SearchAction {
 }
 
 pub(crate) fn search_input(ui: &mut egui::Ui, query: &mut String) -> egui::Response {
+    search_input_with_hint(ui, query, &t!("pdfviewer.search_placeholder"), 200.0)
+}
+
+pub(crate) fn search_input_with_hint(
+    ui: &mut egui::Ui,
+    query: &mut String,
+    hint: &str,
+    width: f32,
+) -> egui::Response {
     ui.add(
         egui::TextEdit::singleline(query)
-            .hint_text(t!("pdfviewer.search_placeholder").to_string())
-            .desired_width(200.0),
+            .hint_text(hint)
+            .desired_width(width),
     )
 }
 
@@ -91,4 +100,8 @@ pub(crate) fn search_actions(ui: &mut egui::Ui, has_results: bool) -> Option<Sea
         action = Some(SearchAction::Close);
     }
     action
+}
+
+pub(crate) fn search_actions_width(item_spacing: f32) -> f32 {
+    4.0 * ToolButton::ICON_BUTTON_WIDTH + super::group_separator_width() + 5.0 * item_spacing
 }

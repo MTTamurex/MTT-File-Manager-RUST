@@ -31,6 +31,12 @@ pub struct ToolButton<'a> {
 }
 
 impl<'a> ToolButton<'a> {
+    pub(crate) const ICON_BUTTON_WIDTH: f32 = HEIGHT;
+
+    pub(crate) fn text_button_width(text_width: f32) -> f32 {
+        (text_width + 2.0 * TEXT_PAD).max(HEIGHT)
+    }
+
     pub fn new(icon: SettingsIcon, tooltip: &'a str) -> Self {
         Self {
             icon: Some(icon),
@@ -91,7 +97,7 @@ impl<'a> ToolButton<'a> {
         });
         let width = match (&galley, self.icon) {
             (None, _) => HEIGHT,
-            (Some(galley), None) => (galley.size().x + 2.0 * TEXT_PAD).max(HEIGHT),
+            (Some(galley), None) => Self::text_button_width(galley.size().x),
             (Some(galley), Some(_)) => {
                 LABEL_LEFT_PAD + ICON_SIZE + LABEL_GAP + galley.size().x + LABEL_RIGHT_PAD
             }

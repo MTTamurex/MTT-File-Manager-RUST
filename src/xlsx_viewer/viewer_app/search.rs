@@ -2,7 +2,9 @@ use eframe::egui;
 use rust_i18n::t;
 
 use super::super::renderer::XlsxSearchMatch;
+use super::rendering::search_match_rect;
 use super::XlsxViewerApp;
+use crate::document_viewer::{self, SearchAction};
 
 impl XlsxViewerApp {
     pub(super) fn toggle_search(&mut self) {
@@ -97,8 +99,9 @@ impl XlsxViewerApp {
         let Some(search_match) = self.search_results.get(index).cloned() else {
             return;
         };
-        self.current_match_idx = index;
-        self.select_sheet_for_search(&search_match);
+        if self.select_sheet_for_search(&search_match) {
+            self.current_match_idx = index;
+        }
     }
 
     pub(super) fn handle_search_shortcuts(&mut self, ctx: &egui::Context) {
@@ -159,105 +162,108 @@ impl XlsxViewerApp {
         }
     }
 
-    pub(super) fn show_search_bar(&mut self, root_ui: &mut egui::Ui) {
+    pub(super) fn show_search_panel(&mut self, ctx: &egui::Context, reading_area: egui::Rect) {
         if !self.search_active {
             return;
         }
 
-        let (bar_fill, separator) = crate::ui::theme::viewer_bar_colors(root_ui.ctx());
-        egui::Panel::top("xlsx_search_bar")
-            .frame(
-                egui::Frame::new()
-                    .fill(bar_fill)
-                    .inner_margin(egui::Margin::symmetric(10, 6)),
-            )
-            .show(root_ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    let response = ui.add(
-                        egui::TextEdit::singleline(&mut self.search_query)
-                            .hint_text(t!("xlsxviewer.search_placeholder").to_string())
-                            .desired_width(240.0),
-                    );
-                    self.search_input_has_focus = response.has_focus();
-
-                    if response.changed() && self.search_query.trim() != self.last_searched_query {
-                        self.search_generation = self.search_generation.wrapping_add(1);
-                        self.search_in_progress = false;
-                        self.search_results.clear();
-                        self.current_match_idx = 0;
-                        self.last_searched_query.clear();
-                    }
-
-                    if self.search_input_focus_requested {
-                        response.request_focus();
-                        self.search_input_focus_requested = false;
-                    }
-
-                    let enter_pressed = ui.input(|input| input.key_pressed(egui::Key::Enter));
-                    if enter_pressed && (response.has_focus() || response.lost_focus()) {
-                        if ui.input(|input| input.modifiers.shift) {
-                            self.previous_match();
+        let width = (reading_area.width() - 34.0).clamp(1.0, 326.0);
+        let visible_match = self.latest_render_key.and_then(|key| {
+            let current = self.search_results.get(self.current_match_idx)?;
+            if current.sheet_index != key.sheet_index {
+                return None;
+            }
+            search_match_rect(current, key, ctx.pixels_per_point().max(0.5))
+                .map(|rect| rect.translate(reading_area.min.to_vec2()))
+        });
+        document_viewer::search_panel(
+            ctx,
+            "xlsx_search_panel",
+            reading_area,
+            visible_match,
+            |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(width);
+                    // One row normally; at narrow widths keep the entire field above the actions.
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        let actions_width =
+                            document_viewer::search_actions_width(ui.spacing().item_spacing.x);
+                        let inline_input_width = width - actions_width;
+                        let min_input_width =
+                            (ui.text_style_height(&egui::TextStyle::Body) * 4.0).max(64.0);
+                        let input_width = if inline_input_width >= min_input_width {
+                            inline_input_width
                         } else {
-                            self.execute_search();
-                        }
-                    }
-
-                    if ui
-                        .button(t!("xlsxviewer.search_button").to_string())
-                        .clicked()
-                    {
-                        self.execute_search();
-                    }
-
-                    let status = if self.search_in_progress {
-                        t!("xlsxviewer.search_searching").to_string()
-                    } else if !self.last_searched_query.is_empty() && self.search_results.is_empty()
-                    {
-                        t!("xlsxviewer.search_no_results").to_string()
-                    } else if !self.search_results.is_empty() {
-                        t!(
-                            "xlsxviewer.search_result_count",
-                            current = (self.current_match_idx + 1).to_string(),
-                            total = self.search_results.len().to_string()
-                        )
-                        .to_string()
-                    } else {
-                        String::new()
-                    };
-                    ui.label(status);
-                    if let Some(current_match) = self.search_results.get(self.current_match_idx) {
-                        ui.add_sized(
-                            [180.0, ui.spacing().interact_size.y],
-                            egui::Label::new(&current_match.address).truncate(),
-                        )
-                        .on_hover_text(&current_match.text);
-                    }
-
-                    let has_results = !self.search_results.is_empty();
-                    ui.add_enabled_ui(has_results, |ui| {
-                        if ui
-                            .button(t!("xlsxviewer.search_prev_button").to_string())
-                            .on_hover_text(t!("xlsxviewer.search_prev").to_string())
-                            .clicked()
+                            width
+                        };
+                        let response = document_viewer::search_input_with_hint(
+                            ui,
+                            &mut self.search_query,
+                            &t!("xlsxviewer.search_placeholder"),
+                            input_width,
+                        );
+                        if response.changed()
+                            && self.search_query.trim() != self.last_searched_query
                         {
-                            self.previous_match();
+                            self.search_generation = self.search_generation.wrapping_add(1);
+                            self.search_in_progress = false;
+                            self.search_results.clear();
+                            self.current_match_idx = 0;
+                            self.last_searched_query.clear();
                         }
-                        if ui
-                            .button(t!("xlsxviewer.search_next_button").to_string())
-                            .on_hover_text(t!("xlsxviewer.search_next").to_string())
-                            .clicked()
-                        {
-                            self.next_match();
+
+                        if self.search_input_focus_requested {
+                            response.request_focus();
+                            self.search_input_focus_requested = false;
                         }
+                        self.search_input_has_focus = response.has_focus();
+                        self.apply_search_action(document_viewer::search_input_action(
+                            ui, &response,
+                        ));
+                        self.apply_search_action(document_viewer::search_actions(
+                            ui,
+                            !self.search_results.is_empty(),
+                        ));
                     });
+
+                    if self.search_in_progress || !self.last_searched_query.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                            document_viewer::search_status(
+                                ui,
+                                self.search_in_progress,
+                                !self.last_searched_query.is_empty(),
+                                self.current_match_idx,
+                                self.search_results.len(),
+                            );
+                            if let Some(current_match) =
+                                self.search_results.get(self.current_match_idx)
+                            {
+                                ui.add(
+                                    egui::Label::new(&current_match.address)
+                                        .selectable(false)
+                                        .truncate(),
+                                )
+                                .on_hover_ui(|ui| {
+                                    ui.label(&current_match.address);
+                                    ui.label(&current_match.text);
+                                });
+                            }
+                        });
+                    }
                 });
-                let inner = ui.max_rect();
-                ui.painter().hline(
-                    inner.x_range(),
-                    inner.max.y + 6.0,
-                    egui::Stroke::new(1.0, separator),
-                );
-            });
+            },
+        );
+    }
+
+    fn apply_search_action(&mut self, action: Option<SearchAction>) {
+        match action {
+            Some(SearchAction::Search) => self.execute_search(),
+            Some(SearchAction::Previous) => self.previous_match(),
+            Some(SearchAction::Next) => self.next_match(),
+            Some(SearchAction::Close) => self.close_search(),
+            None => {}
+        }
     }
 }

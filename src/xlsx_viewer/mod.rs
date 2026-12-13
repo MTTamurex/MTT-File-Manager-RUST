@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::viewer_runtime::{apply_saved_locale, build_viewer_native_options, is_saved_theme_dark};
+use eframe::egui;
 
 mod cell_selection;
 mod render_worker;
@@ -108,14 +110,8 @@ pub fn run_standalone(path: PathBuf) -> eframe::Result<()> {
         .with_decorations(true)
         .with_app_id("mtt-file-manager-xlsx-viewer");
 
-    if let Ok(image) = image::load_from_memory(crate::embedded_assets::APP_ICON_PNG) {
-        let resized = image.resize_exact(256, 256, image::imageops::FilterType::CatmullRom);
-        let rgba = resized.to_rgba8();
-        viewport = viewport.with_icon(eframe::egui::IconData {
-            rgba: rgba.into_raw(),
-            width: 256,
-            height: 256,
-        });
+    if let Some(icon) = app_window_icon() {
+        viewport = viewport.with_icon(icon);
     }
 
     let options = build_viewer_native_options(viewport);
@@ -124,12 +120,57 @@ pub fn run_standalone(path: PathBuf) -> eframe::Result<()> {
         &rust_i18n::t!("xlsxviewer.title"),
         options,
         Box::new(move |creation_context| {
+            crate::viewer_runtime::apply_saved_icon_style(&creation_context.egui_ctx);
             creation_context.egui_ctx.options_mut(|options| {
                 options.input_options.line_scroll_speed = XLSX_VIEWER_LINE_SCROLL_SPEED;
             });
             Ok(Box::new(viewer_app::XlsxViewerApp::new(path, dark_mode)))
         }),
     )
+}
+
+fn app_window_icon() -> Option<egui::IconData> {
+    let image = image::load_from_memory(crate::embedded_assets::APP_ICON_PNG).ok()?;
+    let rgba = image
+        .resize_exact(256, 256, image::imageops::FilterType::CatmullRom)
+        .to_rgba8();
+    Some(egui::IconData {
+        width: rgba.width(),
+        height: rgba.height(),
+        rgba: rgba.into_raw(),
+    })
+}
+
+fn sync_window_icon(ctx: &egui::Context, path: &Path) {
+    use crate::ui::icon_pack::{file_icon, PackIcon};
+
+    let icon = file_icon(ctx, path, false, crate::domain::file_entry::IconSize::Large);
+    let id = egui::Id::new("xlsx_native_icon");
+    let previous = ctx.data(|data| data.get_temp::<PackIcon>(id));
+    if previous == icon {
+        return;
+    }
+    ctx.data_mut(|data| {
+        if let Some(icon) = icon {
+            data.insert_temp(id, icon);
+        } else {
+            data.remove::<PackIcon>(id);
+        }
+    });
+    let data = icon
+        .and_then(|icon| icon.image(64))
+        .map(|image| egui::IconData {
+            width: image.size[0] as u32,
+            height: image.size[1] as u32,
+            rgba: image
+                .pixels
+                .iter()
+                .flat_map(|pixel| pixel.to_srgba_unmultiplied())
+                .collect(),
+        });
+    ctx.send_viewport_cmd(egui::ViewportCommand::Icon(
+        data.or_else(app_window_icon).map(Arc::new),
+    ));
 }
 
 fn show_error_window(message: &str) -> eframe::Result<()> {

@@ -404,14 +404,14 @@ fn split_body_region(width: f32, height: f32) -> Option<Vec<BodyRegion>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::io::{Cursor, Write};
 
     use betteroffice_xlsx::Viewport;
 
     use super::{render_viewport_tiles, XlsxRenderer};
 
-    fn synthetic_xlsx() -> Vec<u8> {
+    pub(in crate::xlsx_viewer) fn synthetic_xlsx() -> Vec<u8> {
         let mut cursor = Cursor::new(Vec::new());
         {
             let mut archive = zip::ZipWriter::new(&mut cursor);
