@@ -13,5 +13,8 @@ pub(super) const CATEGORY: Category = Category {
         spec!(SyncFolderTree, "sync_folder_tree", Refresh),
         spec!(PinQuickAccess, "pin_quick_access", Pin),
         spec!(UnpinQuickAccess, "unpin_quick_access", Pin),
+        spec!(GoComputer, "go_computer", Display),
+        spec!(GoRecycleBin, "go_recycle_bin", RecycleBin),
+        spec!(ClearTagFilter, "clear_tag_filter", Tag),
     ],
 };

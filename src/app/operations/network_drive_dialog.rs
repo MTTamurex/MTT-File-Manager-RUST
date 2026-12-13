@@ -4,7 +4,7 @@ use std::io;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
-pub(super) fn can_disconnect_network_drive(
+pub(crate) fn can_disconnect_network_drive(
     root: Option<&Path>,
     drive_type: Option<crate::infrastructure::windows::DriveType>,
 ) -> bool {

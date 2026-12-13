@@ -57,6 +57,9 @@ pub(crate) enum Command {
     SyncFolderTree,
     PinQuickAccess,
     UnpinQuickAccess,
+    GoComputer,
+    GoRecycleBin,
+    ClearTagFilter,
     Grid,
     Details,
     Columns,
@@ -105,10 +108,21 @@ pub(crate) enum Command {
     CreateShortcut,
     RestoreFromRecycleBin,
     EmptyRecycleBin,
+    RepairRecycleBin,
+    FileHash,
+    FolderSize,
     DiskAnalysis,
     OpenTerminal,
     OpenTerminalAdmin,
     ExportListing,
+    CleanupDrive,
+    ManageTags,
+    BulkThumbnails,
+    MapNetworkDrive,
+    DisconnectNetworkDrive,
+    AddNetworkLocation,
+    #[cfg(feature = "online-updates")]
+    CheckUpdates,
 }
 
 pub(crate) struct CommandSpec {

@@ -59,6 +59,17 @@ pub(crate) struct CommandContext {
     pub can_open_terminal: bool,
     pub can_export_listing: bool,
     pub disk_analysis_drive: Option<char>,
+    pub tag_filter_active: bool,
+    pub can_repair_recycle_bin: bool,
+    pub can_hash_file: bool,
+    pub can_folder_size: bool,
+    pub can_cleanup: bool,
+    pub can_bulk_thumbnails: bool,
+    pub network_drive_dialog_open: bool,
+    pub network_location_wizard_open: bool,
+    pub can_disconnect_network_drive: bool,
+    #[cfg(feature = "online-updates")]
+    pub can_check_updates: bool,
 }
 
 impl CommandContext {
@@ -79,14 +90,18 @@ impl CommandContext {
         let single = (paths.len() == 1).then(|| paths[0].as_path());
         // Classify the actual target. The focused entry usually is it and may sit outside
         // `items` (Miller ancestor columns, filtered rows); scan the listing only otherwise.
-        let single_file = single.is_some_and(|path| match app.selected_file.as_ref() {
-            Some(item) if item.path == path => !item.is_dir,
-            _ => app
-                .items
-                .iter()
-                .find(|item| item.path == path)
-                .is_some_and(|item| !item.is_dir),
+        let single_entry = single.and_then(|path| match app.selected_file.as_ref() {
+            Some(item) if item.path == path => Some(item),
+            _ => app.items.iter().find(|item| item.path == path),
         });
+        let drive_root = disk_analysis::current_drive_root(app);
+        // The details panel only shows (and hashes) the focused entry.
+        let panel_entry = single_entry.filter(|item| {
+            app.selected_file
+                .as_ref()
+                .is_some_and(|f| f.path == item.path)
+        });
+        let single_file = single_entry.is_some_and(|item| !item.is_dir);
         let movable = |gap| valid_move(&tabs.tabs, active, gap, |tab| tab.pinned);
         // Recycled items are physical $R files: only Restore and delete may touch them.
         let outside_recycle_bin = !nav.is_recycle_bin_view;
@@ -158,6 +173,37 @@ impl CommandContext {
                 && crate::domain::network_path::unc_server_name(current).is_none(),
             can_export_listing: crate::app::folder_export_state::available(app),
             disk_analysis_drive: disk_analysis::current_drive(app),
+            tag_filter_active: app.active_tag_filter.is_some()
+                || crate::domain::special_paths::tag_id_from_view_path(current).is_some(),
+            can_repair_recycle_bin: app.can_repair_recycle_bin(),
+            can_hash_file: panel_entry.is_some_and(crate::app::file_hash::can_hash_file),
+            can_folder_size: panel_entry.is_some_and(|item| {
+                item.is_dir
+                    && item.drive_info.is_none()
+                    && !crate::domain::special_paths::is_virtual_path(&item.path.to_string_lossy())
+                    // Drives with folder sizes off refuse the request without feedback.
+                    && crate::infrastructure::folder_size_policy::sizes_available(&item.path)
+            }) && outside_recycle_bin
+                && !in_archive_namespace,
+            can_cleanup: app.command_palette.cleanup_drive.is_some()
+                && !app.cleanup_state.is_active(),
+            can_bulk_thumbnails: !nav.is_computer_view
+                && !crate::domain::special_paths::is_virtual_path(current)
+                && crate::ui::media_previews::thumbnails_enabled(&app.ui_ctx)
+                && !app.bulk_thumbnail_scan_busy(),
+            network_drive_dialog_open: app.network_drive_dialog_pending(),
+            network_location_wizard_open: app.network_location_wizard_pending(),
+            can_disconnect_network_drive:
+                crate::app::operations::network_drive_dialog::can_disconnect_network_drive(
+                    drive_root.as_deref(),
+                    drive_root.as_ref().and_then(|root| {
+                        app.drive_state
+                            .cached_drive_info(&root.to_string_lossy())
+                            .map(|info| info.drive_type)
+                    }),
+                ),
+            #[cfg(feature = "online-updates")]
+            can_check_updates: !app.updates.checking,
             can_create_folder: app.can_create_folder_in_current_location(),
             can_rename: if app.multi_selection.len() > 1 {
                 app.can_batch_rename()

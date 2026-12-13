@@ -5,6 +5,7 @@ use super::{
 };
 
 mod arrange;
+mod details;
 mod tabs;
 mod tools;
 use crate::app::{navigation_state::SettingsSection, ImageViewerApp};
@@ -143,9 +144,22 @@ impl ImageViewerApp {
             | Command::CreateShortcut
             | Command::RestoreFromRecycleBin
             | Command::EmptyRecycleBin => file_actions::execute(self, command),
-            Command::OpenTerminal | Command::OpenTerminalAdmin | Command::ExportListing => {
-                tools::execute(self, command)
-            }
+            Command::GoComputer => self.navigate_to_computer(),
+            Command::GoRecycleBin => self.navigate_to_recycle_bin(),
+            Command::ClearTagFilter => self.set_tag_filter(None),
+            Command::FileHash | Command::FolderSize => details::execute(self, command),
+            Command::OpenTerminal
+            | Command::OpenTerminalAdmin
+            | Command::ExportListing
+            | Command::RepairRecycleBin
+            | Command::CleanupDrive
+            | Command::ManageTags
+            | Command::BulkThumbnails
+            | Command::MapNetworkDrive
+            | Command::DisconnectNetworkDrive
+            | Command::AddNetworkLocation => tools::execute(self, command, ctx),
+            #[cfg(feature = "online-updates")]
+            Command::CheckUpdates => tools::execute(self, command, ctx),
             Command::DiskAnalysis => {
                 if let Some(letter) = context.disk_analysis_drive {
                     self.open_disk_analysis(letter);

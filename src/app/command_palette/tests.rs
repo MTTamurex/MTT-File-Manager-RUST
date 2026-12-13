@@ -302,3 +302,39 @@ fn recycle_bin_and_existing_locks_disable_redundant_commands() {
     assert_eq!(disabled_reason(Command::LockFolder, &context), None);
     assert!(disabled_reason(Command::LockFolderTree, &context).is_some());
 }
+
+#[test]
+fn maintenance_and_navigation_commands_follow_their_context() {
+    let mut context = CommandContext {
+        is_computer_view: true,
+        ..Default::default()
+    };
+    assert!(disabled_reason(Command::GoComputer, &context).is_some());
+    assert_eq!(disabled_reason(Command::GoRecycleBin, &context), None);
+    assert_eq!(
+        disabled_reason(Command::RepairRecycleBin, &context),
+        Some("command_palette.recycle_bin_only")
+    );
+    for command in [Command::FileHash, Command::FolderSize] {
+        assert_eq!(
+            disabled_reason(command, &context),
+            Some("command_palette.no_selection")
+        );
+    }
+    for command in [
+        Command::ClearTagFilter,
+        Command::CleanupDrive,
+        Command::BulkThumbnails,
+        Command::DisconnectNetworkDrive,
+        #[cfg(feature = "online-updates")]
+        Command::CheckUpdates,
+    ] {
+        assert!(disabled_reason(command, &context).is_some(), "{command:?}");
+    }
+    assert_eq!(disabled_reason(Command::MapNetworkDrive, &context), None);
+    context.network_drive_dialog_open = true;
+    context.can_disconnect_network_drive = true;
+    assert!(disabled_reason(Command::MapNetworkDrive, &context).is_some());
+    assert!(disabled_reason(Command::DisconnectNetworkDrive, &context).is_some());
+    assert_eq!(disabled_reason(Command::ManageTags, &context), None);
+}

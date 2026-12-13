@@ -24,6 +24,7 @@
 
 mod archive_activation;
 mod batch_rename_selection;
+mod bulk_thumbnail_scan;
 pub mod cleanup_ops;
 mod clipboard_file;
 pub mod clipboard_ops;

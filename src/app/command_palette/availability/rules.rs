@@ -26,6 +26,9 @@ pub(crate) fn disabled_reason(command: Command, context: &CommandContext) -> Opt
         Back if !context.can_back => Some("command_palette.no_history"),
         Forward if !context.can_forward => Some("command_palette.no_history"),
         Up if !context.can_up => Some("command_palette.no_parent"),
+        GoComputer => unavailable(context.is_computer_view),
+        GoRecycleBin => unavailable(context.is_recycle_bin_view),
+        ClearTagFilter => unavailable(!context.tag_filter_active),
         PinQuickAccess => unavailable(context.quick_access_pinned != Some(false)),
         UnpinQuickAccess => unavailable(context.quick_access_pinned != Some(true)),
         Grid | Details | Columns | Miller | NextView | PreviousView | SortName | SortDate
@@ -55,7 +58,9 @@ pub(crate) fn disabled_reason(command: Command, context: &CommandContext) -> Opt
             !context.can_lock_tree || context.local_lock == Some(FolderLockScope::Descendants),
         ),
         UnlockFolder => unavailable(context.local_lock.is_none()),
-        RestoreFromRecycleBin | EmptyRecycleBin if !context.is_recycle_bin_view => {
+        RestoreFromRecycleBin | EmptyRecycleBin | RepairRecycleBin
+            if !context.is_recycle_bin_view =>
+        {
             Some("command_palette.recycle_bin_only")
         }
         SelectAll | InvertSelection if !context.has_items => Some("command_palette.no_items"),
@@ -74,6 +79,8 @@ pub(crate) fn disabled_reason(command: Command, context: &CommandContext) -> Opt
         | OpenItemLocation
         | CreateShortcut
         | RestoreFromRecycleBin
+        | FileHash
+        | FolderSize
             if !context.has_selection =>
         {
             Some("command_palette.no_selection")
@@ -82,6 +89,9 @@ pub(crate) fn disabled_reason(command: Command, context: &CommandContext) -> Opt
             Some("command_palette.preview_unavailable")
         }
         EmptyRecycleBin => unavailable(!context.can_empty_recycle_bin),
+        RepairRecycleBin => unavailable(!context.can_repair_recycle_bin),
+        FileHash => unavailable(!context.can_hash_file),
+        FolderSize => unavailable(!context.can_folder_size),
         Copy => unavailable(!context.can_copy),
         Cut => unavailable(!context.can_cut),
         // Recycled items are removed only through the Recycle Bin's permanent delete.
@@ -100,6 +110,15 @@ pub(crate) fn disabled_reason(command: Command, context: &CommandContext) -> Opt
         Properties => unavailable(!context.can_properties),
         OpenTerminal | OpenTerminalAdmin => unavailable(!context.can_open_terminal),
         ExportListing => unavailable(!context.can_export_listing),
+        CleanupDrive => unavailable(!context.can_cleanup),
+        BulkThumbnails => unavailable(!context.can_bulk_thumbnails),
+        MapNetworkDrive => unavailable(context.network_drive_dialog_open),
+        DisconnectNetworkDrive => {
+            unavailable(context.network_drive_dialog_open || !context.can_disconnect_network_drive)
+        }
+        AddNetworkLocation => unavailable(context.network_location_wizard_open),
+        #[cfg(feature = "online-updates")]
+        CheckUpdates => unavailable(!context.can_check_updates),
         DiskAnalysis if context.disk_analysis_drive.is_none() => {
             Some("command_palette.disk_analysis_unavailable")
         }

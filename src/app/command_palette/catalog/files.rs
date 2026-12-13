@@ -29,5 +29,8 @@ pub(super) const CATEGORY: Category = Category {
             RecycleBin
         ),
         spec!(EmptyRecycleBin, "empty_recycle_bin", RecycleBin),
+        spec!(RepairRecycleBin, "repair_recycle_bin", RecycleBin),
+        spec!(FileHash, "file_hash", ShieldCheck),
+        spec!(FolderSize, "folder_size", Database),
     ],
 };

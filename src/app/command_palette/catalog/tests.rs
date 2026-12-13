@@ -78,14 +78,31 @@ fn is_listed(command: Command) -> bool {
         | DiskAnalysis
         | OpenTerminal
         | OpenTerminalAdmin
-        | ExportListing => true,
+        | ExportListing
+        | GoComputer
+        | GoRecycleBin
+        | ClearTagFilter
+        | RepairRecycleBin
+        | FileHash
+        | FolderSize
+        | CleanupDrive
+        | ManageTags
+        | BulkThumbnails
+        | MapNetworkDrive
+        | DisconnectNetworkDrive
+        | AddNetworkLocation => true,
+        #[cfg(feature = "online-updates")]
+        CheckUpdates => true,
     }
 }
 
 #[test]
 fn every_variant_is_declared_in_exactly_one_category() {
-    // 75 variants, matching the exhaustive list above.
-    assert_eq!(COMMANDS.len(), 75);
+    // Every variant of the exhaustive list above; update checks exist only with their feature.
+    assert_eq!(
+        COMMANDS.len(),
+        87 + usize::from(cfg!(feature = "online-updates"))
+    );
     for &command in COMMANDS.iter() {
         assert!(is_listed(command));
         let _ = (command.label_key(), command.category_key());
