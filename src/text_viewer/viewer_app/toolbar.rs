@@ -1,161 +1,123 @@
-use super::TextViewerApp;
+//! Top toolbar of the text viewer: word wrap and go to line on the left,
+//! search on the right. File details and font size live in the status bar.
+
 use eframe::egui;
 use rust_i18n::t;
 
+use super::TextViewerApp;
+use crate::ui::components::settings_ui::{tool_separator, SettingsIcon, ToolButton};
+use crate::ui::theme;
+
+const ITEM_SPACING: f32 = 2.0;
+const GROUP_SPACING: f32 = 6.0;
+
 impl TextViewerApp {
-    pub(super) fn show_toolbar(&mut self, ui: &mut egui::Ui) {
-        let show_source_controls = !self.is_markdown
+    /// Returns the rect of the go-to-line button, where its panel opens.
+    pub(super) fn show_toolbar(&mut self, root_ui: &mut egui::Ui) -> egui::Rect {
+        let colors = theme::settings_colors(root_ui.ctx());
+        let frame = egui::Frame::new()
+            .fill(colors.card)
+            .inner_margin(egui::Margin::symmetric(8, 4));
+        egui::Panel::top("text_toolbar")
+            .frame(frame)
+            .show(root_ui, |ui| {
+                let goto_rect = ui
+                    .horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = ITEM_SPACING;
+                        if self.shows_source_controls() {
+                            self.word_wrap_button(ui);
+                            group_separator(ui);
+                        }
+                        let goto_rect = self.goto_button(ui);
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            self.search_button(ui);
+                        });
+                        goto_rect
+                    })
+                    .inner;
+                let rect = ui.max_rect();
+                ui.painter().hline(
+                    rect.x_range(),
+                    rect.bottom() + 4.0,
+                    egui::Stroke::new(1.0, colors.card_border),
+                );
+                goto_rect
+            })
+            .inner
+    }
+
+    /// Word wrap applies to source rows only, so it is hidden while Markdown
+    /// is shown formatted.
+    fn shows_source_controls(&self) -> bool {
+        !self.is_markdown
             || self.search_is_open()
             || self.goto_open
-            || self.scroll_to_line.is_some();
-        ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-
-            let file_name = self
-                .file_path
-                .file_name()
-                .map(|name| name.to_string_lossy().to_string())
-                .unwrap_or_default();
-            ui.label(egui::RichText::new(&file_name).strong().size(13.0));
-
-            ui.separator();
-            ui.label(
-                egui::RichText::new(
-                    t!(
-                        "textviewer.line_count",
-                        count = self.total_lines.to_string()
-                    )
-                    .to_string(),
-                )
-                .size(12.0),
-            );
-
-            ui.separator();
-            ui.label(egui::RichText::new(format_file_size(self.file_size_bytes)).size(12.0));
-
-            ui.separator();
-            ui.label(egui::RichText::new(self.encoding_label).size(12.0));
-
-            ui.separator();
-            if ui
-                .button(egui::RichText::new("A−").size(13.0))
-                .on_hover_text(t!("textviewer.font_decrease"))
-                .clicked()
-            {
-                self.font_size = (self.font_size - 1.0).max(super::MIN_FONT_SIZE);
-            }
-            ui.label(
-                egui::RichText::new(format!("{:.0}px", self.font_size))
-                    .size(12.0)
-                    .monospace(),
-            );
-            if ui
-                .button(egui::RichText::new("A+").size(13.0))
-                .on_hover_text(t!("textviewer.font_increase"))
-                .clicked()
-            {
-                self.font_size = (self.font_size + 1.0).min(super::MAX_FONT_SIZE);
-            }
-
-            if show_source_controls {
-                ui.separator();
-                let wrap_label = if self.word_wrap {
-                    t!("textviewer.wrap_on")
-                } else {
-                    t!("textviewer.wrap_off")
-                };
-                if ui
-                    .selectable_label(self.word_wrap, wrap_label.to_string())
-                    .on_hover_text(t!("textviewer.wrap_toggle"))
-                    .clicked()
-                {
-                    self.word_wrap = !self.word_wrap;
-                }
-            }
-
-            ui.separator();
-            let search_hint = if self.search_is_open() {
-                t!("textviewer.search_close").to_string()
-            } else {
-                t!("textviewer.search_hint").to_string()
-            };
-            if ui
-                .button(t!("textviewer.search_button").to_string())
-                .on_hover_text(search_hint)
-                .clicked()
-            {
-                self.toggle_search();
-            }
-
-            if ui
-                .button(egui::RichText::new("Ln").size(12.0))
-                .on_hover_text(t!("textviewer.goto_hint"))
-                .clicked()
-            {
-                self.toggle_goto();
-            }
-        });
+            || self.scroll_to_line.is_some()
     }
 
-    pub(super) fn show_goto_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.label(t!("textviewer.goto_label").to_string());
+    fn word_wrap_button(&mut self, ui: &mut egui::Ui) {
+        let tooltip = if self.word_wrap {
+            t!("textviewer.wrap_disable")
+        } else {
+            t!("textviewer.wrap_enable")
+        };
+        if ToolButton::new(SettingsIcon::TextWrap, &tooltip)
+            .label(&t!("textviewer.wrap_label"))
+            .selected(self.word_wrap)
+            .show(ui)
+            .clicked()
+        {
+            self.word_wrap = !self.word_wrap;
+        }
+    }
 
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut self.goto_input)
-                    .desired_width(100.0)
-                    .hint_text(format!("1–{}", self.total_lines)),
-            );
+    fn goto_button(&mut self, ui: &mut egui::Ui) -> egui::Rect {
+        let response = ToolButton::new(SettingsIcon::ListOrdered, &t!("textviewer.goto_hint"))
+            .label(&t!("textviewer.goto_title"))
+            .selected(self.goto_open)
+            .show(ui);
+        if response.clicked() {
+            self.toggle_goto();
+        }
+        response.rect
+    }
 
-            if self.goto_focus_request {
-                response.request_focus();
-                self.goto_focus_request = false;
-            }
-
-            let go = ui.button("Go").clicked()
-                || (response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)));
-            if go {
-                if let Ok(line_number) = self.goto_input.trim().parse::<usize>() {
-                    if (1..=self.total_lines).contains(&line_number) {
-                        self.scroll_to_line = Some(line_number - 1);
-                    }
-                }
-                self.goto_open = false;
-            }
-
-            if ui.button("X").clicked() {
-                self.goto_open = false;
-            }
-        });
+    fn search_button(&mut self, ui: &mut egui::Ui) {
+        let tooltip = if self.search_is_open() {
+            t!("textviewer.search_close")
+        } else {
+            t!("textviewer.search_hint")
+        };
+        if ToolButton::new(SettingsIcon::Search, &tooltip)
+            .label(&t!("textviewer.search_button"))
+            .selected(self.search_is_open())
+            .show(ui)
+            .clicked()
+        {
+            self.toggle_search();
+        }
     }
 }
 
-pub(super) fn top_bar_frame(ui: &egui::Ui) -> (egui::Frame, egui::Color32) {
-    let (fill, separator) = crate::ui::theme::viewer_bar_colors(ui.ctx());
-    (
-        egui::Frame::new()
-            .fill(fill)
-            .inner_margin(egui::Margin::symmetric(10, 6)),
-        separator,
-    )
+pub(super) fn group_separator(ui: &mut egui::Ui) {
+    ui.add_space(GROUP_SPACING - ITEM_SPACING);
+    tool_separator(ui);
+    ui.add_space(GROUP_SPACING - ITEM_SPACING);
 }
 
-pub(super) fn paint_bar_separator(ui: &egui::Ui, separator: egui::Color32) {
-    let inner = ui.max_rect();
-    ui.painter().hline(
-        inner.x_range(),
-        inner.max.y + 6.0,
-        egui::Stroke::new(1.0, separator),
-    );
-}
-
-fn format_file_size(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    }
+/// Surface of the floating search and go-to-line panels.
+pub(super) fn floating_panel_frame(ctx: &egui::Context) -> egui::Frame {
+    let colors = theme::settings_colors(ctx);
+    egui::Frame::new()
+        .fill(colors.card)
+        .stroke(egui::Stroke::new(1.0, colors.card_border))
+        .corner_radius(8)
+        .inner_margin(egui::Margin::same(6))
+        .shadow(egui::Shadow {
+            offset: [0, 2],
+            blur: 8,
+            spread: 0,
+            color: egui::Color32::from_black_alpha(40),
+        })
 }

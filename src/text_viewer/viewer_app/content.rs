@@ -1,5 +1,11 @@
 use super::TextViewerApp;
+use crate::ui::theme;
 use eframe::egui;
+
+/// Room left of the line numbers.
+const GUTTER_LEFT_PADDING: f32 = 8.0;
+/// Room between the line numbers and the text, split by the gutter rule.
+const GUTTER_GAP: f32 = 12.0;
 
 impl TextViewerApp {
     pub(super) fn show_content(&mut self, ui: &mut egui::Ui) {
@@ -12,8 +18,6 @@ impl TextViewerApp {
             return;
         }
 
-        let line_number_width =
-            format!("{}", self.total_lines).len() as f32 * self.font_size * 0.6 + 16.0;
         let row_height = self.font_size + 4.0;
         let total_rows = self.total_lines;
 
@@ -28,27 +32,45 @@ impl TextViewerApp {
             scroll_area = scroll_area.vertical_scroll_offset(y.max(0.0));
         }
 
+        let colors = theme::settings_colors(ui.ctx());
+        // Sized once from the line count, so the gutter never changes width
+        // while scrolling.
+        let digits = self.total_lines.max(1).to_string().len();
+        let number_font = egui::FontId::monospace(self.font_size);
+        let number_width = GUTTER_LEFT_PADDING
+            + ui.painter()
+                .layout_no_wrap("8".repeat(digits), number_font, colors.secondary)
+                .size()
+                .x;
+        let item_spacing = ui.spacing().item_spacing.x;
+
         scroll_area.show_rows(ui, row_height, total_rows, |ui, row_range| {
+            let separator_x =
+                ui.max_rect().left() + number_width + (item_spacing + GUTTER_GAP) / 2.0;
+            ui.painter().vline(
+                separator_x,
+                ui.clip_rect().y_range(),
+                egui::Stroke::new(1.0, colors.card_border),
+            );
+
             for line_idx in row_range {
                 let line = self.line(line_idx);
 
                 ui.horizontal(|ui| {
-                    let line_num_text = format!(
-                        "{:>width$}",
-                        line_idx + 1,
-                        width = format!("{}", self.total_lines).len()
+                    let line_num_text = format!("{:>digits$}", line_idx + 1);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(number_width, row_height),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            ui.label(
+                                egui::RichText::new(&line_num_text)
+                                    .monospace()
+                                    .size(self.font_size)
+                                    .color(colors.secondary),
+                            );
+                        },
                     );
-                    ui.add_sized(
-                        [line_number_width, row_height],
-                        egui::Label::new(
-                            egui::RichText::new(&line_num_text)
-                                .monospace()
-                                .size(self.font_size)
-                                .color(ui.visuals().weak_text_color()),
-                        ),
-                    );
-
-                    ui.separator();
+                    ui.add_space(GUTTER_GAP);
 
                     self.show_searchable_line(ui, line_idx, line);
                 });

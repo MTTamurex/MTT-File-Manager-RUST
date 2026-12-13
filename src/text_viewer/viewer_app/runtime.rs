@@ -53,35 +53,14 @@ impl eframe::App for TextViewerApp {
         self.handle_search_shortcuts(ctx);
         self.handle_keyboard(ctx);
 
-        let (toolbar_frame, separator) = super::toolbar::top_bar_frame(ui);
-        egui::Panel::top("text_toolbar")
-            .frame(toolbar_frame)
-            .show(ui, |ui| {
-                self.show_toolbar(ui);
-                super::toolbar::paint_bar_separator(ui, separator);
-            });
+        let goto_button = self.show_toolbar(ui);
+        self.show_status_bar(ui);
 
-        if self.search_is_open() {
-            let (search_frame, separator) = super::toolbar::top_bar_frame(ui);
-            egui::Panel::top("text_search")
-                .frame(search_frame)
-                .show(ui, |ui| {
-                    self.show_search_bar(ui);
-                    super::toolbar::paint_bar_separator(ui, separator);
-                });
-        }
-        if self.goto_open {
-            let (goto_frame, separator) = super::toolbar::top_bar_frame(ui);
-            egui::Panel::top("text_goto")
-                .frame(goto_frame)
-                .show(ui, |ui| {
-                    self.show_goto_bar(ui);
-                    super::toolbar::paint_bar_separator(ui, separator);
-                });
-        }
-
-        egui::CentralPanel::default().show(ui, |ui| {
+        let reading_area = egui::CentralPanel::default().show(ui, |ui| {
             self.show_content(ui);
         });
+        let reading_area = reading_area.response.rect;
+        self.show_search_panel(ctx, reading_area);
+        self.show_goto_panel(ctx, reading_area, goto_button);
     }
 }

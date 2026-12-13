@@ -82,6 +82,7 @@ settings_icons! {
     Languages => "languages", "\u{f226}"; // translate-2
     Layers => "group", "\u{f181}"; // stack-line
     List => "view_list", "\u{eebe}"; // list-unordered
+    ListOrdered => "list_ordered", "\u{eebb}"; // list-ordered
     Lock => "lock", "\u{eece}"; // lock-line
     Message => "message", "\u{eb51}"; // chat-3-line
     Miller => "view_miller", "\u{ee8d}"; // layout-column-line
@@ -109,6 +110,7 @@ settings_icons! {
     Tabs => "tabs", "\u{f2c4}"; // window-2-line
     Tag => "tag", "\u{f023}"; // price-tag-3-line
     Terminal => "terminal", "\u{f1f6}"; // terminal-box-line
+    TextWrap => "text_wrap", "\u{f200}"; // text-wrap
     Transfer => "transfer", "\u{ea62}"; // arrow-left-right-line
     Up => "nav_up", "\u{ea78}"; // arrow-up-line
     Video => "videos", "\u{f282}"; // video-line

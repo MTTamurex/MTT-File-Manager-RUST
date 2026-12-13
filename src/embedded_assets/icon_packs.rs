@@ -185,6 +185,9 @@ icon_packs!(
     "rotate_cw",
     "zoom_in",
     "zoom_out",
+    // Text viewer.
+    "list_ordered",
+    "text_wrap",
 );
 
 #[cfg(test)]

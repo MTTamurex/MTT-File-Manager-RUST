@@ -272,6 +272,12 @@ pub fn run_standalone(path: PathBuf) -> eframe::Result<()> {
             creation_context
                 .egui_ctx
                 .options_mut(configure_text_viewer_input_options);
+            // Toolbar icons draw from the "icons" family before the system
+            // fonts finish loading in the background.
+            creation_context
+                .egui_ctx
+                .set_fonts(crate::app::init_workers::font_definitions_with_embedded_icons());
+            crate::viewer_runtime::apply_saved_icon_style(&creation_context.egui_ctx);
             match viewer_app::TextViewerApp::new(path, dark_mode) {
                 Ok(app) => Ok(Box::new(app)),
                 Err(e) => {

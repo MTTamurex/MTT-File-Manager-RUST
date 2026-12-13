@@ -18,10 +18,12 @@ use egui_commonmark::CommonMarkCache;
 use rust_i18n::t;
 
 mod content;
+mod goto_panel;
 mod highlighting;
 mod markdown;
 mod runtime;
 mod search;
+mod status_bar;
 #[cfg(test)]
 mod tests;
 mod toolbar;

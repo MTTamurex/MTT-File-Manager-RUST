@@ -23,6 +23,8 @@ Normalisation:
   24×24 `<svg>` element; the paths are unmodified.
   `rotate_ccw` has no upstream counterpart, so it wraps the `restart` body
   in a horizontal mirror (`<g transform="matrix(-1 0 0 1 24 0)">`).
+  `text_wrap` has no upstream counterpart either, so it wraps the
+  `undo-left-round` body in a vertical mirror (`<g transform="matrix(1 0 0 -1 0 24)">`).
 - Lucide and Phosphor: unmodified.
 
 Icon weight (Thin / Medium / Regular setting):
@@ -103,6 +105,7 @@ in `src/embedded_assets/icon_packs.rs`; a missing file fails the build.
 | `invert_selection` | `arrow-right-left` | `selection-inverse` | `arrow_swap` | `arrows-exchange` | `transfer-horizontal` |
 | `keyboard` | `keyboard` | `keyboard` | `keyboard` | `keyboard` | `keyboard` |
 | `languages` | `languages` | `translate` | `translate` | `language` | `translate` |
+| `list_ordered` | `list-ordered` | `list-numbers` | `text_number_list_ltr` | `list-numbers` | `list-ordered` |
 | `lock` | `lock` | `lock` | `lock_closed` | `lock` | `lock` |
 | `lock_open` | `lock-open` | `lock-open` | `lock_open` | `lock-open` | `lock-unlocked` |
 | `maximize` | `maximize` | `arrows-out` | `full_screen_maximize` | `maximize` | `full-screen` |
@@ -139,6 +142,7 @@ in `src/embedded_assets/icon_packs.rs`; a missing file fails the build.
 | `tabs` | `app-window` | `tabs` | `tab_desktop` | `browser` | `window-frame` |
 | `tag` | `tag` | `tag` | `tag` | `tag` | `tag` |
 | `terminal` | `square-terminal` | `terminal-window` | `window_console` (20 px) | `terminal-2` | `programming` |
+| `text_wrap` | `text-wrap` | `arrow-u-down-left` | `text_wrap` | `text-wrap` | `undo-left-round` (mirrored) |
 | `transfer` | `arrow-left-right` | `arrows-left-right` | `arrow_swap` | `arrows-left-right` | `transfer-horizontal` |
 | `videos` | `film` | `film-strip` | `video` | `video` | `video-library` |
 | `view_columns` | `columns-3` | `columns` | `column_triple` | `columns-3` | `columns-3` |
