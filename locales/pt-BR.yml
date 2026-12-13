@@ -144,6 +144,7 @@ command_palette:
   disconnect_network_drive: "Desconectar unidade de rede…"
   add_network_location: "Adicionar local de rede…"
   check_updates: "Verificar atualizações"
+  categories_hint: "Categorias"
 
 command_help:
   disk_analysis: "Abre o analisador de uso de disco para a unidade que contém o local atual do painel ativo. Analisa a unidade inteira, não apenas a pasta atual ou a seleção. Requer um volume NTFS local; unidades de rede, sistemas de arquivos incompatíveis e locais sem uma unidade atual ficam indisponíveis. Abre em uma janela separada e não possui atalho de teclado."

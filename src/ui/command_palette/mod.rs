@@ -65,7 +65,7 @@ fn render_dialog(
 ) -> Option<Command> {
     let mut execute = None;
     let close = consume_toggle(shortcuts, ctx);
-    let keys = keyboard::read(ctx, &mut state.search_composing);
+    let keys = keyboard::read(ctx, &mut state.search_composing, state.query.is_empty());
     let colors = theme::settings_colors(ctx);
     let response = egui::Modal::new(modal_id())
         .area(egui::Modal::default_area(modal_id()).constrain_to(ctx.viewport_rect()))

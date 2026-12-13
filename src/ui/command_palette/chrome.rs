@@ -69,9 +69,11 @@ pub(super) fn footer(ui: &mut egui::Ui, bounds: egui::Rect, runnable: Option<Com
     let action = run_button(&mut ui, &colors, runnable);
     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
         let navigate = t!("search.shortcut_navigate");
+        let categories = t!("command_palette.categories_hint");
         let close = t!("search.shortcut_close");
         let font = egui::TextStyle::Body.resolve(ui.style());
         let arrows = Keycaps::new(ui, ["↑", "↓"], colors.secondary);
+        let sideways = Keycaps::new(ui, ["←", "→"], colors.secondary);
         let esc = Keycaps::new(ui, ["Esc"], colors.secondary);
         let text_width = |text: &str| {
             ui.painter()
@@ -79,11 +81,16 @@ pub(super) fn footer(ui: &mut egui::Ui, bounds: egui::Rect, runnable: Option<Com
                 .size()
                 .x
         };
-        let show_labels =
-            arrows.size.x + esc.size.x + text_width(&navigate) + text_width(&close) + 24.0
-                <= ui.available_width();
+        let show_labels = arrows.size.x
+            + sideways.size.x
+            + esc.size.x
+            + text_width(&navigate)
+            + text_width(&categories)
+            + text_width(&close)
+            + 36.0
+            <= ui.available_width();
         ui.spacing_mut().item_spacing.x = 6.0;
-        for (caps, label) in [(arrows, navigate), (esc, close)] {
+        for (caps, label) in [(arrows, navigate), (sideways, categories), (esc, close)] {
             ui.horizontal(|ui| {
                 let (rect, response) = ui.allocate_exact_size(caps.size, egui::Sense::hover());
                 caps.paint(ui.painter(), rect.min, &colors);

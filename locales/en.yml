@@ -144,6 +144,7 @@ command_palette:
   disconnect_network_drive: "Disconnect network drive…"
   add_network_location: "Add network location…"
   check_updates: "Check for updates"
+  categories_hint: "Categories"
 
 command_help:
   disk_analysis: "Opens the disk usage analyzer for the drive containing the active pane's current location. Analyzes the entire drive, not just the current folder or selection. Requires a local NTFS volume; network drives, unsupported filesystems and locations without a current drive are unavailable. Opens in a separate window and has no keyboard shortcut."

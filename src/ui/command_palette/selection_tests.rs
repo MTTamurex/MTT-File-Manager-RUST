@@ -1,6 +1,7 @@
 use super::*;
 
 mod activation;
+mod categories;
 mod focus;
 
 struct Palette {

@@ -144,6 +144,7 @@ command_palette:
   disconnect_network_drive: "断开网络驱动器…"
   add_network_location: "添加网络位置…"
   check_updates: "检查更新"
+  categories_hint: "分类"
 
 command_help:
   disk_analysis: "打开活动面板当前位置所在驱动器的磁盘使用情况分析器。分析整个驱动器，而不仅是当前文件夹或所选项目。需要本地 NTFS 卷；网络驱动器、不兼容的文件系统及没有当前驱动器的位置不可用。在独立窗口中打开，没有键盘快捷键。"

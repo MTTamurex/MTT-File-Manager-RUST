@@ -127,3 +127,31 @@ fn hovering_a_different_row_returns_keyboard_focus_to_search() {
     }
     panic!("Tab must eventually focus Close current tab");
 }
+
+#[test]
+fn vertical_arrows_keep_keyboard_focus_in_the_search_field() {
+    let mut palette = Palette::new();
+    palette.show_all();
+    palette.settle();
+    // Tab moves keyboard focus off the field, onto the palette's other widgets.
+    palette.frame(vec![key(egui::Key::Tab), key_up(egui::Key::Tab)]);
+    palette.frame(vec![]);
+    assert_ne!(
+        palette.ctx.memory(|memory| memory.focused()),
+        Some(input_id())
+    );
+    for arrow in [
+        egui::Key::ArrowDown,
+        egui::Key::ArrowDown,
+        egui::Key::ArrowUp,
+    ] {
+        palette.frame(vec![key(arrow), key_up(arrow)]);
+        // egui moves focus between frames; the next frame must still find it in the field.
+        palette.frame(vec![]);
+        assert_eq!(
+            palette.ctx.memory(|memory| memory.focused()),
+            Some(input_id()),
+            "{arrow:?} must not move focus out of the search field"
+        );
+    }
+}
