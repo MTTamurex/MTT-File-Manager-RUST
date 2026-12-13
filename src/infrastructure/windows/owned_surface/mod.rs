@@ -2,8 +2,8 @@
 //!
 //! The docked video is hosted in an owned popup (not a `WS_CHILD`) so DWM
 //! composes it on its own instead of re-composing the whole main window at the
-//! video's frame rate. Windows already keeps owned popups above their owner and
-//! hides them on minimize; this registry covers the rest:
+//! video's frame rate. Windows already keeps owned popups above their owner; this
+//! registry covers the rest:
 //! - follow the owner's client area synchronously from its `WM_MOVE`/`WM_SIZE`
 //!   (egui lays out a frame later, or not at all inside the modal size/move
 //!   loop). The last egui layout is projected onto the new client size through
@@ -16,7 +16,10 @@
 //!   showed up outside the window for a moment;
 //! - hide with the owner when it is hidden (e.g. to the tray) and come back
 //!   only if the UI still wants the surface visible.
+//! - stay visible as a child while the owner is minimized, instead of being
+//!   hidden with it and coming back black.
 
+mod minimize;
 mod reparent;
 mod transition;
 
@@ -30,8 +33,8 @@ use std::sync::Mutex;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, IsIconic, IsWindow, IsWindowVisible, SetWindowPos, ShowWindow, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
+    GetClientRect, IsIconic, IsWindow, SetWindowPos, ShowWindow, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
 };
 
 use super::surface_region::{self, Cutout};
@@ -125,6 +128,7 @@ pub fn place(hwnd: HWND, owner: HWND, layout: Layout) {
         f.owner = owner.0 as isize;
         f.layout = Some(layout);
     });
+    minimize::watch(hwnd);
     follow(hwnd);
 }
 
@@ -172,21 +176,6 @@ pub fn on_owner_visibility(visible: bool) {
         if unsafe { IsWindow(Some(hwnd)) }.as_bool() {
             let _ = unsafe { ShowWindow(hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE }) };
         }
-    }
-}
-
-/// Shows `hwnd` again after a host switch if the UI still wants it visible.
-/// Windows hides owned popups on minimize and shows them again on restore, but
-/// the restore re-hosts the surface as a child first: it is no longer an owned
-/// popup by then and would stay hidden while the video keeps playing.
-fn show_if_wanted(hwnd: HWND) {
-    let key = hwnd.0 as isize;
-    let wanted = followers().iter().any(|f| f.hwnd == key && f.wants_visible);
-    if wanted
-        && !OWNER_HIDDEN.load(Ordering::Acquire)
-        && !unsafe { IsWindowVisible(hwnd) }.as_bool()
-    {
-        let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
     }
 }
 
