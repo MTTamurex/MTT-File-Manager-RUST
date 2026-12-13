@@ -48,7 +48,9 @@ pub(super) fn render(
         return;
     }
 
-    let modified_ts = resolve_modified_timestamp(app, source_index, full_path);
+    let dates = app
+        .global_search
+        .tooltip_timestamps(source_index, full_path);
     let size_text = if is_directory {
         None
     } else {
@@ -58,16 +60,12 @@ pub(super) fn render(
     // Result rows draw icons only, so an available thumbnail is never redundant.
     let thumbnail =
         file_tooltip::tooltip_thumbnail(false, || resolve_thumbnail(app, full_path, is_directory));
-    let created_ts = virtual_row(app, source_index)
-        .and_then(|row| row.created)
-        .or_else(|| app.global_search.created_ts_for_index(source_index));
-
     let mut rows = vec![MetaRow::new(
         Some(MetaIcon::Modified),
         &t!("file_info.date_modified"),
-        crate::infrastructure::windows::format_date(modified_ts),
+        crate::infrastructure::windows::format_date(dates.modified),
     )];
-    if let Some(created_ts) = created_ts {
+    if let Some(created_ts) = dates.created {
         rows.push(MetaRow::new(
             Some(MetaIcon::Created),
             &t!("file_info.date_created"),
@@ -95,45 +93,6 @@ pub(super) fn render(
         tags: file_tooltip::resolve_tags(tag_ids, &app.tag_definitions),
     };
     file_tooltip::show(ui, response.id, &card);
-}
-
-fn resolve_modified_timestamp(
-    app: &mut ImageViewerApp,
-    source_index: usize,
-    full_path: &str,
-) -> u64 {
-    // A virtual Everything row carries the date from Everything's index.
-    if let Some(modified) = virtual_row(app, source_index).and_then(|row| row.modified) {
-        return modified;
-    }
-    if let Some(&cached_ts) = app.global_search.metadata_cache.get(full_path) {
-        return cached_ts;
-    }
-    if let Some(cached_ts) = app.global_search.sort_modified_ts_for_index(source_index) {
-        return cached_ts;
-    }
-    if app
-        .global_search
-        .attach_tooltip_to_sort_metadata_request(full_path)
-    {
-        return 0;
-    }
-    if app
-        .global_search
-        .tooltip_metadata_inflight
-        .contains(full_path)
-    {
-        return 0;
-    }
-
-    app.global_search
-        .tooltip_metadata_inflight
-        .insert(full_path.to_string());
-    let _ = app
-        .global_search
-        .tooltip_sender
-        .send(TooltipRequest::Metadata(full_path.to_string()));
-    0
 }
 
 fn resolve_thumbnail(
@@ -173,12 +132,4 @@ fn resolve_thumbnail(
         .tooltip_sender
         .send(TooltipRequest::Thumbnail(full_path.to_string()));
     None
-}
-
-fn virtual_row(
-    app: &ImageViewerApp,
-    index: usize,
-) -> Option<&crate::app::global_search_state::everything_view::ViewRow> {
-    let view = &app.global_search.everything_view;
-    view.is_active().then(|| view.row(index)).flatten()
 }

@@ -7,13 +7,16 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 use std::time::Instant;
 
+pub(crate) mod tooltip_metadata;
+use tooltip_metadata::TooltipTimestamps;
+
 const MAX_SORT_METADATA_IN_FLIGHT: usize = 32;
 
 // --- Tooltip background worker types ---
 
 /// Request sent to the tooltip background worker.
 pub enum TooltipRequest {
-    /// Read fs::metadata for size + modified timestamp.
+    /// Read fs::metadata for size and timestamps.
     Metadata(String),
     /// Read disk cache and decode WebP to RGBA.
     Thumbnail(String),
@@ -132,8 +135,8 @@ pub struct GlobalSearchState {
     pub size_cache: LruCache<String, Option<u64>>,
     /// Bounded cache for tooltip thumbnail textures (prevents VRAM leak).
     pub tooltip_texture_cache: LruCache<String, egui::TextureHandle>,
-    /// Bounded cache for tooltip modified-date timestamps (avoids per-frame fs::metadata).
-    pub metadata_cache: LruCache<String, u64>,
+    /// Bounded cache for tooltip timestamps, keyed by path.
+    metadata_cache: LruCache<String, TooltipTimestamps>,
     pub category: GlobalSearchCategory,
     pub drive_filter: Option<char>,
     pub sort_mode: GlobalSearchSortMode,
@@ -774,15 +777,6 @@ impl GlobalSearchState {
             Some(CreatedMetadataState::Available(ts)) => Some(ts),
             _ => None,
         }
-    }
-
-    pub fn attach_tooltip_to_sort_metadata_request(&mut self, path: &str) -> bool {
-        if !self.sort_metadata_inflight.contains(path) {
-            return false;
-        }
-
-        self.tooltip_metadata_inflight.insert(path.to_string());
-        true
     }
 
     pub fn apply_sort_metadata(&mut self, path: &str, modified_ts: u64) -> bool {
