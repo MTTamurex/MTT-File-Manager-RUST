@@ -5,26 +5,51 @@ use rust_i18n::t;
 
 const BUTTON_WIDTH: f32 = 28.0;
 const BUTTON_GAP: f32 = 4.0;
-pub(crate) const RESERVED_WIDTH: f32 = BUTTON_WIDTH + BUTTON_GAP;
+
+/// Width kept free at the right edge for the fixed buttons.
+pub(crate) fn reserved_width(with_bulk_button: bool) -> f32 {
+    let slots = if with_bulk_button { 2.0 } else { 1.0 };
+    slots * (BUTTON_WIDTH + BUTTON_GAP)
+}
 
 pub(crate) fn compact_width(_ui: &egui::Ui) -> f32 {
     // Space for the remaining status controls and the centered selection group.
     560.0
 }
 
-/// Reserve the rightmost slot before placing the minimized operations indicator.
-pub(crate) fn rects(full: egui::Rect, row_height: f32) -> (egui::Rect, egui::Rect) {
-    let left = (full.right() - BUTTON_WIDTH).max(full.left());
-    (
-        egui::Rect::from_min_max(
+/// Fixed right-edge slots of the status bar.
+pub(crate) struct Rects {
+    /// Space left for the status content and the minimized operations indicator.
+    pub content: egui::Rect,
+    /// Rightmost slot: the size controls button.
+    pub size_controls: egui::Rect,
+    /// Slot just left of the size controls, when the bulk thumbnail button is shown.
+    pub bulk_button: Option<egui::Rect>,
+}
+
+/// Reserve the rightmost slots before placing the minimized operations indicator.
+pub(crate) fn rects(full: egui::Rect, row_height: f32, with_bulk_button: bool) -> Rects {
+    let top = (full.bottom() - row_height).max(full.top());
+    let size_left = (full.right() - BUTTON_WIDTH).max(full.left());
+    let size_controls = egui::Rect::from_min_max(egui::pos2(size_left, top), full.max);
+    let mut content_right = size_left - BUTTON_GAP;
+    let bulk_button = with_bulk_button.then(|| {
+        let left = (content_right - BUTTON_WIDTH).max(full.left());
+        let rect = egui::Rect::from_min_max(
+            egui::pos2(left, top),
+            egui::pos2(content_right.max(full.left()), full.bottom()),
+        );
+        content_right = left - BUTTON_GAP;
+        rect
+    });
+    Rects {
+        content: egui::Rect::from_min_max(
             full.min,
-            egui::pos2((left - BUTTON_GAP).max(full.left()), full.bottom()),
+            egui::pos2(content_right.max(full.left()), full.bottom()),
         ),
-        egui::Rect::from_min_max(
-            egui::pos2(left, (full.bottom() - row_height).max(full.top())),
-            full.max,
-        ),
-    )
+        size_controls,
+        bulk_button,
+    }
 }
 
 pub(crate) fn render(

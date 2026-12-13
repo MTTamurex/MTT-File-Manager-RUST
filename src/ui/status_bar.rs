@@ -18,6 +18,8 @@ mod kernel_monitor;
 pub enum StatusBarAction {
     /// Open application settings
     OpenSettings,
+    /// Open the command palette
+    OpenCommandPalette,
     /// Start bulk thumbnail extraction for current folder and subfolders
     BulkThumbnailScan,
     /// Show/hide hidden files toggled
@@ -46,7 +48,6 @@ pub fn render_status_bar(
     has_selection: bool,
     is_computer_view: bool,
     is_recycle_bin_view: bool,
-    bulk_scan_active: bool,
     show_hidden_files: &mut bool,
     video_preview_active: bool,
     active_tag_filter_name: Option<&str>,
@@ -57,28 +58,7 @@ pub fn render_status_bar(
     let mut action = StatusBarAction::None;
 
     ui.scope(|ui| {
-        let hover_color = if ui.visuals().dark_mode {
-            theme::color_dark_hover()
-        } else {
-            theme::color_hover()
-        };
-        let selection_stroke = egui::Stroke::new(0.0, theme::selection_text_color(ui.ctx()));
-
-        ui.visuals_mut().selection.bg_fill = theme::selection_color(ui.ctx());
-        ui.visuals_mut().selection.stroke = selection_stroke;
-        ui.visuals_mut().override_text_color = Some(theme::text_color(ui.ctx()));
-        ui.visuals_mut().widgets.inactive.bg_fill = egui::Color32::TRANSPARENT;
-        ui.visuals_mut().widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
-        ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::NONE;
-        ui.visuals_mut().widgets.inactive.fg_stroke = egui::Stroke::NONE;
-        ui.visuals_mut().widgets.hovered.bg_fill = hover_color;
-        ui.visuals_mut().widgets.hovered.weak_bg_fill = hover_color;
-        ui.visuals_mut().widgets.hovered.bg_stroke = egui::Stroke::NONE;
-        ui.visuals_mut().widgets.hovered.fg_stroke = egui::Stroke::NONE;
-        ui.visuals_mut().widgets.active.bg_fill = hover_color;
-        ui.visuals_mut().widgets.active.weak_bg_fill = hover_color;
-        ui.visuals_mut().widgets.active.bg_stroke = egui::Stroke::NONE;
-        ui.visuals_mut().widgets.active.fg_stroke = egui::Stroke::NONE;
+        apply_button_visuals(ui);
 
         // Keep the background thread-leak monitor alive without exposing
         // low-level process metrics in the status bar.
@@ -119,29 +99,24 @@ pub fn render_status_bar(
                 action = StatusBarAction::OpenSettings;
             }
 
-            // === BULK THUMBNAIL SCAN button ===
-            // Hidden while thumbnails are switched off: nothing would use them.
-            if !is_computer_view && crate::ui::media_previews::thumbnails_enabled(ui.ctx()) {
-                ui.scope(|ui| {
-                    if bulk_scan_active {
-                        ui.disable();
-                    }
-
-                    if widgets::toggle_icon_button_sized(
-                        ui,
-                        svg_manager,
-                        "image",
-                        bulk_scan_active,
-                        &t!("status_bar.bulk_thumbnails"),
-                        theme::ICON_SIZE_SM,
-                        1.0,
-                        0.75,
-                    )
-                    .clicked()
-                    {
-                        action = StatusBarAction::BulkThumbnailScan;
-                    }
-                });
+            // === COMMAND PALETTE button ===
+            if widgets::toggle_icon_button_sized(
+                ui,
+                svg_manager,
+                "command",
+                false,
+                &format!(
+                    "{} ({})",
+                    t!("command_palette.title"),
+                    shortcuts.label(crate::app::shortcuts::ShortcutAction::CommandPalette)
+                ),
+                theme::ICON_SIZE_SM,
+                1.0,
+                0.75,
+            )
+            .clicked()
+            {
+                action = StatusBarAction::OpenCommandPalette;
             }
 
             ui.add(egui::Separator::default().grow(6.0));
@@ -238,4 +213,51 @@ pub fn render_status_bar(
     });
 
     action
+}
+
+/// Renders the bulk thumbnail extraction button in its fixed right-edge slot.
+/// Returns true when clicked.
+pub fn render_bulk_thumbnail_button(
+    ui: &mut egui::Ui,
+    svg_manager: &mut SvgIconManager,
+    bulk_scan_active: bool,
+) -> bool {
+    apply_button_visuals(ui);
+    if bulk_scan_active {
+        ui.disable();
+    }
+    widgets::toggle_icon_button_sized(
+        ui,
+        svg_manager,
+        "image",
+        bulk_scan_active,
+        &t!("status_bar.bulk_thumbnails"),
+        theme::ICON_SIZE_SM,
+        1.0,
+        0.75,
+    )
+    .clicked()
+}
+
+fn apply_button_visuals(ui: &mut egui::Ui) {
+    let hover_color = if ui.visuals().dark_mode {
+        theme::color_dark_hover()
+    } else {
+        theme::color_hover()
+    };
+    let ctx = ui.ctx().clone();
+    let visuals = ui.visuals_mut();
+    visuals.selection.bg_fill = theme::selection_color(&ctx);
+    visuals.selection.stroke = egui::Stroke::new(0.0, theme::selection_text_color(&ctx));
+    visuals.override_text_color = Some(theme::text_color(&ctx));
+    visuals.widgets.inactive.bg_fill = egui::Color32::TRANSPARENT;
+    visuals.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
+    visuals.widgets.inactive.fg_stroke = egui::Stroke::NONE;
+    for state in [&mut visuals.widgets.hovered, &mut visuals.widgets.active] {
+        state.bg_fill = hover_color;
+        state.weak_bg_fill = hover_color;
+        state.bg_stroke = egui::Stroke::NONE;
+        state.fg_stroke = egui::Stroke::NONE;
+    }
 }

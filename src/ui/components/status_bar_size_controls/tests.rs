@@ -97,19 +97,30 @@ fn check_drag(initial: f32, start_fraction: f32) {
 fn operations_stay_left_of_the_fixed_rightmost_button_in_both_layouts() {
     for (width, height, below) in [(1200.0, 24.0, false), (480.0, 72.0, true)] {
         let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
-        let (content, button) = rects(full, 24.0);
-        let (status, badge) = crate::ui::components::copy_progress_panel::indicator::rects(
-            content, 180.0, 24.0, below,
-        );
-        assert_eq!(button.right(), full.right());
-        assert_eq!(button.bottom(), full.bottom());
-        assert!(badge.right() < button.left());
-        assert!(!status.intersects(button));
-        if below {
-            assert_eq!(badge.bottom(), button.bottom());
+        for with_bulk in [false, true] {
+            let slots = rects(full, 24.0, with_bulk);
+            let button = slots.size_controls;
+            let leftmost = slots.bulk_button.unwrap_or(button);
+            let (status, badge) = crate::ui::components::copy_progress_panel::indicator::rects(
+                slots.content,
+                180.0,
+                24.0,
+                below,
+            );
+            assert_eq!(button.right(), full.right());
+            assert_eq!(button.bottom(), full.bottom());
+            assert!(badge.right() < leftmost.left());
+            assert!(!status.intersects(leftmost));
+            if below {
+                assert_eq!(badge.bottom(), button.bottom());
+            }
+            assert_eq!(slots.bulk_button.is_some(), with_bulk);
+            if let Some(bulk) = slots.bulk_button {
+                assert!(bulk.right() < button.left());
+                assert_eq!(bulk.top(), button.top());
+                assert_eq!(bulk.bottom(), button.bottom());
+            }
         }
-        let (_, without_operations) = rects(full, 24.0);
-        assert_eq!(button, without_operations);
     }
 }
 
@@ -129,7 +140,7 @@ fn controls_frame(ctx: &egui::Context, events: Vec<egui::Event>, time: f64) -> e
             egui::Panel::bottom("controls_test")
                 .exact_size(24.0)
                 .show(ui, |ui| {
-                    let (_, button) = rects(ui.max_rect(), 24.0);
+                    let button = rects(ui.max_rect(), 24.0, false).size_controls;
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(button));
                     response = Some(render(&mut child, ViewMode::Grid, &mut 128.0, &mut 1.0));
                 });

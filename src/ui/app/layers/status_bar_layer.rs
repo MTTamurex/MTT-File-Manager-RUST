@@ -80,8 +80,12 @@ pub(crate) fn render_status_bar_layer(app: &mut ImageViewerApp, root_ui: &mut eg
         .as_ref()
         .map(|indicator| indicator.width(root_ui))
         .unwrap_or(0.0);
+    // Hidden while thumbnails are switched off: nothing would use them.
+    let show_bulk_button = !app.navigation_state.is_computer_view
+        && crate::ui::media_previews::thumbnails_enabled(&ctx);
     let compact_width = crate::ui::components::status_bar_size_controls::compact_width(root_ui);
-    let controls_width = crate::ui::components::status_bar_size_controls::RESERVED_WIDTH;
+    let controls_width =
+        crate::ui::components::status_bar_size_controls::reserved_width(show_bulk_button);
     // On narrow windows, put the badge on its own footer row rather than
     // squeezing or covering the existing selection/size controls.
     let indicator_below = copy_indicator.is_some()
@@ -110,11 +114,14 @@ pub(crate) fn render_status_bar_layer(app: &mut ImageViewerApp, root_ui: &mut eg
         .show(root_ui, |ui| {
             use crate::ui::status_bar::{render_status_bar, StatusBarAction};
             let full_rect = ui.max_rect();
-            let (content_rect, size_controls_rect) =
-                crate::ui::components::status_bar_size_controls::rects(full_rect, status_height);
+            let slots = crate::ui::components::status_bar_size_controls::rects(
+                full_rect,
+                status_height,
+                show_bulk_button,
+            );
             let (status_rect, indicator_rect) =
                 crate::ui::components::copy_progress_panel::indicator::rects(
-                    content_rect,
+                    slots.content,
                     indicator_width,
                     status_height,
                     indicator_below,
@@ -152,7 +159,7 @@ pub(crate) fn render_status_bar_layer(app: &mut ImageViewerApp, root_ui: &mut eg
             let mut controls_ui = ui.new_child(
                 egui::UiBuilder::new()
                     .id_salt("status_size_controls")
-                    .max_rect(size_controls_rect),
+                    .max_rect(slots.size_controls),
             );
             crate::ui::components::status_bar_size_controls::render(
                 &mut controls_ui,
@@ -160,8 +167,21 @@ pub(crate) fn render_status_bar_layer(app: &mut ImageViewerApp, root_ui: &mut eg
                 &mut app.thumbnail_size,
                 &mut app.interface_scale,
             );
+            let bulk_clicked = slots.bulk_button.is_some_and(|rect| {
+                let mut bulk_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("status_bulk_thumbnails")
+                        .max_rect(rect)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                crate::ui::status_bar::render_bulk_thumbnail_button(
+                    &mut bulk_ui,
+                    &mut app.svg_icon_manager,
+                    bulk_active || is_scanning,
+                )
+            });
             let search_truncated = app.search_view_truncated();
-            let action = render_status_bar(
+            let mut action = render_status_bar(
                 &mut status_ui,
                 &mut app.svg_icon_manager,
                 &mut app.is_loading_folder,
@@ -172,7 +192,6 @@ pub(crate) fn render_status_bar_layer(app: &mut ImageViewerApp, root_ui: &mut eg
                     || !app.multi_selection.is_empty(),
                 app.navigation_state.is_computer_view,
                 app.navigation_state.is_recycle_bin_view,
-                bulk_active || is_scanning,
                 &mut app.show_hidden_files,
                 video_preview_active,
                 active_tag_filter_name.as_deref(),
@@ -180,6 +199,9 @@ pub(crate) fn render_status_bar_layer(app: &mut ImageViewerApp, root_ui: &mut eg
                 compact_status_layout,
                 &app.shortcuts,
             );
+            if bulk_clicked {
+                action = StatusBarAction::BulkThumbnailScan;
+            }
             if app.interface_scale != previous_scale {
                 crate::ui::interface_scale::apply(&ctx, app.interface_scale);
                 app.save_preferences();
@@ -187,6 +209,16 @@ pub(crate) fn render_status_bar_layer(app: &mut ImageViewerApp, root_ui: &mut eg
             match action {
                 StatusBarAction::OpenSettings => {
                     app.open_settings(crate::app::navigation_state::SettingsSection::General);
+                }
+                StatusBarAction::OpenCommandPalette => {
+                    if !app.command_palette.active
+                        && !app.command_palette_blocked()
+                        && !crate::app::operations::tabs::transfer_pending(&ctx)
+                    {
+                        // The clicked button holds focus; let the palette surrender it on close.
+                        app.command_palette.open(None);
+                        ctx.request_repaint();
+                    }
                 }
                 StatusBarAction::BulkThumbnailScan => {
                     if crate::domain::special_paths::is_virtual_path(

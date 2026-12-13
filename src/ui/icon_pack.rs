@@ -269,4 +269,23 @@ mod tests {
             default_svg
         );
     }
+
+    #[test]
+    fn command_palette_icon_ignores_the_chosen_pack() {
+        let fixed = crate::embedded_assets::get_icon("command").expect("command icon");
+        for pack in IconPack::ALL {
+            for weight in IconWeight::ALL {
+                let chosen = IconStyle { pack, weight };
+                assert_eq!(
+                    crate::embedded_assets::icon_svg(chosen, "command").as_deref(),
+                    Some(fixed),
+                    "{chosen:?}"
+                );
+            }
+        }
+        let image =
+            crate::ui::svg_icons::render_svg_to_image(fixed, 16, [60, 60, 60, 255], 1.0, false)
+                .expect("command icon renders");
+        assert!(image.pixels.iter().any(|p| p.a() > 0));
+    }
 }

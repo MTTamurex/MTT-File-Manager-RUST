@@ -16,6 +16,8 @@ pub const PAPER_SHEET_PNG: &[u8] = include_bytes!("../assets/paper_sheet.png");
 
 // Embed SVG icons
 pub const ICON_BROOM: &[u8] = include_bytes!("../assets/broom_new.svg");
+// Lucide `command` glyph, shown in every icon pack (see assets/icons/ICON-PACKS.md).
+pub const ICON_COMMAND: &[u8] = include_bytes!("../assets/icons/command.svg");
 pub const ICON_COMPRESS: &[u8] = include_bytes!("../assets/icons/compress.svg");
 pub const ICON_COPY: &[u8] = include_bytes!("../assets/icons/copy_duotone_black_blue_lighter2.svg");
 pub const ICON_CUT: &[u8] = include_bytes!("../assets/icons/cut_duotone_black_blue_lighter2.svg");
@@ -86,6 +88,7 @@ pub fn icon_svg(
 pub fn get_icon(name: &str) -> Option<&'static [u8]> {
     match name {
         "broom" => Some(ICON_BROOM),
+        "command" => Some(ICON_COMMAND),
         "compress" => Some(ICON_COMPRESS),
         "copy" => Some(ICON_COPY),
         "cut" => Some(ICON_CUT),
