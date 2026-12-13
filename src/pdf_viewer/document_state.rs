@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::viewer_app::{DocumentStatus, PdfPageLayout, PdfViewerApp, ZoomMode};
+use super::viewer_app::{
+    DocumentStatus, PdfPageLayout, PdfViewerApp, ZoomMode, MAX_ZOOM, MIN_ZOOM,
+};
 
 #[derive(Default, Serialize, Deserialize)]
 struct PdfViewerStateFile {
@@ -32,7 +34,7 @@ impl PdfViewerApp {
         self.current_page = state.page.min(self.total_pages.saturating_sub(1));
         self.page_input = format!("{}", self.current_page + 1);
         self.scroll_to_page = Some(self.current_page);
-        self.zoom = state.zoom.clamp(0.1, 5.0);
+        self.zoom = state.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
         self.zoom_mode = zoom_mode_from_str(&state.zoom_mode);
         self.page_layout = page_layout_from_str(&state.view_mode);
         self.rotation = state.rotation % 360;

@@ -39,6 +39,10 @@ pub(super) const TEXTURE_MEMORY_BUDGET: usize = 384 * 1024 * 1024; // 384 MB
 const MAX_RENDER_SIDE: f32 = 4096.0;
 const PREVIEW_RENDER_SIDE: u32 = 1536;
 
+/// Zoom limits of the custom zoom mode.
+pub(super) const MIN_ZOOM: f32 = 0.1;
+pub(super) const MAX_ZOOM: f32 = 5.0;
+
 fn capped_render_size(width: f32, height: f32, max_side: u32) -> (u32, u32) {
     let width = width.max(1.0);
     let height = height.max(1.0);
@@ -171,6 +175,13 @@ pub struct PdfViewerApp {
     visible_lo: Option<u32>,
     /// Last currently-visible page index (updated each frame by show_pages).
     visible_hi: u32,
+    pub(super) sidebar_visible: bool,
+    /// Until when the copy button shows that the selection was copied.
+    pub(super) copy_feedback_until: Option<std::time::Instant>,
+    /// Search match to scroll into view: page and its top and bottom as page fractions.
+    pub(super) scroll_to_match: Option<(u32, f32, f32)>,
+    /// Viewport of the page scroll area in the last frame, in content coordinates.
+    pub(super) last_viewport: Option<egui::Rect>,
     pub(super) search_active: bool,
     pub(super) search_query: String,
     pub(super) search_input_focus_requested: bool,
@@ -231,6 +242,10 @@ impl PdfViewerApp {
             native_hwnd: None,
             visible_lo: None,
             visible_hi: 0,
+            sidebar_visible: true,
+            copy_feedback_until: None,
+            scroll_to_match: None,
+            last_viewport: None,
             search_active: false,
             search_query: String::new(),
             search_input_focus_requested: false,
@@ -831,7 +846,7 @@ impl PdfViewerApp {
             self.effective_zoom_pct / 100.0
         };
         self.zoom_mode = ZoomMode::Custom;
-        self.zoom = (current_zoom * 1.25).clamp(0.1, 5.0);
+        self.zoom = (current_zoom * 1.25).clamp(MIN_ZOOM, MAX_ZOOM);
         self.on_view_changed();
     }
 
@@ -842,8 +857,16 @@ impl PdfViewerApp {
             self.effective_zoom_pct / 100.0
         };
         self.zoom_mode = ZoomMode::Custom;
-        self.zoom = (current_zoom / 1.25).clamp(0.1, 5.0);
+        self.zoom = (current_zoom / 1.25).clamp(MIN_ZOOM, MAX_ZOOM);
         self.on_view_changed();
+    }
+
+    /// Applies a custom zoom to the page layout only; textures are kept until
+    /// `on_view_changed` asks for pages at the new scale.
+    pub(super) fn preview_zoom(&mut self, zoom: f32) {
+        self.zoom_mode = ZoomMode::Custom;
+        self.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        self.page_rows = None;
     }
 
     pub(super) fn rotate_cw(&mut self) {
@@ -869,15 +892,6 @@ impl PdfViewerApp {
         self.scroll_to_page = Some(page);
         self.scroll_to_page_fraction = None;
         self.current_page_fraction = 0.0;
-    }
-
-    pub(super) fn go_to_page_fraction(&mut self, page: u32, fraction: f32) {
-        let page = page.min(self.total_pages.saturating_sub(1));
-        let fraction = fraction.clamp(0.0, 1.0);
-        self.go_to_page(page);
-        self.scroll_to_page = None;
-        self.scroll_to_page_fraction = Some((page, fraction));
-        self.current_page_fraction = fraction;
     }
 
     pub(super) fn prev_page(&mut self) {
@@ -918,6 +932,17 @@ impl PdfViewerApp {
                 self.go_to_page(next);
             }
         }
+    }
+
+    /// Whether `next_page` would move, following the same spread rules.
+    pub(super) fn has_next_page(&self) -> bool {
+        if !self.page_layout.uses_two_pages() {
+            return self.current_page.saturating_add(1) < self.total_pages;
+        }
+        if self.page_layout == PdfPageLayout::TwoPageWithCover && self.current_page == 0 {
+            return self.total_pages > 1;
+        }
+        self.spread_start(self.current_page).saturating_add(2) < self.total_pages
     }
 
     fn spread_start(&self, page: u32) -> u32 {
@@ -1314,37 +1339,15 @@ impl eframe::App for PdfViewerApp {
             self.handle_search_shortcuts(ctx);
         }
 
-        egui::Panel::top("pdf_toolbar")
-            .frame({
-                let (bar_fill, _) = crate::ui::theme::viewer_bar_colors(ui.ctx());
-                egui::Frame::new()
-                    .fill(bar_fill)
-                    .inner_margin(egui::Margin::symmetric(10, 6))
-            })
-            .show(ui, |ui| {
-                self.show_toolbar(ui);
-                let inner = ui.max_rect();
-                let (_, sep_color) = crate::ui::theme::viewer_bar_colors(ui.ctx());
-                ui.painter().hline(
-                    inner.x_range(),
-                    inner.max.y + 6.0,
-                    egui::Stroke::new(1.0, sep_color),
-                );
-            });
-
-        if matches!(self.document_status, DocumentStatus::LoadingMetadata) {
-            egui::Panel::top("pdf_loading_status").show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.spinner();
-                    ui.label(t!("pdfviewer.loading_pages").to_string());
-                });
-            });
+        self.show_toolbar(ui);
+        self.show_status_bar(ui);
+        if self.sidebar_visible {
+            self.show_sidebar(ui);
+        } else {
+            self.thumbnail_keyboard_focus = false;
         }
 
-        self.show_search_bar(ui);
-        self.show_sidebar(ui);
-
-        egui::CentralPanel::default().show(ui, |ui| {
+        let reading_area = egui::CentralPanel::default().show(ui, |ui| {
             let aw = (ui.available_width() - 20.0).max(100.0);
             let ah = ui.available_height().max(100.0);
 
@@ -1377,18 +1380,21 @@ impl eframe::App for PdfViewerApp {
                                     top + geometry.size.y * fraction.clamp(0.0, 1.0)
                                 })
                         })
-                });
+                })
+                .or_else(|| self.take_match_scroll_target(&rows, ah));
             let mut scroll_area = egui::ScrollArea::both().auto_shrink([false, false]);
             if let Some(target_y) = target_y {
                 scroll_area = scroll_area.vertical_scroll_offset(target_y);
             }
             scroll_area.show_viewport(ui, |ui, viewport| {
+                self.last_viewport = Some(viewport);
                 let content_width = rows.content_width(viewport.width());
                 ui.set_min_size(egui::vec2(content_width, rows.total_height()));
                 self.show_pages(ui, ctx, &rows, viewport, content_width);
             });
             self.page_rows = Some((key.0, key.1, rows));
         });
+        self.show_search_panel(ctx, reading_area.response.rect);
 
         self.evict_distant(self.visible_lo, self.visible_hi);
     }
@@ -1487,6 +1493,31 @@ mod tests {
         assert_eq!(app.current_page, 0);
         app.prev_page();
         assert_eq!(app.current_page, 0);
+    }
+
+    #[test]
+    fn next_page_availability_matches_next_page_in_every_layout() {
+        for layout in [
+            PdfPageLayout::OnePage,
+            PdfPageLayout::TwoPage,
+            PdfPageLayout::TwoPageWithCover,
+        ] {
+            for total in 1..=6 {
+                for page in 0..total {
+                    let mut app = PdfViewerApp::new(PathBuf::new(), false).unwrap();
+                    app.total_pages = total;
+                    app.page_layout = layout;
+                    app.go_to_page(page);
+                    let available = app.has_next_page();
+                    app.next_page();
+                    assert_eq!(
+                        available,
+                        app.current_page != page,
+                        "{layout:?} {page}/{total}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

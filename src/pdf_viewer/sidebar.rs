@@ -1,3 +1,7 @@
+//! Pages panel: a compact header and a virtualized list of page thumbnails,
+//! with the current page marked by the selection surface.
+
+use crate::ui::components::settings_ui::{self, paint_icon, SettingsIcon, ToolButton};
 use crate::ui::theme;
 use eframe::egui;
 use rust_i18n::t;
@@ -7,37 +11,44 @@ use super::virtual_layout::VariableRows;
 
 const THUMB_MAX_W: f32 = 120.0;
 const THUMB_MAX_H: f32 = 170.0;
+/// Room above the thumbnail inside its slot.
+const SLOT_PADDING: f32 = 6.0;
+/// Thumbnail-to-number gap plus the number row and the room below it.
+const NUMBER_AREA: f32 = 26.0;
+const SLOT_GAP: f32 = 8.0;
+const SLOT_RADIUS: f32 = 6.0;
+const HEADER_ICON_SIZE: f32 = 16.0;
 
 impl PdfViewerApp {
     pub(super) fn show_sidebar(&mut self, root_ui: &mut egui::Ui) {
         let ctx = root_ui.ctx().clone();
-        let (bar_fill, sep_color) = theme::viewer_bar_colors(root_ui.ctx());
+        let colors = theme::settings_colors(&ctx);
         let panel = egui::Panel::left("pdf_thumbnail_sidebar")
             .resizable(true)
-            .default_size(170.0)
-            .size_range(140.0..=260.0)
+            .default_size(180.0)
+            .size_range(150.0..=240.0)
             .frame(
                 egui::Frame::new()
-                    .fill(bar_fill)
-                    .inner_margin(egui::Margin::symmetric(8, 6)),
+                    .fill(colors.sidebar)
+                    .inner_margin(egui::Margin::symmetric(8, 4)),
             )
             .show(root_ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.label(
-                        egui::RichText::new(t!("pdfviewer.thumbnails_title").to_string())
-                            .size(16.0),
-                    );
-                });
-                ui.separator();
-                ui.add_space(2.0);
+                self.sidebar_header(ui);
+                let header = ui.min_rect();
+                ui.painter().hline(
+                    header.x_range(),
+                    header.bottom() + 4.0,
+                    egui::Stroke::new(1.0, colors.card_border),
+                );
+                ui.add_space(8.0);
 
                 let rows = self.thumbnail_rows.take().unwrap_or_else(|| {
                     VariableRows::new(
                         (0..self.total_pages).map(|idx| {
                             let (_, display_h, _, _) = self.thumbnail_sizes(idx);
-                            display_h + 24.0
+                            slot_height(display_h)
                         }),
-                        ui.spacing().item_spacing.y + 8.0,
+                        SLOT_GAP,
                     )
                 });
                 let mut scroll_area = egui::ScrollArea::vertical().auto_shrink([false, false]);
@@ -108,8 +119,8 @@ impl PdfViewerApp {
                 let inner = ui.max_rect();
                 ui.painter().vline(
                     inner.max.x + 8.0,
-                    inner.y_range(),
-                    egui::Stroke::new(1.0, sep_color),
+                    inner.y_range().expand(4.0),
+                    egui::Stroke::new(1.0, colors.card_border),
                 );
             });
 
@@ -118,93 +129,116 @@ impl PdfViewerApp {
         }
     }
 
-    fn show_thumbnail_item(&mut self, ui: &mut egui::Ui, idx: u32) {
-        ui.push_id(idx, |ui| {
-            let is_current = idx == self.current_page;
-            let (display_w, display_h, render_w, render_h) = self.thumbnail_sizes(idx);
-            self.submit_thumbnail(idx, render_w, render_h);
-            let item_h = display_h + 24.0;
-            ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width(), item_h),
-                egui::Layout::top_down(egui::Align::Center),
-                |ui| {
-                    let (rect, response) = ui.allocate_exact_size(
-                        egui::vec2(display_w, display_h),
-                        egui::Sense::click(),
-                    );
-
-                    if response.clicked() {
-                        self.thumbnail_keyboard_focus = true;
-                        self.go_to_page(idx);
-                    }
-
-                    if ui.is_rect_visible(rect) {
-                        ui.painter().rect_filled(rect, 2.0, egui::Color32::WHITE);
-                        if let Some(thumbnail) = self.thumbnail_textures.get(&idx) {
-                            Self::paint_page(
-                                ui.painter(),
-                                rect,
-                                thumbnail.texture.id(),
-                                self.rotation,
-                            );
-                        } else {
-                            let failed = self.thumbnail_failed.contains(&idx);
-                            ui.painter().rect_filled(
-                                rect,
-                                2.0,
-                                if ui.visuals().dark_mode {
-                                    egui::Color32::from_gray(46)
-                                } else {
-                                    egui::Color32::from_gray(220)
-                                },
-                            );
-                            ui.painter().text(
-                                rect.center(),
-                                egui::Align2::CENTER_CENTER,
-                                if failed {
-                                    t!("pdfviewer.thumbnail_unavailable").to_string()
-                                } else {
-                                    t!("pdfviewer.thumbnail_loading").to_string()
-                                },
-                                egui::FontId::proportional(11.0),
-                                if ui.visuals().dark_mode {
-                                    egui::Color32::from_gray(170)
-                                } else {
-                                    egui::Color32::from_gray(90)
-                                },
-                            );
-                        }
-
-                        let stroke_color = if is_current {
-                            theme::accent_color(ui.ctx())
-                        } else if ui.visuals().dark_mode {
-                            egui::Color32::from_gray(90)
-                        } else {
-                            egui::Color32::from_gray(160)
-                        };
-                        ui.painter().rect_stroke(
-                            rect,
-                            2.0,
-                            egui::Stroke::new(if is_current { 2.0 } else { 1.0 }, stroke_color),
-                            egui::StrokeKind::Inside,
-                        );
-                    }
-
-                    let mut text =
-                        egui::RichText::new(t!("pdfviewer.page", page = idx + 1).to_string());
-                    if is_current {
-                        text = text.strong().color(theme::accent_color(ui.ctx()));
-                    }
-                    // Avoid the default blue selection highlight behind the label.
-                    ui.visuals_mut().selection.bg_fill = egui::Color32::TRANSPARENT;
-                    ui.visuals_mut().selection.stroke = egui::Stroke::NONE;
-                    if ui.selectable_label(is_current, text).clicked() {
-                        self.thumbnail_keyboard_focus = true;
-                        self.go_to_page(idx);
-                    }
-                },
+    /// Icon and title on the left, the hide button on the right.
+    fn sidebar_header(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::settings_colors(ui.ctx());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let (icon_rect, _) =
+                ui.allocate_exact_size(egui::Vec2::splat(HEADER_ICON_SIZE), egui::Sense::hover());
+            paint_icon(
+                ui.painter(),
+                SettingsIcon::Layers,
+                icon_rect.center(),
+                HEADER_ICON_SIZE,
+                colors.secondary,
             );
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(t!("pdfviewer.thumbnails_title"))
+                        .strong()
+                        .color(colors.text),
+                )
+                .selectable(false)
+                .truncate(),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ToolButton::new(SettingsIcon::Sidebar, &t!("pdfviewer.sidebar_hide"))
+                    .show(ui)
+                    .clicked()
+                {
+                    self.sidebar_visible = false;
+                }
+            });
         });
+    }
+
+    /// One slot: the thumbnail with its page number below, all clickable.
+    /// Every slot keeps its size; only its surface marks the current page.
+    fn show_thumbnail_item(&mut self, ui: &mut egui::Ui, idx: u32) {
+        let colors = theme::settings_colors(ui.ctx());
+        let is_current = idx == self.current_page;
+        let (display_w, display_h, render_w, render_h) = self.thumbnail_sizes(idx);
+        self.submit_thumbnail(idx, render_w, render_h);
+
+        let slot = ui.max_rect();
+        let response = ui.interact(
+            slot,
+            ui.id().with(("pdf_thumbnail", idx)),
+            egui::Sense::click(),
+        );
+        if response.clicked() {
+            self.thumbnail_keyboard_focus = true;
+            self.go_to_page(idx);
+        }
+        if !ui.is_rect_visible(slot) {
+            return;
+        }
+
+        let painter = ui.painter();
+        if is_current {
+            painter.rect(
+                slot,
+                SLOT_RADIUS,
+                settings_ui::accent_tint(ui.ctx()),
+                egui::Stroke::new(1.0, colors.accent),
+                egui::StrokeKind::Inside,
+            );
+        } else if response.hovered() {
+            painter.rect_filled(slot, SLOT_RADIUS, colors.control);
+        }
+
+        let thumb = egui::Rect::from_min_size(
+            egui::pos2(slot.center().x - display_w / 2.0, slot.top() + SLOT_PADDING),
+            egui::vec2(display_w, display_h),
+        );
+        if let Some(thumbnail) = self.thumbnail_textures.get(&idx) {
+            painter.rect_filled(thumb, 0.0, egui::Color32::WHITE);
+            Self::paint_page(painter, thumb, thumbnail.texture.id(), self.rotation);
+        } else {
+            painter.rect_filled(thumb, 0.0, colors.control);
+            let status = if self.thumbnail_failed.contains(&idx) {
+                t!("pdfviewer.thumbnail_unavailable")
+            } else {
+                t!("pdfviewer.thumbnail_loading")
+            };
+            painter.text(
+                thumb.center(),
+                egui::Align2::CENTER_CENTER,
+                status,
+                egui::FontId::proportional(11.0),
+                colors.secondary,
+            );
+        }
+        painter.rect_stroke(
+            thumb,
+            0.0,
+            egui::Stroke::new(1.0, colors.card_border),
+            egui::StrokeKind::Outside,
+        );
+
+        let number_color = if is_current {
+            colors.accent
+        } else {
+            colors.secondary
+        };
+        painter.text(
+            egui::pos2(slot.center().x, thumb.bottom() + NUMBER_AREA / 2.0),
+            egui::Align2::CENTER_CENTER,
+            (idx + 1).to_string(),
+            egui::TextStyle::Body.resolve(ui.style()),
+            number_color,
+        );
     }
 
     fn thumbnail_sizes(&self, page_idx: u32) -> (f32, f32, u32, u32) {
@@ -221,4 +255,8 @@ impl PdfViewerApp {
         let render_h = (natural_h * scale).max(1.0) as u32;
         (display_w, display_h, render_w, render_h)
     }
+}
+
+fn slot_height(thumbnail_height: f32) -> f32 {
+    SLOT_PADDING + thumbnail_height + NUMBER_AREA
 }

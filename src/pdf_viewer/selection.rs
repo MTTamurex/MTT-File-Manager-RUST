@@ -6,6 +6,9 @@ use super::render_worker::BoundedTextRequest;
 use super::renderer::{PdfTextBounds, PdfTextSegment};
 use super::viewer_app::PdfViewerApp;
 
+/// How long the copy button shows the copied state.
+const COPY_FEEDBACK: std::time::Duration = std::time::Duration::from_millis(1500);
+
 #[derive(Clone, Copy)]
 pub(super) struct DragSelection {
     pub page_idx: u32,
@@ -62,9 +65,19 @@ impl PdfViewerApp {
         });
 
         if should_copy {
-            if let Err(err) = self.copy_selected_text() {
-                log::warn!("[PDF-VIEWER] copy selection failed: {err}");
+            self.copy_selection_with_feedback(ctx);
+        }
+    }
+
+    /// Copies the selection and, once it is on the clipboard, briefly shows
+    /// the copy button as done.
+    pub(super) fn copy_selection_with_feedback(&mut self, ctx: &egui::Context) {
+        match self.copy_selected_text() {
+            Ok(()) => {
+                self.copy_feedback_until = Some(std::time::Instant::now() + COPY_FEEDBACK);
+                ctx.request_repaint_after(COPY_FEEDBACK);
             }
+            Err(err) => log::warn!("[PDF-VIEWER] copy selection failed: {err}"),
         }
     }
 
@@ -143,17 +156,6 @@ impl PdfViewerApp {
         }
 
         Err(t!("operations.error_clipboard").to_string())
-    }
-
-    pub(super) fn selection_summary(&self) -> String {
-        match self.selection.as_ref() {
-            Some(selection) if !selection.text.is_empty() => t!(
-                "pdfviewer.selection_ready",
-                count = selection.text.chars().count()
-            )
-            .to_string(),
-            _ => t!("pdfviewer.selection_hint").to_string(),
-        }
     }
 
     fn finish_selection(&mut self, page_idx: u32, bounds: PdfTextBounds) {

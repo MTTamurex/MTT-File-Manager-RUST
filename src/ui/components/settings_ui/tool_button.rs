@@ -14,6 +14,9 @@ const LABEL_GAP: f32 = 6.0;
 const LABEL_RIGHT_PAD: f32 = 9.0;
 const TEXT_PAD: f32 = 8.0;
 const SEPARATOR_HEIGHT: f32 = 18.0;
+const DOUBLED_ICON_SCALE: f32 = 0.85;
+/// Shift of each copy of a doubled icon, as a fraction of its size.
+const DOUBLED_ICON_OFFSET: f32 = 0.2;
 
 /// A toolbar action; `tooltip` is also its accessible name.
 #[must_use = "call `show` to add the button"]
@@ -24,6 +27,7 @@ pub struct ToolButton<'a> {
     enabled: bool,
     selected: bool,
     destructive: bool,
+    doubled: bool,
 }
 
 impl<'a> ToolButton<'a> {
@@ -35,6 +39,7 @@ impl<'a> ToolButton<'a> {
             enabled: true,
             selected: false,
             destructive: false,
+            doubled: false,
         }
     }
 
@@ -68,6 +73,12 @@ impl<'a> ToolButton<'a> {
     /// Tints the icon with the error colour while hovered, for actions such as delete.
     pub fn destructive(mut self) -> Self {
         self.destructive = true;
+        self
+    }
+
+    /// Draws the icon twice side by side, e.g. a double chevron for "first" or "last".
+    pub fn doubled(mut self) -> Self {
+        self.doubled = true;
         self
     }
 
@@ -173,6 +184,12 @@ impl<'a> ToolButton<'a> {
                 };
                 let text_pos = rect.center() - galley.size() / 2.0;
                 painter.galley(text_pos, galley, color);
+            }
+            (None, Some(icon)) if self.doubled => {
+                let size = ICON_SIZE * DOUBLED_ICON_SCALE;
+                let offset = egui::vec2(size * DOUBLED_ICON_OFFSET, 0.0);
+                paint_icon(painter, icon, rect.center() - offset, size, icon_color);
+                paint_icon(painter, icon, rect.center() + offset, size, icon_color);
             }
             (None, Some(icon)) => paint_icon(painter, icon, rect.center(), ICON_SIZE, icon_color),
             (None, None) => {}
