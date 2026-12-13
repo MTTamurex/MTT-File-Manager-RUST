@@ -5,7 +5,7 @@ in [BetterCopy](https://github.com/articulite/BetterCopy), reviewed at commit
 `a3e239bb6bbe60b79df93e6e04ad5e113c40934c`.
 
 The application keeps its existing copy mechanism as the default. Enable the
-optional MTT engine in **Settings > General > Copy, move and deletion engine**.
+optional **MTT file operation engine** in **Settings > File operations**.
 The same persisted option enables the application's deletion backend (outside
 this crate). Manual filesystem moves (drag/drop and cut/paste) use the same
 option. Organizer jobs, archive extraction and virtual Shell items are not redirected.
@@ -83,8 +83,9 @@ active, closing dismisses the retained results.
   settings are missing, existing records use another version, the item would
   exceed the configured capacity (Shell may purge older items; this path never
   does), the path is longer than `MAX_PATH`, a folder hosts a mounted volume,
-  a folder size is unavailable from the MFT index (after one failure, for the
-  rest of the operation), or any step fails.
+  a folder cannot be measured, or any step fails. After an indexed size lookup
+  fails, MTT measures that folder and subsequent folders in the operation by
+  walking their contents.
   No Explorer undo record is written.
 - If recycling is unavailable, Shell is stopped before MTT asks separately
   whether to permanently delete the remaining contents of that selected root.

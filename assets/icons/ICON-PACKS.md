@@ -7,7 +7,7 @@ names. The root `assets/icons/*.svg` files are the default (Windows) pack.
 
 | Pack | Upstream | Commit | Path | License |
 | --- | --- | --- | --- | --- |
-| Lucide | https://github.com/lucide-icons/lucide | `c7977adf07596b573bb01ff83e9c29501d1e341b` | `icons/<name>.svg` | ISC (`third_party_licenses/LUCIDE-LICENSE.txt`) |
+| Lucide | https://github.com/lucide-icons/lucide | `c7977adf07596b573bb01ff83e9c29501d1e341b` | `icons/<name>.svg` | ISC; Feather portions under MIT (`third_party_licenses/LUCIDE-LICENSE.txt`) |
 | Phosphor | https://github.com/phosphor-icons/core | `2b75f3ad12b420c9504ef05df8d2564a28f8500e` | `assets/regular/<name>.svg` | MIT (`third_party_licenses/PHOSPHOR-LICENSE.txt`) |
 | Phosphor Light / Thin | same | same | `assets/light/<name>-light.svg`, `assets/thin/<name>-thin.svg` | same |
 | Fluent UI System Icons | https://github.com/microsoft/fluentui-system-icons | `b9d852d0c2b4d4a8e3c23873b83afae8964d74e1` | `assets/<Name>/SVG/ic_fluent_<name>_24_regular.svg` | MIT (`third_party_licenses/FLUENTUI-SYSTEM-ICONS-LICENSE.txt`) |

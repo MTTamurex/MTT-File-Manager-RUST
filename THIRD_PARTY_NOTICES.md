@@ -143,6 +143,7 @@ Notes:
 
 Files:
 - `assets/icons/lucide/*.svg` (embedded in the executable)
+- `assets/icons/command.svg` (command palette button, shared by all packs)
 
 Source:
 - https://github.com/lucide-icons/lucide
@@ -155,6 +156,7 @@ License:
 
 Files:
 - `assets/icons/phosphor/*.svg` (embedded in the executable)
+- `assets/icons/phosphor-light/*.svg` and `assets/icons/phosphor-thin/*.svg`
 
 Source:
 - https://github.com/phosphor-icons/core
@@ -166,6 +168,7 @@ License:
 
 Files:
 - `assets/icons/fluent/*.svg` (embedded in the executable)
+- `assets/icons/fluent-20/*.svg` (20 px variants)
 
 Source:
 - https://github.com/microsoft/fluentui-system-icons

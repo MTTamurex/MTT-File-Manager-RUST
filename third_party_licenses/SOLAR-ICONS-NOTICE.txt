@@ -16,6 +16,8 @@ Changes:
 - A subset of the icons was renamed to the app's semantic icon names (see
   assets/icons/ICON-PACKS.md) and each icon body was wrapped in a 24x24 SVG
   element.
+- The restart icon was mirrored horizontally for rotate_ccw, and the
+  undo-left-round icon was mirrored vertically for text_wrap.
 - At run time the icons are recoloured to the theme colour, and the stroke
   width can be changed by the "Icon weight" setting.
 
