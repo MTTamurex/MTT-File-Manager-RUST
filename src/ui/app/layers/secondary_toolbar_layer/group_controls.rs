@@ -56,12 +56,7 @@ pub(super) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
             .show_ui(ui, |ui| {
                 for (mode, label) in choices {
                     if ui.selectable_label(app.group_mode == mode, label).clicked() {
-                        app.group_mode = mode;
-                        app.group_mode_normal = mode;
-                        app.rebuild_group_projection();
-                        app.scroll_offset_y = 0.0;
-                        app.scroll_offset_x = 0.0;
-                        app.save_preferences();
+                        app.change_group_mode(mode);
                     }
                 }
             });
@@ -78,10 +73,7 @@ pub(super) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
             .on_hover_text(t!("secondary_toolbar.reverse_group_order"))
             .clicked()
         {
-            app.group_descending = !app.group_descending;
-            app.group_descending_normal = app.group_descending;
-            app.rebuild_group_projection();
-            app.save_preferences();
+            app.change_group_direction(!app.group_descending);
         }
     });
 }

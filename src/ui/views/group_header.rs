@@ -14,14 +14,18 @@ pub fn take_bulk_collapse_request(ctx: &egui::Context) -> Option<bool> {
     ctx.data_mut(|data| data.remove_temp::<bool>(bulk_request_id()))
 }
 
+/// Asks the active view to collapse (`true`) or expand every group next frame.
+pub fn request_bulk_collapse(ctx: &egui::Context, collapse: bool) {
+    ctx.data_mut(|data| data.insert_temp(bulk_request_id(), collapse));
+}
+
 fn bulk_menu(ui: &mut Ui) {
     for (label, collapse) in [
         (rust_i18n::t!("grouping.collapse_all"), true),
         (rust_i18n::t!("grouping.expand_all"), false),
     ] {
         if ui.button(label.as_ref()).clicked() {
-            ui.ctx()
-                .data_mut(|data| data.insert_temp(bulk_request_id(), collapse));
+            request_bulk_collapse(ui.ctx(), collapse);
             ui.close();
         }
     }

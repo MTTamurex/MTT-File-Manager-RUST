@@ -1,4 +1,4 @@
-use super::{icons, layout, list::Selected, shortcuts};
+use super::{layout, list::Selected, shortcuts};
 use crate::app::command_palette::input_hints;
 use crate::app::shortcuts::ShortcutBindings;
 use crate::ui::{
@@ -47,7 +47,7 @@ pub(super) fn render(
                         .rect_filled(tile, 7.0, settings_ui::accent_tint(ui.ctx()));
                     settings_ui::paint_icon(
                         ui.painter(),
-                        icons::command_icon(command),
+                        command.icon(),
                         tile.center(),
                         26.0,
                         colors.accent,

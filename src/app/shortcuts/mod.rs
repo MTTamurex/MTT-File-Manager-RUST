@@ -84,6 +84,7 @@ impl ShortcutBindings {
             ShortcutAction::InvertSelection,
             ShortcutAction::TogglePreviewPanel,
             ShortcutAction::ToggleLeftSidebar,
+            ShortcutAction::ToggleDualPanel,
         ] {
             if !prefs.contains_key(new_action.preference_key())
                 && ShortcutAction::ALL.iter().any(|&action| {

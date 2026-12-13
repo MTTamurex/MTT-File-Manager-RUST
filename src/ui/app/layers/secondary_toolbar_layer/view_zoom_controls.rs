@@ -76,11 +76,16 @@ pub(super) fn render_view_and_zoom_controls(ui: &mut egui::Ui, app: &mut ImageVi
     // Dual panel toggle button
     {
         let dual_active = app.dual_panel_enabled;
-        let tooltip_text = if dual_active {
-            t!("secondary_toolbar.dual_panel_disable")
-        } else {
-            t!("secondary_toolbar.dual_panel_enable")
-        };
+        let tooltip_text = format!(
+            "{} ({})",
+            if dual_active {
+                t!("secondary_toolbar.dual_panel_disable")
+            } else {
+                t!("secondary_toolbar.dual_panel_enable")
+            },
+            app.shortcuts
+                .label(crate::app::shortcuts::ShortcutAction::ToggleDualPanel)
+        );
         if widgets::toggle_icon_button(
             ui,
             &mut app.svg_icon_manager,

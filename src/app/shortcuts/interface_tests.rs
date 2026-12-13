@@ -1,10 +1,11 @@
 use super::*;
 
-const ACTIONS: [ShortcutAction; 4] = [
+const ACTIONS: [ShortcutAction; 5] = [
     ShortcutAction::OpenSettings,
     ShortcutAction::InvertSelection,
     ShortcutAction::TogglePreviewPanel,
     ShortcutAction::ToggleLeftSidebar,
+    ShortcutAction::ToggleDualPanel,
 ];
 
 #[test]
@@ -20,6 +21,7 @@ fn interface_defaults_are_configurable_valid_unique_and_round_trip() {
         ShortcutBinding::ctrl(egui::Key::I),
         ShortcutBinding::alt(egui::Key::P),
         ShortcutBinding::ctrl(egui::Key::B),
+        ShortcutBinding::ctrl_shift(egui::Key::D),
     ]) {
         assert!(ShortcutAction::CONFIGURABLE.contains(&action));
         assert_eq!(bindings.get(action), expected);

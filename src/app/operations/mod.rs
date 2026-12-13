@@ -71,6 +71,7 @@ pub mod recycle_bin_ops;
 pub mod recycle_bin_repair_ops;
 pub mod selection;
 mod selection_size;
+mod shell_shortcut;
 pub mod shutdown;
 mod sidebar_tree;
 mod subtree_search;

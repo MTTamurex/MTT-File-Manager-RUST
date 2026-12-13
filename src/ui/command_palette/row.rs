@@ -1,4 +1,4 @@
-use super::{highlight, icons, shortcuts, tooltip};
+use super::{highlight, shortcuts, tooltip};
 use crate::app::{
     command_palette::{input_hints, search::SearchEntry},
     shortcuts::ShortcutBindings,
@@ -53,7 +53,7 @@ pub(super) fn render(
     let center = rect.center().y;
     settings_ui::paint_icon(
         ui.painter(),
-        icons::command_icon(entry.command),
+        entry.command.icon(),
         egui::pos2(rect.left() + 16.0, center),
         16.0,
         text,

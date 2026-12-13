@@ -1,15 +1,62 @@
+//! Command metadata, declared once per category. Execution and availability live elsewhere.
 use crate::app::shortcuts::{ShortcutAction, ShortcutBinding, ShortcutBindings};
+use crate::ui::components::settings_ui::SettingsIcon;
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
+/// Declares a command's metadata; `id` builds its `command_palette.*` and `command_help.*` keys.
+macro_rules! spec {
+    ($command:ident, $id:literal, $icon:ident) => {
+        spec!(@build $command, $id, $icon, None)
+    };
+    ($command:ident, $id:literal, $icon:ident, $shortcut:ident) => {
+        spec!(@build $command, $id, $icon, Some(ShortcutAction::$shortcut))
+    };
+    (@build $command:ident, $id:literal, $icon:ident, $shortcut:expr) => {
+        CommandSpec {
+            command: Command::$command,
+            label_key: concat!("command_palette.", $id),
+            help_key: concat!("command_help.", $id),
+            icon: SettingsIcon::$icon,
+            shortcut: $shortcut,
+        }
+    };
+}
+
+mod arrange;
+mod files;
+mod navigation;
+mod search;
+mod selection;
+mod tabs;
+mod tools;
+mod views;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Command {
     NewTab,
     CloseTab,
     ReopenTab,
+    NextTab,
+    PreviousTab,
+    MoveTabLeft,
+    MoveTabRight,
+    DuplicateTab,
+    CloseTabsLeft,
+    CloseTabsRight,
+    TogglePinTab,
+    SaveTabGroup,
+    DetachTab,
     Back,
     Forward,
     Up,
     Refresh,
     Address,
+    ExpandFolderTree,
+    CollapseFolderTree,
+    SyncFolderTree,
+    PinQuickAccess,
+    UnpinQuickAccess,
     Grid,
     Details,
     Columns,
@@ -19,6 +66,23 @@ pub(crate) enum Command {
     Preview,
     Sidebar,
     DualPanel,
+    HiddenFiles,
+    LockFolder,
+    LockFolderTree,
+    UnlockFolder,
+    SortName,
+    SortDate,
+    SortSize,
+    SortType,
+    ReverseSort,
+    GroupNone,
+    GroupName,
+    GroupDate,
+    GroupType,
+    GroupSize,
+    ReverseGroups,
+    ExpandGroups,
+    CollapseGroups,
     GlobalSearch,
     SelectAll,
     ClearSelection,
@@ -32,182 +96,97 @@ pub(crate) enum Command {
     Cut,
     Paste,
     Delete,
+    DeletePermanently,
+    CopyPath,
+    MoveTo,
+    CompressZip,
+    OpenWith,
+    OpenItemLocation,
+    CreateShortcut,
+    RestoreFromRecycleBin,
+    EmptyRecycleBin,
     DiskAnalysis,
+    OpenTerminal,
+    OpenTerminalAdmin,
+    ExportListing,
 }
 
-pub(crate) const COMMANDS: &[Command] = &[
-    Command::NewTab,
-    Command::CloseTab,
-    Command::ReopenTab,
-    Command::Back,
-    Command::Forward,
-    Command::Up,
-    Command::Refresh,
-    Command::Address,
-    Command::Grid,
-    Command::Details,
-    Command::Columns,
-    Command::Miller,
-    Command::NextView,
-    Command::PreviousView,
-    Command::Preview,
-    Command::Sidebar,
-    Command::DualPanel,
-    Command::GlobalSearch,
-    Command::SelectAll,
-    Command::ClearSelection,
-    Command::InvertSelection,
-    Command::PreviewSelected,
-    Command::Copy,
-    Command::Cut,
-    Command::Paste,
-    Command::CreateFolder,
-    Command::Rename,
-    Command::Delete,
-    Command::Properties,
-    Command::Settings,
-    Command::DiskAnalysis,
+pub(crate) struct CommandSpec {
+    pub command: Command,
+    pub label_key: &'static str,
+    pub help_key: &'static str,
+    pub icon: SettingsIcon,
+    pub shortcut: Option<ShortcutAction>,
+}
+
+struct Category {
+    key: &'static str,
+    commands: &'static [CommandSpec],
+}
+
+/// Display order: categories first, then each category's declaration order.
+const CATEGORIES: [Category; 8] = [
+    tabs::CATEGORY,
+    navigation::CATEGORY,
+    views::CATEGORY,
+    arrange::CATEGORY,
+    search::CATEGORY,
+    selection::CATEGORY,
+    files::CATEGORY,
+    tools::CATEGORY,
 ];
 
-impl Command {
-    pub fn binding(self, shortcuts: &ShortcutBindings) -> Option<ShortcutBinding> {
-        self.shortcut()
-            .map(|action| shortcuts.get(action))
-            .or_else(|| {
-                (self == Self::DualPanel).then(|| ShortcutBinding::ctrl_shift(eframe::egui::Key::D))
+pub(crate) static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
+    CATEGORIES
+        .iter()
+        .flat_map(|category| category.commands.iter().map(|spec| spec.command))
+        .collect()
+});
+
+static SPECS: LazyLock<HashMap<Command, (&'static str, &'static CommandSpec)>> =
+    LazyLock::new(|| {
+        CATEGORIES
+            .iter()
+            .flat_map(|category| {
+                category
+                    .commands
+                    .iter()
+                    .map(move |spec| (spec.command, (category.key, spec)))
             })
+            .collect()
+    });
+
+impl Command {
+    fn entry(self) -> (&'static str, &'static CommandSpec) {
+        *SPECS
+            .get(&self)
+            .unwrap_or_else(|| panic!("{self:?} is missing from the command catalog"))
+    }
+
+    pub fn binding(self, shortcuts: &ShortcutBindings) -> Option<ShortcutBinding> {
+        self.shortcut().map(|action| shortcuts.get(action))
     }
 
     pub fn label_key(self) -> &'static str {
-        match self {
-            Self::NewTab => "command_palette.new_tab",
-            Self::CloseTab => "command_palette.close_tab",
-            Self::ReopenTab => "command_palette.reopen_tab",
-            Self::Back => "command_palette.back",
-            Self::Forward => "command_palette.forward",
-            Self::Up => "command_palette.up",
-            Self::Refresh => "command_palette.refresh",
-            Self::Address => "command_palette.address",
-            Self::Grid => "command_palette.grid",
-            Self::Details => "command_palette.details",
-            Self::Columns => "command_palette.columns",
-            Self::Miller => "command_palette.miller",
-            Self::NextView => "command_palette.next_view",
-            Self::PreviousView => "command_palette.previous_view",
-            Self::Preview => "command_palette.preview",
-            Self::Sidebar => "command_palette.sidebar",
-            Self::DualPanel => "command_palette.dual_panel",
-            Self::GlobalSearch => "command_palette.global_search",
-            Self::SelectAll => "command_palette.select_all",
-            Self::ClearSelection => "command_palette.clear_selection",
-            Self::InvertSelection => "command_palette.invert_selection",
-            Self::CreateFolder => "command_palette.create_folder",
-            Self::Rename => "command_palette.rename",
-            Self::Properties => "command_palette.properties",
-            Self::Settings => "command_palette.settings",
-            Self::PreviewSelected => "command_palette.preview_selected",
-            Self::Copy => "command_palette.copy",
-            Self::Cut => "command_palette.cut",
-            Self::Paste => "command_palette.paste",
-            Self::Delete => "command_palette.delete",
-            Self::DiskAnalysis => "command_palette.disk_analysis",
-        }
+        self.entry().1.label_key
     }
 
     pub fn help_key(self) -> &'static str {
-        match self {
-            Self::NewTab => "command_help.new_tab",
-            Self::CloseTab => "command_help.close_tab",
-            Self::ReopenTab => "command_help.reopen_tab",
-            Self::Back => "command_help.back",
-            Self::Forward => "command_help.forward",
-            Self::Up => "command_help.up",
-            Self::Refresh => "command_help.refresh",
-            Self::Address => "command_help.address",
-            Self::Grid => "command_help.grid",
-            Self::Details => "command_help.details",
-            Self::Columns => "command_help.columns",
-            Self::Miller => "command_help.miller",
-            Self::NextView => "command_help.next_view",
-            Self::PreviousView => "command_help.previous_view",
-            Self::Preview => "command_help.preview",
-            Self::Sidebar => "command_help.sidebar",
-            Self::DualPanel => "command_help.dual_panel",
-            Self::GlobalSearch => "command_help.global_search",
-            Self::SelectAll => "command_help.select_all",
-            Self::ClearSelection => "command_help.clear_selection",
-            Self::InvertSelection => "command_help.invert_selection",
-            Self::CreateFolder => "command_help.create_folder",
-            Self::Rename => "command_help.rename",
-            Self::Properties => "command_help.properties",
-            Self::Settings => "command_help.settings",
-            Self::PreviewSelected => "command_help.preview_selected",
-            Self::Copy => "command_help.copy",
-            Self::Cut => "command_help.cut",
-            Self::Paste => "command_help.paste",
-            Self::Delete => "command_help.delete",
-            Self::DiskAnalysis => "command_help.disk_analysis",
-        }
+        self.entry().1.help_key
     }
 
     pub fn category_key(self) -> &'static str {
-        match self {
-            Self::NewTab | Self::CloseTab | Self::ReopenTab => "command_palette.tabs",
-            Self::Back | Self::Forward | Self::Up | Self::Refresh | Self::Address => {
-                "command_palette.navigation"
-            }
-            Self::Grid
-            | Self::Details
-            | Self::Columns
-            | Self::Miller
-            | Self::NextView
-            | Self::PreviousView
-            | Self::Preview
-            | Self::Sidebar
-            | Self::DualPanel => "command_palette.views",
-            Self::GlobalSearch => "command_palette.search",
-            Self::SelectAll | Self::ClearSelection | Self::InvertSelection => {
-                "command_palette.selection"
-            }
-            Self::CreateFolder
-            | Self::Rename
-            | Self::Properties
-            | Self::PreviewSelected
-            | Self::Copy
-            | Self::Cut
-            | Self::Paste
-            | Self::Delete => "command_palette.files",
-            Self::Settings | Self::DiskAnalysis => "command_palette.tools",
-        }
+        self.entry().0
     }
 
     pub fn shortcut(self) -> Option<ShortcutAction> {
-        Some(match self {
-            Self::NewTab => ShortcutAction::NewTab,
-            Self::CloseTab => ShortcutAction::CloseTab,
-            Self::ReopenTab => ShortcutAction::ReopenClosedTab,
-            Self::Back => ShortcutAction::GoBack,
-            Self::Forward => ShortcutAction::GoForward,
-            Self::Up => ShortcutAction::GoUp,
-            Self::Refresh => ShortcutAction::Refresh,
-            Self::Address => ShortcutAction::FocusAddressBar,
-            Self::GlobalSearch => ShortcutAction::GlobalSearch,
-            Self::SelectAll => ShortcutAction::SelectAll,
-            Self::NextView => ShortcutAction::NextViewMode,
-            Self::PreviousView => ShortcutAction::PreviousViewMode,
-            Self::CreateFolder => ShortcutAction::CreateFolder,
-            Self::Rename => ShortcutAction::Rename,
-            Self::Properties => ShortcutAction::Properties,
-            Self::Settings => ShortcutAction::OpenSettings,
-            Self::InvertSelection => ShortcutAction::InvertSelection,
-            Self::Preview => ShortcutAction::TogglePreviewPanel,
-            Self::Sidebar => ShortcutAction::ToggleLeftSidebar,
-            Self::PreviewSelected => ShortcutAction::PreviewSelected,
-            Self::Copy => ShortcutAction::Copy,
-            Self::Cut => ShortcutAction::Cut,
-            Self::Paste => ShortcutAction::Paste,
-            Self::Delete => ShortcutAction::Delete,
-            _ => return None,
-        })
+        self.entry().1.shortcut
+    }
+
+    pub fn icon(self) -> SettingsIcon {
+        self.entry().1.icon
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -53,9 +53,9 @@ fn enter_and_its_repeats_do_not_confirm_an_unexpected_replacement() {
 #[test]
 fn enter_that_confirms_ime_text_does_not_execute_a_command() {
     let mut palette = Palette::new();
-    palette.state.query.clear();
+    palette.show_all();
     palette.settle();
-    let tabs = t!("command_palette.tabs").to_string();
+    let tabs = t!(Command::NewTab.label_key()).to_string();
     let (executed, _) = palette.frame(vec![
         key(egui::Key::Enter),
         egui::Event::Ime(egui::ImeEvent::Commit(tabs.clone())),
@@ -72,9 +72,9 @@ fn enter_that_confirms_ime_text_does_not_execute_a_command() {
 #[test]
 fn ime_preedit_keeps_enter_and_arrows_out_of_the_list_across_frames() {
     let mut palette = Palette::new();
-    palette.state.query.clear();
+    palette.show_all();
     palette.settle();
-    let tabs = t!("command_palette.tabs").to_string();
+    let tabs = t!(Command::NewTab.label_key()).to_string();
     palette.frame(vec![egui::Event::Ime(egui::ImeEvent::Preedit {
         text: tabs.clone(),
         active_range_chars: None,

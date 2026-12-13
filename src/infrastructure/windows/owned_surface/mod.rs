@@ -30,8 +30,8 @@ use std::sync::Mutex;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, IsIconic, IsWindow, SetWindowPos, ShowWindow, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
+    GetClientRect, IsIconic, IsWindow, IsWindowVisible, SetWindowPos, ShowWindow, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
 };
 
 use super::surface_region::{self, Cutout};
@@ -172,6 +172,21 @@ pub fn on_owner_visibility(visible: bool) {
         if unsafe { IsWindow(Some(hwnd)) }.as_bool() {
             let _ = unsafe { ShowWindow(hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE }) };
         }
+    }
+}
+
+/// Shows `hwnd` again after a host switch if the UI still wants it visible.
+/// Windows hides owned popups on minimize and shows them again on restore, but
+/// the restore re-hosts the surface as a child first: it is no longer an owned
+/// popup by then and would stay hidden while the video keeps playing.
+fn show_if_wanted(hwnd: HWND) {
+    let key = hwnd.0 as isize;
+    let wanted = followers().iter().any(|f| f.hwnd == key && f.wants_visible);
+    if wanted
+        && !OWNER_HIDDEN.load(Ordering::Acquire)
+        && !unsafe { IsWindowVisible(hwnd) }.as_bool()
+    {
+        let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
     }
 }
 

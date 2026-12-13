@@ -243,6 +243,22 @@ impl ImageViewerApp {
         self.sort_items();
         self.save_preferences();
     }
+
+    pub(crate) fn change_group_mode(&mut self, mode: crate::domain::file_entry::GroupMode) {
+        self.group_mode = mode;
+        self.group_mode_normal = mode;
+        self.rebuild_group_projection();
+        self.scroll_offset_y = 0.0;
+        self.scroll_offset_x = 0.0;
+        self.save_preferences();
+    }
+
+    pub(crate) fn change_group_direction(&mut self, descending: bool) {
+        self.group_descending = descending;
+        self.group_descending_normal = descending;
+        self.rebuild_group_projection();
+        self.save_preferences();
+    }
 }
 
 #[cfg(test)]

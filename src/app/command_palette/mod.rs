@@ -25,6 +25,9 @@ pub(crate) struct CommandPaletteState {
     pub details_hidden: bool,
     pub described: Option<catalog::Command>,
     pub results: search::Results,
+    /// The multiple-instances setting, read once per opening: it lives in the database.
+    /// A pending transfer needs no check here, since it blocks the palette itself.
+    pub multiple_instances_allowed: bool,
     previous_focus: Option<egui::Id>,
 }
 
@@ -65,6 +68,11 @@ impl CommandPaletteState {
 }
 
 impl ImageViewerApp {
+    pub(crate) fn open_command_palette(&mut self, previous_focus: Option<egui::Id>) {
+        self.command_palette.open(previous_focus);
+        self.command_palette.multiple_instances_allowed = self.multiple_instances_allowed();
+    }
+
     pub(crate) fn can_open_command_palette(&self, ctx: &egui::Context) -> bool {
         !self.command_palette_blocked()
             && !ctx.egui_wants_keyboard_input()

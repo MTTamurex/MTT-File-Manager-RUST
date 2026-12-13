@@ -3,6 +3,10 @@ use super::{
     catalog::Command,
     file_actions,
 };
+
+mod arrange;
+mod tabs;
+mod tools;
 use crate::app::{navigation_state::SettingsSection, ImageViewerApp};
 use crate::domain::file_entry::ViewMode;
 use eframe::egui;
@@ -94,8 +98,53 @@ impl ImageViewerApp {
             Command::PreviewSelected => {
                 self.trigger_selected_preview_overlay_action();
             }
-            Command::Copy | Command::Cut | Command::Paste | Command::Delete => {
-                file_actions::execute(self, command)
+            Command::NextTab
+            | Command::PreviousTab
+            | Command::MoveTabLeft
+            | Command::MoveTabRight
+            | Command::DuplicateTab
+            | Command::CloseTabsLeft
+            | Command::CloseTabsRight
+            | Command::TogglePinTab
+            | Command::SaveTabGroup
+            | Command::DetachTab
+            | Command::ExpandFolderTree
+            | Command::CollapseFolderTree
+            | Command::SyncFolderTree
+            | Command::PinQuickAccess
+            | Command::UnpinQuickAccess => tabs::execute(self, command),
+            Command::HiddenFiles
+            | Command::LockFolder
+            | Command::LockFolderTree
+            | Command::UnlockFolder
+            | Command::SortName
+            | Command::SortDate
+            | Command::SortSize
+            | Command::SortType
+            | Command::ReverseSort
+            | Command::GroupNone
+            | Command::GroupName
+            | Command::GroupDate
+            | Command::GroupType
+            | Command::GroupSize
+            | Command::ReverseGroups
+            | Command::ExpandGroups
+            | Command::CollapseGroups => arrange::execute(self, command, ctx),
+            Command::Copy
+            | Command::Cut
+            | Command::Paste
+            | Command::Delete
+            | Command::DeletePermanently
+            | Command::CopyPath
+            | Command::MoveTo
+            | Command::CompressZip
+            | Command::OpenWith
+            | Command::OpenItemLocation
+            | Command::CreateShortcut
+            | Command::RestoreFromRecycleBin
+            | Command::EmptyRecycleBin => file_actions::execute(self, command),
+            Command::OpenTerminal | Command::OpenTerminalAdmin | Command::ExportListing => {
+                tools::execute(self, command)
             }
             Command::DiskAnalysis => {
                 if let Some(letter) = context.disk_analysis_drive {

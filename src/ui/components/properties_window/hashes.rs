@@ -13,7 +13,11 @@ pub fn show(ui: &mut egui::Ui, model: &mut WindowModel, intents: &mut Vec<Intent
     let hashes = &mut model.hashes;
     grid(ui, "properties_hash_algorithm", |ui| {
         ui.label(t!("properties.algorithm"));
-        ui.horizontal(|ui| {
+        // The row takes the button's height so the selector and the button
+        // share one vertical center.
+        let row_size = egui::vec2(ui.available_width(), widgets::BUTTON_SIZE.y);
+        let row_layout = egui::Layout::left_to_right(egui::Align::Center);
+        ui.allocate_ui_with_layout(row_size, row_layout, |ui| {
             egui::ComboBox::from_id_salt("properties_algorithm")
                 .selected_text(hashes.algorithm.label())
                 .show_ui(ui, |ui| {

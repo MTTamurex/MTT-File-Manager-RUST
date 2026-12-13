@@ -6,7 +6,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, IsIconic, IsWindowVisible, KillTimer, SetTimer, SWP_NOSIZE, WINDOWPOS,
 };
 
-use super::{follow, owned_by, reparent, with_follower};
+use super::{follow, owned_by, reparent, show_if_wanted, with_follower};
 
 /// Owner timer that ends a size transition once the owner settles.
 pub const TRANSITION_TIMER_ID: usize = 0x4D54_5453;
@@ -31,6 +31,7 @@ pub fn on_owner_pos_changing(owner: HWND, window_pos: &WINDOWPOS, in_size_move: 
                 f.applied_bounds = None;
             });
             follow(hwnd);
+            show_if_wanted(hwnd);
         }
     }
     if !in_size_move {

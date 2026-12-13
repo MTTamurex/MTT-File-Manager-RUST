@@ -59,4 +59,18 @@ impl ImageViewerApp {
         }
         self.update_video_visibility();
     }
+
+    /// Reloads listings after `show_hidden_files` changed.
+    pub(crate) fn apply_show_hidden_change(&mut self) {
+        self.save_preferences();
+        self.directory_cache.clear();
+        if let Some(tag_id) =
+            crate::domain::special_paths::tag_id_from_view_path(&self.navigation_state.current_path)
+        {
+            self.setup_tag_view(tag_id);
+        } else {
+            self.load_folder(true);
+        }
+        self.sidebar_tree.set_show_hidden(self.show_hidden_files);
+    }
 }

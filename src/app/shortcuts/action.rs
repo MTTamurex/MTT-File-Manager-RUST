@@ -34,10 +34,11 @@ pub enum ShortcutAction {
     InvertSelection,
     TogglePreviewPanel,
     ToggleLeftSidebar,
+    ToggleDualPanel,
 }
 
 impl ShortcutAction {
-    pub const COUNT: usize = 30;
+    pub const COUNT: usize = 31;
     pub const ALL: [Self; Self::COUNT] = [
         Self::NewTab,
         Self::CloseTab,
@@ -69,8 +70,9 @@ impl ShortcutAction {
         Self::InvertSelection,
         Self::TogglePreviewPanel,
         Self::ToggleLeftSidebar,
+        Self::ToggleDualPanel,
     ];
-    pub const CONFIGURABLE_COUNT: usize = 21;
+    pub const CONFIGURABLE_COUNT: usize = 22;
     pub const CONFIGURABLE: [Self; Self::CONFIGURABLE_COUNT] = [
         Self::NewTab,
         Self::CloseTab,
@@ -93,6 +95,7 @@ impl ShortcutAction {
         Self::InvertSelection,
         Self::TogglePreviewPanel,
         Self::ToggleLeftSidebar,
+        Self::ToggleDualPanel,
     ];
 
     pub const fn index(self) -> usize {
@@ -107,6 +110,7 @@ impl ShortcutAction {
             Self::InvertSelection => "shortcut_invert_selection",
             Self::TogglePreviewPanel => "shortcut_toggle_preview_panel",
             Self::ToggleLeftSidebar => "shortcut_toggle_left_sidebar",
+            Self::ToggleDualPanel => "shortcut_toggle_dual_panel",
             Self::CloseTab => "shortcut_close_tab",
             Self::ReopenClosedTab => "shortcut_reopen_closed_tab",
             Self::NextTab => "shortcut_next_tab",
@@ -142,6 +146,7 @@ impl ShortcutAction {
             Self::InvertSelection => "command_palette.invert_selection",
             Self::TogglePreviewPanel => "command_palette.preview",
             Self::ToggleLeftSidebar => "command_palette.sidebar",
+            Self::ToggleDualPanel => "command_palette.dual_panel",
             Self::CloseTab => "settings.shortcut_close_tab",
             Self::ReopenClosedTab => "settings.shortcut_reopen_closed_tab",
             Self::NextTab => "settings.shortcut_next_tab",
@@ -205,4 +210,5 @@ pub(super) const DEFAULT_BINDINGS: [ShortcutBinding; ShortcutAction::COUNT] = [
     ShortcutBinding::ctrl(Key::I),
     ShortcutBinding::alt(Key::P),
     ShortcutBinding::ctrl(Key::B),
+    ShortcutBinding::ctrl_shift(Key::D),
 ];

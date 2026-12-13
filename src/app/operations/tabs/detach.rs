@@ -43,14 +43,16 @@ pub(crate) fn render_transfer_progress(ctx: &egui::Context) {
 
 impl ImageViewerApp {
     fn tab_detach_enabled(&self) -> bool {
-        self.ui_ctx
-            .data(|data| data.get_temp::<Pending>(pending_id()))
-            .is_none()
-            && allows_multiple_instances(
-                self.app_state_db
-                    .get_preference(ALLOW_MULTIPLE_INSTANCES_KEY)
-                    .as_deref(),
-            )
+        !transfer_pending(&self.ui_ctx) && self.multiple_instances_allowed()
+    }
+
+    /// Reads the setting from the database; avoid calling it every frame.
+    pub(crate) fn multiple_instances_allowed(&self) -> bool {
+        allows_multiple_instances(
+            self.app_state_db
+                .get_preference(ALLOW_MULTIPLE_INSTANCES_KEY)
+                .as_deref(),
+        )
     }
 
     pub(crate) fn detach_main_tab(&mut self, index: usize) {

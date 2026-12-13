@@ -216,7 +216,7 @@ pub(crate) fn render_status_bar_layer(app: &mut ImageViewerApp, root_ui: &mut eg
                         && !crate::app::operations::tabs::transfer_pending(&ctx)
                     {
                         // The clicked button holds focus; let the palette surrender it on close.
-                        app.command_palette.open(None);
+                        app.open_command_palette(None);
                         ctx.request_repaint();
                     }
                 }
@@ -358,18 +358,7 @@ pub(crate) fn render_status_bar_layer(app: &mut ImageViewerApp, root_ui: &mut eg
                         })
                         .ok();
                 }
-                StatusBarAction::ShowHiddenChanged => {
-                    app.save_preferences();
-                    app.directory_cache.clear();
-                    if let Some(tag_id) = crate::domain::special_paths::tag_id_from_view_path(
-                        &app.navigation_state.current_path,
-                    ) {
-                        app.setup_tag_view(tag_id);
-                    } else {
-                        app.load_folder(true);
-                    }
-                    app.sidebar_tree.set_show_hidden(app.show_hidden_files);
-                }
+                StatusBarAction::ShowHiddenChanged => app.apply_show_hidden_change(),
                 StatusBarAction::ClearTagFilter => app.set_tag_filter(None),
                 StatusBarAction::SelectAll => {
                     app.select_all_current_items();

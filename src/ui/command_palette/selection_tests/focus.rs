@@ -4,7 +4,7 @@ use crate::ui::command_palette::{description_tests::text_bounds, tests::key};
 #[test]
 fn reopening_ignores_a_stationary_pointer_until_it_actually_moves() {
     let mut palette = Palette::new();
-    palette.state.query.clear();
+    palette.show_all();
     let output = palette.settle();
     let pointer = row_position(&output, Command::CloseTab);
     palette.frame(vec![egui::Event::PointerMoved(pointer)]);
@@ -28,7 +28,7 @@ fn reopening_ignores_a_stationary_pointer_until_it_actually_moves() {
 #[test]
 fn reopening_reveals_the_first_result_in_the_first_frame() {
     let mut palette = Palette::new();
-    palette.state.query.clear();
+    palette.show_all();
     palette.state.details_hidden = true;
     palette.settle();
     palette.frame(vec![key(egui::Key::ArrowUp)]);
@@ -50,6 +50,7 @@ fn reopening_reveals_the_first_result_in_the_first_frame() {
 #[test]
 fn search_undo_is_limited_to_the_current_opening() {
     let mut palette = Palette::new();
+    palette.state.query = t!("command_palette.tabs").to_string();
     palette.settle();
     assert!(!palette.state.query.is_empty());
     palette.frame(vec![key(egui::Key::Escape)]);
@@ -85,13 +86,13 @@ fn search_undo_is_limited_to_the_current_opening() {
 #[test]
 fn tabbing_reveals_a_focused_row_below_the_initial_viewport() {
     let mut palette = Palette::new();
-    palette.state.query.clear();
+    palette.show_all();
     palette.state.details_hidden = true;
     palette.context.disk_analysis_drive = Some('D');
     let output = palette.settle();
     let title = t!(Command::DiskAnalysis.label_key());
     assert!(!has_text(&output, &title));
-    for _ in 0..40 {
+    for _ in 0..crate::app::command_palette::catalog::COMMANDS.len() * 2 {
         palette.frame(vec![key(egui::Key::Tab), key_up(egui::Key::Tab)]);
         if palette.state.selected_command == Some(Command::DiskAnalysis) {
             let (_, output) = palette.frame(vec![]);

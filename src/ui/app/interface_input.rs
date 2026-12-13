@@ -3,11 +3,12 @@ use crate::app::{navigation_state::SettingsSection, ImageViewerApp};
 use crate::workers::idle_warmup::IdleWarmupMessage;
 use eframe::egui;
 
-const ACTIONS: [ShortcutAction; 4] = [
+const ACTIONS: [ShortcutAction; 5] = [
     ShortcutAction::OpenSettings,
     ShortcutAction::InvertSelection,
     ShortcutAction::TogglePreviewPanel,
     ShortcutAction::ToggleLeftSidebar,
+    ShortcutAction::ToggleDualPanel,
 ];
 
 pub(super) fn handle_interface_input(app: &mut ImageViewerApp, ctx: &egui::Context) -> bool {
@@ -27,6 +28,7 @@ pub(super) fn handle_interface_input(app: &mut ImageViewerApp, ctx: &egui::Conte
             }
             ShortcutAction::TogglePreviewPanel => app.toggle_preview_panel(),
             ShortcutAction::ToggleLeftSidebar => app.toggle_left_sidebar(),
+            ShortcutAction::ToggleDualPanel => app.dual_panel_toggle(),
             _ => unreachable!("only interface shortcuts are read"),
         }
         ctx.request_repaint();

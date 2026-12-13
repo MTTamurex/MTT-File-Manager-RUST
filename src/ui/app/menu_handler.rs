@@ -1,263 +1,11 @@
 use crate::app::ImageViewerApp;
 use eframe::egui;
 use rust_i18n::t;
-use std::ffi::{OsStr, OsString};
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
-use windows::{
-    core::PCWSTR,
-    Win32::{
-        Foundation::HWND,
-        System::{Com::CoTaskMemFree, SystemInformation::GetSystemDirectoryW},
-        UI::Shell::{
-            FOLDERID_LocalAppData, SHGetKnownFolderPath, ShellExecuteExW, KF_FLAG_DONT_VERIFY,
-            SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW,
-        },
-        UI::WindowsAndMessaging::SW_SHOWNORMAL,
-    },
-};
 
 mod background_actions;
 mod folder_tabs;
-
-#[derive(Debug, PartialEq)]
-enum TerminalExecutable {
-    WindowsTerminal(PathBuf),
-    PowerShell(PathBuf),
-}
-
-fn windows_terminal_path_from_local_app_data(local_app_data: &Path) -> PathBuf {
-    local_app_data
-        .join("Microsoft")
-        .join("WindowsApps")
-        .join("wt.exe")
-}
-
-fn windows_terminal_path() -> Option<PathBuf> {
-    let local_app_data = unsafe {
-        let raw = SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DONT_VERIFY, None).ok()?;
-        let path = PathBuf::from(OsString::from_wide(raw.as_wide()));
-        CoTaskMemFree(Some(raw.0 as *const _));
-        path
-    };
-
-    Some(windows_terminal_path_from_local_app_data(&local_app_data))
-}
-
-fn terminal_executables(
-    windows_terminal: Option<PathBuf>,
-    powershell: Option<PathBuf>,
-) -> Vec<TerminalExecutable> {
-    windows_terminal
-        .map(TerminalExecutable::WindowsTerminal)
-        .into_iter()
-        .chain(powershell.map(TerminalExecutable::PowerShell))
-        .collect()
-}
-
-/// Launches a terminal in the given directory.
-/// Tries Windows Terminal (`wt.exe`) first; falls back to PowerShell.
-fn open_terminal_at(path: &Path) {
-    let dir = if path.is_dir() {
-        path.to_path_buf()
-    } else {
-        path.parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| path.to_path_buf())
-    };
-
-    for terminal in terminal_executables(windows_terminal_path(), system_powershell_path()) {
-        let result = match terminal {
-            TerminalExecutable::WindowsTerminal(program) => {
-                Command::new(program).arg("-d").arg(&dir).spawn()
-            }
-            TerminalExecutable::PowerShell(program) => Command::new(program)
-                .arg("-NoExit")
-                .current_dir(&dir)
-                .spawn(),
-        };
-        if result.is_ok() {
-            return;
-        }
-    }
-}
-
-fn wide_null(value: &OsStr) -> Option<Vec<u16>> {
-    let mut wide: Vec<u16> = value.encode_wide().collect();
-    if wide.contains(&0) {
-        return None;
-    }
-    wide.push(0);
-    Some(wide)
-}
-
-/// Build a command line using the quoting rules consumed by CommandLineToArgvW/CRT.
-fn windows_parameters(args: &[&OsStr]) -> Option<Vec<u16>> {
-    let mut params = Vec::new();
-
-    for (index, arg) in args.iter().enumerate() {
-        let units: Vec<u16> = arg.encode_wide().collect();
-        if units.contains(&0) {
-            return None;
-        }
-        if index > 0 {
-            params.push(b' ' as u16);
-        }
-
-        let needs_quotes = units.is_empty()
-            || units
-                .iter()
-                .any(|unit| *unit == b' ' as u16 || *unit == b'\t' as u16 || *unit == b'"' as u16);
-        if !needs_quotes {
-            params.extend(units);
-            continue;
-        }
-
-        params.push(b'"' as u16);
-        let mut backslashes = 0usize;
-        for unit in units {
-            if unit == b'\\' as u16 {
-                backslashes += 1;
-                continue;
-            }
-
-            if unit == b'"' as u16 {
-                params.extend(std::iter::repeat_n(b'\\' as u16, backslashes * 2 + 1));
-                params.push(unit);
-            } else {
-                params.extend(std::iter::repeat_n(b'\\' as u16, backslashes));
-                params.push(unit);
-            }
-            backslashes = 0;
-        }
-        params.extend(std::iter::repeat_n(b'\\' as u16, backslashes * 2));
-        params.push(b'"' as u16);
-    }
-
-    params.push(0);
-    Some(params)
-}
-
-fn base64_encode(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
-
-    for chunk in bytes.chunks(3) {
-        let first = chunk[0];
-        let second = chunk.get(1).copied().unwrap_or(0);
-        let third = chunk.get(2).copied().unwrap_or(0);
-        let value = ((first as u32) << 16) | ((second as u32) << 8) | third as u32;
-
-        encoded.push(TABLE[((value >> 18) & 0x3f) as usize] as char);
-        encoded.push(TABLE[((value >> 12) & 0x3f) as usize] as char);
-        encoded.push(if chunk.len() > 1 {
-            TABLE[((value >> 6) & 0x3f) as usize] as char
-        } else {
-            '='
-        });
-        encoded.push(if chunk.len() > 2 {
-            TABLE[(value & 0x3f) as usize] as char
-        } else {
-            '='
-        });
-    }
-
-    encoded
-}
-
-fn utf16le_base64(units: impl IntoIterator<Item = u16>) -> String {
-    let bytes: Vec<u8> = units.into_iter().flat_map(u16::to_le_bytes).collect();
-    base64_encode(&bytes)
-}
-
-fn powershell_location_script(path: &Path) -> Option<String> {
-    let path_units: Vec<u16> = path.as_os_str().encode_wide().collect();
-    if path_units.contains(&0) {
-        return None;
-    }
-    let path_base64 = utf16le_base64(path_units);
-    Some(format!(
-        "$path=[System.Text.Encoding]::Unicode.GetString(\
-         [System.Convert]::FromBase64String('{path_base64}'));\
-         Set-Location -LiteralPath $path"
-    ))
-}
-
-fn powershell_location_encoded_command(path: &Path) -> Option<String> {
-    let script = powershell_location_script(path)?;
-    Some(utf16le_base64(script.encode_utf16()))
-}
-
-/// Spawn a program elevated via UAC using `ShellExecuteExW` with the `"runas"` verb.
-/// Returns `true` if the elevated process was launched successfully.
-fn elevated_spawn(program: &OsStr, args: &[&OsStr]) -> bool {
-    let Some(program_wide) = wide_null(program) else {
-        return false;
-    };
-    let Some(params_wide) = windows_parameters(args) else {
-        return false;
-    };
-    let verb_wide: Vec<u16> = "runas".encode_utf16().chain(std::iter::once(0)).collect();
-
-    let mut exec_info = SHELLEXECUTEINFOW {
-        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_FLAG_NO_UI,
-        hwnd: HWND::default(),
-        lpVerb: PCWSTR(verb_wide.as_ptr()),
-        lpFile: PCWSTR(program_wide.as_ptr()),
-        lpParameters: PCWSTR(params_wide.as_ptr()),
-        nShow: SW_SHOWNORMAL.0,
-        ..Default::default()
-    };
-
-    unsafe { ShellExecuteExW(&mut exec_info).is_ok() }
-}
-
-fn system_powershell_path() -> Option<PathBuf> {
-    let mut system_directory = vec![0u16; 32_768];
-    let len = unsafe { GetSystemDirectoryW(Some(&mut system_directory)) } as usize;
-    if len == 0 || len >= system_directory.len() {
-        return None;
-    }
-    system_directory.truncate(len);
-
-    Some(
-        PathBuf::from(OsString::from_wide(&system_directory))
-            .join("WindowsPowerShell")
-            .join("v1.0")
-            .join("powershell.exe"),
-    )
-}
-
-/// Launches an elevated PowerShell terminal (UAC prompt) in the given directory.
-fn open_terminal_admin_at(path: &Path) {
-    let dir = if path.is_dir() {
-        path.to_path_buf()
-    } else {
-        path.parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| path.to_path_buf())
-    };
-
-    let Some(powershell) = system_powershell_path() else {
-        log::error!("Failed to resolve the trusted Windows PowerShell path");
-        return;
-    };
-    let Some(encoded_command) = powershell_location_encoded_command(&dir) else {
-        log::error!("Failed to encode the PowerShell working directory");
-        return;
-    };
-    elevated_spawn(
-        powershell.as_os_str(),
-        &[
-            OsStr::new("-NoExit"),
-            OsStr::new("-EncodedCommand"),
-            OsStr::new(&encoded_command),
-        ],
-    );
-}
 
 fn is_cloud_files_pin_text(text: &str) -> bool {
     let lower = text.trim().to_lowercase();
@@ -889,39 +637,16 @@ pub fn handle_context_menu(app: &mut ImageViewerApp, ctx: &egui::Context) {
                             .clone()
                             .unwrap_or_else(|| PathBuf::from(&app.navigation_state.current_path));
                         let target = app.resolve_network_location_path(path);
-                        match app.create_shell_shortcut(&target, &destination) {
-                            Ok(created) => {
-                                let origin_panel = context_menu.origin_panel_is_left;
-                                run_in_context_panel(app, origin_panel, |app| {
-                                    if app.in_inactive_panel_context {
-                                        app.loaded_path.clear();
-                                        app.load_folder_for_inactive();
-                                    } else {
-                                        app.load_folder(false);
-                                    }
-                                });
-                                app.notifications
-                                    .push(crate::application::AppNotification::info(
-                                        t!(
-                                            "operations.shortcut_created",
-                                            name = created
-                                                .file_name()
-                                                .map(|n| n.to_string_lossy().to_string())
-                                                .unwrap_or_default()
-                                        )
-                                        .to_string(),
-                                    ));
-                            }
-                            Err(e) => {
-                                app.notifications
-                                    .push(crate::application::AppNotification::error(
-                                        t!(
-                                            "operations.shortcut_create_failed",
-                                            error = e.to_string()
-                                        )
-                                        .to_string(),
-                                    ));
-                            }
+                        if app.create_shortcut_with_feedback(&target, &destination) {
+                            let origin_panel = context_menu.origin_panel_is_left;
+                            run_in_context_panel(app, origin_panel, |app| {
+                                if app.in_inactive_panel_context {
+                                    app.loaded_path.clear();
+                                    app.load_folder_for_inactive();
+                                } else {
+                                    app.load_folder(false);
+                                }
+                            });
                         }
                     }
                 }
@@ -977,12 +702,16 @@ pub fn handle_context_menu(app: &mut ImageViewerApp, ctx: &egui::Context) {
                 }
                 -80 => {
                     if let Some(path) = context_menu.target_paths.first() {
-                        open_terminal_at(&app.resolve_network_location_path(path));
+                        crate::infrastructure::windows::terminal_launch::open_terminal_at(
+                            &app.resolve_network_location_path(path),
+                        );
                     }
                 }
                 -81 => {
                     if let Some(path) = context_menu.target_paths.first() {
-                        open_terminal_admin_at(&app.resolve_network_location_path(path));
+                        crate::infrastructure::windows::terminal_launch::open_terminal_admin_at(
+                            &app.resolve_network_location_path(path),
+                        );
                     }
                 }
                 -82 => {
@@ -1036,98 +765,11 @@ pub fn handle_context_menu(app: &mut ImageViewerApp, ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::{
-        base64_encode, context_origin_is_inactive, context_origin_panel,
-        powershell_location_script, primary_context_target, should_batch_rename_context_targets,
-        system_powershell_path, terminal_executables, utf16le_base64, wide_null,
-        windows_parameters, windows_terminal_path_from_local_app_data, TerminalExecutable,
+        context_origin_is_inactive, context_origin_panel, primary_context_target,
+        should_batch_rename_context_targets,
     };
     use crate::application::context_menu::{ContextMenuOrigin, ContextMenuState};
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
     use std::path::PathBuf;
-
-    fn parameters_text(args: &[&OsStr]) -> String {
-        let mut encoded = windows_parameters(args).expect("arguments should be valid");
-        assert_eq!(encoded.pop(), Some(0));
-        String::from_utf16(&encoded).expect("test arguments should be valid UTF-16")
-    }
-
-    #[test]
-    fn elevated_parameters_quote_spaces_and_trailing_backslashes() {
-        assert_eq!(
-            parameters_text(&[OsStr::new("-d"), OsStr::new(r"C:\Folder Name\")]),
-            r#"-d "C:\Folder Name\\""#
-        );
-    }
-
-    #[test]
-    fn elevated_parameters_escape_embedded_quotes() {
-        assert_eq!(
-            parameters_text(&[OsStr::new("a\"b"), OsStr::new("")]),
-            r#""a\"b" """#
-        );
-    }
-
-    #[test]
-    fn powershell_metacharacters_remain_argument_data() {
-        assert_eq!(
-            parameters_text(&[OsStr::new("-d"), OsStr::new(r"C:\a'; calc; '")]),
-            r#"-d "C:\a'; calc; '""#
-        );
-    }
-
-    #[test]
-    fn wide_values_reject_interior_nul() {
-        assert!(wide_null(OsStr::new("a\0b")).is_none());
-        assert!(windows_parameters(&[OsStr::new("a\0b")]).is_none());
-    }
-
-    #[test]
-    fn elevated_powershell_uses_the_windows_system_directory() {
-        let powershell = system_powershell_path().expect("Windows system directory should resolve");
-        assert!(powershell.is_absolute());
-        assert_eq!(powershell.file_name(), Some(OsStr::new("powershell.exe")));
-        assert!(powershell
-            .components()
-            .any(|component| component.as_os_str() == OsStr::new("WindowsPowerShell")));
-    }
-
-    #[test]
-    fn windows_terminal_alias_path_preserves_local_app_data_path() {
-        let local_app_data = PathBuf::from(r"C:\Usuários & Testes\AppData\Local");
-
-        assert_eq!(
-            windows_terminal_path_from_local_app_data(&local_app_data),
-            local_app_data.join(r"Microsoft\WindowsApps\wt.exe")
-        );
-    }
-
-    #[test]
-    fn terminal_paths_prefer_windows_terminal_and_fall_back_to_powershell() {
-        let windows_terminal = PathBuf::from(r"C:\Local\Microsoft\WindowsApps\wt.exe");
-        let powershell =
-            PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
-
-        assert_eq!(
-            terminal_executables(Some(windows_terminal.clone()), Some(powershell.clone())),
-            vec![
-                TerminalExecutable::WindowsTerminal(windows_terminal),
-                TerminalExecutable::PowerShell(powershell.clone()),
-            ]
-        );
-        assert_eq!(
-            terminal_executables(None, Some(powershell.clone())),
-            vec![TerminalExecutable::PowerShell(powershell)]
-        );
-    }
-
-    #[test]
-    fn base64_encoder_uses_standard_padding() {
-        assert_eq!(base64_encode(b""), "");
-        assert_eq!(base64_encode(b"M"), "TQ==");
-        assert_eq!(base64_encode(b"Ma"), "TWE=");
-        assert_eq!(base64_encode(b"Man"), "TWFu");
-    }
 
     #[test]
     fn primary_context_target_uses_captured_path_metadata() {
@@ -1181,33 +823,5 @@ mod tests {
             context_origin_panel(None, ActivePanel::Right),
             ActivePanel::Right
         );
-    }
-
-    #[test]
-    fn encoded_location_treats_metacharacters_as_path_data() {
-        let temp = tempfile::tempdir().unwrap();
-        let directory = temp.path().join("Pasta ü'; $() & ` segura");
-        std::fs::create_dir(&directory).unwrap();
-
-        let mut script = powershell_location_script(&directory).unwrap();
-        assert!(!script.contains(&directory.to_string_lossy().to_string()));
-        script.push_str(
-            ";[Console]::Out.Write([Convert]::ToBase64String(\
-             [Text.Encoding]::Unicode.GetBytes((Get-Location).Path)))",
-        );
-        let encoded_command = utf16le_base64(script.encode_utf16());
-        let powershell = system_powershell_path().unwrap();
-        let output = std::process::Command::new(powershell)
-            .args(["-NoProfile", "-EncodedCommand", &encoded_command])
-            .output()
-            .unwrap();
-
-        assert!(
-            output.status.success(),
-            "PowerShell failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let expected_path = utf16le_base64(directory.as_os_str().encode_wide());
-        assert_eq!(String::from_utf8_lossy(&output.stdout), expected_path);
     }
 }

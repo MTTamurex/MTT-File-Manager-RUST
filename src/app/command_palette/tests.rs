@@ -52,7 +52,7 @@ fn commands_show_current_bindings_including_the_fixed_panel_shortcut() {
 #[test]
 fn catalog_is_translated_in_every_supported_language() {
     for locale in ["en", "pt-BR", "ru", "el", "zh-CN"] {
-        for command in COMMANDS {
+        for command in COMMANDS.iter() {
             for key in [command.label_key(), command.category_key()] {
                 assert_ne!(
                     rust_i18n::t!(key, locale = locale).as_ref(),
@@ -243,4 +243,62 @@ fn disk_analysis_requires_an_eligible_current_drive_but_not_a_selection_or_short
             "command_palette.disk_analysis_unavailable"
         );
     }
+}
+
+#[test]
+fn recycle_bin_detach_and_tab_moves_report_their_own_reasons() {
+    let mut context = CommandContext {
+        has_selection: true,
+        has_other_tabs: true,
+        ..Default::default()
+    };
+    // Recycled items: move, copy path and open location stay blocked.
+    for command in [
+        Command::MoveTo,
+        Command::CopyPath,
+        Command::OpenItemLocation,
+    ] {
+        assert_eq!(
+            disabled_reason(command, &context),
+            Some("command_palette.unavailable"),
+            "{command:?}"
+        );
+    }
+    context.can_copy_path = true;
+    assert_eq!(disabled_reason(Command::CopyPath, &context), None);
+
+    assert_eq!(
+        disabled_reason(Command::DetachTab, &context),
+        Some("command_palette.multiple_instances_required")
+    );
+    context.can_detach_tab = true;
+    assert_eq!(disabled_reason(Command::DetachTab, &context), None);
+
+    assert!(disabled_reason(Command::MoveTabLeft, &context).is_some());
+    context.can_move_tab_left = true;
+    assert_eq!(disabled_reason(Command::MoveTabLeft, &context), None);
+}
+
+#[test]
+fn recycle_bin_and_existing_locks_disable_redundant_commands() {
+    use crate::domain::folder_lock::FolderLockScope;
+    let mut context = CommandContext {
+        has_selection: true,
+        can_delete: true,
+        is_recycle_bin_view: true,
+        can_lock: true,
+        can_lock_tree: true,
+        ..Default::default()
+    };
+    assert!(disabled_reason(Command::Delete, &context).is_some());
+    assert_eq!(disabled_reason(Command::DeletePermanently, &context), None);
+
+    assert!(disabled_reason(Command::UnlockFolder, &context).is_some());
+    context.local_lock = Some(FolderLockScope::CurrentFolder);
+    assert!(disabled_reason(Command::LockFolder, &context).is_some());
+    assert_eq!(disabled_reason(Command::LockFolderTree, &context), None);
+    assert_eq!(disabled_reason(Command::UnlockFolder, &context), None);
+    context.local_lock = Some(FolderLockScope::Descendants);
+    assert_eq!(disabled_reason(Command::LockFolder, &context), None);
+    assert!(disabled_reason(Command::LockFolderTree, &context).is_some());
 }

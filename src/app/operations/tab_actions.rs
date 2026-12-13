@@ -3,6 +3,29 @@ use crate::app::{dual_panel::ActivePanel, ImageViewerApp};
 use crate::tabs::actions::{close_candidates, detach_snapshot, TabAction};
 
 impl ImageViewerApp {
+    pub(crate) fn switch_main_tab(&mut self, previous: bool) {
+        self.sync_to_tab();
+        if previous {
+            self.tab_manager.prev_tab();
+        } else {
+            self.tab_manager.next_tab();
+        }
+        self.sync_from_tab();
+        self.update_video_visibility();
+        self.save_preferences();
+    }
+
+    pub(crate) fn move_active_main_tab(&mut self, left: bool) {
+        let moved = if left {
+            self.tab_manager.move_tab_left()
+        } else {
+            self.tab_manager.move_tab_right()
+        };
+        if moved {
+            self.save_preferences();
+        }
+    }
+
     pub(crate) fn reopen_closed_main_tab(&mut self) {
         if self.tab_navigation_blocked() || !self.tab_manager.has_closed_tabs() {
             return;

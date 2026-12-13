@@ -3,7 +3,6 @@ mod categories;
 mod chrome;
 mod description;
 mod highlight;
-mod icons;
 mod keyboard;
 mod layout;
 mod list;

@@ -127,6 +127,7 @@ fn action_label(action: ShortcutAction) -> String {
         ShortcutAction::InvertSelection => t!("command_palette.invert_selection").to_string(),
         ShortcutAction::TogglePreviewPanel => t!("command_palette.preview").to_string(),
         ShortcutAction::ToggleLeftSidebar => t!("command_palette.sidebar").to_string(),
+        ShortcutAction::ToggleDualPanel => t!("command_palette.dual_panel").to_string(),
         ShortcutAction::NewTab => t!("settings.shortcut_new_tab").to_string(),
         ShortcutAction::CloseTab => t!("settings.shortcut_close_tab").to_string(),
         ShortcutAction::ReopenClosedTab => t!("settings.shortcut_reopen_closed_tab").to_string(),

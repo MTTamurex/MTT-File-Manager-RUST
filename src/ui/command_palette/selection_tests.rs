@@ -16,7 +16,8 @@ impl Palette {
         ctx.global_style_mut(|style| style.animation_time = 0.0);
         let mut state = CommandPaletteState::default();
         state.open(None);
-        state.query = t!("command_palette.tabs").to_string();
+        // Filter by category, not text, so rows keep catalog order.
+        state.category = Some("command_palette.tabs");
         Self {
             ctx,
             state,
@@ -49,6 +50,12 @@ impl Palette {
             },
         );
         (command, output)
+    }
+
+    /// Removes the fixture's category filter and query so every command is listed.
+    fn show_all(&mut self) {
+        self.state.query.clear();
+        self.state.category = None;
     }
 
     fn settle(&mut self) -> egui::FullOutput {
@@ -274,7 +281,7 @@ fn changing_category_and_availability_refines_the_current_query() {
     use super::description_tests::text_bounds;
     let mut palette = Palette::new();
     palette.context.has_closed_tabs = false;
-    palette.state.query.clear();
+    palette.show_all();
     let output = palette.settle();
     let (tabs, _) = text_bounds(&output, &t!("command_palette.tabs")).unwrap();
     assert!(palette.click(tabs.center()).0.is_none());

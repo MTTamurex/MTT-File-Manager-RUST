@@ -40,18 +40,6 @@ fn close_current_tab(app: &mut ImageViewerApp, _ctx: &egui::Context) {
     app.close_main_tab(app.tab_manager.active_tab);
 }
 
-fn switch_tab(app: &mut ImageViewerApp, previous: bool) {
-    app.sync_to_tab();
-    if previous {
-        app.tab_manager.prev_tab();
-    } else {
-        app.tab_manager.next_tab();
-    }
-    app.sync_from_tab();
-    app.update_video_visibility();
-    app.save_preferences();
-}
-
 fn handle_paste_shortcut(
     app: &mut ImageViewerApp,
     ctx: &egui::Context,
@@ -133,8 +121,7 @@ pub fn handle_input(app: &mut ImageViewerApp, ctx: &egui::Context) {
         && app.can_open_command_palette(ctx)
         && crate::ui::command_palette::consume_toggle(&app.shortcuts, ctx)
     {
-        app.command_palette
-            .open(ctx.memory(|memory| memory.focused()));
+        app.open_command_palette(ctx.memory(|memory| memory.focused()));
         app.last_user_activity = std::time::Instant::now();
         app.refresh_working_set_trim_blocker(false);
         let _ = app
@@ -300,12 +287,12 @@ pub fn handle_input(app: &mut ImageViewerApp, ctx: &egui::Context) {
         }
 
         if app.shortcuts.is_triggered(ShortcutAction::NextTab, ctx) {
-            switch_tab(app, false);
+            app.switch_main_tab(false);
             user_active = true;
         }
 
         if app.shortcuts.is_triggered(ShortcutAction::PreviousTab, ctx) {
-            switch_tab(app, true);
+            app.switch_main_tab(true);
             user_active = true;
         }
 
@@ -313,9 +300,7 @@ pub fn handle_input(app: &mut ImageViewerApp, ctx: &egui::Context) {
             .shortcuts
             .consume_triggered(ShortcutAction::MoveTabLeft, ctx)
         {
-            if app.tab_manager.move_tab_left() {
-                app.save_preferences();
-            }
+            app.move_active_main_tab(true);
             user_active = true;
         }
 
@@ -323,9 +308,7 @@ pub fn handle_input(app: &mut ImageViewerApp, ctx: &egui::Context) {
             .shortcuts
             .consume_triggered(ShortcutAction::MoveTabRight, ctx)
         {
-            if app.tab_manager.move_tab_right() {
-                app.save_preferences();
-            }
+            app.move_active_main_tab(false);
             user_active = true;
         }
 
@@ -423,7 +406,6 @@ pub fn handle_input(app: &mut ImageViewerApp, ctx: &egui::Context) {
 
         // ── DUAL PANEL SHORTCUTS ──
         // Tab (no modifiers) = switch active panel when dual panel is enabled
-        // Ctrl+Shift+D = toggle dual panel on/off
         if super::dual_panel_input::consume_panel_tab(
             ctx,
             app.dual_panel_enabled && !app.command_palette_blocked(),
@@ -433,20 +415,6 @@ pub fn handle_input(app: &mut ImageViewerApp, ctx: &egui::Context) {
         }
 
         if !text_input_active {
-            let ctrl_shift_d = ctx.input(|i| {
-                i.events.iter().any(|e| {
-                    matches!(
-                        e,
-                        egui::Event::Key { key: egui::Key::D, pressed: true, modifiers, .. }
-                        if modifiers.ctrl && modifiers.shift && !modifiers.alt
-                    )
-                })
-            });
-            if ctrl_shift_d {
-                app.dual_panel_toggle();
-                user_active = true;
-            }
-
             // F6 = move selected to other panel (dual panel only)
             if app.dual_panel_enabled {
                 let f6_pressed =
