@@ -32,7 +32,7 @@ impl PdfViewerApp {
         };
 
         self.current_page = state.page.min(self.total_pages.saturating_sub(1));
-        self.page_input = format!("{}", self.current_page + 1);
+        self.page_input.reset(self.current_page as usize);
         self.scroll_to_page = Some(self.current_page);
         self.zoom = state.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
         self.zoom_mode = zoom_mode_from_str(&state.zoom_mode);

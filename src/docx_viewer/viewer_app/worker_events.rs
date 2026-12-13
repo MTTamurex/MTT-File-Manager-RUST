@@ -15,8 +15,21 @@ impl DocxViewerApp {
                 WorkerEvent::Opened { page_sizes } => {
                     self.page_sizes = page_sizes;
                     self.status = ViewerStatus::Ready;
-                    self.current_page = 0;
-                    self.scroll_to_page = Some(0);
+                    self.set_page(0);
+                }
+                WorkerEvent::Thumbnail { page_index, pixels } => {
+                    let texture = pixels.map(|page| {
+                        let image = egui::ColorImage::from_rgba_unmultiplied(
+                            [page.width, page.height],
+                            &page.rgba,
+                        );
+                        ctx.load_texture(
+                            format!("docx_thumbnail_{page_index}"),
+                            image,
+                            egui::TextureOptions::LINEAR,
+                        )
+                    });
+                    self.sidebar.complete_thumbnail(page_index, texture);
                 }
                 WorkerEvent::Rendered(page) => {
                     let stages = self.opening_trace.texture_stages();

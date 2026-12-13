@@ -7,14 +7,21 @@ use rust_i18n::t;
 
 use super::render_worker::DocxRenderWorker;
 use super::search::SearchMatch;
+use crate::document_viewer::virtual_layout::{PageLayout, PageRows};
+use crate::document_viewer::PageInput;
 use crate::infrastructure::diagnostic_logger::docx_trace::FirstPageTrace;
+
 mod rendering;
 mod search;
+mod search_panel;
 mod selection;
+mod sidebar;
+mod status_bar;
 mod toolbar;
 mod worker_events;
 
 use selection::{DragSelection, TextSelection};
+use sidebar::Sidebar;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ZoomMode {
@@ -34,12 +41,6 @@ pub(super) struct PageTexture {
     bytes: usize,
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct PageGeometry {
-    rect: egui::Rect,
-    size: egui::Vec2,
-}
-
 pub(super) struct DocxViewerApp {
     file_path: PathBuf,
     worker: Option<DocxRenderWorker>,
@@ -51,8 +52,14 @@ pub(super) struct DocxViewerApp {
     failed_pages: HashMap<usize, String>,
     cache_bytes: usize,
     current_page: usize,
+    page_input: PageInput,
+    page_layout: PageLayout,
+    page_rows: Option<((egui::Vec2, f32), PageRows)>,
+    viewport_origin: egui::Pos2,
+    reading_fraction: egui::Vec2,
     scroll_to_page: Option<usize>,
-    scroll_to_match: Option<(usize, f32)>,
+    scroll_to_match: Option<SearchMatch>,
+    sidebar: Sidebar,
     search_active: bool,
     search_query: String,
     search_input_focus_requested: bool,
@@ -77,6 +84,7 @@ pub(super) struct DocxViewerApp {
     drag_selection: Option<DragSelection>,
     selection: Option<TextSelection>,
     selection_generation: u64,
+    copy_feedback_until: Option<Instant>,
 }
 
 impl DocxViewerApp {
@@ -93,8 +101,14 @@ impl DocxViewerApp {
             failed_pages: HashMap::new(),
             cache_bytes: 0,
             current_page: 0,
+            page_input: PageInput::default(),
+            page_layout: PageLayout::OnePage,
+            page_rows: None,
+            viewport_origin: egui::Pos2::ZERO,
+            reading_fraction: egui::Vec2::ZERO,
             scroll_to_page: None,
             scroll_to_match: None,
+            sidebar: Sidebar::default(),
             search_active: false,
             search_query: String::new(),
             search_input_focus_requested: false,
@@ -119,6 +133,7 @@ impl DocxViewerApp {
             drag_selection: None,
             selection: None,
             selection_generation: 0,
+            copy_feedback_until: None,
         }
     }
 
@@ -167,6 +182,7 @@ impl DocxViewerApp {
         matches!(self.status, ViewerStatus::Opening)
             || self.search_in_progress
             || !self.pending.is_empty()
+            || self.sidebar.has_pending_thumbnail()
             || self
                 .worker
                 .as_ref()
@@ -306,23 +322,12 @@ impl eframe::App for DocxViewerApp {
         self.handle_search_shortcuts(&ctx);
         self.handle_selection_shortcuts(&ctx);
         self.handle_keyboard(&ctx);
-        self.show_toolbar_frame(ui);
-        self.show_search_bar(ui);
-        if self.skipped_images > 0 {
-            egui::Panel::bottom("docx_status")
-                .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 4)))
-                .show(ui, |ui| {
-                    ui.colored_label(
-                        egui::Color32::YELLOW,
-                        t!(
-                            "docxviewer.skipped_images",
-                            count = self.skipped_images.to_string()
-                        )
-                        .to_string(),
-                    );
-                });
-        }
-        egui::CentralPanel::default().show(ui, |ui| self.show_pages(ui));
+        self.show_toolbar(ui);
+        self.show_status_bar(ui);
+        let thumbnails = self.show_sidebar(ui);
+        let reading_area = egui::CentralPanel::default().show(ui, |ui| self.show_pages(ui));
+        self.show_search_panel(&ctx, reading_area.response.rect, reading_area.inner);
+        self.request_visible_thumbnail(thumbnails);
     }
 }
 

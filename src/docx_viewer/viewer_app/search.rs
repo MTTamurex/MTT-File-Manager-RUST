@@ -1,5 +1,4 @@
 use eframe::egui;
-use rust_i18n::t;
 
 use super::super::search::{SearchBounds, SearchRequest, SearchResult};
 use super::DocxViewerApp;
@@ -18,8 +17,9 @@ impl DocxViewerApp {
         self.search_input_focus_requested = true;
     }
 
-    fn close_search(&mut self) {
+    pub(super) fn close_search(&mut self) {
         self.search_active = false;
+        self.search_input_focus_requested = false;
         self.search_input_has_focus = false;
         self.search_generation = self.search_generation.wrapping_add(1);
         if self.search_in_progress {
@@ -42,7 +42,7 @@ impl DocxViewerApp {
         }
     }
 
-    fn execute_search(&mut self) {
+    pub(super) fn execute_search(&mut self) {
         let query = self.search_query.trim().to_owned();
         if query.is_empty() {
             self.search_generation = self.search_generation.wrapping_add(1);
@@ -90,7 +90,7 @@ impl DocxViewerApp {
         }
     }
 
-    fn next_match(&mut self) {
+    pub(super) fn next_match(&mut self) {
         if self.search_results.is_empty() {
             return;
         }
@@ -98,7 +98,7 @@ impl DocxViewerApp {
         self.go_to_match(next);
     }
 
-    fn previous_match(&mut self) {
+    pub(super) fn previous_match(&mut self) {
         if self.search_results.is_empty() {
             return;
         }
@@ -117,15 +117,7 @@ impl DocxViewerApp {
         self.current_match_idx = index;
         self.current_page = search_match.page_index;
         self.scroll_to_page = None;
-        let fraction = search_match
-            .bounds
-            .and_then(|bounds| {
-                self.page_sizes
-                    .get(search_match.page_index)
-                    .map(|(_, height)| (bounds.top / *height).clamp(0.0, 1.0))
-            })
-            .unwrap_or(0.0);
-        self.scroll_to_match = Some((search_match.page_index, fraction));
+        self.scroll_to_match = Some(search_match);
     }
 
     pub(super) fn handle_search_shortcuts(&mut self, ctx: &egui::Context) {
@@ -186,112 +178,19 @@ impl DocxViewerApp {
         }
     }
 
-    pub(super) fn show_search_bar(&mut self, root_ui: &mut egui::Ui) {
-        if !self.search_active {
+    pub(super) fn on_search_query_edited(&mut self) {
+        if self.search_query.trim() == self.last_searched_query {
             return;
         }
-
-        let (bar_fill, separator) = crate::ui::theme::viewer_bar_colors(root_ui.ctx());
-        egui::Panel::top("docx_search_bar")
-            .frame(
-                egui::Frame::new()
-                    .fill(bar_fill)
-                    .inner_margin(egui::Margin::symmetric(10, 6)),
-            )
-            .show(root_ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    let response = ui.add(
-                        egui::TextEdit::singleline(&mut self.search_query)
-                            .hint_text(t!("docxviewer.search_placeholder").to_string())
-                            .desired_width(240.0),
-                    );
-                    self.search_input_has_focus = response.has_focus();
-
-                    if response.changed() && self.search_query.trim() != self.last_searched_query {
-                        self.search_generation = self.search_generation.wrapping_add(1);
-                        if self.search_in_progress {
-                            self.cancel_search();
-                        }
-                        self.search_in_progress = false;
-                        self.search_results.clear();
-                        self.current_match_idx = 0;
-                        self.last_searched_query.clear();
-                        self.scroll_to_match = None;
-                    }
-
-                    if self.search_input_focus_requested {
-                        response.request_focus();
-                        self.search_input_focus_requested = false;
-                    }
-
-                    let enter_pressed = ui.input(|input| input.key_pressed(egui::Key::Enter));
-                    if enter_pressed && (response.has_focus() || response.lost_focus()) {
-                        if ui.input(|input| input.modifiers.shift) {
-                            self.previous_match();
-                        } else {
-                            self.execute_search();
-                        }
-                    }
-
-                    if ui
-                        .button(t!("docxviewer.search_button").to_string())
-                        .clicked()
-                    {
-                        self.execute_search();
-                    }
-
-                    let status = if self.search_in_progress {
-                        t!("docxviewer.search_searching").to_string()
-                    } else if !self.last_searched_query.is_empty() && self.search_results.is_empty()
-                    {
-                        t!("docxviewer.search_no_results").to_string()
-                    } else if !self.search_results.is_empty() {
-                        t!(
-                            "docxviewer.search_result_count",
-                            current = (self.current_match_idx + 1).to_string(),
-                            total = self.search_results.len().to_string()
-                        )
-                        .to_string()
-                    } else {
-                        String::new()
-                    };
-                    ui.label(status);
-
-                    let has_results = !self.search_results.is_empty();
-                    ui.add_enabled_ui(has_results, |ui| {
-                        if ui
-                            .button(t!("docxviewer.search_prev_button").to_string())
-                            .on_hover_text(t!("docxviewer.search_prev").to_string())
-                            .clicked()
-                        {
-                            self.previous_match();
-                        }
-                        if ui
-                            .button(t!("docxviewer.search_next_button").to_string())
-                            .on_hover_text(t!("docxviewer.search_next").to_string())
-                            .clicked()
-                        {
-                            self.next_match();
-                        }
-                    });
-
-                    if ui
-                        .button(t!("docxviewer.search_close_button").to_string())
-                        .on_hover_text(t!("docxviewer.search_close").to_string())
-                        .clicked()
-                    {
-                        self.close_search();
-                    }
-                });
-
-                let inner = ui.max_rect();
-                ui.painter().hline(
-                    inner.x_range(),
-                    inner.max.y + 6.0,
-                    egui::Stroke::new(1.0, separator),
-                );
-            });
+        self.search_generation = self.search_generation.wrapping_add(1);
+        if self.search_in_progress {
+            self.cancel_search();
+        }
+        self.search_in_progress = false;
+        self.search_results.clear();
+        self.current_match_idx = 0;
+        self.last_searched_query.clear();
+        self.scroll_to_match = None;
     }
 
     pub(super) fn paint_search_highlights(
@@ -347,7 +246,7 @@ impl DocxViewerApp {
     }
 }
 
-fn search_bounds_to_rect(
+pub(super) fn search_bounds_to_rect(
     bounds: SearchBounds,
     page_rect: egui::Rect,
     page_scale: f32,

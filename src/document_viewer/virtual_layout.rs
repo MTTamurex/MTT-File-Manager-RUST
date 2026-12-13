@@ -3,9 +3,38 @@ use std::ops::Range;
 use eframe::egui;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct PageGeometry {
-    pub(super) scale: f32,
-    pub(super) size: egui::Vec2,
+pub(crate) enum PageLayout {
+    OnePage,
+    TwoPage,
+    TwoPageWithCover,
+}
+
+impl PageLayout {
+    pub(crate) fn uses_two_pages(self) -> bool {
+        matches!(self, Self::TwoPage | Self::TwoPageWithCover)
+    }
+
+    pub(crate) fn page_width(self, available_width: f32) -> f32 {
+        if self.uses_two_pages() {
+            ((available_width - 12.0) * 0.5).max(100.0)
+        } else {
+            available_width
+        }
+    }
+
+    pub(crate) fn rows(self, pages: Vec<PageGeometry>, vertical_gap: f32) -> PageRows {
+        match self {
+            Self::OnePage => PageRows::new(pages, 1, 12.0, vertical_gap),
+            Self::TwoPage => PageRows::new(pages, 2, 12.0, vertical_gap),
+            Self::TwoPageWithCover => PageRows::with_cover_page(pages, 12.0, vertical_gap),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PageGeometry {
+    pub(crate) scale: f32,
+    pub(crate) size: egui::Vec2,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -15,13 +44,13 @@ struct Row {
 }
 
 #[derive(Debug)]
-pub(super) struct VariableRows {
+pub(crate) struct VariableRows {
     rows: Vec<Row>,
     total_height: f32,
 }
 
 impl VariableRows {
-    pub(super) fn new(heights: impl IntoIterator<Item = f32>, gap: f32) -> Self {
+    pub(crate) fn new(heights: impl IntoIterator<Item = f32>, gap: f32) -> Self {
         let gap = gap.max(0.0);
         let mut rows = Vec::new();
         let mut top = 0.0;
@@ -38,19 +67,19 @@ impl VariableRows {
         }
     }
 
-    pub(super) fn total_height(&self) -> f32 {
+    pub(crate) fn total_height(&self) -> f32 {
         self.total_height
     }
 
-    pub(super) fn top(&self, row: usize) -> Option<f32> {
+    pub(crate) fn top(&self, row: usize) -> Option<f32> {
         self.rows.get(row).map(|row| row.top)
     }
 
-    pub(super) fn height(&self, row: usize) -> Option<f32> {
+    pub(crate) fn height(&self, row: usize) -> Option<f32> {
         self.rows.get(row).map(|row| row.height)
     }
 
-    pub(super) fn visible_range(&self, viewport: egui::Rect, overscan: usize) -> Range<usize> {
+    pub(crate) fn visible_range(&self, viewport: egui::Rect, overscan: usize) -> Range<usize> {
         let first = self
             .rows
             .partition_point(|row| row.top + row.height <= viewport.min.y);
@@ -59,14 +88,14 @@ impl VariableRows {
         first.saturating_sub(overscan)..(end + overscan).min(self.rows.len())
     }
 
-    pub(super) fn centered_scroll_offset(&self, row: usize, viewport_height: f32) -> Option<f32> {
+    pub(crate) fn centered_scroll_offset(&self, row: usize, viewport_height: f32) -> Option<f32> {
         let row = self.rows.get(row)?;
         Some((row.top + row.height * 0.5 - viewport_height * 0.5).max(0.0))
     }
 }
 
 #[derive(Debug)]
-pub(super) struct PageRows {
+pub(crate) struct PageRows {
     pages: Vec<PageGeometry>,
     rows: VariableRows,
     row_pages: Vec<Range<usize>>,
@@ -76,7 +105,7 @@ pub(super) struct PageRows {
 }
 
 impl PageRows {
-    pub(super) fn new(
+    fn new(
         pages: Vec<PageGeometry>,
         columns: usize,
         horizontal_gap: f32,
@@ -91,11 +120,7 @@ impl PageRows {
         Self::from_row_pages(pages, row_pages, horizontal_gap, vertical_gap)
     }
 
-    pub(super) fn with_cover_page(
-        pages: Vec<PageGeometry>,
-        horizontal_gap: f32,
-        vertical_gap: f32,
-    ) -> Self {
+    fn with_cover_page(pages: Vec<PageGeometry>, horizontal_gap: f32, vertical_gap: f32) -> Self {
         let mut row_pages = Vec::with_capacity(pages.len().div_ceil(2) + 1);
         if !pages.is_empty() {
             row_pages.push(0..1);
@@ -145,30 +170,30 @@ impl PageRows {
         }
     }
 
-    pub(super) fn total_height(&self) -> f32 {
+    pub(crate) fn total_height(&self) -> f32 {
         self.rows.total_height()
     }
 
-    pub(super) fn content_width(&self, viewport_width: f32) -> f32 {
+    pub(crate) fn content_width(&self, viewport_width: f32) -> f32 {
         viewport_width.max(self.max_row_width)
     }
 
-    pub(super) fn visible_rows(&self, viewport: egui::Rect, overscan: usize) -> Range<usize> {
+    pub(crate) fn visible_rows(&self, viewport: egui::Rect, overscan: usize) -> Range<usize> {
         self.rows.visible_range(viewport, overscan)
     }
 
-    pub(super) fn pages_in_row(&self, row: usize) -> Range<usize> {
+    pub(crate) fn pages_in_row(&self, row: usize) -> Range<usize> {
         self.row_pages
             .get(row)
             .cloned()
             .unwrap_or(self.pages.len()..self.pages.len())
     }
 
-    pub(super) fn page(&self, page: usize) -> Option<PageGeometry> {
+    pub(crate) fn page(&self, page: usize) -> Option<PageGeometry> {
         self.pages.get(page).copied()
     }
 
-    pub(super) fn page_top(&self, page: usize) -> Option<f32> {
+    pub(crate) fn page_top(&self, page: usize) -> Option<f32> {
         let geometry = self.pages.get(page)?;
         let row = *self.page_rows.get(page)?;
         let row_top = self.rows.top(row)?;
@@ -176,7 +201,7 @@ impl PageRows {
         Some(row_top + (row_height - geometry.size.y) * 0.5)
     }
 
-    pub(super) fn page_rect(&self, page: usize, content_width: f32) -> Option<egui::Rect> {
+    pub(crate) fn page_rect(&self, page: usize, content_width: f32) -> Option<egui::Rect> {
         let geometry = *self.pages.get(page)?;
         let row = *self.page_rows.get(page)?;
         let row_range = self.row_pages.get(row)?;

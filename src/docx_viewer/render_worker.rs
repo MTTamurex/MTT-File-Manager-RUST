@@ -13,6 +13,10 @@ pub(super) enum WorkerEvent {
         page_sizes: Vec<(f32, f32)>,
     },
     Rendered(DocxPagePixels),
+    Thumbnail {
+        page_index: usize,
+        pixels: Option<DocxPagePixels>,
+    },
     TextSelected {
         page_index: usize,
         generation: u64,
@@ -27,6 +31,7 @@ pub(super) enum WorkerEvent {
 
 enum RenderRequest {
     Page(usize),
+    Thumbnail(usize),
     SelectText {
         page_index: usize,
         bounds: SearchBounds,
@@ -77,6 +82,12 @@ impl DocxRenderWorker {
     pub fn request_page(&self, page_index: usize) -> bool {
         self.request_tx
             .try_send(RenderRequest::Page(page_index))
+            .is_ok()
+    }
+
+    pub fn request_thumbnail(&self, page_index: usize) -> bool {
+        self.request_tx
+            .try_send(RenderRequest::Thumbnail(page_index))
             .is_ok()
     }
 
@@ -176,6 +187,16 @@ fn worker_loop(
     while let Ok(request) = request_rx.recv() {
         match request {
             RenderRequest::TrimCaches => renderer.trim_caches(),
+            RenderRequest::Thumbnail(page_index) => {
+                let pixels = renderer.render_thumbnail(page_index).ok();
+                if event_tx
+                    .send(WorkerEvent::Thumbnail { page_index, pixels })
+                    .is_err()
+                {
+                    break;
+                }
+                repaint.request_repaint();
+            }
             RenderRequest::Page(page_index) => {
                 let page_trace = if first_render {
                     trace

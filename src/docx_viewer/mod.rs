@@ -109,7 +109,7 @@ pub fn run_standalone(path: PathBuf) -> eframe::Result<()> {
         .unwrap_or_else(|| rust_i18n::t!("docxviewer.title").to_string());
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title(rust_i18n::t!("docxviewer.title_with_file", name = file_name).to_string())
-        .with_inner_size([1100.0, 820.0])
+        .with_inner_size([1024.0, 768.0])
         .with_visible(false)
         .with_resizable(true)
         .with_decorations(true)
@@ -134,6 +134,10 @@ pub fn run_standalone(path: PathBuf) -> eframe::Result<()> {
             creation_context.egui_ctx.options_mut(|options| {
                 options.input_options.line_scroll_speed = DOCX_VIEWER_LINE_SCROLL_SPEED;
             });
+            creation_context
+                .egui_ctx
+                .set_fonts(crate::app::init_workers::font_definitions_with_embedded_icons());
+            crate::viewer_runtime::apply_saved_icon_style(&creation_context.egui_ctx);
             Ok(Box::new(viewer_app::DocxViewerApp::new(path, dark_mode)))
         }),
     )

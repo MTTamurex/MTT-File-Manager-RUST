@@ -85,6 +85,18 @@ fn opens_and_rasterizes_a_synthetic_docx_page() {
 
     let mut renderer = DocxRenderer::open(source.path(), OpenTrace::default()).unwrap();
     assert_eq!(renderer.page_sizes().len(), 1);
+
+    let thumbnail = renderer.render_thumbnail(0).unwrap();
+    assert!((1..=2 * THUMB_MAX_W as usize).contains(&thumbnail.width));
+    assert!((1..=2 * THUMB_MAX_H as usize).contains(&thumbnail.height));
+    assert_eq!(thumbnail.skipped_images, 0);
+    assert!(thumbnail
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|pixel| pixel[0] > 200 && pixel[1] < 80 && pixel[2] < 80));
+
     let page = renderer.render_page(0, OpenTrace::default()).unwrap();
 
     let (layout_width, layout_height) = renderer.page_sizes()[0];

@@ -15,7 +15,10 @@ use super::render_worker::{
 };
 use super::renderer::{PdfOpenError, PdfTextSegment};
 use super::selection::{DragSelection, PageSelection};
-use super::virtual_layout::{PageGeometry, PageRows, VariableRows};
+pub(super) use crate::document_viewer::virtual_layout::PageLayout as PdfPageLayout;
+use crate::document_viewer::virtual_layout::{PageGeometry, PageRows, VariableRows};
+use crate::document_viewer::{PageInput, ZOOM_STEP};
+pub(super) use crate::document_viewer::{MAX_ZOOM, MIN_ZOOM};
 
 /// Pages beyond ±CACHE_RADIUS from the current view are evicted.
 const CACHE_RADIUS: u32 = 3;
@@ -38,10 +41,6 @@ pub(super) const TEXTURE_MEMORY_BUDGET: usize = 384 * 1024 * 1024; // 384 MB
 /// stretch instead of triggering a re-render.
 const MAX_RENDER_SIDE: f32 = 4096.0;
 const PREVIEW_RENDER_SIDE: u32 = 1536;
-
-/// Zoom limits of the custom zoom mode.
-pub(super) const MIN_ZOOM: f32 = 0.1;
-pub(super) const MAX_ZOOM: f32 = 5.0;
 
 fn capped_render_size(width: f32, height: f32, max_side: u32) -> (u32, u32) {
     let width = width.max(1.0);
@@ -66,19 +65,6 @@ pub(super) enum ZoomMode {
     FitWidth,
     FitPage,
     Custom,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum PdfPageLayout {
-    OnePage,
-    TwoPage,
-    TwoPageWithCover,
-}
-
-impl PdfPageLayout {
-    fn uses_two_pages(self) -> bool {
-        matches!(self, Self::TwoPage | Self::TwoPageWithCover)
-    }
 }
 
 /// GPU-uploaded page texture with render-resolution metadata.
@@ -135,8 +121,7 @@ pub struct PdfViewerApp {
 
     // Navigation
     pub(super) current_page: u32,
-    pub(super) page_input: String,
-    pub(super) page_input_has_focus: bool,
+    pub(super) page_input: PageInput,
     pub(super) scroll_to_page: Option<u32>,
     scroll_to_page_fraction: Option<(u32, f32)>,
     current_page_fraction: f32,
@@ -214,8 +199,7 @@ impl PdfViewerApp {
             page_layout: PdfPageLayout::OnePage,
             rotation: 0,
             current_page: 0,
-            page_input: "1".into(),
-            page_input_has_focus: false,
+            page_input: PageInput::default(),
             scroll_to_page: None,
             scroll_to_page_fraction: None,
             current_page_fraction: 0.0,
@@ -798,27 +782,6 @@ impl PdfViewerApp {
         painter.add(egui::Shape::mesh(mesh));
     }
 
-    fn paint_placeholder(painter: &egui::Painter, rect: egui::Rect, idx: u32, dark_mode: bool) {
-        let bg = if dark_mode {
-            crate::ui::theme::palette::surface(painter.ctx(), egui::Color32::from_gray(40))
-        } else {
-            egui::Color32::from_gray(220)
-        };
-        let text_color = if dark_mode {
-            egui::Color32::from_gray(140)
-        } else {
-            egui::Color32::from_gray(100)
-        };
-        painter.rect_filled(rect, 0.0, bg);
-        painter.text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            t!("pdfviewer.page", page = idx + 1).to_string(),
-            egui::FontId::proportional(18.0),
-            text_color,
-        );
-    }
-
     // ── View helpers (called from toolbar.rs) ────────────────────────────
 
     /// Clear pending set so visible pages can be re-requested at the new scale.
@@ -846,7 +809,7 @@ impl PdfViewerApp {
             self.effective_zoom_pct / 100.0
         };
         self.zoom_mode = ZoomMode::Custom;
-        self.zoom = (current_zoom * 1.25).clamp(MIN_ZOOM, MAX_ZOOM);
+        self.zoom = (current_zoom * ZOOM_STEP).clamp(MIN_ZOOM, MAX_ZOOM);
         self.on_view_changed();
     }
 
@@ -857,7 +820,7 @@ impl PdfViewerApp {
             self.effective_zoom_pct / 100.0
         };
         self.zoom_mode = ZoomMode::Custom;
-        self.zoom = (current_zoom / 1.25).clamp(MIN_ZOOM, MAX_ZOOM);
+        self.zoom = (current_zoom / ZOOM_STEP).clamp(MIN_ZOOM, MAX_ZOOM);
         self.on_view_changed();
     }
 
@@ -888,7 +851,7 @@ impl PdfViewerApp {
         }
         self.viewport_anchor = page;
         self.current_page = page;
-        self.page_input = format!("{}", page + 1);
+        self.page_input.reset(page as usize);
         self.scroll_to_page = Some(page);
         self.scroll_to_page_fraction = None;
         self.current_page_fraction = 0.0;
@@ -957,7 +920,7 @@ impl PdfViewerApp {
     // ── Keyboard ─────────────────────────────────────────────────────────
 
     fn handle_keyboard(&mut self, ctx: &egui::Context) {
-        let text_input_active = self.page_input_has_focus || self.search_input_has_focus;
+        let text_input_active = self.page_input.has_focus || self.search_input_has_focus;
         if self.thumbnail_keyboard_focus && !text_input_active {
             let (previous, next) = ctx.input_mut(|input| {
                 if !input.modifiers.is_none() {
@@ -1079,7 +1042,12 @@ impl PdfViewerApp {
         if let Some(t) = self.textures.get(&idx) {
             Self::paint_page(ui.painter(), rect, t.texture.id(), self.rotation);
         } else {
-            Self::paint_placeholder(ui.painter(), rect, idx, ui.visuals().dark_mode);
+            crate::document_viewer::paint_placeholder(
+                ui.painter(),
+                rect,
+                idx as usize,
+                ui.visuals().dark_mode,
+            );
         }
 
         self.paint_search_highlights(ui.painter(), idx, rect);
@@ -1089,16 +1057,7 @@ impl PdfViewerApp {
     }
 
     fn build_page_rows(&self, aw: f32, ah: f32, vertical_gap: f32) -> PageRows {
-        let columns = if self.page_layout.uses_two_pages() {
-            2
-        } else {
-            1
-        };
-        let page_aw = if columns == 2 {
-            ((aw - 12.0) * 0.5).max(100.0)
-        } else {
-            aw
-        };
+        let page_aw = self.page_layout.page_width(aw);
         let pages = (0..self.total_pages)
             .map(|idx| {
                 let scale = self.get_scale(idx, page_aw, ah);
@@ -1110,10 +1069,7 @@ impl PdfViewerApp {
             })
             .collect();
 
-        match self.page_layout {
-            PdfPageLayout::TwoPageWithCover => PageRows::with_cover_page(pages, 12.0, vertical_gap),
-            _ => PageRows::new(pages, columns, 12.0, vertical_gap),
-        }
+        self.page_layout.rows(pages, vertical_gap)
     }
 
     fn show_pages(
@@ -1140,9 +1096,8 @@ impl PdfViewerApp {
                 self.render_generation = self.render_generation.wrapping_add(1);
                 self.pending.clear();
                 self.render_failed.clear();
-                if !self.page_input_has_focus {
+                if !self.page_input.has_focus {
                     self.current_page = anchor;
-                    self.page_input = format!("{}", anchor + 1);
                 }
             }
         }
@@ -1178,7 +1133,7 @@ impl PdfViewerApp {
 
         // Update current-page indicator from scroll position
         if let Some(fv) = first_visible {
-            if self.scroll_to_page.is_none() && !self.page_input_has_focus {
+            if self.scroll_to_page.is_none() && !self.page_input.has_focus {
                 let page = if self.page_layout.uses_two_pages()
                     && self.current_page >= fv
                     && self.current_page <= last_visible
@@ -1188,7 +1143,6 @@ impl PdfViewerApp {
                     fv
                 };
                 self.current_page = page;
-                self.page_input = format!("{}", page + 1);
             }
 
             // Prefetch adjacent pages for smooth scrolling, clamped to
@@ -1353,11 +1307,7 @@ impl eframe::App for PdfViewerApp {
 
             if self.total_pages > 0 {
                 let zoom_page = self.current_page.min(self.total_pages.saturating_sub(1));
-                let zoom_aw = if self.page_layout.uses_two_pages() {
-                    ((aw - 12.0) * 0.5).max(100.0)
-                } else {
-                    aw
-                };
+                let zoom_aw = self.page_layout.page_width(aw);
                 self.effective_zoom_pct = self.get_scale(zoom_page, zoom_aw, ah) * 100.0;
             }
 

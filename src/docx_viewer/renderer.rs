@@ -8,6 +8,7 @@ use docx_parse::xml::ParseLimits;
 use docx_raster::{render_page_cached, GlyphCache, ImageCache, RenderResources};
 use serde_json::{json, Value};
 
+use crate::document_viewer::{THUMB_MAX_H, THUMB_MAX_W};
 use crate::infrastructure::diagnostic_logger::docx_trace::{OpenTrace, Phase};
 
 use super::fonts::RegisteredFonts;
@@ -139,6 +140,19 @@ impl DocxRenderer {
         page_index: usize,
         trace: OpenTrace,
     ) -> Result<DocxPagePixels, String> {
+        self.rasterize_page(page_index, trace, false)
+    }
+
+    pub fn render_thumbnail(&mut self, page_index: usize) -> Result<DocxPagePixels, String> {
+        self.rasterize_page(page_index, OpenTrace::default(), true)
+    }
+
+    fn rasterize_page(
+        &mut self,
+        page_index: usize,
+        trace: OpenTrace,
+        thumbnail: bool,
+    ) -> Result<DocxPagePixels, String> {
         let mut stages = trace.stages(Phase::ScalePage);
         let source_page = self
             .display_list
@@ -153,7 +167,12 @@ impl DocxRenderer {
             .height
             .as_f64()
             .ok_or_else(|| "page height is not numeric".to_owned())?;
-        let scale = high_resolution_scale(width, height);
+        let mut scale = high_resolution_scale(width, height);
+        if thumbnail {
+            scale = scale
+                .min(2.0 * f64::from(THUMB_MAX_W) / width)
+                .min(2.0 * f64::from(THUMB_MAX_H) / height);
+        }
         let page = scale_display_page(source_page, scale)?;
         let render_list = DisplayList {
             contract_version: self.display_list.contract_version,

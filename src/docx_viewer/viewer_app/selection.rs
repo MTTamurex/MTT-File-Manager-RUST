@@ -110,7 +110,7 @@ impl DocxViewerApp {
     }
 
     pub(super) fn handle_selection_shortcuts(&mut self, ctx: &egui::Context) {
-        if !self.has_text_selection() || self.search_input_has_focus {
+        if !self.has_text_selection() || self.search_input_has_focus || self.page_input.has_focus {
             return;
         }
         let should_copy = ctx.input_mut(|input| {
@@ -126,9 +126,7 @@ impl DocxViewerApp {
             }
         });
         if should_copy {
-            if let Err(error) = self.copy_selected_text() {
-                log::warn!("[DOCX-VIEWER] copy selection failed: {error}");
-            }
+            self.copy_selection_with_feedback(ctx);
         }
     }
 
@@ -138,7 +136,7 @@ impl DocxViewerApp {
             .is_some_and(|selection| !selection.text.is_empty())
     }
 
-    pub(super) fn copy_selected_text(&self) -> Result<(), String> {
+    fn copy_selected_text(&self) -> Result<(), String> {
         let text = self
             .selection
             .as_ref()
@@ -153,14 +151,15 @@ impl DocxViewerApp {
         Err(t!("operations.error_clipboard").to_string())
     }
 
-    pub(super) fn selection_summary(&self) -> String {
-        match self.selection.as_ref() {
-            Some(selection) if !selection.text.is_empty() => t!(
-                "docxviewer.selection_ready",
-                count = selection.text.chars().count()
-            )
-            .to_string(),
-            _ => t!("docxviewer.selection_hint").to_string(),
+    pub(super) fn copy_selection_with_feedback(&mut self, ctx: &egui::Context) {
+        match self.copy_selected_text() {
+            Ok(()) => {
+                let duration = std::time::Duration::from_millis(1500);
+                self.copy_feedback_until = Some(std::time::Instant::now() + duration);
+                ctx.request_repaint();
+                ctx.request_repaint_after(duration);
+            }
+            Err(error) => log::warn!("[DOCX-VIEWER] copy selection failed: {error}"),
         }
     }
 

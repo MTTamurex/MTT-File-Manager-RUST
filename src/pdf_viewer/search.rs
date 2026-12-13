@@ -7,7 +7,7 @@ use eframe::egui;
 
 use super::render_worker::{SearchMatch, SearchRequest};
 use super::viewer_app::PdfViewerApp;
-use super::virtual_layout::PageRows;
+use crate::document_viewer::virtual_layout::PageRows;
 
 /// Least distance kept between a match and the viewport edges before it
 /// counts as visible.
