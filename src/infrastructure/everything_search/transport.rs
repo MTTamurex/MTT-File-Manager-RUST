@@ -279,6 +279,9 @@ impl ReplyWindow {
         cancelled: &impl Fn() -> bool,
     ) -> Result<Option<protocol::Batch>, Interrupted> {
         static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+        if cancelled() {
+            return Err(Interrupted::Cancelled);
+        }
         if !instance.current() {
             return Err(Unavailable::Missing.into());
         }
@@ -304,6 +307,9 @@ impl ReplyWindow {
                 LPARAM(&data as *const _ as isize),
                 deadline,
             );
+            if cancelled() {
+                return Err(Interrupted::Cancelled);
+            }
             match sent {
                 Some(1) => {}
                 Some(_) => return Err(Unavailable::Missing.into()),
@@ -326,6 +332,9 @@ impl ReplyWindow {
                 if let Some(bytes) = bytes {
                     let batch = protocol::decode_batch(&bytes, offset, count, fields, sort)
                         .ok_or(Unavailable::Unresponsive)?;
+                    if cancelled() {
+                        return Err(Interrupted::Cancelled);
+                    }
                     if batch.entries.is_empty() {
                         instance.ensure_loaded(deadline)?;
                     }

@@ -183,7 +183,13 @@ pub(super) fn dispatch_if_due(search: &mut GlobalSearchState, ctx: &egui::Contex
     if super::everything_list::try_start(search, ctx) {
         return;
     }
-    if search.uses_everything_regex()
+    let source = search.engine.into();
+    dispatch_loaded(search, source);
+}
+
+pub(super) fn dispatch_loaded(search: &mut GlobalSearchState, source: SearchSource) {
+    if source == SearchSource::Everything
+        && search.uses_everything_regex()
         && matches!(search.result_source, Some(SearchSource::MttFallback(_)))
     {
         search.clear_transient_results();
@@ -206,7 +212,7 @@ pub(super) fn dispatch_if_due(search: &mut GlobalSearchState, ctx: &egui::Contex
     if let Err(error) = search.sender.send(GlobalSearchRequest::Search {
         query: search.query.clone(),
         mode: search.search_mode,
-        source: search.engine.into(),
+        source,
         offset: search.requested_offset,
         page: None,
         limit: search.requested_limit,

@@ -14,9 +14,10 @@ use rustc_hash::FxHashMap;
 
 use crate::infrastructure::everything_search::window::{WindowQuery, WindowRow};
 use crate::infrastructure::everything_search::Interrupted;
-use crate::workers::everything_window_worker::{
-    WindowClient, WindowRequest, WindowResponse, PAGE_ROWS,
-};
+use crate::workers::everything_window_worker::{WindowClient, WindowRequest, PAGE_ROWS};
+use crate::workers::global_search_worker::FirstPageTrace;
+
+mod responses;
 
 /// About 50,000 rows: many screens in both directions.
 const CACHED_PAGES: usize = 256;
@@ -39,13 +40,14 @@ impl From<WindowRow> for ViewRow {
 }
 
 /// What a poll learned about the current search.
-#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ViewEvent {
     /// Everything answered; `total` rows exist.
     Answered {
         total: u32,
+        trace: Option<FirstPageTrace>,
     },
     Failed(Interrupted),
+    WorkerStopped,
 }
 
 pub(crate) struct EverythingView {
@@ -58,10 +60,9 @@ pub(crate) struct EverythingView {
     total: Option<u32>,
     pages: LruCache<u32, Arc<[ViewRow]>>,
     requested: HashSet<u32>,
+    failed_pages: HashSet<u32>,
     /// Selected rows, kept when their page leaves the cache.
     pinned: FxHashMap<usize, ViewRow>,
-    /// The search text Everything failed to answer; MTT serves it instead.
-    failed_text: Option<String>,
 }
 
 impl Default for EverythingView {
@@ -74,13 +75,21 @@ impl Default for EverythingView {
             total: None,
             pages: LruCache::new(NonZeroUsize::new(CACHED_PAGES).expect("non-zero capacity")),
             requested: HashSet::new(),
+            failed_pages: HashSet::new(),
             pinned: FxHashMap::default(),
-            failed_text: None,
         }
     }
 }
 
 impl EverythingView {
+    #[cfg(test)]
+    pub(crate) fn with_test_client(client: WindowClient) -> Self {
+        Self {
+            client: Some(client),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn is_active(&self) -> bool {
         self.query.is_some()
     }
@@ -94,37 +103,32 @@ impl EverythingView {
         self.total
     }
 
-    /// Everything could not answer `text`, so the loaded list serves it.
-    pub(crate) fn failed_for(&self, text: &str) -> bool {
-        self.failed_text.as_deref() == Some(text)
-    }
-
-    /// Stops the list after Everything failed to answer `text`.
-    pub(crate) fn fail(&mut self, text: &str) {
-        self.stop();
-        self.failed_text = Some(text.to_owned());
-    }
-
     /// The current search has not answered yet.
     pub(crate) fn waiting(&self) -> bool {
         self.is_active() && self.shown_generation != self.generation
     }
 
     /// Starts a search; its first page is requested right away. Returns
-    /// false when the reading thread cannot start.
-    pub(crate) fn start(&mut self, query: WindowQuery, ctx: &egui::Context) -> bool {
-        if self.client.is_none() {
-            self.client = WindowClient::spawn(ctx);
-        }
-        let Some(client) = &self.client else {
-            return false;
-        };
+    /// false when the reading thread cannot accept the request.
+    pub(crate) fn start(
+        &mut self,
+        query: WindowQuery,
+        ctx: &egui::Context,
+        trace: Option<FirstPageTrace>,
+    ) -> bool {
         self.generation = self.generation.wrapping_add(1);
-        client.begin(self.generation);
+        if let Some(client) = &self.client {
+            client.begin(self.generation);
+        }
         self.query = Some(Arc::new(query));
         self.requested.clear();
-        self.request_page(0);
-        true
+        self.failed_pages.clear();
+        if self.request_page(0, trace, ctx) {
+            return true;
+        }
+        self.stop();
+        self.client = None;
+        false
     }
 
     pub(crate) fn stop(&mut self) {
@@ -138,6 +142,7 @@ impl EverythingView {
         self.shown_generation = self.generation;
         self.pages.clear();
         self.requested.clear();
+        self.failed_pages.clear();
         self.pinned.clear();
     }
 
@@ -152,7 +157,7 @@ impl EverythingView {
 
     /// Asks for every page of `rows` that is not loaded yet, and keeps the
     /// loaded ones from leaving the cache first.
-    pub(crate) fn request_rows(&mut self, rows: Range<usize>) {
+    pub(crate) fn request_rows(&mut self, rows: Range<usize>, ctx: &egui::Context) {
         if rows.is_empty() || self.waiting() {
             return;
         }
@@ -163,13 +168,17 @@ impl EverythingView {
                 break;
             };
             if self.pages.get(&page).is_none() {
-                self.request_page(page);
+                self.request_page(page, None, ctx);
             }
         }
     }
 
     /// Asks for the pages of every row in `indices` that is not at hand.
-    pub(crate) fn request_indices(&mut self, indices: impl IntoIterator<Item = usize>) {
+    pub(crate) fn request_indices(
+        &mut self,
+        indices: impl IntoIterator<Item = usize>,
+        ctx: &egui::Context,
+    ) {
         if self.waiting() {
             return;
         }
@@ -179,21 +188,38 @@ impl EverythingView {
             .filter_map(|index| u32::try_from(index / PAGE_ROWS as usize).ok())
             .collect();
         for page in missing {
-            self.request_page(page);
+            self.request_page(page, None, ctx);
         }
     }
 
-    fn request_page(&mut self, page: u32) {
-        let (Some(client), Some(query)) = (&self.client, &self.query) else {
-            return;
+    fn request_page(
+        &mut self,
+        page: u32,
+        trace: Option<FirstPageTrace>,
+        ctx: &egui::Context,
+    ) -> bool {
+        let Some(query) = &self.query else {
+            return false;
         };
-        if self.requested.insert(page) {
-            client.request(WindowRequest {
-                generation: self.generation,
-                query: query.clone(),
-                page,
-            });
+        if !self.requested.insert(page) {
+            return true;
         }
+        let client = match &mut self.client {
+            Some(client) => client,
+            slot => {
+                let Some(client) = WindowClient::spawn(ctx) else {
+                    return false;
+                };
+                client.begin(self.generation);
+                slot.insert(client)
+            }
+        };
+        client.request(WindowRequest {
+            generation: self.generation,
+            query: query.clone(),
+            page,
+            trace,
+        })
     }
 
     /// Keeps the rows at `indices` (the selection) while it lasts.
@@ -208,47 +234,6 @@ impl EverythingView {
                 self.pinned.insert(index, row);
             }
         }
-    }
-
-    /// Applies every page that arrived.
-    pub(crate) fn poll(&mut self) -> Vec<ViewEvent> {
-        let Some(client) = &self.client else {
-            return Vec::new();
-        };
-        let responses: Vec<WindowResponse> = client.receiver.try_iter().collect();
-        let mut events = Vec::new();
-        for response in responses {
-            if response.generation != self.generation || self.query.is_none() {
-                continue;
-            }
-            match response.result {
-                Ok(window) => {
-                    if self.shown_generation != self.generation {
-                        self.shown_generation = self.generation;
-                        self.pages.clear();
-                        self.pinned.clear();
-                    }
-                    self.total = Some(window.total);
-                    // Loaded now; once evicted it may be requested again.
-                    self.requested.remove(&response.page);
-                    let rows: Arc<[ViewRow]> = window.rows.into_iter().map(ViewRow::from).collect();
-                    self.pages.put(response.page, rows);
-                    events.push(ViewEvent::Answered {
-                        total: window.total,
-                    });
-                }
-                Err(error) => {
-                    // Once the search answered, a later page that fails stays
-                    // a placeholder instead of replacing the whole list; the
-                    // next search asks again.
-                    if self.shown_generation != self.generation {
-                        self.requested.remove(&response.page);
-                        events.push(ViewEvent::Failed(error));
-                    }
-                }
-            }
-        }
-        events
     }
 
     /// The row showing `path`, among the pinned and loaded rows.
@@ -379,5 +364,17 @@ mod tests {
         let view = EverythingView::default();
         assert!(!view.is_active() && !view.waiting());
         assert!(view.total().is_none());
+    }
+
+    #[test]
+    fn a_closed_worker_queue_does_not_leave_a_search_waiting() {
+        let mut view = test_view(1, 0..1);
+        let (client, _, _) = WindowClient::test_channels();
+        view.client = Some(client);
+        let query = view.query().unwrap().clone();
+
+        assert!(!view.start(query, &egui::Context::default(), None));
+        assert!(!view.is_active() && !view.waiting());
+        assert!(view.client.is_none() && view.requested.is_empty());
     }
 }

@@ -24,6 +24,10 @@ impl GlobalSearchState {
             && !self.results.is_empty()
     }
 
+    pub(crate) fn can_act_on_search_results(&self) -> bool {
+        !self.everything_view.waiting() && !self.refreshing_everything_results()
+    }
+
     pub(crate) fn expire_search_if_due(&mut self, timeout: Duration) -> bool {
         if !self.loading
             || self.pending_query_dispatch_at.is_some()
@@ -41,6 +45,10 @@ impl GlobalSearchState {
     }
 
     pub(crate) fn time_out_search(&mut self) {
+        if self.everything_view.waiting() {
+            self.everything_view.stop();
+            self.clear_result_selection();
+        }
         if self.refreshing_everything_results() {
             self.clear_transient_results();
         }

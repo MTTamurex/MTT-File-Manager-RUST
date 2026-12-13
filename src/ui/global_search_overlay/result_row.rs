@@ -381,7 +381,7 @@ pub(super) fn render_result_row(
             }
         }
     } else {
-        let highlight = highlight_allowed(app);
+        let highlight = ui.is_enabled() && highlight_allowed(app);
         let search = &mut app.global_search;
         let ranges = if highlight {
             search

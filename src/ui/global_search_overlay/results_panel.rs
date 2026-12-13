@@ -45,7 +45,7 @@ pub(super) fn render_results_panel(
         RowOrder::Indices(std::mem::take(&mut app.global_search.cached_sorted_indices))
     };
     let context_menu_open = app.context_menu.is_open;
-    let refreshing = app.global_search.refreshing_everything_results();
+    let refreshing = !app.global_search.can_act_on_search_results();
 
     let toolbar_rect =
         egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), TOOLBAR_HEIGHT));
@@ -271,8 +271,9 @@ pub(super) fn render_results_panel(
         let screen = ((viewport_h / row_height) as usize).max(1);
         app.global_search.everything_view.request_rows(
             render_min_row.saturating_sub(screen)..(render_max_row + screen).min(total_rows),
+            ctx,
         );
-        super::everything_list::pin_selection(&mut app.global_search);
+        super::everything_list::pin_selection(&mut app.global_search, ctx);
     }
     let mut icon_request_budget = if is_scrolling { 2usize } else { 6usize };
     let labels = result_row::RowLabels {

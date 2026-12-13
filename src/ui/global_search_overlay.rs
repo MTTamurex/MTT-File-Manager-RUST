@@ -186,12 +186,14 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
                 }
                 filters_before.apply_changes(&mut app.global_search, ctx);
 
-                everything_list::poll(&mut app.global_search);
-                everything_list::follow_sort(&mut app.global_search, ctx);
                 query_dispatch::sync_everything_tags(app);
                 query_dispatch::refilter_if_changed(&mut app.global_search, ctx);
                 // Process this frame's edits and filters before dispatch.
                 query_dispatch::dispatch_if_due(&mut app.global_search, ctx);
+                if app.global_search.pending_query_dispatch_at.is_none() {
+                    everything_list::follow_sort(&mut app.global_search, ctx);
+                }
+                everything_list::poll(&mut app.global_search);
                 results_panel::render_results_panel(ui, app, ctx, results, hover_color);
                 if let Some(trace) = app.global_search.first_page_to_render.take() {
                     trace.stage("page_rendered");

@@ -120,6 +120,9 @@ impl Session {
         deadline: Instant,
         cancelled: impl Fn() -> bool,
     ) -> Result<Window, Interrupted> {
+        if cancelled() {
+            return Err(Interrupted::Cancelled);
+        }
         let text = query
             .search_text()
             .ok_or(Interrupted::Pattern("Not supported by Everything alone"))?;
@@ -146,7 +149,14 @@ impl Session {
                 deadline,
                 &cancelled,
             )
-            .inspect_err(|_| self.instance = None)?;
+            .inspect_err(|error| {
+                // A replacement query on the same reply window cancels the old
+                // search in Everything. Keep the instance so it can be sent
+                // without probing the busy server first.
+                if *error != Interrupted::Cancelled {
+                    self.instance = None;
+                }
+            })?;
         Ok(Window {
             rows: batch.entries.into_iter().map(row).collect(),
             total: batch.total,
