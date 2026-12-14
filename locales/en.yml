@@ -17,7 +17,7 @@ command_palette:
   hide_details: "Hide command details"
   run: "Run command"
   disk_analysis: "Open disk analyzer"
-  disk_analysis_unavailable: "Requires the current location to be on a local NTFS drive with available volume information. Network drives, unsupported filesystems and views without a current drive are not supported."
+  disk_analysis_unavailable: "Open a location on an indexed local NTFS drive or select one such drive in This PC. Volume information must be available."
   preview_selected: "View or play selected file"
   copy: "Copy selection"
   cut: "Cut selection"
@@ -147,7 +147,7 @@ command_palette:
   categories_hint: "Categories"
 
 command_help:
-  disk_analysis: "Opens the disk usage analyzer for the drive containing the active pane's current location. Analyzes the entire drive, not just the current folder or selection. Requires a local NTFS volume; network drives, unsupported filesystems and locations without a current drive are unavailable. Opens in a separate window and has no keyboard shortcut."
+  disk_analysis: "Analyzes the entire drive containing the active pane's current location or the single drive selected in This PC. Requires an indexed local NTFS volume. Opens in a separate window and has no keyboard shortcut."
   preview_selected: "Opens the focused file in its viewer or player, even when several items are selected. Supports images, video, audio, PDF, DOCX, XLSX and supported text formats. Unavailable for folders, unsupported formats and files inside archives. This is different from showing or hiding the details preview panel."
   copy: "Places the active pane's selected files and folders on the clipboard. Originals remain in place; use Paste in the destination folder to copy them. Unavailable for drives, network roots and the Recycle Bin."
   cut: "Marks the active pane's selected files and folders for moving. Cutting does not move them immediately; use Paste in the destination to start the move. Unavailable for drives, network roots, archive contents, the Recycle Bin and folders currently open in either pane or containing an open folder."
@@ -228,7 +228,7 @@ command_help:
   repair_recycle_bin: "Scans the Recycle Bin for damaged or orphaned entries and offers to recover or delete them. Available only while viewing the Recycle Bin."
   file_hash: "Calculates the SHA-256 hash of the selected file in the background and shows it in the details panel, opening the panel if needed. Requires a single selected file that is also the focused item."
   folder_size: "Calculates the total size and item count of the selected folder in the background and shows them in the details panel, opening the panel if needed. Requires a single selected folder that is also the focused item, on a drive with folder sizes enabled in settings."
-  cleanup_drive: "Opens the cleanup window for the drive containing the current location, listing temporary and cache files that can be removed. Items go to the Recycle Bin."
+  cleanup_drive: "Opens cleanup for the drive containing the current location or the single drive selected in This PC. Review removable files before deleting them permanently or choosing to send them to the Recycle Bin."
   manage_tags: "Opens the tag manager to create, rename, color or delete tags."
   bulk_thumbnails: "Creates thumbnails in the background for every media file in the current folder and its subfolders, so later browsing is faster. Unavailable while another scan runs or thumbnails are turned off."
   map_network_drive: "Opens the Windows dialog to map a shared network folder to a drive letter."

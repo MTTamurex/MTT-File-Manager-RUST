@@ -95,6 +95,8 @@ impl CommandContext {
             _ => app.items.iter().find(|item| item.path == path),
         });
         let drive_root = disk_analysis::current_drive_root(app);
+        let target_drive =
+            disk_analysis::target_drive_root(Path::new(current), &app.multi_selection);
         // The details panel only shows (and hashes) the focused entry.
         let panel_entry = single_entry.filter(|item| {
             app.selected_file
@@ -172,7 +174,9 @@ impl CommandContext {
                 && !crate::domain::special_paths::is_virtual_path(current)
                 && crate::domain::network_path::unc_server_name(current).is_none(),
             can_export_listing: crate::app::folder_export_state::available(app),
-            disk_analysis_drive: disk_analysis::current_drive(app),
+            disk_analysis_drive: target_drive.as_deref().and_then(|root| {
+                disk_analysis::analyzer_drive(root, |root| app.drive_state.cached_drive_info(root))
+            }),
             tag_filter_active: app.active_tag_filter.is_some()
                 || crate::domain::special_paths::tag_id_from_view_path(current).is_some(),
             can_repair_recycle_bin: app.can_repair_recycle_bin(),
@@ -185,7 +189,9 @@ impl CommandContext {
                     && crate::infrastructure::folder_size_policy::sizes_available(&item.path)
             }) && outside_recycle_bin
                 && !in_archive_namespace,
-            can_cleanup: app.command_palette.cleanup_drive.is_some()
+            can_cleanup: app
+                .command_palette
+                .cleanup_available_for(target_drive.as_deref())
                 && !app.cleanup_state.is_active(),
             can_bulk_thumbnails: !nav.is_computer_view
                 && !crate::domain::special_paths::is_virtual_path(current)

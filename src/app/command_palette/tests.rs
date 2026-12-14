@@ -6,6 +6,29 @@ use super::{
 use std::collections::HashSet;
 
 #[test]
+fn cleanup_requires_the_cached_drive_to_still_be_the_current_target() {
+    use crate::domain::special_paths::COMPUTER_VIEW_ID;
+    use std::path::{Path, PathBuf};
+
+    let state = CommandPaletteState {
+        cleanup_drive: Some(PathBuf::from(r"D:\")),
+        ..Default::default()
+    };
+    let current = Path::new(COMPUTER_VIEW_ID);
+    let mut selection = [PathBuf::from(r"D:\")].into_iter().collect();
+    let target = super::disk_analysis::target_drive_root(current, &selection);
+    assert!(state.cleanup_available_for(target.as_deref()));
+
+    selection.clear();
+    let target = super::disk_analysis::target_drive_root(current, &selection);
+    assert!(!state.cleanup_available_for(target.as_deref()));
+
+    selection.insert(PathBuf::from(r"E:\"));
+    let target = super::disk_analysis::target_drive_root(current, &selection);
+    assert!(!state.cleanup_available_for(target.as_deref()));
+}
+
+#[test]
 fn catalog_has_unique_ids_and_translation_keys() {
     assert_eq!(
         COMMANDS.iter().collect::<HashSet<_>>().len(),
@@ -216,19 +239,20 @@ fn paste_requires_clipboard_files_and_a_supported_current_destination_not_select
 }
 
 #[test]
-fn disk_analysis_requires_an_eligible_current_drive_but_not_a_selection_or_shortcut() {
+fn disk_analysis_requires_an_eligible_drive_and_has_no_shortcut() {
     use crate::app::shortcuts::ShortcutBindings;
     let mut context = CommandContext::default();
     assert_eq!(
         disabled_reason(Command::DiskAnalysis, &context),
         Some("command_palette.disk_analysis_unavailable")
     );
-    // A selected item alone is not a current drive, notably in virtual views.
-    context.has_selection = true;
-    assert!(disabled_reason(Command::DiskAnalysis, &context).is_some());
-    context.has_selection = false;
     context.disk_analysis_drive = Some('D');
     assert_eq!(disabled_reason(Command::DiskAnalysis, &context), None);
+    context.is_computer_view = true;
+    context.has_selection = true;
+    assert_eq!(disabled_reason(Command::DiskAnalysis, &context), None);
+    context.disk_analysis_drive = None;
+    assert!(disabled_reason(Command::DiskAnalysis, &context).is_some());
     assert_eq!(Command::DiskAnalysis.shortcut(), None);
     assert_eq!(
         Command::DiskAnalysis.binding(&ShortcutBindings::default()),

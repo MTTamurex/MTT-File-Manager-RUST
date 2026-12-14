@@ -17,7 +17,7 @@ command_palette:
   hide_details: "Ocultar detalhes do comando"
   run: "Executar comando"
   disk_analysis: "Abrir analisador de disco"
-  disk_analysis_unavailable: "O local atual precisa estar em uma unidade NTFS local com informações de volume disponíveis. Unidades de rede, sistemas de arquivos incompatíveis e visualizações sem uma unidade atual não são suportados."
+  disk_analysis_unavailable: "Abra um local em uma unidade NTFS local indexada ou selecione uma única unidade desse tipo em Este Computador. As informações do volume precisam estar disponíveis."
   preview_selected: "Visualizar ou reproduzir arquivo selecionado"
   copy: "Copiar seleção"
   cut: "Recortar seleção"
@@ -147,7 +147,7 @@ command_palette:
   categories_hint: "Categorias"
 
 command_help:
-  disk_analysis: "Abre o analisador de uso de disco para a unidade que contém o local atual do painel ativo. Analisa a unidade inteira, não apenas a pasta atual ou a seleção. Requer um volume NTFS local; unidades de rede, sistemas de arquivos incompatíveis e locais sem uma unidade atual ficam indisponíveis. Abre em uma janela separada e não possui atalho de teclado."
+  disk_analysis: "Analisa toda a unidade que contém o local atual do painel ativo ou a única unidade selecionada em Este Computador. Requer um volume NTFS local indexado. Abre em uma janela separada e não possui atalho de teclado."
   preview_selected: "Abre o arquivo em foco no visualizador ou reprodutor, mesmo quando vários itens estão selecionados. Suporta imagens, vídeos, áudio, PDF, DOCX, XLSX e formatos de texto compatíveis. Indisponível para pastas, formatos não suportados e arquivos dentro de compactados. É diferente de mostrar ou ocultar o painel de detalhes e pré-visualização."
   copy: "Coloca os arquivos e pastas selecionados do painel ativo na área de transferência. Os originais permanecem no lugar; use Colar na pasta de destino para copiá-los. Indisponível para unidades, raízes de rede e a Lixeira."
   cut: "Marca os arquivos e pastas selecionados do painel ativo para mover. Recortar não os move imediatamente; use Colar no destino para iniciar a movimentação. Indisponível para unidades, raízes de rede, conteúdo de compactados, a Lixeira e pastas abertas em qualquer painel ou que contenham uma pasta aberta."
@@ -228,7 +228,7 @@ command_help:
   repair_recycle_bin: "Procura entradas danificadas ou órfãs na Lixeira e oferece recuperá-las ou excluí-las. Disponível apenas ao visualizar a Lixeira."
   file_hash: "Calcula em segundo plano o hash SHA-256 do arquivo selecionado e o mostra no painel de detalhes, abrindo o painel se necessário. Requer um único arquivo selecionado que também seja o item em foco."
   folder_size: "Calcula em segundo plano o tamanho total e a quantidade de itens da pasta selecionada e os mostra no painel de detalhes, abrindo o painel se necessário. Requer uma única pasta selecionada que também seja o item em foco, numa unidade com tamanho de pasta ativado nas configurações."
-  cleanup_drive: "Abre a janela de limpeza da unidade que contém o local atual, listando arquivos temporários e de cache que podem ser removidos. Os itens vão para a Lixeira."
+  cleanup_drive: "Abre a limpeza da unidade que contém o local atual ou da única unidade selecionada em Este Computador. Revise os arquivos antes de excluí-los permanentemente ou optar por enviá-los à Lixeira."
   manage_tags: "Abre o gerenciador de tags para criar, renomear, colorir ou excluir tags."
   bulk_thumbnails: "Cria em segundo plano miniaturas para todos os arquivos de mídia da pasta atual e das subpastas, deixando a navegação posterior mais rápida. Indisponível enquanto outro escaneamento roda ou com miniaturas desativadas."
   map_network_drive: "Abre a caixa de diálogo do Windows para mapear uma pasta de rede compartilhada em uma letra de unidade."
