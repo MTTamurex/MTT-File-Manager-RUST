@@ -9,7 +9,7 @@ use super::toolbar::{snap_zoom, stepped_zoom};
 use super::{ViewerStatus, XlsxSearchMatch, XlsxViewerApp};
 
 pub(super) fn ready_app() -> XlsxViewerApp {
-    let mut app = XlsxViewerApp::new(PathBuf::new(), false);
+    let mut app = XlsxViewerApp::new(PathBuf::new(), false, None);
     app.status = ViewerStatus::Ready;
     app.sheet_names = vec!["Sheet".to_owned()];
     app.sheet_info = Some(SheetInfo {
@@ -151,8 +151,8 @@ fn search_shortcuts_navigate_between_real_worksheets() {
     )
     .unwrap();
     let ctx = crate::ui::components::settings_ui::context_with_icon_font();
-    let mut app = XlsxViewerApp::new(source.path().to_owned(), false);
-    app.ensure_worker(&ctx);
+    let worker = super::XlsxRenderWorker::spawn(source.path().to_owned())(ctx.clone());
+    let mut app = XlsxViewerApp::new(source.path().to_owned(), false, Some(worker));
 
     let wait_for = |app: &mut XlsxViewerApp, done: fn(&XlsxViewerApp) -> bool| {
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -164,6 +164,12 @@ fn search_shortcuts_navigate_between_real_worksheets() {
         }
     };
     wait_for(&mut app, |app| matches!(app.status, ViewerStatus::Ready));
+    let _ = ctx.run_ui(Default::default(), |ui| app.show_sheet(ui));
+    wait_for(&mut app, |app| app.texture.is_some());
+    let output = ctx.run_ui(Default::default(), |ui| app.show_sheet(ui));
+    assert!(paints_text(&output, "A"));
+    assert!(paints_text(&output, "1"));
+
     let draw = |app: &mut XlsxViewerApp, events| {
         let input = egui::RawInput {
             events,
@@ -270,7 +276,7 @@ fn zoom_slider_uses_existing_steps_and_does_not_invalidate_an_unchanged_view() {
     let key = app.latest_render_key.unwrap();
     app.set_zoom(app.zoom);
     assert!(app.latest_render_key == Some(key));
-    app.set_zoom(1.2);
+    app.set_zoom(1.0);
     assert!(app.latest_render_key.is_none());
 }
 
@@ -299,10 +305,10 @@ fn dragging_the_zoom_slider_commits_only_on_release() {
         .into_iter()
         .find(|(_, node)| node.role() == egui::accesskit::Role::Slider)
         .expect("zoom slider");
-    assert_eq!(slider.numeric_value(), Some(100.0));
+    assert!((slider.numeric_value().unwrap() - 120.0).abs() < 0.001);
     assert_eq!(slider.min_numeric_value(), Some(25.0));
     assert_eq!(slider.max_numeric_value(), Some(400.0));
-    assert_eq!(slider.value(), Some("100%"));
+    assert_eq!(slider.value(), Some("120%"));
     assert!(slider.label().is_some());
     let bounds = slider.bounds().unwrap();
     let point = egui::pos2(
@@ -322,8 +328,8 @@ fn dragging_the_zoom_slider_commits_only_on_release() {
     );
     let output = draw(&mut app, vec![egui::Event::PointerMoved(moved)]);
     let preview = app.zoom_preview.expect("zoom preview");
-    assert!(preview > 1.0);
-    assert_eq!(app.zoom, 1.0);
+    assert!(preview > 1.2);
+    assert_eq!(app.zoom, 1.2);
     assert!(paints_text(&output, &format!("{:.0}%", preview * 100.0)));
     draw(&mut app, vec![pointer(moved, false)]);
     assert_eq!(app.zoom, preview);

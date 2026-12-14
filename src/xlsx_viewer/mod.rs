@@ -98,6 +98,7 @@ pub fn run_standalone(path: PathBuf) -> eframe::Result<()> {
         return show_error_window(&error);
     }
 
+    let attach_worker = render_worker::XlsxRenderWorker::spawn(path.clone());
     let file_name = path
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
@@ -124,7 +125,12 @@ pub fn run_standalone(path: PathBuf) -> eframe::Result<()> {
             creation_context.egui_ctx.options_mut(|options| {
                 options.input_options.line_scroll_speed = XLSX_VIEWER_LINE_SCROLL_SPEED;
             });
-            Ok(Box::new(viewer_app::XlsxViewerApp::new(path, dark_mode)))
+            let worker = attach_worker(creation_context.egui_ctx.clone());
+            Ok(Box::new(viewer_app::XlsxViewerApp::new(
+                path,
+                dark_mode,
+                Some(worker),
+            )))
         }),
     )
 }

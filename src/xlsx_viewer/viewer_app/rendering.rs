@@ -4,6 +4,25 @@ use eframe::egui;
 
 impl XlsxViewerApp {
     pub(super) fn show_sheet(&mut self, ui: &mut egui::Ui) {
+        let mut body = super::headers::sheet_body(ui);
+        self.show_sheet_body(&mut body);
+        if let (Some(texture), Some(key)) = (&self.texture, self.latest_render_key) {
+            if texture.key.sheet_index == key.sheet_index
+                && texture.key.zoom == key.zoom
+                && self.render_error.is_none()
+            {
+                let delta = sheet_delta(texture.key, key);
+                let view = Viewport {
+                    x: texture.key.viewport.x - delta.x,
+                    y: texture.key.viewport.y - delta.y,
+                    ..key.viewport
+                };
+                super::headers::paint(ui, body.clip_rect().min, texture, view);
+            }
+        }
+    }
+
+    fn show_sheet_body(&mut self, ui: &mut egui::Ui) {
         let Some(sheet_info) = self.sheet_info.clone() else {
             ui.centered_and_justified(|ui| ui.spinner());
             return;
@@ -59,11 +78,12 @@ impl XlsxViewerApp {
                     && texture.key.sheet_index == key.sheet_index
                     && texture.key.zoom == key.zoom
             }) {
-                let stale_render = texture.key != key;
-                let viewport_delta = rendered_viewport_delta(texture.key, key, pixels_per_point);
+                let next =
+                    super::prefetch::next(key, texture.key, &sheet_info, self.prefetch_disabled);
                 let painter = ui.painter();
                 let clip_origin = ui.clip_rect().min;
                 let scale = self.zoom / pixels_per_point;
+                let viewport_delta = sheet_delta(texture.key, key);
                 for tile in &texture.tiles {
                     let body_width = (tile.viewport.width - tile.frozen_width).max(0.0);
                     let body_height = (tile.viewport.height - tile.frozen_height).max(0.0);
@@ -147,8 +167,8 @@ impl XlsxViewerApp {
                     frozen_width,
                     frozen_height,
                 );
-                if stale_render {
-                    self.request_render(key);
+                if let Some(request) = next {
+                    self.request_render(request);
                 }
             } else if let Some((_, error)) = self
                 .render_error
@@ -215,22 +235,17 @@ impl XlsxViewerApp {
     }
 }
 
-fn rendered_viewport_delta(
-    rendered_key: RenderKey,
-    current_key: RenderKey,
-    pixels_per_point: f32,
-) -> egui::Vec2 {
-    let scale = current_key.zoom / pixels_per_point;
+fn sheet_delta(rendered_key: RenderKey, current_key: RenderKey) -> egui::Vec2 {
     let x_delta = rendered_key.viewport.x - current_key.viewport.x;
     let y_delta = rendered_key.viewport.y - current_key.viewport.y;
     egui::vec2(
-        if x_delta.abs() < current_key.viewport.width {
-            x_delta * scale
+        if x_delta < current_key.viewport.width && -x_delta < rendered_key.viewport.width {
+            x_delta
         } else {
             0.0
         },
-        if y_delta.abs() < current_key.viewport.height {
-            y_delta * scale
+        if y_delta < current_key.viewport.height && -y_delta < rendered_key.viewport.height {
+            y_delta
         } else {
             0.0
         },
@@ -364,7 +379,14 @@ fn paint_tile_region(
         clip_origin + destination_origin * scale,
         source.size() * scale,
     );
-    painter.image(tile.texture.id(), rect, uv, egui::Color32::WHITE);
+    // A cached tile moves while its replacement renders. Its pane stays fixed.
+    let mut clip = painter.clip_rect();
+    clip.min = clip.min.max(clip_origin + source.min.to_vec2() * scale);
+    if clip.intersects(rect) {
+        painter
+            .with_clip_rect(clip)
+            .image(tile.texture.id(), rect, uv, egui::Color32::WHITE);
+    }
 }
 
 fn content_size_points(extent: f32, zoom: f32, pixels_per_point: f32, available: f32) -> f32 {
@@ -429,8 +451,8 @@ fn bounded_axis(offset: f64, size: f64, content_extent: f32) -> (f32, f32) {
 mod tests {
     use super::super::super::renderer::XlsxCellBounds;
     use super::{
-        make_render_viewport, rendered_viewport_delta, search_highlight_style, search_match_rect,
-        search_matches_for_sheet, RenderKey, XlsxSearchMatch,
+        make_render_viewport, search_highlight_style, search_match_rect, search_matches_for_sheet,
+        sheet_delta, RenderKey, XlsxSearchMatch,
     };
     use betteroffice_xlsx::{CellRef, Viewport};
     use eframe::egui;
@@ -470,10 +492,7 @@ mod tests {
             },
             ..rendered
         };
-        assert_eq!(
-            rendered_viewport_delta(rendered, current, 1.5),
-            egui::vec2(-40.0, -30.0),
-        );
+        assert_eq!(sheet_delta(rendered, current), egui::vec2(-40.0, -30.0),);
     }
 
     #[test]
@@ -496,10 +515,7 @@ mod tests {
             },
             ..rendered
         };
-        assert_eq!(
-            rendered_viewport_delta(rendered, current, 1.5),
-            egui::Vec2::ZERO,
-        );
+        assert_eq!(sheet_delta(rendered, current), egui::Vec2::ZERO,);
     }
 
     #[test]

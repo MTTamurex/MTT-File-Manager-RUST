@@ -15,6 +15,7 @@ pub(super) enum WorkerEvent {
     Rendered {
         generation: u64,
         key: RenderKey,
+        geometry: betteroffice_xlsx::GridGeometry,
         pixels: Vec<XlsxViewportTile>,
     },
     RenderFailed {
@@ -62,18 +63,22 @@ pub(super) struct XlsxRenderWorker {
 }
 
 impl XlsxRenderWorker {
-    pub fn spawn(path: PathBuf, repaint: egui::Context) -> Self {
+    pub fn spawn(path: PathBuf) -> impl FnOnce(egui::Context) -> Self {
         let (request_tx, request_rx) = bounded(8);
         let (event_tx, event_rx) = bounded(1);
+        let (context_tx, context_rx) = bounded(1);
 
         std::thread::Builder::new()
             .name("xlsx-render".to_owned())
-            .spawn(move || worker_loop(path, request_rx, event_tx, repaint))
+            .spawn(move || worker_loop(path, request_rx, event_tx, context_rx))
             .expect("spawn XLSX render worker");
 
-        Self {
-            request_tx,
-            event_rx,
+        move |ctx| {
+            let _ = context_tx.send(ctx);
+            Self {
+                request_tx,
+                event_rx,
+            }
         }
     }
 
@@ -132,9 +137,14 @@ fn worker_loop(
     path: PathBuf,
     request_rx: Receiver<WorkerRequest>,
     event_tx: Sender<WorkerEvent>,
-    repaint: egui::Context,
+    context_rx: Receiver<egui::Context>,
 ) {
-    let (mut renderer, opened) = match XlsxRenderer::open(&path) {
+    // Parse while the native window and graphics backend are starting.
+    let result = XlsxRenderer::open(&path);
+    let Ok(repaint) = context_rx.recv() else {
+        return;
+    };
+    let (mut renderer, opened) = match result {
         Ok(result) => result,
         Err(error) => {
             let _ = event_tx.send(WorkerEvent::Failed(error));
@@ -160,9 +170,10 @@ fn worker_loop(
             WorkerRequest::Render { generation, key } => {
                 let result = renderer.render_viewport(key.sheet_index, key.viewport);
                 match result {
-                    Ok(pixels) => WorkerEvent::Rendered {
+                    Ok((geometry, pixels)) => WorkerEvent::Rendered {
                         generation,
                         key,
+                        geometry,
                         pixels,
                     },
                     Err(error) => WorkerEvent::RenderFailed {

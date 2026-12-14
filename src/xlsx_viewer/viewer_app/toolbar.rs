@@ -23,6 +23,7 @@ impl XlsxViewerApp {
             return;
         }
         self.zoom = zoom;
+        self.prefetch_disabled = false;
         self.texture = None;
         self.latest_render_key = None;
         self.render_error = None;

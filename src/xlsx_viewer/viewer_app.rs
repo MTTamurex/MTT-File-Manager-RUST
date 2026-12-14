@@ -12,6 +12,8 @@ use rust_i18n::t;
 use super::render_worker::{WorkerEvent, XlsxRenderWorker};
 use super::renderer::{XlsxSearchMatch, XlsxViewportTile};
 
+mod headers;
+mod prefetch;
 mod rendering;
 mod search;
 mod selection;
@@ -37,6 +39,7 @@ struct RenderedTextureTile {
 }
 
 struct RenderedTexture {
+    geometry: betteroffice_xlsx::GridGeometry,
     tiles: Vec<RenderedTextureTile>,
     key: RenderKey,
 }
@@ -58,6 +61,7 @@ pub(super) struct XlsxViewerApp {
     texture: Option<RenderedTexture>,
     render_error: Option<(RenderKey, String)>,
     pending_render: Option<u64>,
+    prefetch_disabled: bool,
     next_render_generation: u64,
     latest_render_key: Option<RenderKey>,
     scroll_to_position: Option<(f32, f32)>,
@@ -91,11 +95,11 @@ pub(super) struct XlsxViewerApp {
 }
 
 impl XlsxViewerApp {
-    pub fn new(path: PathBuf, dark_mode: bool) -> Self {
+    pub fn new(path: PathBuf, dark_mode: bool, worker: Option<XlsxRenderWorker>) -> Self {
         let now = Instant::now();
         Self {
             file_path: path,
-            worker: None,
+            worker,
             status: ViewerStatus::Opening,
             sheet_names: Vec::new(),
             selected_sheet: 0,
@@ -104,6 +108,7 @@ impl XlsxViewerApp {
             texture: None,
             render_error: None,
             pending_render: None,
+            prefetch_disabled: false,
             next_render_generation: 0,
             latest_render_key: None,
             scroll_to_position: None,
@@ -117,7 +122,7 @@ impl XlsxViewerApp {
             search_generation: 0,
             search_in_progress: false,
             last_searched_query: String::new(),
-            zoom: 1.0,
+            zoom: 1.2,
             zoom_preview: None,
             tab_layout: None,
             tab_font_change_pass: None,
@@ -134,12 +139,6 @@ impl XlsxViewerApp {
             selection: None,
             selection_generation: 0,
             copy_feedback_until: None,
-        }
-    }
-
-    fn ensure_worker(&mut self, ctx: &egui::Context) {
-        if self.worker.is_none() && matches!(self.status, ViewerStatus::Opening) {
-            self.worker = Some(XlsxRenderWorker::spawn(self.file_path.clone(), ctx.clone()));
         }
     }
 
@@ -169,11 +168,14 @@ impl XlsxViewerApp {
                 WorkerEvent::Rendered {
                     generation,
                     key,
+                    geometry,
                     pixels,
                 } => {
                     self.finish_render_request(generation);
-                    if self.latest_render_key == Some(key) {
-                        self.accept_rendered_pixels(ctx, key, pixels);
+                    if self.latest_render_key.is_some_and(|visible| {
+                        prefetch::useful(key, visible, self.texture.as_ref().map(|t| t.key))
+                    }) {
+                        self.accept_rendered_pixels(ctx, key, geometry, pixels);
                     }
                 }
                 WorkerEvent::RenderFailed {
@@ -184,6 +186,11 @@ impl XlsxViewerApp {
                     self.finish_render_request(generation);
                     if self.latest_render_key == Some(key) {
                         self.render_error = Some((key, error));
+                    } else if self.latest_render_key.is_some_and(|visible| {
+                        visible.sheet_index == key.sheet_index && visible.zoom == key.zoom
+                    }) {
+                        // If the extra area cannot render, retry only the visible cells.
+                        self.prefetch_disabled = true;
                     }
                 }
                 WorkerEvent::SearchCompleted {
@@ -205,6 +212,7 @@ impl XlsxViewerApp {
         &mut self,
         ctx: &egui::Context,
         key: RenderKey,
+        geometry: betteroffice_xlsx::GridGeometry,
         pixels: Vec<XlsxViewportTile>,
     ) {
         let tiles = pixels
@@ -227,7 +235,11 @@ impl XlsxViewerApp {
                 }
             })
             .collect();
-        self.texture = Some(RenderedTexture { tiles, key });
+        self.texture = Some(RenderedTexture {
+            tiles,
+            key,
+            geometry,
+        });
         self.render_error = None;
     }
 
@@ -347,6 +359,7 @@ impl XlsxViewerApp {
 
         self.sheet_request_generation = generation;
         self.selected_sheet = sheet_index;
+        self.prefetch_disabled = false;
         self.sheet_info = None;
         self.scroll_to_position = None;
         self.pending_search_navigation = None;
@@ -441,7 +454,6 @@ impl eframe::App for XlsxViewerApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
-        self.ensure_worker(ctx);
         self.poll_worker(ctx);
         self.run_idle_working_set_trim(ctx);
     }

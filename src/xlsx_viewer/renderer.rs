@@ -1,13 +1,19 @@
 use std::path::Path;
 
 use betteroffice_xlsx::{
-    CellRef, Error as XlsxError, GridGeometry, RenderedPng, SheetId, SheetInfo, Viewport, Workbook,
+    CellRef, Error as XlsxError, GridGeometry, SheetId, SheetInfo, Viewport, Workbook,
     MAX_PIXMAP_DIM, MAX_PIXMAP_PIXELS,
 };
 use rust_i18n::t;
 
 pub(super) struct OpenedWorkbook {
     pub sheet_info: SheetInfo,
+}
+
+struct Raster {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
 }
 
 pub(super) struct XlsxViewportTile {
@@ -93,7 +99,7 @@ impl XlsxRenderer {
         &self,
         sheet_index: usize,
         viewport: Viewport,
-    ) -> Result<Vec<XlsxViewportTile>, String> {
+    ) -> Result<(GridGeometry, Vec<XlsxViewportTile>), String> {
         let sheet = SheetId(sheet_index as u32);
         let sheet_ref = self
             .workbook
@@ -105,12 +111,13 @@ impl XlsxRenderer {
             .map_or((0, 0), |pane| (pane.rows, pane.cols));
         let frozen_width = geometry.col_x(frozen_cols).min(viewport.width).max(0.0);
         let frozen_height = geometry.row_y(frozen_rows).min(viewport.height).max(0.0);
-        render_viewport_tiles(viewport, frozen_width, frozen_height, |viewport| {
+        let tiles = render_viewport_tiles(viewport, frozen_width, frozen_height, |viewport| {
             self.render_tile(sheet, viewport)
-        })
+        })?;
+        Ok((geometry, tiles))
     }
 
-    fn render_tile(&self, sheet: SheetId, viewport: Viewport) -> Result<RenderedPng, XlsxError> {
+    fn render_tile(&self, sheet: SheetId, viewport: Viewport) -> Result<Raster, XlsxError> {
         let mut display_list = self.workbook.display_list_for(sheet, &viewport)?;
         super::text_wrap::wrap_display_list(&self.workbook, sheet, &mut display_list);
 
@@ -131,9 +138,9 @@ impl XlsxRenderer {
             });
         }
 
-        let bytes = xlsx_raster::render_png(&display_list).map_err(XlsxError::Raster)?;
-        Ok(RenderedPng {
-            bytes,
+        let rgba = xlsx_raster::render_rgba(&display_list).map_err(XlsxError::Raster)?;
+        Ok(Raster {
+            rgba,
             width,
             height,
         })
@@ -243,7 +250,7 @@ struct ViewportTiler<'a, F> {
 
 impl<F> ViewportTiler<'_, F>
 where
-    F: FnMut(Viewport) -> Result<RenderedPng, XlsxError>,
+    F: FnMut(Viewport) -> Result<Raster, XlsxError>,
 {
     fn render_body(&mut self, body: BodyViewport) -> Result<(), String> {
         if self.attempts >= MAX_VIEWPORT_RENDER_ATTEMPTS || self.tiles.len() >= MAX_VIEWPORT_TILES {
@@ -277,19 +284,15 @@ where
             Err(error) => return Err(t!("xlsxviewer.render_failed", error = error).to_string()),
         };
 
-        let rgba = image::load_from_memory(&rendered.bytes)
-            .map_err(|error| t!("xlsxviewer.render_failed", error = error).to_string())?
-            .into_rgba8();
-        let (width, height) = rgba.dimensions();
         self.tiles.push(XlsxViewportTile {
             viewport,
             body_offset_x: body.offset_x,
             body_offset_y: body.offset_y,
             frozen_width: body.frozen_width,
             frozen_height: body.frozen_height,
-            width: width as usize,
-            height: height as usize,
-            rgba: rgba.into_raw(),
+            width: rendered.width as usize,
+            height: rendered.height as usize,
+            rgba: rendered.rgba,
         });
         Ok(())
     }
@@ -299,7 +302,7 @@ fn render_viewport_tiles(
     viewport: Viewport,
     frozen_width: f32,
     frozen_height: f32,
-    mut render: impl FnMut(Viewport) -> Result<RenderedPng, XlsxError>,
+    mut render: impl FnMut(Viewport) -> Result<Raster, XlsxError>,
 ) -> Result<Vec<XlsxViewportTile>, String> {
     let frozen_width = frozen_width.min(viewport.width).max(0.0);
     let frozen_height = frozen_height.min(viewport.height).max(0.0);
@@ -500,7 +503,7 @@ pub(super) mod tests {
         assert_eq!(opened.sheet_info.sheet_names, ["Summary", "Details"]);
         assert_eq!(opened.sheet_info.active_sheet.0, 0);
 
-        let tiles = renderer
+        let (_, tiles) = renderer
             .render_viewport(
                 0,
                 Viewport {
@@ -534,6 +537,40 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn direct_pixels_match_png_on_first_viewport() {
+        use std::time::Instant;
+        let source = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(source.path(), synthetic_xlsx()).unwrap();
+        let start = Instant::now();
+        let (renderer, opened) = XlsxRenderer::open(source.path()).unwrap();
+        let sheet = opened.sheet_info.active_sheet;
+        let viewport = Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 960.0,
+            height: 600.0,
+        };
+        let mut list = renderer
+            .workbook
+            .display_list_for(sheet, &viewport)
+            .unwrap();
+        super::super::text_wrap::wrap_display_list(&renderer.workbook, sheet, &mut list);
+        let setup = start.elapsed();
+        let start = Instant::now();
+        let rgba = xlsx_raster::render_rgba(&list).unwrap();
+        let direct = start.elapsed();
+        let start = Instant::now();
+        let png = xlsx_raster::render_png(&list).unwrap();
+        let decoded = image::load_from_memory(&png).unwrap().into_rgba8();
+        eprintln!(
+            "open and layout: {setup:?}, RGBA: {direct:?}, PNG round trip: {:?}",
+            start.elapsed()
+        );
+        assert_eq!(decoded.dimensions(), (960, 600));
+        assert!(decoded.as_raw() == &rgba);
+    }
+
+    #[test]
     fn splits_viewports_that_exceed_the_display_cell_cap() {
         let viewport = Viewport {
             x: 0.0,
@@ -543,15 +580,6 @@ pub(super) mod tests {
         };
         let frozen_width = 80.0;
         let frozen_height = 40.0;
-        let mut encoded_png = Cursor::new(Vec::new());
-        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
-            1,
-            1,
-            image::Rgba([255, 255, 255, 255]),
-        ))
-        .write_to(&mut encoded_png, image::ImageFormat::Png)
-        .unwrap();
-        let png = encoded_png.into_inner();
         let mut render_calls = 0;
 
         let tiles = render_viewport_tiles(viewport, frozen_width, frozen_height, |tile| {
@@ -563,8 +591,8 @@ pub(super) mod tests {
                     max: betteroffice_xlsx::MAX_DISPLAY_CELLS,
                 })
             } else {
-                Ok(betteroffice_xlsx::RenderedPng {
-                    bytes: png.clone(),
+                Ok(super::Raster {
+                    rgba: vec![255; 4],
                     width: 1,
                     height: 1,
                 })
