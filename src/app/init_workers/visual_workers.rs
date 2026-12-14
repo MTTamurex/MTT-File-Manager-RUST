@@ -46,7 +46,8 @@ pub(in crate::app) fn spawn_async_font_loader(
     let (font_tx, font_rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut fonts = font_definitions_with_embedded_icons();
-        crate::ui::fonts::install_system_fonts(&mut fonts);
+        crate::ui::fonts::install_manager_fonts(&mut fonts);
+        crate::app::ImageViewerApp::trace_startup_memory("fallbacks-loaded");
         let _ = font_tx.send(crate::ui::fonts::selection::LoadedFonts::load(
             fonts, selected,
         ));

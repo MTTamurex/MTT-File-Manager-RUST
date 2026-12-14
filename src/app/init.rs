@@ -179,6 +179,7 @@ impl ImageViewerApp {
             drive_info_rx,
             custom_folder_icon,
         } = bootstrap_app(&ctx);
+        Self::trace_startup_memory("bootstrap-ready");
 
         let mut startup_folder_path = startup_folder.and_then(|folder| {
             validate_requested_folder(folder)

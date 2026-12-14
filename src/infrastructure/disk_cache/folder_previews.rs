@@ -38,7 +38,7 @@ fn resize_rgba_to_width(
     let img: ImageBuffer<Rgba<u8>, Vec<u8>> = ImageBuffer::from_raw(width, height, rgba_data)?;
     let resized = DynamicImage::ImageRgba8(img)
         .resize(target_width, u32::MAX, imageops::FilterType::CatmullRom)
-        .to_rgba8();
+        .into_rgba8();
     let (w, h) = (resized.width(), resized.height());
     Some((resized.into_raw(), w, h))
 }
@@ -184,12 +184,13 @@ impl ThumbnailDiskCache {
                 return None;
             }
         };
-        let rgba = decoded.to_image().to_rgba8();
-        let (w, h) = (rgba.width(), rgba.height());
+        let (w, h) = (decoded.width(), decoded.height());
         if w < bucket_size {
             return None;
         }
 
+        let rgba = decoded.to_image().into_rgba8();
+        drop(decoded);
         let (rgba_data, w, h) = resize_rgba_to_width(rgba.into_raw(), w, h, bucket_size)?;
         Some(FolderPreviewSnapshot {
             pixels: rgba_data,

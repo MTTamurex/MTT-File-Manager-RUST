@@ -1,6 +1,20 @@
 use super::*;
 
 #[test]
+fn opaque_upload_shares_cache_pixels_but_transparency_keeps_straight_alpha_on_disk() {
+    let original = Arc::new(vec![10, 20, 30, 255, 100, 80, 60, 255]);
+    let mut upload = Arc::clone(&original);
+    premultiply_upload(&mut upload);
+    assert!(Arc::ptr_eq(&original, &upload));
+
+    let original = Arc::new(vec![10, 20, 30, 255, 100, 80, 60, 128, 1, 2, 3, 0]);
+    let mut upload = Arc::clone(&original);
+    premultiply_upload(&mut upload);
+    assert_eq!(&upload[..], &[10, 20, 30, 255, 50, 40, 30, 128, 0, 0, 0, 0]);
+    assert_eq!(&original[4..], &[100, 80, 60, 128, 1, 2, 3, 0]);
+}
+
+#[test]
 fn existing_video_cache_hit_skips_source_io_and_both_extractors() {
     let directory = tempfile::tempdir().unwrap();
     let cache_dir = directory.path().join("cache");

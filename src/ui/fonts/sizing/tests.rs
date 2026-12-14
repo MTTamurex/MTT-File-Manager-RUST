@@ -45,6 +45,24 @@ fn sample_metrics(fonts: egui::FontDefinitions) -> (f32, f32) {
     result
 }
 
+#[cfg(windows)]
+#[test]
+fn scaled_manager_fallbacks_share_bytes_and_keep_independent_metrics() {
+    let mut fonts = egui::FontDefinitions::default();
+    crate::ui::fonts::install_manager_fonts(&mut fonts);
+    let Some(original) = fonts.font_data.get("segoe_ui").cloned() else {
+        return;
+    };
+    let before = sample_metrics(fonts.clone());
+    apply(&mut fonts, 1.25);
+    let scaled = &fonts.font_data["scaled_ui_segoe_ui"];
+    assert_eq!(scaled.font.as_ptr(), original.font.as_ptr());
+    assert_eq!(original.tweak.scale, 1.0);
+    assert_eq!(scaled.tweak.scale, 1.25);
+    let after = sample_metrics(fonts);
+    assert!(after.0 > before.0 && after.1 > before.1);
+}
+
 #[test]
 fn scaling_changes_real_layout_metrics_and_preserves_icon_and_monospace_data() {
     let mut fonts = egui::FontDefinitions::default();

@@ -22,9 +22,21 @@ pub fn resize_to_bucket(
     height: u32,
     max_dim: u32,
 ) -> (Vec<u8>, u32, u32) {
+    let (source, resized) = resize_preserving_source(rgba_data, width, height, max_dim);
+    resized.unwrap_or((source, width, height))
+}
+
+/// Keep the original allocation for the disk writer even when the UI needs
+/// a smaller bucket. A missing second buffer means the source is reusable.
+pub(crate) fn resize_preserving_source(
+    rgba_data: Vec<u8>,
+    width: u32,
+    height: u32,
+    max_dim: u32,
+) -> (Vec<u8>, Option<(Vec<u8>, u32, u32)>) {
     // If already small enough, return as-is
     if width <= max_dim && height <= max_dim {
-        return (rgba_data, width, height);
+        return (rgba_data, None);
     }
 
     // Calculate new size preserving aspect ratio
@@ -39,7 +51,7 @@ pub fn resize_to_bucket(
         .checked_mul(height as usize)
         .and_then(|n| n.checked_mul(4))
     else {
-        return (rgba_data, width, height); // dimensions overflow, return unchanged
+        return (rgba_data, None); // dimensions overflow, return unchanged
     };
 
     if rgba_data.len() >= min_len {
@@ -54,11 +66,11 @@ pub fn resize_to_bucket(
         let rgba = resized.into_rgba8();
         let w = rgba.width();
         let h = rgba.height();
-        return (rgba.into_vec(), w, h);
+        return (dynamic.into_bytes(), Some((rgba.into_vec(), w, h)));
     }
 
     // Fallback: return original if resize fails or size is incorrect
-    (rgba_data, width, height)
+    (rgba_data, None)
 }
 
 #[cfg(test)]
@@ -82,6 +94,18 @@ mod tests {
         assert_eq!(w, 100);
         assert_eq!(h, 100);
         assert_eq!(result.len(), data.len());
+    }
+
+    #[test]
+    fn lower_upload_bucket_preserves_the_original_cache_allocation() {
+        let pixels = [32, 80, 110, 255].repeat(512 * 256);
+        let original = pixels.as_ptr();
+        let (source, upload) = resize_preserving_source(pixels, 512, 256, 256);
+        assert_eq!(source.as_ptr(), original);
+        assert_eq!(source.len(), 512 * 256 * 4);
+        let (pixels, w, h) = upload.unwrap();
+        assert_eq!((w, h), (256, 128));
+        assert_eq!(pixels.len(), 256 * 128 * 4);
     }
 
     #[test]

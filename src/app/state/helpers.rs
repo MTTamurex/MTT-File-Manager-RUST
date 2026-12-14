@@ -16,6 +16,8 @@ use crate::workers::thumbnail::processing::get_bucket_size;
 use super::ImageViewerApp;
 
 pub(super) mod file_operation_memory;
+#[cfg(all(test, windows))]
+mod font_memory_tests;
 mod idle_memory_trim;
 mod inactive_thumbnail_release;
 mod post_trim_present;
@@ -101,6 +103,21 @@ fn memory_trace_enabled() -> bool {
             })
             .unwrap_or(false)
     })
+}
+
+impl ImageViewerApp {
+    pub fn trace_startup_memory(stage: &'static str) {
+        if memory_trace_enabled() {
+            if let Some(snapshot) = current_process_memory_snapshot() {
+                log::info!(
+                    "[MEM-TRACE:{stage}] t_ms={} private={:.1}MiB ws={:.1}MiB",
+                    crate::app::startup_timeline::elapsed_ms(),
+                    bytes_to_mb(snapshot.private_usage_bytes),
+                    bytes_to_mb(snapshot.working_set_bytes),
+                );
+            }
+        }
+    }
 }
 
 fn frame_gap_trace_enabled() -> bool {

@@ -9,15 +9,19 @@ use crate::infrastructure::windows::mpeg_ts::has_ts_extension;
 use crate::workers::thumbnail::extraction::{
     generate_thumbnail_hybrid_cancellable, ThumbnailExtractionOutcome,
 };
-use crate::workers::thumbnail::processing::resize::{get_bucket_size, resize_to_bucket};
+use crate::workers::thumbnail::processing::resize::{
+    get_bucket_size, resize_preserving_source, resize_to_bucket,
+};
 use crossbeam_channel::Sender;
 use eframe::egui;
 use image::ImageFormat;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use super::{Semaphore, ThumbnailCacheWriteRequest};
 
 const SLOW_WORKER_REQUEST_THRESHOLD: Duration = Duration::from_secs(2);
+type SharedThumbnail = (Arc<Vec<u8>>, u32, u32);
 
 #[cfg(test)]
 mod cache_compatibility_tests;
@@ -27,7 +31,7 @@ fn try_decode_latest_cache_entry(
     path: &std::path::Path,
     req_modified: u64,
     req_size: u32,
-) -> Option<(Vec<u8>, u32, u32)> {
+) -> Option<SharedThumbnail> {
     let entry = disk_cache.get_latest(path)?;
     let w = entry.width;
     let h = entry.height;
@@ -166,7 +170,7 @@ pub(super) fn process_thumbnail_request(
             req_priority,
             ThumbnailData {
                 path: path.clone(),
-                image_data: std::sync::Arc::new(data),
+                image_data: data,
                 width: w,
                 height: h,
                 generation: req_gen,
@@ -364,35 +368,36 @@ pub(super) fn process_thumbnail_request(
             match outcome {
                 ThumbnailExtractionOutcome::Success((raw_data, w, h)) => {
                     let extract_ms = extract_start.elapsed().as_millis();
-                    // Persist the high-resolution extraction; only the GPU-bound
-                    // copy is downscaled to the requested upload bucket.
+                    let resize_start = std::time::Instant::now();
+                    let (source, resized) = resize_preserving_source(raw_data, w, h, upload_bucket);
+                    let source = Arc::new(source);
+                    let upload = match resized {
+                        Some((pixels, width, height)) => (Arc::new(pixels), width, height),
+                        None => (Arc::clone(&source), w, h),
+                    };
+                    let resize_ms = resize_start.elapsed().as_millis();
                     cache_write_request = Some(ThumbnailCacheWriteRequest {
                         path: path.clone(),
                         modified,
                         requested_size: extract_bucket,
-                        data: raw_data.clone(),
+                        data: source,
                         width: w,
                         height: h,
                     });
-
-                    // Resize to bucket (frees RAM and optimizes GPU upload).
-                    let resize_start = std::time::Instant::now();
-                    let resized = resize_to_bucket(raw_data, w, h, upload_bucket);
-                    let resize_ms = resize_start.elapsed().as_millis();
 
                     diag_info(
                         "thumbnail_extraction",
                         "success",
                         &[
-                            field_u64("result_w", resized.1 as u64),
-                            field_u64("result_h", resized.2 as u64),
+                            field_u64("result_w", upload.1 as u64),
+                            field_u64("result_h", upload.2 as u64),
                             field_u64("req_bucket", upload_bucket as u64),
                             field_u64("extract_bucket", extract_bucket as u64),
                         ],
                     );
 
                     generated_thumbnail_perf = Some((extract_ms, resize_ms, w, h, upload_bucket));
-                    final_result = Some(resized);
+                    final_result = Some(upload);
                     request_outcome = "extracted";
                     clear_transient_failure(path);
                     crate::infrastructure::io_trace::record_source_extract();
@@ -449,14 +454,14 @@ pub(super) fn process_thumbnail_request(
     if permanently_failed {
         request_outcome = "permanent_failure";
     }
-    let (data, w, h) = final_result.unwrap_or_else(|| (Vec::new(), 0, 0));
+    let (data, w, h) = final_result.unwrap_or_default();
 
     send_thumbnail_result(
         tx,
         req_priority,
         ThumbnailData {
             path: path.clone(),
-            image_data: std::sync::Arc::new(data),
+            image_data: data,
             width: w,
             height: h,
             generation: req_gen,
@@ -594,10 +599,7 @@ fn send_thumbnail_result(
             data.height = 0;
             data.premultiplied = false;
         } else {
-            // Need mutable access to the inner Vec for in-place premultiplication.
-            // If the Arc has multiple references, we need to clone it first.
-            let rgba = std::sync::Arc::make_mut(&mut data.image_data);
-            crate::domain::thumbnail::premultiply_rgba_in_place(rgba);
+            premultiply_upload(&mut data.image_data);
             data.premultiplied = true;
         }
     }
@@ -607,22 +609,29 @@ fn send_thumbnail_result(
     let _ = tx.send(data);
 }
 
-fn decode_cache_entry(entry: ThumbnailCacheEntry, req_size: u32) -> Option<(Vec<u8>, u32, u32)> {
+fn premultiply_upload(pixels: &mut Arc<Vec<u8>>) {
+    use crate::domain::thumbnail::premultiply_rgba_in_place;
+    if let Some(unique) = Arc::get_mut(pixels) {
+        premultiply_rgba_in_place(unique);
+    } else if let Some(first) = pixels.as_chunks::<4>().0.iter().position(|p| p[3] != 255) {
+        // The disk writer needs straight alpha. Opaque pixels already match
+        // the GPU representation, so copy only if a pixel needs changing.
+        premultiply_rgba_in_place(&mut Arc::make_mut(pixels)[first * 4..]);
+    }
+}
+
+fn decode_cache_entry(entry: ThumbnailCacheEntry, req_size: u32) -> Option<SharedThumbnail> {
     if !cache_entry_satisfies_request(&entry, req_size) {
         return None;
     }
 
     let img = image::load_from_memory_with_format(&entry.data, ImageFormat::WebP).ok()?;
-    let rgba = img.to_rgba8();
+    let rgba = img.into_rgba8();
     let width = rgba.width();
     let height = rgba.height();
     let bucket_size = get_bucket_size(req_size);
-    Some(resize_to_bucket(
-        rgba.into_vec(),
-        width,
-        height,
-        bucket_size,
-    ))
+    let (pixels, w, h) = resize_to_bucket(rgba.into_vec(), width, height, bucket_size);
+    Some((Arc::new(pixels), w, h))
 }
 
 pub(super) fn cache_entry_satisfies_request(entry: &ThumbnailCacheEntry, req_size: u32) -> bool {

@@ -58,19 +58,20 @@ impl ThumbnailDiskCache {
                     ImageBuffer::from_raw(width, height, rgba_data.to_vec())
                         .ok_or("Failed to create image buffer")?;
                 let dynamic_img = DynamicImage::ImageRgba8(img);
-                let resized = dynamic_img.resize(
-                    MAX_THUMBNAIL_SIDE,
-                    MAX_THUMBNAIL_SIDE,
-                    image::imageops::FilterType::CatmullRom,
-                );
+                let resized = dynamic_img
+                    .resize(
+                        MAX_THUMBNAIL_SIDE,
+                        MAX_THUMBNAIL_SIDE,
+                        image::imageops::FilterType::CatmullRom,
+                    )
+                    .into_rgba8();
                 let (fw, fh) = (resized.width(), resized.height());
-                let has_real_alpha = rgba_has_non_opaque_pixels_nonstandard(&resized);
+                let has_real_alpha = rgba_has_non_opaque_pixels(&resized);
                 let webp_data = if has_real_alpha {
-                    let rgba_img = resized.to_rgba8();
-                    let encoder = webp::Encoder::from_rgba(&rgba_img, fw, fh);
+                    let encoder = webp::Encoder::from_rgba(&resized, fw, fh);
                     encoder.encode(85.0)
                 } else {
-                    let rgb_img = resized.to_rgb8();
+                    let rgb_img = rgba_to_rgb(&resized);
                     let encoder = webp::Encoder::from_rgb(&rgb_img, fw, fh);
                     encoder.encode(85.0)
                 };
@@ -93,7 +94,7 @@ impl ThumbnailDiskCache {
             params![
                 id,
                 path_str,
-                webp_data.to_vec(),
+                &webp_data[..],
                 mod_time,
                 now,
                 final_width as i64,
@@ -122,16 +123,6 @@ impl ThumbnailDiskCache {
 fn rgba_has_non_opaque_pixels(data: &[u8]) -> bool {
     // Alpha bytes are at offsets 3, 7, 11, ...
     data.iter().skip(3).step_by(4).any(|&a| a != 255)
-}
-
-/// Check if a DynamicImage has real transparency (non-opaque alpha).
-/// Used for the resize path where we already have a DynamicImage.
-fn rgba_has_non_opaque_pixels_nonstandard(img: &DynamicImage) -> bool {
-    if !img.color().has_alpha() {
-        return false;
-    }
-    let rgba = img.to_rgba8();
-    rgba.pixels().any(|p| p.0[3] != 255)
 }
 
 /// Convert RGBA buffer to RGB by stripping the alpha channel.

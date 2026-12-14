@@ -56,7 +56,7 @@ pub fn extract(
 
     match image::load(reader, format) {
         Ok(img) => {
-            let rgba = img.to_rgba8();
+            let rgba = img.into_rgba8();
             let width = rgba.width();
             let height = rgba.height();
             Some((rgba.into_vec(), width, height))

@@ -172,7 +172,7 @@ impl ThumbnailDiskCache {
                 "INSERT OR REPLACE INTO folder_preview_variants
                  (folder_path, data, width, height, bucket_size, format_version, created_at, source_fingerprint)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                params![path.to_string_lossy(), data.to_vec(), width, height, bucket, version, now, fingerprint],
+                params![path.to_string_lossy(), &data[..], width, height, bucket, version, now, fingerprint],
             )
             // Stored the same way as `thumbnails.path`, so clears can match them.
             .and_then(|_| match source.and_then(FolderPreviewSource::cover) {

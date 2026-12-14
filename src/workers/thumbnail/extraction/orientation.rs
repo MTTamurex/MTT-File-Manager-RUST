@@ -68,7 +68,7 @@ pub fn apply_orientation_to_rgba(
 
     let buffer = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width, height, rgba)
         .expect("validated RGBA dimensions should create an image buffer");
-    let rotated = apply_orientation(DynamicImage::ImageRgba8(buffer), orientation).to_rgba8();
+    let rotated = apply_orientation(DynamicImage::ImageRgba8(buffer), orientation).into_rgba8();
     let width = rotated.width();
     let height = rotated.height();
     (rotated.into_raw(), width, height)

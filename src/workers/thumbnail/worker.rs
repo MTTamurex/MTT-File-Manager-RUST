@@ -32,7 +32,7 @@ pub(super) struct ThumbnailCacheWriteRequest {
     path: PathBuf,
     modified: SystemTime,
     requested_size: u32,
-    data: Vec<u8>,
+    data: Arc<Vec<u8>>,
     width: u32,
     height: u32,
 }

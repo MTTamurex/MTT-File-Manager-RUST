@@ -250,18 +250,39 @@ fn native_options_for_renderer(
         .presentation_system = tuning.dx12_presentation_system();
     wgpu_setup.power_preference = eframe::wgpu::PowerPreference::None;
     wgpu_setup.native_adapter_selector = native_adapter_selector;
-    wgpu_setup.device_descriptor =
-        std::sync::Arc::new(move |_adapter| eframe::wgpu::DeviceDescriptor {
+    wgpu_setup.device_descriptor = std::sync::Arc::new(move |adapter| {
+        use eframe::wgpu::{Backend, DeviceType, MemoryHints};
+        let info = adapter.get_info();
+        let memory_hints = match (info.backend, info.device_type, tuning.memory_hints()) {
+            // Smaller heaps can be released independently after thumbnail churn.
+            // This controls allocation granularity, not total texture capacity.
+            (Backend::Dx12, DeviceType::DiscreteGpu, MemoryHints::MemoryUsage) => {
+                MemoryHints::Manual {
+                    suballocated_device_memory_block_size: (8 << 20)..(16 << 20),
+                }
+            }
+            (_, _, hints) => hints,
+        };
+        eframe::wgpu::DeviceDescriptor {
             label: Some("mtt-file-manager wgpu device"),
             required_features: eframe::wgpu::Features::default(),
             required_limits: eframe::wgpu::Limits {
                 max_texture_dimension_2d:
                     mtt_file_manager::gpu_backend::WGPU_REQUIRED_MAX_TEXTURE_DIMENSION_2D,
+                // DX12 allocates the entire descriptor heap at device creation.
+                // egui uses one resource view per texture; leave ample headroom
+                // over the two 1,500-entry caches for icons and in-flight frames.
+                max_non_sampler_bindings: if info.backend == Backend::Dx12 {
+                    65_536
+                } else {
+                    eframe::wgpu::Limits::default().max_non_sampler_bindings
+                },
                 ..eframe::wgpu::Limits::default()
             },
-            memory_hints: tuning.memory_hints(),
+            memory_hints,
             ..Default::default()
-        });
+        }
+    });
 
     eframe::NativeOptions {
         viewport,
@@ -292,6 +313,7 @@ fn run_main_app_attempt(
             options,
             Box::new(move |cc| {
                 app_started_in_creator.set(true);
+                ImageViewerApp::trace_startup_memory("graphics-ready");
                 log::info!(
                     "[STARTUP-TIMELINE] graphics ready, app init begins t_ms={}",
                     mtt_file_manager::app::startup_timeline::elapsed_ms()
@@ -734,6 +756,7 @@ fn main() -> eframe::Result<()> {
     log::info!("MTT File Manager starting");
     start_temporary_startup_priority_boost();
     // Load fonts while the GPU device and window are being created.
+    ImageViewerApp::trace_startup_memory("before-font-prefetch");
     mtt_file_manager::app::startup_font_prefetch::start(
         instance_prefs
             .get(mtt_file_manager::app::startup_font_prefetch::PREFERENCE_KEY)
