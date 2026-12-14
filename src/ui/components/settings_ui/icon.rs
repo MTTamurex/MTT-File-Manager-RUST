@@ -4,6 +4,7 @@
 use super::style::{ICON_TILE_RADIUS, ICON_TILE_SIZE, ROW_ICON_SIZE};
 use crate::domain::icon_area::IconArea;
 use crate::ui::theme;
+use crate::ui::video_overlay;
 use eframe::egui;
 
 /// Declares the icons as (pack SVG name, Remix Icon glyph for the Windows pack).
@@ -204,9 +205,17 @@ pub fn icon_toggle_button(
 ) -> egui::Response {
     const SIZE: f32 = 26.0;
     let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(SIZE), egui::Sense::click());
-    let response = response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(label);
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let tooltip_id = egui::Tooltip::next_tooltip_id(ui.ctx(), response.id);
+    let tooltip = video_overlay::without_shadow_if_needed(ui.ctx(), tooltip_id, || {
+        egui::Tooltip::for_enabled(&response).show(|ui| {
+            ui.set_max_width(ui.spacing().tooltip_width);
+            ui.label(label);
+        })
+    });
+    if let Some(tooltip) = tooltip {
+        video_overlay::register_rect(ui.ctx(), tooltip_id, tooltip.response.rect);
+    }
     if ui.is_rect_visible(rect) {
         let colors = theme::settings_colors(ui.ctx());
         let active = response.hovered() || response.has_focus();
@@ -263,5 +272,47 @@ mod tests {
             }
             assert!(names.contains(&icon.pack_name()), "{icon:?}");
         }
+    }
+
+    #[test]
+    fn toggle_tooltip_registers_its_overlap_with_native_video() {
+        let ctx = context_with_icon_font();
+        ctx.global_style_mut(|style| {
+            style.animation_time = 0.0;
+            style.interaction.tooltip_delay = 0.0;
+            style.interaction.show_tooltips_only_when_still = false;
+        });
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0));
+        let mut button_rect = egui::Rect::NOTHING;
+        let mut video_rect = egui::Rect::NOTHING;
+        for frame in 0..6 {
+            let events = if frame == 0 {
+                Vec::new()
+            } else {
+                vec![egui::Event::PointerMoved(button_rect.center())]
+            };
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(f64::from(frame)),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    video_overlay::begin_frame(&ctx);
+                    video_overlay::set_video_rect(&ctx, video_rect);
+                    button_rect =
+                        icon_toggle_button(ui, SettingsIcon::Table, false, "Compact rows").rect;
+                    video_overlay::finish_frame(&ctx);
+                },
+            );
+            video_rect = egui::Rect::from_min_max(
+                egui::pos2(screen.left(), button_rect.bottom()),
+                screen.max,
+            );
+        }
+        let overlays = video_overlay::current_rects(&ctx);
+        assert_eq!(overlays.len(), 1);
+        assert!(overlays[0].rect.intersect(video_rect).is_positive());
     }
 }
