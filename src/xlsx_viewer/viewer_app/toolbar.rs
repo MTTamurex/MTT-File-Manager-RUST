@@ -54,7 +54,7 @@ impl XlsxViewerApp {
 
     pub(super) fn show_toolbar(&mut self, root_ui: &mut egui::Ui) {
         document_viewer::toolbar(root_ui, "xlsx_toolbar", |ui| {
-            let can_copy = self.has_text_selection();
+            let can_copy = !self.selection.ranges.is_empty();
             let (icon, tooltip) = if can_copy
                 && self
                     .copy_feedback_until
@@ -86,6 +86,17 @@ impl XlsxViewerApp {
                 }
                 if response.clicked() {
                     self.toggle_search();
+                }
+                if let Some((until, error)) = &self.copy_error {
+                    if Instant::now() < *until {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(error).color(ui.visuals().error_fg_color),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(error);
+                    }
                 }
             });
         });

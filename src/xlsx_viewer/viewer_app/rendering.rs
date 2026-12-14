@@ -11,13 +11,16 @@ impl XlsxViewerApp {
                 && texture.key.zoom == key.zoom
                 && self.render_error.is_none()
             {
-                let delta = sheet_delta(texture.key, key);
-                let view = Viewport {
-                    x: texture.key.viewport.x - delta.x,
-                    y: texture.key.viewport.y - delta.y,
-                    ..key.viewport
-                };
-                super::headers::paint(ui, body.clip_rect().min, texture, view);
+                let view = displayed_key(texture.key, key).viewport;
+                if let Some(target) = super::headers::paint(
+                    ui,
+                    body.clip_rect().min,
+                    texture,
+                    view,
+                    &self.selection.ranges,
+                ) {
+                    self.select_target(ui.ctx(), target);
+                }
             }
         }
     }
@@ -147,7 +150,10 @@ impl XlsxViewerApp {
                         scale,
                     );
                 }
-                self.paint_search_highlights(ui, key, pixels_per_point);
+                // During a large scrollbar jump the previous image stays in place.
+                // Hit testing, highlights and headers must all use that image's coordinates.
+                let displayed = displayed_key(texture.key, key);
+                self.paint_search_highlights(ui, displayed, pixels_per_point);
                 let selection_response = ui.interact(
                     ui.max_rect().intersect(ui.clip_rect()),
                     ui.id().with(("xlsx_range_selection", key.sheet_index)),
@@ -161,7 +167,7 @@ impl XlsxViewerApp {
                 self.handle_sheet_selection(
                     ui,
                     &selection_response,
-                    key,
+                    displayed,
                     clip_origin,
                     pixels_per_point,
                     frozen_width,
@@ -233,6 +239,14 @@ impl XlsxViewerApp {
             self.render_error = None;
         }
     }
+}
+
+fn displayed_key(rendered: RenderKey, current: RenderKey) -> RenderKey {
+    let delta = sheet_delta(rendered, current);
+    let mut displayed = current;
+    displayed.viewport.x = rendered.viewport.x - delta.x;
+    displayed.viewport.y = rendered.viewport.y - delta.y;
+    displayed
 }
 
 fn sheet_delta(rendered_key: RenderKey, current_key: RenderKey) -> egui::Vec2 {
@@ -493,6 +507,7 @@ mod tests {
             ..rendered
         };
         assert_eq!(sheet_delta(rendered, current), egui::vec2(-40.0, -30.0),);
+        assert!(super::displayed_key(rendered, current) == current);
     }
 
     #[test]
@@ -516,6 +531,7 @@ mod tests {
             ..rendered
         };
         assert_eq!(sheet_delta(rendered, current), egui::Vec2::ZERO,);
+        assert!(super::displayed_key(rendered, current) == rendered);
     }
 
     #[test]

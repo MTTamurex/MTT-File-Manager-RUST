@@ -1,44 +1,46 @@
 use std::time::{Duration, Instant};
 
+use betteroffice_xlsx::{CellRange, CellRef, MAX_COLS, MAX_ROWS};
 use clipboard_win::{formats, Setter};
 use eframe::egui;
 use rust_i18n::t;
 
-use super::super::cell_selection::CellSelection;
-use super::super::renderer::XlsxCellBounds;
 use super::{RenderKey, XlsxViewerApp};
+use crate::infrastructure::windows_clipboard::{clipboard_sequence_number, open};
+
+mod ranges;
+pub(super) use ranges::SheetSelection;
+
+#[cfg(test)]
+mod interaction_tests;
 
 const COPY_FEEDBACK: Duration = Duration::from_millis(900);
 
-pub(super) struct DragSelection {
-    sheet_index: usize,
-    anchor: (f32, f32),
-    current: (f32, f32),
-    anchor_screen: egui::Pos2,
-    current_screen: egui::Pos2,
-}
-
-pub(super) struct SheetSelection {
-    sheet_index: usize,
-    bounds: XlsxCellBounds,
-    text: String,
-    frozen_width: f32,
-    frozen_height: f32,
-}
-
-impl From<CellSelection> for SheetSelection {
-    fn from(selection: CellSelection) -> Self {
-        Self {
-            sheet_index: selection.sheet_index,
-            bounds: selection.bounds,
-            text: selection.text,
-            frozen_width: selection.frozen_width,
-            frozen_height: selection.frozen_height,
-        }
-    }
-}
+pub(super) const GREEN: egui::Color32 = egui::Color32::from_rgb(16, 142, 84);
 
 impl XlsxViewerApp {
+    pub(super) fn clear_selection(&mut self) {
+        self.selection = SheetSelection::default();
+        self.selection_changed();
+    }
+
+    fn selection_changed(&mut self) {
+        self.selection_generation = self.selection_generation.wrapping_add(1);
+        self.copy_sequence = None;
+        self.copy_feedback_until = None;
+        self.copy_error = None;
+    }
+
+    pub(super) fn select_target(&mut self, ctx: &egui::Context, target: CellRange) {
+        ctx.memory_mut(|memory| memory.stop_text_input());
+        self.search_input_has_focus = false;
+        self.selection_changed();
+        self.selection.dragging = false;
+        self.selection
+            .select(target, ctx.input(|input| input.modifiers), &self.merges);
+        ctx.request_repaint();
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn handle_sheet_selection(
         &mut self,
@@ -50,65 +52,69 @@ impl XlsxViewerApp {
         frozen_width: f32,
         frozen_height: f32,
     ) {
-        if response.drag_started() {
-            ui.ctx().memory_mut(|memory| memory.stop_text_input());
-            self.search_input_has_focus = false;
-            if let Some(pos) = response.interact_pointer_pos() {
-                if let Some(point) = point_in_sheet(
-                    pos,
-                    ui.clip_rect(),
-                    key,
-                    self.zoom,
-                    pixels_per_point,
-                    frozen_width,
-                    frozen_height,
-                ) {
-                    self.selection_generation = self.selection_generation.wrapping_add(1);
-                    self.selection = None;
-                    self.copy_feedback_until = None;
-                    self.drag_selection = Some(DragSelection {
-                        sheet_index: key.sheet_index,
-                        anchor: point,
-                        current: point,
-                        anchor_screen: pos,
-                        current_screen: pos,
-                    });
-                }
+        let Some(texture) = &self.texture else { return };
+        let grid = &texture.geometry;
+        let scale = key.zoom / pixels_per_point.max(0.5);
+        let area = egui::Rect::from_min_size(
+            clip_origin,
+            egui::vec2(key.viewport.width, key.viewport.height) * scale,
+        )
+        .intersect(ui.clip_rect());
+        let cell_at = |pos: egui::Pos2| {
+            if !area.is_positive() || !area.contains(pos) {
+                return None;
             }
+            let (x, y) = point_in_sheet(
+                pos.min(egui::pos2(
+                    area.right().next_down(),
+                    area.bottom().next_down(),
+                )),
+                area,
+                key,
+                key.zoom,
+                pixels_per_point,
+                frozen_width,
+                frozen_height,
+            )?;
+            let cell = CellRef::new(
+                grid.row_at_y(y).min(MAX_ROWS - 1),
+                grid.col_at_x(x).min(MAX_COLS - 1),
+            );
+            Some(
+                self.merges
+                    .iter()
+                    .find(|merge| merge.contains(cell))
+                    .copied()
+                    .unwrap_or_else(|| CellRange::new(cell, cell)),
+            )
+        };
+        let started = response.drag_started_by(egui::PointerButton::Primary);
+        let current = response.interact_pointer_pos().and_then(|pos| {
+            if (started || self.selection.dragging) && area.is_positive() {
+                cell_at(area.clamp(pos))
+            } else {
+                cell_at(pos)
+            }
+        });
+        let first = if started {
+            ui.input(|input| input.pointer.press_origin())
+                .and_then(cell_at)
+        } else if response.clicked() {
+            current
+        } else {
+            None
+        };
+        if let Some(target) = first {
+            self.select_target(ui.ctx(), target);
+            self.selection.dragging = started;
         }
-
-        if let Some(pos) = response.interact_pointer_pos() {
-            if let Some(drag) = self.drag_selection.as_mut() {
-                if drag.sheet_index == key.sheet_index {
-                    if let Some(point) = point_in_sheet(
-                        pos,
-                        ui.clip_rect(),
-                        key,
-                        self.zoom,
-                        pixels_per_point,
-                        frozen_width,
-                        frozen_height,
-                    ) {
-                        drag.current = point;
-                        drag.current_screen = pos;
-                    }
-                }
+        if self.selection.dragging {
+            if current.is_some_and(|target| self.selection.extend(target, &self.merges)) {
+                self.selection_changed();
             }
-        }
-
-        if response.drag_stopped() {
-            if let Some(drag) = self.drag_selection.take() {
-                if drag.sheet_index == key.sheet_index {
-                    self.request_range_selection(key.sheet_index, drag.anchor, drag.current);
-                }
+            if response.drag_stopped() || !ui.input(|input| input.pointer.primary_down()) {
+                self.selection.dragging = false;
             }
-        } else if response.clicked() && !response.dragged() {
-            ui.ctx().memory_mut(|memory| memory.stop_text_input());
-            self.search_input_has_focus = false;
-            self.selection_generation = self.selection_generation.wrapping_add(1);
-            self.drag_selection = None;
-            self.selection = None;
-            self.copy_feedback_until = None;
         }
 
         self.paint_sheet_selection(
@@ -121,22 +127,15 @@ impl XlsxViewerApp {
         );
     }
 
-    fn request_range_selection(&mut self, sheet_index: usize, start: (f32, f32), end: (f32, f32)) {
-        self.selection_generation = self.selection_generation.wrapping_add(1);
-        let generation = self.selection_generation;
-        let requested = self.worker.as_ref().is_some_and(|worker| {
-            worker.request_range_selection(generation, sheet_index, start, end)
-        });
-        if !requested {
-            log::warn!("[XLSX-VIEWER] could not queue selected range for copying");
-        }
-    }
-
     pub(super) fn handle_selection_shortcuts(&mut self, ctx: &egui::Context) {
-        if !self.has_text_selection()
+        if self.selection.ranges.is_empty()
             || self.search_input_has_focus
             || (self.search_active && self.search_input_focus_requested)
         {
+            return;
+        }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.clear_selection();
             return;
         }
         let should_copy = ctx.input_mut(|input| {
@@ -156,21 +155,14 @@ impl XlsxViewerApp {
         }
     }
 
-    pub(super) fn has_text_selection(&self) -> bool {
-        self.selection
-            .as_ref()
-            .is_some_and(|selection| !selection.text.is_empty())
-    }
-
-    fn copy_selected_text(&self) -> Result<(), String> {
-        let text = self
-            .selection
-            .as_ref()
-            .filter(|selection| !selection.text.is_empty())
-            .map(|selection| &selection.text)
-            .ok_or_else(|| t!("xlsxviewer.selection_missing").to_string())?;
-        if let Ok(_clipboard) = crate::infrastructure::windows_clipboard::open::open(3) {
-            if formats::Unicode.write_clipboard(text).is_ok() {
+    fn copy_selected_text(text: &str, expected: Option<u32>) -> Result<(), String> {
+        if let Ok(_clipboard) = open::open(3) {
+            // The render worker may have been busy when Ctrl+C was pressed.
+            // Check under the clipboard lock so a newer copy always wins.
+            if clipboard_sequence_number() != expected {
+                return Err(t!("operations.error_clipboard").to_string());
+            }
+            if formats::Unicode.write_clipboard(&text).is_ok() {
                 return Ok(());
             }
         }
@@ -178,11 +170,34 @@ impl XlsxViewerApp {
     }
 
     pub(super) fn copy_selection_with_feedback(&mut self, ctx: &egui::Context) {
-        self.update_copy_feedback(ctx, self.copy_selected_text());
+        self.selection_generation = self.selection_generation.wrapping_add(1);
+        self.copy_feedback_until = None;
+        self.copy_error = None;
+        self.copy_sequence = clipboard_sequence_number();
+        let sent = self.worker.as_ref().is_some_and(|worker| {
+            worker.request_copy(
+                self.selection_generation,
+                self.selected_sheet,
+                self.selection.ranges.clone(),
+            )
+        });
+        if !sent {
+            self.copy_sequence = None;
+            self.update_copy_feedback(ctx, Err(t!("operations.error_clipboard").to_string()));
+        }
+    }
+
+    pub(super) fn finish_copy(&mut self, ctx: &egui::Context, result: Result<String, String>) {
+        let expected = self.copy_sequence.take();
+        self.update_copy_feedback(
+            ctx,
+            result.and_then(|text| Self::copy_selected_text(&text, expected)),
+        );
     }
 
     pub(super) fn update_copy_feedback(&mut self, ctx: &egui::Context, result: Result<(), String>) {
         self.copy_feedback_until = None;
+        self.copy_error = None;
         match result {
             Ok(()) => {
                 self.copy_feedback_until = Some(Instant::now() + COPY_FEEDBACK);
@@ -190,8 +205,10 @@ impl XlsxViewerApp {
                 ctx.request_repaint_after(COPY_FEEDBACK);
             }
             Err(error) => {
+                let duration = Duration::from_secs(3);
+                self.copy_error = Some((Instant::now() + duration, error));
                 ctx.request_repaint();
-                log::warn!("[XLSX-VIEWER] copy selection failed: {error}");
+                ctx.request_repaint_after(duration);
             }
         }
     }
@@ -206,49 +223,34 @@ impl XlsxViewerApp {
         frozen_height: f32,
     ) {
         let painter = ui.painter();
-        if let Some(drag) = self
-            .drag_selection
-            .as_ref()
-            .filter(|drag| drag.sheet_index == key.sheet_index)
-        {
-            let rect = egui::Rect::from_two_pos(drag.anchor_screen, drag.current_screen)
-                .intersect(ui.clip_rect());
-            if rect.is_positive() {
-                paint_selection(painter, rect);
-            }
-        }
-
-        let Some(selection) = self
-            .selection
-            .as_ref()
-            .filter(|selection| selection.sheet_index == key.sheet_index)
-        else {
-            return;
-        };
+        let Some(texture) = &self.texture else { return };
+        let grid = &texture.geometry;
         let scale = self.zoom / pixels_per_point.max(0.5);
-        let x_segments = visible_axis_segments(
-            selection.bounds.left,
-            selection.bounds.right,
-            selection.frozen_width.max(frozen_width),
-            key.viewport.x,
-            ui.clip_rect().width() / scale,
-        );
-        let y_segments = visible_axis_segments(
-            selection.bounds.top,
-            selection.bounds.bottom,
-            selection.frozen_height.max(frozen_height),
-            key.viewport.y,
-            ui.clip_rect().height() / scale,
-        );
-        for (left, right) in &x_segments {
-            for (top, bottom) in &y_segments {
-                let rect = egui::Rect::from_min_max(
-                    clip_origin + egui::vec2(left * scale, top * scale),
-                    clip_origin + egui::vec2(right * scale, bottom * scale),
-                )
-                .intersect(ui.clip_rect());
-                if rect.is_positive() {
-                    paint_selection(painter, rect);
+        for selection in &self.selection.ranges {
+            let x_segments = visible_axis_segments(
+                grid.col_x(selection.start.col),
+                grid.col_x(selection.end.col + 1),
+                frozen_width,
+                key.viewport.x,
+                key.viewport.width,
+            );
+            let y_segments = visible_axis_segments(
+                grid.row_y(selection.start.row),
+                grid.row_y(selection.end.row + 1),
+                frozen_height,
+                key.viewport.y,
+                key.viewport.height,
+            );
+            for (left, right) in &x_segments {
+                for (top, bottom) in &y_segments {
+                    let rect = egui::Rect::from_min_max(
+                        clip_origin + egui::vec2(left * scale, top * scale),
+                        clip_origin + egui::vec2(right * scale, bottom * scale),
+                    )
+                    .intersect(ui.clip_rect());
+                    if rect.is_positive() {
+                        paint_selection(painter, rect);
+                    }
                 }
             }
         }
@@ -311,12 +313,11 @@ fn visible_axis_segments(
 }
 
 fn paint_selection(painter: &egui::Painter, rect: egui::Rect) {
-    let accent = crate::ui::theme::settings_colors(painter.ctx()).accent;
     painter.rect(
         rect,
         1.0,
-        accent.gamma_multiply(0.14),
-        egui::Stroke::new(1.5, accent),
+        GREEN.gamma_multiply(0.14),
+        egui::Stroke::new(2.0, GREEN),
         egui::StrokeKind::Inside,
     );
 }

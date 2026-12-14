@@ -8,6 +8,19 @@ use rust_i18n::t;
 
 pub(super) struct OpenedWorkbook {
     pub sheet_info: SheetInfo,
+    pub merges: Vec<betteroffice_xlsx::CellRange>,
+}
+
+impl OpenedWorkbook {
+    fn active(workbook: &Workbook, sheet_info: SheetInfo) -> Result<Self, String> {
+        let sheet = workbook
+            .sheet(sheet_info.active_sheet)
+            .map_err(|error| t!("xlsxviewer.sheet_open_failed", error = error).to_string())?;
+        Ok(Self {
+            sheet_info,
+            merges: sheet.merges.clone(),
+        })
+    }
 }
 
 struct Raster {
@@ -80,19 +93,22 @@ impl XlsxRenderer {
             workbook,
             sheet_count: sheet_info.sheet_names.len(),
         };
-        Ok((renderer, OpenedWorkbook { sheet_info }))
+        let opened = OpenedWorkbook::active(&renderer.workbook, sheet_info)?;
+        Ok((renderer, opened))
     }
 
-    pub fn select_sheet(&mut self, sheet_index: usize) -> Result<SheetInfo, String> {
+    pub fn select_sheet(&mut self, sheet_index: usize) -> Result<OpenedWorkbook, String> {
         if sheet_index >= self.sheet_count {
             return Err(t!("xlsxviewer.sheet_unavailable").to_string());
         }
         self.workbook
             .set_active_sheet(SheetId(sheet_index as u32))
             .map_err(|error| t!("xlsxviewer.sheet_open_failed", error = error).to_string())?;
-        self.workbook
+        let info = self
+            .workbook
             .sheet_info()
-            .map_err(|error| t!("xlsxviewer.sheet_open_failed", error = error).to_string())
+            .map_err(|error| t!("xlsxviewer.sheet_open_failed", error = error).to_string())?;
+        OpenedWorkbook::active(&self.workbook, info)
     }
 
     pub fn render_viewport(
@@ -531,7 +547,7 @@ pub(super) mod tests {
         assert!(matches[0].address.contains("A1"));
         assert_eq!(matches[0].text, "Search needle");
 
-        let second_sheet = renderer.select_sheet(1).unwrap();
+        let second_sheet = renderer.select_sheet(1).unwrap().sheet_info;
         assert_eq!(second_sheet.active_sheet.0, 1);
         assert_eq!(second_sheet.sheet_names[1], "Details");
     }

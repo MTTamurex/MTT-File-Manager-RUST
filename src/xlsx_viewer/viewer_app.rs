@@ -20,7 +20,7 @@ mod selection;
 mod sheet_tabs;
 mod toolbar;
 
-use selection::{DragSelection, SheetSelection};
+use selection::SheetSelection;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct RenderKey {
@@ -58,6 +58,7 @@ pub(super) struct XlsxViewerApp {
     selected_sheet: usize,
     sheet_request_generation: u64,
     sheet_info: Option<betteroffice_xlsx::SheetInfo>,
+    merges: Vec<betteroffice_xlsx::CellRange>,
     texture: Option<RenderedTexture>,
     render_error: Option<(RenderKey, String)>,
     pending_render: Option<u64>,
@@ -88,10 +89,11 @@ pub(super) struct XlsxViewerApp {
     last_memory_trim_request: Instant,
     memory_trim_was_pending: bool,
     memory_activity_generation: Arc<AtomicU64>,
-    drag_selection: Option<DragSelection>,
-    selection: Option<SheetSelection>,
+    selection: SheetSelection,
     selection_generation: u64,
+    copy_sequence: Option<u32>,
     copy_feedback_until: Option<Instant>,
+    copy_error: Option<(Instant, String)>,
 }
 
 impl XlsxViewerApp {
@@ -105,6 +107,7 @@ impl XlsxViewerApp {
             selected_sheet: 0,
             sheet_request_generation: 0,
             sheet_info: None,
+            merges: Vec::new(),
             texture: None,
             render_error: None,
             pending_render: None,
@@ -135,10 +138,11 @@ impl XlsxViewerApp {
             last_memory_trim_request: now.checked_sub(Duration::from_secs(10)).unwrap_or(now),
             memory_trim_was_pending: true,
             memory_activity_generation: Arc::new(AtomicU64::new(0)),
-            drag_selection: None,
-            selection: None,
+            selection: SheetSelection::default(),
             selection_generation: 0,
+            copy_sequence: None,
             copy_feedback_until: None,
+            copy_error: None,
         }
     }
 
@@ -159,6 +163,7 @@ impl XlsxViewerApp {
                     self.tab_layout = None;
                     self.selected_sheet = opened.sheet_info.active_sheet.0 as usize;
                     self.sheet_info = Some(opened.sheet_info);
+                    self.merges = opened.merges;
                     self.scroll_to_position = Some(initial_scroll);
                     self.status = ViewerStatus::Ready;
                 }
@@ -198,11 +203,16 @@ impl XlsxViewerApp {
                     query,
                     matches,
                 } => self.accept_search_result(generation, query, matches),
-                WorkerEvent::RangeSelected {
+                WorkerEvent::CopyReady {
                     generation,
                     sheet_index,
                     result,
-                } => self.accept_range_selection(generation, sheet_index, result),
+                } => {
+                    if generation == self.selection_generation && sheet_index == self.selected_sheet
+                    {
+                        self.finish_copy(ctx, result);
+                    }
+                }
                 WorkerEvent::Failed(error) => self.status = ViewerStatus::Failed(error),
             }
         }
@@ -269,6 +279,7 @@ impl XlsxViewerApp {
             || (matches!(self.status, ViewerStatus::Ready) && self.sheet_info.is_none())
             || self.search_in_progress
             || self.pending_render.is_some()
+            || self.copy_sequence.is_some()
             || self.pending_search_navigation.is_some()
             || self
                 .worker
@@ -366,10 +377,7 @@ impl XlsxViewerApp {
         self.texture = None;
         self.render_error = None;
         self.latest_render_key = None;
-        self.selection_generation = self.selection_generation.wrapping_add(1);
-        self.drag_selection = None;
-        self.selection = None;
-        self.copy_feedback_until = None;
+        self.clear_selection();
     }
 
     pub(super) fn select_sheet_for_search(&mut self, match_result: &XlsxSearchMatch) -> bool {
@@ -388,34 +396,21 @@ impl XlsxViewerApp {
     fn accept_sheet_selection(
         &mut self,
         generation: u64,
-        result: Result<betteroffice_xlsx::SheetInfo, String>,
+        result: Result<super::renderer::OpenedWorkbook, String>,
     ) {
         if generation != self.sheet_request_generation {
             return;
         }
         let pending_position = self.pending_search_navigation.take();
         match result {
-            Ok(sheet_info) => {
+            Ok(opened) => {
+                let sheet_info = opened.sheet_info;
+                self.merges = opened.merges;
                 let initial_scroll = (sheet_info.initial_scroll_x, sheet_info.initial_scroll_y);
                 self.scroll_to_position = Some(pending_position.unwrap_or(initial_scroll));
                 self.sheet_info = Some(sheet_info);
             }
             Err(error) => self.status = ViewerStatus::Failed(error),
-        }
-    }
-
-    fn accept_range_selection(
-        &mut self,
-        generation: u64,
-        sheet_index: usize,
-        result: Result<super::cell_selection::CellSelection, String>,
-    ) {
-        if generation != self.selection_generation || sheet_index != self.selected_sheet {
-            return;
-        }
-        match result {
-            Ok(selection) => self.selection = Some(SheetSelection::from(selection)),
-            Err(error) => log::warn!("[XLSX-VIEWER] could not copy selected range: {error}"),
         }
     }
 

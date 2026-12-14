@@ -1,8 +1,8 @@
-use betteroffice_xlsx::{MAX_COLS, MAX_ROWS};
+use betteroffice_xlsx::{CellRange, CellRef, MAX_COLS, MAX_ROWS};
 use eframe::egui::{self, pos2, vec2, Rect};
 use xlsx_model::addr::col_to_letters;
 
-use super::RenderedTexture;
+use super::{selection::GREEN, RenderedTexture};
 
 #[cfg(test)]
 mod tests;
@@ -16,14 +16,14 @@ pub(super) fn sheet_body(ui: &mut egui::Ui) -> egui::Ui {
 }
 
 pub(super) fn paint(
-    ui: &egui::Ui,
+    ui: &mut egui::Ui,
     origin: egui::Pos2,
     texture: &RenderedTexture,
     view: betteroffice_xlsx::Viewport,
-) {
-    let Some(tile) = texture.tiles.first() else {
-        return;
-    };
+    ranges: &[CellRange],
+) -> Option<CellRange> {
+    let tile = texture.tiles.first()?;
+    let mut clicked = None;
     let grid = &texture.geometry;
     let scale = texture.key.zoom / ui.ctx().pixels_per_point();
     let outer = ui.available_rect_before_wrap();
@@ -79,6 +79,34 @@ pub(super) fn paint(
                     continue;
                 }
                 let cell = strip(a, b);
+                let hit = cell.intersect(pane);
+                if !hit.is_positive() {
+                    continue;
+                }
+                let response = ui.interact(
+                    hit,
+                    ui.id().with(("xlsx_header", columns, i)),
+                    egui::Sense::click(),
+                );
+                if response.clicked() {
+                    clicked = Some(if columns {
+                        CellRange::new(CellRef::new(0, i), CellRef::new(MAX_ROWS - 1, i))
+                    } else {
+                        CellRange::new(CellRef::new(i, 0), CellRef::new(i, MAX_COLS - 1))
+                    });
+                }
+                let selected = ranges.iter().any(|r| {
+                    if columns {
+                        (r.start.col..=r.end.col).contains(&i)
+                    } else {
+                        (r.start.row..=r.end.row).contains(&i)
+                    }
+                });
+                if selected {
+                    painter.rect_filled(cell, 0.0, GREEN.gamma_multiply(0.3));
+                } else if response.hovered() {
+                    painter.rect_filled(cell, 0.0, ui.visuals().widgets.hovered.weak_bg_fill);
+                }
                 painter.rect_stroke(
                     cell,
                     0.0,
@@ -101,4 +129,5 @@ pub(super) fn paint(
             }
         }
     }
+    clicked
 }

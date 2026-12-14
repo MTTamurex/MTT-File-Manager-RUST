@@ -233,9 +233,16 @@ fn a_loading_sheet_scrolls_to_the_latest_search_match() {
     found.scroll_position = (480.0, 160.0);
     assert!(app.select_sheet_for_search(&found));
 
-    app.accept_sheet_selection(1, Ok(sheet_info));
+    app.accept_sheet_selection(1, Ok(opened(sheet_info)));
     assert_eq!(app.scroll_to_position, Some((480.0, 160.0)));
     assert!(app.pending_search_navigation.is_none());
+}
+
+fn opened(sheet_info: SheetInfo) -> super::super::renderer::OpenedWorkbook {
+    super::super::renderer::OpenedWorkbook {
+        sheet_info,
+        merges: Vec::new(),
+    }
 }
 
 #[test]
@@ -246,16 +253,16 @@ fn stale_sheet_responses_leave_the_latest_selection_pending() {
     app.pending_search_navigation = Some((320.0, 100.0));
 
     // Returning to Sheet 1 produces two responses with the same sheet ID.
-    app.accept_sheet_selection(1, Ok(latest_info.clone()));
+    app.accept_sheet_selection(1, Ok(opened(latest_info.clone())));
     let mut other_info = latest_info.clone();
     other_info.active_sheet = SheetId(1);
-    app.accept_sheet_selection(2, Ok(other_info));
+    app.accept_sheet_selection(2, Ok(opened(other_info)));
     assert_eq!(app.selected_sheet, 0);
     assert!(app.sheet_info.is_none());
     assert_eq!(app.pending_search_navigation, Some((320.0, 100.0)));
     assert!(app.scroll_to_position.is_none());
 
-    app.accept_sheet_selection(3, Ok(latest_info));
+    app.accept_sheet_selection(3, Ok(opened(latest_info)));
     assert_eq!(app.sheet_info.unwrap().active_sheet, SheetId(0));
     assert_eq!(app.scroll_to_position, Some((320.0, 100.0)));
 }
@@ -378,12 +385,16 @@ fn paints_text(output: &egui::FullOutput, label: &str) -> bool {
 
 #[test]
 fn copying_failure_clears_the_previous_success() {
-    let ctx = egui::Context::default();
+    let ctx = crate::ui::components::settings_ui::context_with_icon_font();
     let mut app = ready_app();
     app.update_copy_feedback(&ctx, Ok(()));
     assert!(app.copy_feedback_until.is_some());
     app.update_copy_feedback(&ctx, Err("Test clipboard failure".to_owned()));
     assert!(app.copy_feedback_until.is_none());
+    let output = ctx.run_ui(Default::default(), |ui| app.show_toolbar(ui));
+    assert!(paints_text(&output, "Test clipboard failure"));
+    app.clear_selection();
+    assert!(app.copy_error.is_none());
 }
 
 #[test]

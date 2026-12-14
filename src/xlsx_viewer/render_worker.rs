@@ -10,7 +10,7 @@ pub(super) enum WorkerEvent {
     Opened(OpenedWorkbook),
     SheetSelectionCompleted {
         generation: u64,
-        result: Result<betteroffice_xlsx::SheetInfo, String>,
+        result: Result<OpenedWorkbook, String>,
     },
     Rendered {
         generation: u64,
@@ -28,10 +28,10 @@ pub(super) enum WorkerEvent {
         query: String,
         matches: Vec<XlsxSearchMatch>,
     },
-    RangeSelected {
+    CopyReady {
         generation: u64,
         sheet_index: usize,
-        result: Result<super::cell_selection::CellSelection, String>,
+        result: Result<String, String>,
     },
     Failed(String),
 }
@@ -49,11 +49,10 @@ enum WorkerRequest {
         generation: u64,
         query: String,
     },
-    SelectRange {
+    Copy {
         generation: u64,
         sheet_index: usize,
-        start: (f32, f32),
-        end: (f32, f32),
+        ranges: Vec<betteroffice_xlsx::CellRange>,
     },
 }
 
@@ -103,19 +102,17 @@ impl XlsxRenderWorker {
             .is_ok()
     }
 
-    pub fn request_range_selection(
+    pub fn request_copy(
         &self,
         generation: u64,
         sheet_index: usize,
-        start: (f32, f32),
-        end: (f32, f32),
+        ranges: Vec<betteroffice_xlsx::CellRange>,
     ) -> bool {
         self.request_tx
-            .try_send(WorkerRequest::SelectRange {
+            .try_send(WorkerRequest::Copy {
                 generation,
                 sheet_index,
-                start,
-                end,
+                ranges,
             })
             .is_ok()
     }
@@ -188,20 +185,14 @@ fn worker_loop(
                 matches: renderer.search(&query),
                 query,
             },
-            WorkerRequest::SelectRange {
+            WorkerRequest::Copy {
                 generation,
                 sheet_index,
-                start,
-                end,
-            } => WorkerEvent::RangeSelected {
+                ranges,
+            } => WorkerEvent::CopyReady {
                 generation,
                 sheet_index,
-                result: super::cell_selection::select_range(
-                    &renderer.workbook,
-                    sheet_index,
-                    start,
-                    end,
-                ),
+                result: super::cell_selection::copy_ranges(&renderer.workbook, sheet_index, ranges),
             },
         };
         if event_tx.send(event).is_err() {
