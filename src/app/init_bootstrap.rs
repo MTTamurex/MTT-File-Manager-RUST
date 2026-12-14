@@ -98,7 +98,6 @@ pub(in crate::app) struct AppBootstrap {
     pub(in crate::app) batch_size_tx: mpsc::Sender<crate::app::folder_size_state::BatchSizeRequest>,
     pub(in crate::app) batch_size_rx:
         mpsc::Receiver<crate::app::folder_size_state::BatchSizeResult>,
-    pub(in crate::app) batch_size_cancel: Arc<AtomicBool>,
     pub(in crate::app) batch_size_generation: Arc<AtomicU64>,
 
     pub(in crate::app) prefetch_tx: mpsc::Sender<crate::workers::prefetch_worker::PrefetchMessage>,
@@ -482,7 +481,7 @@ pub(in crate::app) fn bootstrap_app(ctx: &egui::Context) -> AppBootstrap {
     ) = spawn_file_operation_worker();
     let (folder_size_req_tx, folder_size_res_rx, folder_size_cancel, folder_size_latest_request_id) =
         spawn_folder_size_worker(ctx, copy_runtime.delete_activity.clone());
-    let (batch_size_tx, batch_size_rx, batch_size_cancel, batch_size_generation) =
+    let (batch_size_tx, batch_size_rx, batch_size_generation) =
         spawn_folder_size_batch_worker(ctx, copy_runtime.delete_activity.clone());
     log_bootstrap_step!("visual_and_size_workers");
     let (global_search_tx, global_search_res_rx) = spawn_global_search_worker(ctx);
@@ -561,7 +560,6 @@ pub(in crate::app) fn bootstrap_app(ctx: &egui::Context) -> AppBootstrap {
         folder_size_latest_request_id,
         batch_size_tx,
         batch_size_rx,
-        batch_size_cancel,
         batch_size_generation,
         prefetch_tx,
         idle_warmup_tx,

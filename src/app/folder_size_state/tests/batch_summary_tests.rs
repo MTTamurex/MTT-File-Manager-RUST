@@ -18,6 +18,74 @@ fn pending_summary() -> (FolderSizeState, BatchSizeResult) {
 }
 
 #[test]
+fn panel_promotes_a_queued_list_request_without_leaving_a_second_scan() {
+    let mut state = test_state();
+    let (batch_tx, batch_rx) = std::sync::mpsc::channel();
+    let (panel_tx, panel_rx) = std::sync::mpsc::channel();
+    state.batch_req_sender = batch_tx;
+    state.req_sender = panel_tx;
+    let path = PathBuf::from("folder");
+    assert!(state.enqueue_batch_size(path.clone()).unwrap());
+    assert!(state.request_panel_refresh(path.clone(), Instant::now()));
+    assert_eq!(panel_rx.try_recv().unwrap().folder_path, path);
+    let (_, _, _, job) = batch_rx.try_recv().unwrap();
+    assert!(!job.try_claim());
+    assert!(!state.batch_loading.contains(&path));
+    assert!(!state.batch_claims.contains_key(&path));
+    assert!(!state.enqueue_batch_size(path).unwrap());
+}
+
+#[test]
+fn running_list_scan_supplies_both_first_display_and_deferred_panel_refresh() {
+    for cached in [false, true] {
+        let mut state = test_state();
+        let (batch_tx, batch_rx) = std::sync::mpsc::channel();
+        let (panel_tx, panel_rx) = std::sync::mpsc::channel();
+        state.batch_req_sender = batch_tx;
+        state.req_sender = panel_tx;
+        let path = PathBuf::from("folder");
+        let now = Instant::now();
+        assert!(state.enqueue_batch_size(path.clone()).unwrap());
+        let (_, generation, epoch, job) = batch_rx.try_recv().unwrap();
+        assert!(job.try_claim());
+        if cached {
+            state.cache_completed_panel_summary(
+                path.clone(),
+                FolderContentSummary::complete(1, 1, 0),
+            );
+            state.release_panel_revalidation(&path, now);
+            state.refresh_visible_panel(&path, now, false);
+            assert!(state.panel_deferred_revalidation.contains_key(&path));
+            assert_eq!(state.panel_wake_delay(&path, now), None);
+        } else {
+            assert!(!state.request_panel_refresh(path.clone(), now));
+        }
+        assert_eq!(
+            state.next_request_timeout(now),
+            Some(FOLDER_SIZE_REQUEST_TIMEOUT)
+        );
+        let summary = FolderContentSummary::complete(100, 12, 3);
+        assert!(state.finish_batch_result(&BatchSizeResult {
+            folder_path: path.clone(),
+            summary: Some(summary),
+            complete: true,
+            cancelled: false,
+            service_failure: false,
+            request_epoch: epoch,
+            request_generation: generation,
+        }));
+        assert_eq!(
+            state.summary_for_panel_render(&path),
+            (Some(summary), false)
+        );
+        state.refresh_visible_panel(&path, now, false);
+        assert_eq!(state.next_request_timeout(now), None);
+        assert!(!state.panel_deferred_revalidation.contains_key(&path));
+        assert!(panel_rx.try_recv().is_err());
+    }
+}
+
+#[test]
 fn completed_batch_reuses_the_same_triplet_in_list_panel_and_export() {
     let (mut state, result) = pending_summary();
     let path = &result.folder_path;
@@ -110,8 +178,15 @@ fn failed_batch_does_not_turn_a_previous_summary_into_zero() {
 }
 
 #[test]
-fn reused_summaries_and_panel_retry_bookkeeping_remain_bounded() {
+fn unseen_batch_rows_do_not_evict_an_inspected_folder_or_its_retry() {
     let (mut state, mut result) = pending_summary();
+    let inspected = result.folder_path.clone();
+    assert!(state.finish_batch_result(&result));
+    assert_eq!(
+        state.summary_for_panel_render(&inspected),
+        (result.summary, false)
+    );
+    state.reschedule_panel_revalidation_if_stale(&inspected, Instant::now());
     for n in 0..100 {
         result.folder_path = PathBuf::from(format!("folder-{n}"));
         state.batch_loading.insert(result.folder_path.clone());
@@ -123,8 +198,12 @@ fn reused_summaries_and_panel_retry_bookkeeping_remain_bounded() {
     }
     assert_eq!(state.cache.len(), 8);
     assert_eq!(state.batch_cache.len(), 8);
-    assert_eq!(state.panel_stale_cache.len(), 8);
-    assert_eq!(state.panel_deferred_revalidation.len(), 8);
+    assert_eq!(state.panel_stale_cache.len(), 1);
+    assert!(state.panel_deferred_revalidation.contains_key(&inspected));
+    assert_eq!(
+        state.summary_for_panel_render(&inspected),
+        (result.summary, false)
+    );
 }
 
 #[test]
@@ -186,6 +265,10 @@ fn batch_reuse_does_not_cancel_the_usn_settling_revalidation() {
     let now = Instant::now();
     state.schedule_revalidation(path.clone(), now);
     assert!(state.finish_batch_result(&result));
+    assert_eq!(
+        state.summary_for_panel_render(path),
+        (result.summary, false)
+    );
     assert!(state.pending_revalidation.contains_key(path));
     assert!(state.export_size_snapshot().is_empty());
     let due = now + Duration::from_secs(3);
@@ -195,13 +278,12 @@ fn batch_reuse_does_not_cancel_the_usn_settling_revalidation() {
     );
     // Mirror the deferred invalidation: retain the display, schedule a fresh
     // panel query, and invalidate both usable caches and in-flight responses.
-    state.reschedule_panel_revalidation_if_stale(path, due);
+    state.release_panel_revalidation(path, due);
     state.invalidate_calculated_folder_size(path);
     state.cache.pop(path);
     state.batch_invalidation_epoch.insert(path.clone(), 1);
-    assert!(state.take_due_panel_revalidation(due, path).is_none());
     assert_eq!(
-        state.take_due_panel_revalidation(due + PANEL_STALE_REVALIDATION_DELAY, path),
+        state.take_due_panel_revalidation(due, path),
         Some(path.clone())
     );
     assert!(!state.finish_batch_result(&result));

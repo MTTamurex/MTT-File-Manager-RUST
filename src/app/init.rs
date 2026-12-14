@@ -153,7 +153,6 @@ impl ImageViewerApp {
             folder_size_latest_request_id,
             batch_size_tx,
             batch_size_rx,
-            batch_size_cancel,
             batch_size_generation,
             prefetch_tx,
             idle_warmup_tx,
@@ -848,7 +847,6 @@ impl ImageViewerApp {
                 folder_size_latest_request_id,
                 batch_size_tx,
                 batch_size_rx,
-                batch_size_cancel,
                 batch_size_generation,
             ),
 

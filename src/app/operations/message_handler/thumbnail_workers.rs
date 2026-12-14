@@ -796,39 +796,6 @@ impl ImageViewerApp {
         }
     }
 
-    fn process_deferred_panel_folder_size_revalidation(&mut self, now: Instant) -> bool {
-        if !self.show_preview_panel
-            || self.navigation_state.is_computer_view
-            || self.navigation_state.is_recycle_bin_view
-            || self.file_operation_state.file_ops_in_progress
-                > self.folder_size_state.delete_activity.active_count()
-            || self.is_loading_folder
-            || self.thumbnail_scroll_is_settling()
-        {
-            return false;
-        }
-
-        let current_path = match self.selected_file.as_ref() {
-            Some(file) if file.is_dir && !file.is_archive() => file.path.clone(),
-            Some(_) => return false,
-            None => PathBuf::from(&self.navigation_state.current_path),
-        };
-        if crate::domain::special_paths::is_virtual_path(&current_path.to_string_lossy()) {
-            return false;
-        }
-        if self.folder_size_state.loading.contains(&current_path) {
-            return false;
-        }
-        let Some(path) = self
-            .folder_size_state
-            .take_due_panel_revalidation(now, &current_path)
-        else {
-            return false;
-        };
-
-        self.folder_size_state.request_panel_refresh(path, now)
-    }
-
     pub(super) fn process_folder_size_results(&mut self) -> bool {
         const MAX_FOLDER_SIZE_MSGS_PER_FRAME: usize = 96;
 
@@ -954,6 +921,18 @@ impl ImageViewerApp {
                         .finish_request(&folder_path, request_id);
                     self.folder_size_state
                         .cache_completed_panel_summary(folder_path.clone(), summary);
+                    let preview = self.folder_size_state.awaits_revalidation(&folder_path);
+                    self.folder_size_state.panel_wait_trace.note_result(
+                        &folder_path,
+                        request_id,
+                        preview,
+                    );
+                    if preview {
+                        // Index preview: display only, never publish to sorting,
+                        // exports or the list while the journal is settling.
+                        received_any = true;
+                        continue;
+                    }
                     self.folder_size_state.clear_failure(&folder_path);
                     *self
                         .folder_size_state
@@ -1099,6 +1078,9 @@ impl ImageViewerApp {
             if batch_count >= MAX_BATCH_PER_FRAME {
                 has_more = true;
             }
+            if !has_more {
+                received_any |= self.folder_size_state.expire_shared_scans(Instant::now());
+            }
         }
 
         // ── Process deferred re-invalidations ──
@@ -1119,13 +1101,7 @@ impl ImageViewerApp {
                     self.folder_size_state.take_expired_revalidations(now)
                 {
                     self.folder_size_state
-                        .reschedule_panel_revalidation_if_stale(&path, now);
-                    if self.folder_size_state.panel_stale_cache.contains(&path) {
-                        self.ui_ctx.request_repaint_after(
-                            crate::app::folder_size_state::PANEL_STALE_REVALIDATION_DELAY
-                                + Duration::from_millis(25),
-                        );
-                    }
+                        .release_panel_revalidation(&path, now);
                     self.folder_size_state
                         .invalidate_calculated_folder_size(&path);
                     if release_batch_loading {
@@ -1148,8 +1124,6 @@ impl ImageViewerApp {
             if self.folder_size_state.should_prune_invalidation_epochs(now) {
                 self.folder_size_state.prune_stale_invalidation_epochs(now);
             }
-
-            received_any |= self.process_deferred_panel_folder_size_revalidation(now);
         }
 
         received_any |= self.update_folder_size_sorting();

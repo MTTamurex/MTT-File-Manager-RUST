@@ -30,7 +30,7 @@ pub(super) fn render_preview_panel_layout(
 ) {
     let visible = app.show_preview_panel || overlay.is_some();
     if !visible {
-        observe_panel_folder_size(&mut app.folder_size_state, None, None, false, false);
+        observe_panel_folder_size(&mut app.folder_size_state, None, None, false, false, false);
     }
     if visible {
         let multi_selection_size = app.selected_size_summary();
@@ -103,6 +103,7 @@ pub(super) fn render_preview_panel_layout(
                             None,
                             false,
                             false,
+                            false,
                         );
                     }
 
@@ -139,24 +140,40 @@ pub(super) fn render_preview_panel_layout(
                             || crate::domain::special_paths::is_search_view_path(
                                 &file.path.to_string_lossy(),
                             );
+                        let show_folder_totals = file.is_dir
+                            && file.drive_info.is_none()
+                            && !is_listing_view
+                            && file.name != COMPUTER_VIEW_ID
+                            && file.name != RECYCLE_BIN_VIEW_ID
+                            && !file.is_archive()
+                            && !crate::domain::file_entry::is_path_inside_archive(file.path());
                         let (folder_summary, is_folder_size_loading, is_folder_size_failed) =
-                            if is_listing_view {
-                                // Tag view: skip folder_size_state, use pre-computed tag counts
+                            if !show_folder_totals {
                                 (None, false, false)
-                            } else if file.is_dir
-                                && file.drive_info.is_none()
-                                && !crate::infrastructure::folder_size_policy::sizes_available(
-                                    &file.path,
-                                )
-                            {
+                            } else if !crate::infrastructure::folder_size_policy::sizes_available(
+                                &file.path,
+                            ) {
                                 // Folder sizes are off on this drive: shown as unavailable.
                                 (None, false, true)
-                            } else if file.is_dir {
+                            } else {
                                 let (summary, loading) =
                                     app.folder_size_state.summary_for_panel_render(&file.path);
-                                let failed = app
-                                    .folder_size_state
-                                    .is_failure_shown(&file.path, std::time::Instant::now());
+                                let now = std::time::Instant::now();
+                                if summary.is_some_and(|s| s.has_counts()) && !loading {
+                                    let busy = app.is_loading_folder
+                                        || app.thumbnail_scroll_is_settling()
+                                        || app.file_operation_state.file_ops_in_progress
+                                            > app.folder_size_state.delete_activity.active_count();
+                                    app.folder_size_state
+                                        .refresh_visible_panel(&file.path, now, busy);
+                                }
+                                if let Some(delay) =
+                                    app.folder_size_state.panel_wake_delay(&file.path, now)
+                                {
+                                    ctx.request_repaint_after(delay);
+                                }
+                                let failed =
+                                    app.folder_size_state.is_failure_shown(&file.path, now);
                                 (
                                     summary,
                                     loading,
@@ -166,15 +183,15 @@ pub(super) fn render_preview_panel_layout(
                                             .panel_stale_cache
                                             .contains(&file.path),
                                 )
-                            } else {
-                                (None, false, false)
                             };
+                        let suspended = app.folder_size_state.delete_activity.affects(&file.path);
                         observe_panel_folder_size(
                             &mut app.folder_size_state,
-                            (file.is_dir && !is_listing_view).then_some(file.path.as_path()),
+                            show_folder_totals.then_some(file.path.as_path()),
                             folder_summary,
                             is_folder_size_loading,
                             is_folder_size_failed,
+                            suspended,
                         );
 
                         // Tag view specific info (color, folder/file counts)
@@ -275,7 +292,7 @@ pub(super) fn render_preview_panel_layout(
                             folder_summary,
                             is_folder_size_loading,
                             is_folder_size_failed,
-                            app.folder_size_state.delete_activity.affects(&file.path),
+                            suspended,
                             &mut app.live_file_size_cache,
                             &mut app.live_file_size_loading,
                             &app.live_file_size_req_sender,
@@ -684,9 +701,12 @@ fn observe_panel_folder_size(
     summary: Option<crate::app::folder_size_state::FolderContentSummary>,
     loading: bool,
     failed: bool,
+    suspended: bool,
 ) {
     use crate::app::folder_size_state::PanelSizeDisplay;
-    let display = if failed {
+    let display = if suspended {
+        PanelSizeDisplay::Suspended
+    } else if failed {
         PanelSizeDisplay::Unavailable
     } else if !loading && summary.is_some_and(|summary| summary.has_counts()) {
         PanelSizeDisplay::Shown

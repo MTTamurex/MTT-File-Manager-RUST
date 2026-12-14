@@ -153,11 +153,12 @@ fn a_folder_parked_after_a_failure_does_not_block_the_panel() {
     let changed = PathBuf::from(r"C:\Data\Changed");
     let now = Instant::now();
     fail(&mut state, &parked, now);
+    state.cache_completed_panel_summary(changed.clone(), FolderContentSummary::complete(20, 2, 0));
     state.schedule_revalidation(changed.clone(), now);
 
     assert!(!state.awaits_revalidation(&parked));
     assert!(state.request_panel_refresh(parked.clone(), now));
-    // A folder whose contents changed still waits for fresher data.
+    // The cached folder can keep showing its previous totals while settling.
     assert!(state.awaits_revalidation(&changed));
     assert!(!state.request_panel_refresh(changed, now));
 }

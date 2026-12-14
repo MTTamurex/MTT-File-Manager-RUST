@@ -818,23 +818,34 @@ impl ImageViewerApp {
     }
 
     pub(in crate::app) fn invalidate_folder_size_cache(&mut self, folder: &Path) {
-        self.invalidate_folder_size_cache_with_options(folder, true);
+        self.invalidate_folder_size_for_change(folder, "listing_change");
+    }
+
+    pub(super) fn invalidate_folder_size_for_change(
+        &mut self,
+        folder: &Path,
+        reason: &'static str,
+    ) {
+        self.invalidate_folder_size_cache_with_options(folder, true, reason);
     }
 
     pub(in crate::app) fn invalidate_folder_size_cache_without_revalidation(
         &mut self,
         folder: &Path,
     ) {
-        self.invalidate_folder_size_cache_with_options(folder, false);
+        self.invalidate_folder_size_cache_with_options(folder, false, "manual_refresh");
     }
 
     fn invalidate_folder_size_cache_with_options(
         &mut self,
         folder: &Path,
         schedule_revalidation: bool,
+        reason: &'static str,
     ) {
         let folder_path = folder.to_path_buf();
         let now = std::time::Instant::now();
+        self.folder_size_state
+            .trace_invalidation(&folder_path, reason);
         if schedule_revalidation {
             // Confirmed triplets were captured on completion. Never promote a
             // progress/size-only cache entry while handling an invalidation.
@@ -939,13 +950,6 @@ impl ImageViewerApp {
             return;
         }
 
-        self.invalidate_content_ancestor_sizes(
-            &folders_with_changed_contents
-                .iter()
-                .cloned()
-                .collect::<Vec<_>>(),
-        );
-
         log::debug!(
             "[MTIME-SCHED] apply_folder_content_change_invalidations: {} folders changed, current_path={}",
             folders_with_changed_contents.len(),
@@ -958,7 +962,6 @@ impl ImageViewerApp {
         let current_path_norm =
             Self::normalize_for_match(Path::new(&self.navigation_state.current_path));
         for folder_path in &folders_with_changed_contents {
-            self.invalidate_folder_size_cache(folder_path);
             let folder_norm = Self::normalize_for_match(folder_path);
             super::panel_tab_cache::invalidate_cached_panel_tab_listings(self, &folder_norm);
             if folder_norm != current_path_norm {

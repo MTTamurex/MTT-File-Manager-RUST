@@ -21,6 +21,7 @@ mod content_probe;
 mod panel;
 mod panel_wait_trace;
 pub use content_probe::{DisplayFolderSize, PendingContentProbe};
+pub(crate) use panel_wait_trace::folder_trace_id;
 pub use panel_wait_trace::{PanelSizeDisplay, PanelWaitTrace};
 mod revalidation;
 pub(crate) use revalidation::volume_root;
@@ -29,6 +30,8 @@ mod sorting;
 pub use sorting::SizeSortingState;
 mod selection;
 pub use selection::{SelectionSizeState, SelectionSizeSummary};
+mod shared_scan;
+pub use shared_scan::{BatchClaim, BatchJob};
 
 #[derive(Debug, Clone, Copy)]
 pub struct ActiveFolderSizeRequest {
@@ -103,6 +106,8 @@ pub struct FolderSizeRequest {
     pub folder_path: PathBuf,
     pub request_epoch: u64,
     pub request_id: u64,
+    pub preview_deadline: Option<Instant>,
+    pub queued_at: Instant,
 }
 
 /// Result from the batch folder-size worker.
@@ -129,8 +134,8 @@ pub struct BatchSizeResult {
     pub request_generation: u64,
 }
 
-/// Batch request payload: (path, generation, invalidation_epoch).
-pub type BatchSizeRequest = (PathBuf, u64, u64);
+/// The panel may claim a queued job before the list worker starts it.
+pub type BatchSizeRequest = (PathBuf, u64, u64, BatchJob);
 
 pub struct FolderSizeState {
     pub delete_activity: Arc<crate::infrastructure::delete_engine::activity::DeleteActivity>,
@@ -159,8 +164,6 @@ pub struct FolderSizeState {
     pub batch_req_sender: Sender<BatchSizeRequest>,
     /// Receiver for batch results (carries per-request epoch).
     pub batch_res_receiver: Receiver<BatchSizeResult>,
-    /// Shared cancel flag — set on navigation to abort in-flight scans.
-    pub batch_cancel: Arc<AtomicBool>,
     /// Monotonic generation counter — incremented on cancel to invalidate queued requests.
     pub batch_generation: Arc<AtomicU64>,
     /// Paths already sent to batch worker, awaiting response.
@@ -168,6 +171,7 @@ pub struct FolderSizeState {
     /// Display-only partial totals, never used as completed sizes.
     pub batch_progress: HashMap<PathBuf, u64>,
     pub batch_request_epochs: HashMap<PathBuf, u64>,
+    pub batch_claims: HashMap<PathBuf, BatchClaim>,
     /// When the measurement in flight for a folder was requested: changes
     /// after that moment may be missing from its result.
     pub size_request_started: HashMap<PathBuf, Instant>,
@@ -216,6 +220,8 @@ impl FolderSizeState {
             folder_path: folder_path.clone(),
             request_epoch,
             request_id,
+            preview_deadline: self.reserve_index_preview(&folder_path),
+            queued_at: now,
         };
         if self.req_sender.send(request).is_err() {
             self.invalidate_latest_request(request_id);
@@ -283,14 +289,16 @@ impl FolderSizeState {
             .collect();
         for path in &expired {
             if let Some(active) = self.active_requests.remove(path) {
+                // A timed-out request for the previous selection must not
+                // signal the shared cancellation flag to a newer request.
+                if self.latest_request_id.load(Ordering::Acquire) == active.request_id {
+                    self.cancel.store(true, Ordering::Release);
+                }
                 self.invalidate_latest_request(active.request_id);
             }
             self.loading.remove(path);
             self.cache.pop(path);
             self.record_failure(path.clone(), now);
-        }
-        if !expired.is_empty() {
-            self.cancel.store(true, Ordering::Release);
         }
         expired
     }
@@ -379,7 +387,9 @@ impl FolderSizeState {
         self.batch_generation.fetch_add(1, Ordering::Release);
 
         // 2. Signal the worker to abort any in-flight FindFirstFileExW scan.
-        self.batch_cancel.store(true, Ordering::Release);
+        for claim in self.batch_claims.values() {
+            claim.job.cancel.store(true, Ordering::Release);
+        }
 
         // 3. Drain stale results so they don't leak into the new folder.
         while self.batch_res_receiver.try_recv().is_ok() {}
@@ -389,14 +399,11 @@ impl FolderSizeState {
         self.batch_loading.clear();
         self.batch_progress.clear();
         self.batch_request_epochs.clear();
+        self.batch_claims.clear();
         self.size_request_started.clear();
         // A new folder starts every retry from the shortest delay.
         self.batch_failure_attempts.clear();
 
-        // 5. The worker clears the cancel flag only after it receives a request
-        //    from the new generation. This makes cancellation observable by an
-        //    in-flight scan instead of pulsing the flag too briefly.
-        //
         // NOTE: pending_revalidation is intentionally NOT cleared here.
         // Revalidations are per-path and must survive navigation so they
         // can purge stale values that were re-cached from IPC or in-flight

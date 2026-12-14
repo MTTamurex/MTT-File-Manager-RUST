@@ -70,7 +70,7 @@ fn retains_completed_sizes_after_lru_eviction_and_recalculates_invalidated_sizes
     state.batch_invalidation_epoch.insert(path.clone(), 2);
     // Measured again without re-sorting: the folder keeps its place.
     assert!(!state.prepare_size_sort(&items, now, true));
-    let (requested_path, _, epoch) = receiver.try_recv().unwrap();
+    let (requested_path, _, epoch, _) = receiver.try_recv().unwrap();
     assert_eq!(&requested_path, path);
     assert_eq!(epoch, 2);
     assert_eq!(state.size_sorting.sizes.get(path), Some(&10));

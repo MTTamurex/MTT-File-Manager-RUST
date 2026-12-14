@@ -147,7 +147,6 @@ pub(in crate::app) fn build_folder_size_state(
     latest_request_id: Arc<AtomicU64>,
     batch_req_sender: mpsc::Sender<crate::app::folder_size_state::BatchSizeRequest>,
     batch_res_receiver: mpsc::Receiver<crate::app::folder_size_state::BatchSizeResult>,
-    batch_cancel: Arc<AtomicBool>,
     batch_generation: Arc<AtomicU64>,
 ) -> FolderSizeState {
     FolderSizeState {
@@ -177,11 +176,11 @@ pub(in crate::app) fn build_folder_size_state(
         panel_deferred_revalidation: std::collections::HashMap::new(),
         batch_req_sender,
         batch_res_receiver,
-        batch_cancel,
         batch_generation,
         batch_loading: FxHashSet::default(),
         batch_progress: Default::default(),
         batch_request_epochs: Default::default(),
+        batch_claims: Default::default(),
         size_request_started: Default::default(),
         batch_cache: LruCache::new(
             NonZeroUsize::new(2000).expect("folder_size_batch cache size must be non-zero"),

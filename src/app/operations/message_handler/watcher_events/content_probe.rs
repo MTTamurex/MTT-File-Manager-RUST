@@ -26,7 +26,7 @@ impl ImageViewerApp {
         // Unchecked for longer than the service remembers changes: measure
         // again instead of trusting a probe that would find nothing.
         for unverifiable in self.folder_size_state.unverifiable_sizes(&path, now) {
-            self.invalidate_folder_size_cache(&unverifiable);
+            self.invalidate_folder_size_for_change(&unverifiable, "probe_expired");
         }
         let Some((pending, threshold)) = self.folder_size_state.prepare_content_probe(&path, now)
         else {
@@ -81,7 +81,7 @@ impl ImageViewerApp {
             if let Some(snapshot) = self.dual_panel_inactive_state.as_mut() {
                 snapshot.miller_columns.invalidate(path);
             }
-            self.invalidate_folder_size_cache(path);
+            self.invalidate_folder_size_for_change(path, "index_change");
         }
         self.invalidate_due_ancestor_sizes(&paths, now);
         super::super::panel_tab_cache::invalidate_cached_panel_tab_listings_for_paths(self, &paths);

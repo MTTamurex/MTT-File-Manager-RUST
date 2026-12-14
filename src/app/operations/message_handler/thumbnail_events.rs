@@ -194,9 +194,13 @@ impl ImageViewerApp {
         diagnostic_stage.lap("stream_folder_sizes");
 
         // 6. Folder size updates (lowest priority in critical frames)
-        if !should_defer_low_priority {
+        if !should_defer_low_priority
+            || self.folder_size_state.next_request_timeout(Instant::now()) == Some(Duration::ZERO)
+        {
             received_any |= self.process_folder_size_results();
         } else if !self.folder_size_state.pending_revalidation.is_empty()
+            || !self.folder_size_state.batch_claims.is_empty()
+            || !self.folder_size_state.active_requests.is_empty()
             || self.folder_size_sorting_needs_update()
         {
             ctx.request_repaint_after(Duration::from_millis(16));

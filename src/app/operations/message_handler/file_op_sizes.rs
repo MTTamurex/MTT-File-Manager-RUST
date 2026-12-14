@@ -4,7 +4,9 @@ use std::path::PathBuf;
 
 // The direct parents are invalidated with their listings by the event handler.
 // Recursive sizes also change above them, even though those listings did not change.
-fn changed_content_ancestors(parent_folders: &[PathBuf]) -> FxHashSet<PathBuf> {
+fn changed_content_ancestors<'a>(
+    parent_folders: impl IntoIterator<Item = &'a PathBuf>,
+) -> FxHashSet<PathBuf> {
     let mut ancestors = FxHashSet::default();
     for parent in parent_folders {
         for ancestor in parent.ancestors().skip(1) {
@@ -20,11 +22,23 @@ fn changed_content_ancestors(parent_folders: &[PathBuf]) -> FxHashSet<PathBuf> {
 }
 
 impl ImageViewerApp {
+    #[cfg(feature = "notify-watcher")]
+    pub(super) fn invalidate_watched_folder_sizes(
+        &mut self,
+        folders: &std::collections::HashSet<PathBuf>,
+    ) {
+        let mut affected = changed_content_ancestors(folders);
+        affected.extend(folders.iter().cloned());
+        for folder in affected {
+            self.invalidate_folder_size_for_change(&folder, "watcher");
+        }
+    }
+
     pub(super) fn invalidate_content_ancestor_sizes(&mut self, parents: &[PathBuf]) {
         for ancestor in changed_content_ancestors(parents) {
             // Use the normal invalidation path to reject in-flight stale results
             // and revalidate values fetched before the search index catches up.
-            self.invalidate_folder_size_cache(&ancestor);
+            self.invalidate_folder_size_for_change(&ancestor, "ancestor");
         }
     }
 
@@ -41,7 +55,7 @@ impl ImageViewerApp {
                 .folder_size_state
                 .begin_ancestor_refresh(&ancestor, now)
             {
-                self.invalidate_folder_size_cache(&ancestor);
+                self.invalidate_folder_size_for_change(&ancestor, "probe_ancestor");
             }
         }
     }

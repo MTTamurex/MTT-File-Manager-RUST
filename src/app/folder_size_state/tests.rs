@@ -28,11 +28,11 @@ pub(super) fn test_state() -> FolderSizeState {
         panel_deferred_revalidation: HashMap::new(),
         batch_req_sender,
         batch_res_receiver,
-        batch_cancel: Arc::new(AtomicBool::new(false)),
         batch_generation: Arc::new(AtomicU64::new(0)),
         batch_loading: FxHashSet::default(),
         batch_progress: Default::default(),
         batch_request_epochs: Default::default(),
+        batch_claims: Default::default(),
         size_request_started: Default::default(),
         batch_cache: LruCache::new(NonZeroUsize::new(8).unwrap()),
         pending_revalidation: HashMap::new(),
@@ -339,6 +339,31 @@ fn expired_request_releases_loading_and_records_failure() {
     assert!(!state.loading.contains(&path));
     assert!(!state.active_requests.contains_key(&path));
     assert!(state.is_failure_active(&path, now + FOLDER_SIZE_REQUEST_TIMEOUT));
+}
+
+#[test]
+fn timeout_wakes_for_the_earliest_request_without_cancelling_a_newer_selection() {
+    let mut state = test_state();
+    let (sender, _receiver) = std::sync::mpsc::channel();
+    state.req_sender = sender;
+    let now = Instant::now();
+    let first = PathBuf::from("first");
+    let second = PathBuf::from("second");
+    let gap = Duration::from_secs(2);
+    let due = now + FOLDER_SIZE_REQUEST_TIMEOUT;
+    assert!(state.dispatch_request(first.clone(), 0, now));
+    assert!(state.dispatch_request(second.clone(), 0, now + gap));
+    assert_eq!(
+        state.next_request_timeout(now + gap),
+        Some(FOLDER_SIZE_REQUEST_TIMEOUT - gap)
+    );
+    assert_eq!(state.next_request_timeout(due), Some(Duration::ZERO));
+    assert_eq!(state.expire_requests(due), vec![first]);
+    assert!(!state.cancel.load(Ordering::Acquire));
+    assert_eq!(state.next_request_timeout(due), Some(gap));
+    assert_eq!(state.expire_requests(due + gap), vec![second]);
+    assert!(state.cancel.load(Ordering::Acquire));
+    assert_eq!(state.next_request_timeout(due + gap), None);
 }
 
 #[test]

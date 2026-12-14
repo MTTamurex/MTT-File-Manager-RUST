@@ -12,6 +12,120 @@ fn connected_state() -> (
 }
 
 #[test]
+fn visible_panel_revalidates_once_when_either_monitor_cache_evicts_the_folder() {
+    for evict_batch in [true, false] {
+        let (mut state, receiver) = connected_state();
+        let path = PathBuf::from("folder");
+        let summary = FolderContentSummary::complete(100, 2, 1);
+        let now = Instant::now();
+        state.cache_completed_panel_summary(path.clone(), summary);
+        state.cache_completed_folder_size(path.clone(), summary.total_size);
+        state.refresh_visible_panel(&path, now, false);
+        assert!(receiver.try_recv().is_err());
+        if evict_batch {
+            state.batch_cache.pop(&path);
+        } else {
+            state.display_size_cache.pop(&path);
+        }
+        state.refresh_visible_panel(&path, now, false);
+        let request = receiver.try_recv().unwrap();
+        assert!(request.preview_deadline.is_none());
+        assert_eq!(
+            state.summary_for_panel_render(&path),
+            (Some(summary), false)
+        );
+        state.refresh_visible_panel(&path, now, false);
+        assert!(receiver.try_recv().is_err());
+        assert!(state.finish_request(&path, request.request_id));
+        state.cache_completed_folder_size(path.clone(), 120);
+        state
+            .cache_completed_panel_summary(path.clone(), FolderContentSummary::complete(120, 3, 1));
+        state.refresh_visible_panel(&path, now, false);
+        assert!(receiver.try_recv().is_err());
+        assert_eq!(state.panel_wake_delay(&path, now), None);
+    }
+}
+
+#[test]
+fn visible_overlay_consumes_only_its_own_due_refresh_after_scrolling() {
+    let (mut state, receiver) = connected_state();
+    let visible = PathBuf::from("visible");
+    let hidden = PathBuf::from("hidden");
+    let now = Instant::now();
+    for path in [&visible, &hidden] {
+        state.cache_completed_panel_summary(path.clone(), FolderContentSummary::complete(10, 1, 0));
+        state.release_panel_revalidation(path, now);
+    }
+    state.refresh_visible_panel(&visible, now, true);
+    assert!(receiver.try_recv().is_err());
+    assert!(state.panel_wake_delay(&visible, now).is_some());
+    state.refresh_visible_panel(&visible, now, false);
+    assert_eq!(receiver.try_recv().unwrap().folder_path, visible);
+    assert_eq!(state.panel_wake_delay(&visible, now), None);
+    assert!(state.panel_deferred_revalidation.contains_key(&hidden));
+}
+
+#[test]
+fn early_index_preview_is_display_only_and_refreshes_at_the_original_deadline() {
+    let (mut state, receiver) = connected_state();
+    let path = PathBuf::from(r"C:\Data\Folder");
+    let now = Instant::now();
+    let delay = state.schedule_revalidation(path.clone(), now);
+    assert!(state.request_panel_refresh(path.clone(), now));
+    let first = receiver.try_recv().unwrap();
+    assert_eq!(first.preview_deadline, Some(now + delay));
+    state.finish_request(&path, first.request_id);
+    let later = now + Duration::from_secs(1);
+    let snapshot = FolderContentSummary::complete(100, 12, 3);
+    state.cache_completed_panel_summary(path.clone(), snapshot);
+    state.refresh_visible_panel(&path, later, false);
+    assert!(receiver.try_recv().is_err());
+    assert_eq!(
+        state.summary_for_panel_render(&path),
+        (Some(snapshot), false)
+    );
+    assert!(state.export_size_snapshot().is_empty());
+    assert_eq!(
+        state.panel_wake_delay(&path, later),
+        Some(delay - Duration::from_secs(1))
+    );
+    let due = now + delay;
+    assert_eq!(
+        state.take_expired_revalidations(due),
+        vec![(path.clone(), false)]
+    );
+    state.release_panel_revalidation(&path, due);
+    let target = state.take_due_panel_revalidation(due, &path).unwrap();
+    assert!(state.request_panel_refresh(target, due));
+    assert!(receiver.try_recv().unwrap().preview_deadline.is_none());
+    assert_eq!(
+        state.summary_for_panel_render(&path),
+        (Some(snapshot), false)
+    );
+}
+
+#[test]
+fn a_missed_preview_does_not_loop_or_delay_the_normal_request() {
+    let (mut state, receiver) = connected_state();
+    let path = PathBuf::from(r"C:\Data\Folder");
+    let now = Instant::now();
+    let due = now + state.schedule_revalidation(path.clone(), now);
+    assert!(state.request_panel_refresh(path.clone(), now));
+    let preview = receiver.try_recv().unwrap();
+    state.finish_request(&path, preview.request_id);
+    let later = now + Duration::from_secs(1);
+    state.schedule_revalidation(path.clone(), later);
+    assert!(!state.request_panel_refresh(path.clone(), later));
+    assert!(receiver.try_recv().is_err());
+    assert_eq!(
+        state.take_expired_revalidations(due),
+        vec![(path.clone(), false)]
+    );
+    assert!(state.request_panel_refresh(path, due));
+    assert!(receiver.try_recv().unwrap().preview_deadline.is_none());
+}
+
+#[test]
 fn confirmed_triplet_survives_progress_size_only_results_and_failures() {
     let mut state = test_state();
     let path = PathBuf::from("folder");

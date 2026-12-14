@@ -167,25 +167,41 @@ impl ErrorKind {
 
 /// Asks the service for the size of `folder_path`, again while the error is
 /// worth retrying, for at most `budget` (zero: a single attempt).
+/// Panel request IDs start at one; zero denotes a list query.
 pub(super) fn query_with_retry(
     folder_path: &Path,
     cancel: &Arc<AtomicBool>,
     budget: Duration,
+    panel_request_id: u64,
 ) -> Result<Sizes, String> {
-    let mut diagnostic = super::folder_size_diagnostics::Query::new();
+    query_until_cancelled(
+        folder_path,
+        || cancel.load(Ordering::Acquire),
+        budget,
+        panel_request_id,
+    )
+}
+
+/// Previews must also stop an in-flight IPC read when the final refresh is due.
+pub(super) fn query_until_cancelled(
+    folder_path: &Path,
+    cancelled: impl Fn() -> bool,
+    budget: Duration,
+    panel_request_id: u64,
+) -> Result<Sizes, String> {
+    let mut diagnostic = super::folder_size_diagnostics::Query::new(folder_path, panel_request_id);
     let deadline = Instant::now() + budget;
     let mut retry_delay = INITIAL_RETRY_DELAY;
 
     loop {
-        if cancel.load(Ordering::Acquire) {
+        if cancelled() {
             diagnostic.outcome("cancelled");
             return Err("cancelled".to_string());
         }
 
         diagnostic.attempt();
-        let error = match crate::infrastructure::global_search::folder_size(folder_path, || {
-            cancel.load(Ordering::Acquire)
-        }) {
+        let error = match crate::infrastructure::global_search::folder_size(folder_path, &cancelled)
+        {
             Ok(sizes) => {
                 diagnostic.outcome("completed");
                 return Ok(sizes);
@@ -211,7 +227,7 @@ pub(super) fn query_with_retry(
         // Sleep in small steps to remain responsive to cancel.
         let sleep_end = Instant::now() + delay;
         while Instant::now() < sleep_end {
-            if cancel.load(Ordering::Acquire) {
+            if cancelled() {
                 diagnostic.outcome("cancelled");
                 return Err("cancelled".to_string());
             }

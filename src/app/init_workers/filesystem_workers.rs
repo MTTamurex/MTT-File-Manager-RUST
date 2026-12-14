@@ -327,6 +327,8 @@ pub(in crate::app) fn spawn_folder_size_worker(
                 folder_path,
                 request_epoch,
                 request_id,
+                preview_deadline,
+                queued_at,
             } = latest_request;
             if !prepare_folder_size_request(
                 &folder_size_cancel_worker,
@@ -352,8 +354,47 @@ pub(in crate::app) fn spawn_folder_size_worker(
                 continue;
             };
 
+            super::folder_size_diagnostics::panel_started(
+                &folder_path,
+                request_id,
+                queued_at,
+                preview_deadline.is_some(),
+            );
+            // A speculative preview never starts a local/cloud scan, consumes
+            // the normal retry budget or postpones the authoritative refresh.
+            let indexed = is_indexed_ntfs_volume(&folder_path);
+            if let Some(deadline) = preview_deadline {
+                let result = indexed.then(|| {
+                    folder_size_service::query_until_cancelled(
+                        &folder_path,
+                        || {
+                            Instant::now() >= deadline
+                                || folder_size_cancel_worker
+                                    .load(std::sync::atomic::Ordering::Acquire)
+                        },
+                        std::time::Duration::ZERO,
+                        request_id,
+                    )
+                });
+                let message = match result {
+                    Some(Ok((size, files, folders))) => FolderSizeMessage::Complete {
+                        folder_path,
+                        request_epoch,
+                        request_id,
+                        summary: FolderContentSummary::complete(size, files, folders),
+                    },
+                    _ => FolderSizeMessage::Cancelled {
+                        folder_path,
+                        request_epoch,
+                        request_id,
+                    },
+                };
+                let _ = folder_size_res_tx.send(message);
+                folder_size_ctx.request_repaint();
+                continue;
+            }
             // NTFS fast path: use the service's indexed subtree total.
-            if is_indexed_ntfs_volume(&folder_path) {
+            if indexed {
                 let outcome = super::folder_size_indexing::query(
                     &folder_path,
                     &folder_size_cancel_worker,
@@ -362,6 +403,7 @@ pub(in crate::app) fn spawn_folder_size_worker(
                             path,
                             cancel,
                             folder_size_service::RETRY_BUDGET,
+                            request_id,
                         )
                     },
                 );
@@ -549,17 +591,14 @@ pub(in crate::app) fn spawn_folder_size_worker(
 /// Spawns a batch worker for list-view folder sizes.
 ///
 /// Uses the NTFS service fast path when available, falling back to
-/// `FindFirstFileExW` only for non-NTFS volumes. The shared `cancel` flag is
-/// checked between items and passed through to `calculate_folder_size_parallel`
-/// so in-flight slow scans abort promptly on navigation. A generation counter
-/// invalidates queued requests from previous folders.
+/// `FindFirstFileExW` only for non-NTFS volumes. Each job has its own cancel
+/// flag so a timeout cannot interrupt the next folder in the queue.
 pub(in crate::app) fn spawn_folder_size_batch_worker(
     ctx: &egui::Context,
     delete_activity: Arc<crate::infrastructure::delete_engine::activity::DeleteActivity>,
 ) -> (
     mpsc::Sender<crate::app::folder_size_state::BatchSizeRequest>,
     mpsc::Receiver<crate::app::folder_size_state::BatchSizeResult>,
-    Arc<AtomicBool>,
     Arc<AtomicU64>,
 ) {
     use crate::app::folder_size_state::{BatchSizeRequest, BatchSizeResult};
@@ -567,22 +606,22 @@ pub(in crate::app) fn spawn_folder_size_batch_worker(
     let (batch_tx, batch_rx) = mpsc::channel::<BatchSizeRequest>();
     let (res_tx, res_rx) = mpsc::channel::<BatchSizeResult>();
     let ctx = ctx.clone();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let cancel_worker = Arc::clone(&cancel);
     let generation = Arc::new(AtomicU64::new(0));
     let generation_worker = Arc::clone(&generation);
 
     if let Err(e) = std::thread::Builder::new()
         .name("folder-size-batch".into())
         .spawn(move || {
-            while let Ok((path, req_gen, req_epoch)) = batch_rx.recv() {
+            while let Ok((path, req_gen, req_epoch, job)) = batch_rx.recv() {
                 // Skip stale requests from a previous generation (previous folder).
                 if req_gen != generation_worker.load(Ordering::Acquire) {
                     continue;
                 }
-
-                // A current-generation request acknowledges the previous cancel.
-                cancel_worker.store(false, Ordering::Release);
+                // The panel took this queue entry and owns its completion.
+                if !job.try_claim() {
+                    continue;
+                }
+                let cancel_worker = job.cancel;
 
                 // Skip empty sentinel paths (sent during cancel drain).
                 if path.as_os_str().is_empty() {
@@ -625,7 +664,7 @@ pub(in crate::app) fn spawn_folder_size_batch_worker(
                                 &path,
                                 &cancel_worker,
                                 |path, cancel| {
-                                    folder_size_service::query_with_retry(path, cancel, budget)
+                                    folder_size_service::query_with_retry(path, cancel, budget, 0)
                                 },
                             );
                             folder_size_service::volume_pauses().record(
@@ -807,7 +846,7 @@ pub(in crate::app) fn spawn_folder_size_batch_worker(
         log::error!("[FOLDER-SIZE] Failed to spawn batch worker thread: {e}. Folder size calculation disabled.");
     }
 
-    (batch_tx, res_rx, cancel, generation)
+    (batch_tx, res_rx, generation)
 }
 
 /// NTFS volumes whose indexing is on get folder sizes from the service; the

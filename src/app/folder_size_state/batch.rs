@@ -62,6 +62,7 @@ impl FolderSizeState {
         self.batch_loading.clear();
         self.batch_progress.clear();
         self.batch_request_epochs.clear();
+        self.batch_claims.clear();
         let sorting_changed = self.size_sorting.mark_worker_disconnected();
         let selection_changed = self.selection_size.mark_worker_disconnected();
         had_pending || sorting_changed || selection_changed
@@ -124,13 +125,33 @@ impl FolderSizeState {
             .get(&path)
             .copied()
             .unwrap_or(0);
+        let claim = super::BatchClaim::default();
         self.batch_req_sender
-            .send((path.clone(), generation, epoch))?;
+            .send((path.clone(), generation, epoch, claim.job.clone()))?;
+        self.batch_claims.insert(path.clone(), claim);
         self.size_request_started
             .insert(path.clone(), std::time::Instant::now());
         self.batch_loading.insert(path.clone());
         self.batch_request_epochs.insert(path, epoch);
         Ok(true)
+    }
+
+    /// A running batch publishes its result to both consumers. If still queued,
+    /// transfer ownership to the panel so it need not wait behind unrelated scans.
+    pub(super) fn claim_panel_work(&mut self, path: &PathBuf) -> bool {
+        if !self.is_batch_request_in_flight(path) {
+            return true;
+        }
+        let Some(claimed) = self.batch_claims.get(path) else {
+            return false;
+        };
+        if !claimed.job.try_claim() {
+            return false;
+        }
+        self.batch_claims.remove(path);
+        self.batch_loading.remove(path);
+        self.batch_request_epochs.remove(path);
+        true
     }
 
     /// Apply display-only progress or publish a validated terminal snapshot.
@@ -148,11 +169,12 @@ impl FolderSizeState {
             return false;
         }
         if !result.complete {
-            if self.delete_activity.affects(&result.folder_path) {
+            if self.delete_activity.affects(&result.folder_path)
+                || !self.is_batch_request_in_flight(&result.folder_path)
+            {
                 return false;
             }
-            if self.batch_loading.contains(&result.folder_path)
-                && !self.loading.contains(&result.folder_path)
+            if !self.loading.contains(&result.folder_path)
                 && self.batch_request_epochs.get(&result.folder_path) == Some(&result.request_epoch)
                 && result.request_epoch
                     >= self
@@ -174,6 +196,13 @@ impl FolderSizeState {
         self.batch_progress.remove(&result.folder_path);
         self.batch_loading.remove(&result.folder_path);
         self.batch_request_epochs.remove(&result.folder_path);
+        if self
+            .batch_claims
+            .remove(&result.folder_path)
+            .is_some_and(|claim| claim.timed_out)
+        {
+            return false;
+        }
         if result.cancelled || self.delete_activity.affects(&result.folder_path) {
             self.invalidate_calculated_folder_size(&result.folder_path);
             return false;
@@ -191,7 +220,16 @@ impl FolderSizeState {
             // Publish one snapshot only after generation/epoch validation. Never
             // combine new sizes with counts from a different snapshot.
             self.cache_completed_folder_size(result.folder_path.clone(), summary.total_size);
-            self.cache_completed_panel_summary(result.folder_path.clone(), summary);
+            // Only refresh existing panel entries. Unseen rows must not evict
+            // folders the user actually inspected.
+            if summary.has_counts() {
+                if let Some(previous) = self.panel_stale_cache.peek_mut(&result.folder_path) {
+                    *previous = summary;
+                    self.panel_wait_trace
+                        .note_result(&result.folder_path, 0, false);
+                    self.panel_deferred_revalidation.remove(&result.folder_path);
+                }
+            }
             self.clear_failure(&result.folder_path);
             self.cache.put(result.folder_path.clone(), summary);
         }

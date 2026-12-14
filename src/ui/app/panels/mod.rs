@@ -44,6 +44,14 @@ pub fn render_panels(app: &mut ImageViewerApp, root_ui: &mut egui::Ui, frame: &m
     let mut diagnostic_stage =
         crate::infrastructure::diagnostic_logger::navigation_trace::Stage::new("panel_preview");
     content::render_preview_panel_layout(app, root_ui, frame, overlays.right);
+    // Include requests just dispatched by the preview's action handler, and
+    // keep their timeout armed after the selection changes or the overlay closes.
+    if let Some(delay) = app
+        .folder_size_state
+        .next_request_timeout(std::time::Instant::now())
+    {
+        ctx.request_repaint_after(delay);
+    }
     let preview_ms = t_preview.elapsed().as_millis();
 
     let t_central = std::time::Instant::now();

@@ -2,7 +2,7 @@ use super::FolderSizeState;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const FOLDER_SIZE_REVALIDATION_INITIAL_DELAY: Duration = Duration::from_secs(3);
+const FOLDER_SIZE_REVALIDATION_INITIAL_DELAY: Duration = super::PANEL_STALE_REVALIDATION_DELAY;
 /// Longest wait between retries of a folder whose size query keeps failing.
 const FAILED_BATCH_RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
 /// Longest wait between retries of a folder the service could not answer
@@ -37,6 +37,7 @@ pub(crate) fn volume_root(path: &Path) -> Option<String> {
 #[derive(Debug, Clone, Copy)]
 pub struct PendingFolderSizeRevalidation {
     deadline: Instant,
+    preview_requested: bool,
     release_batch_loading: bool,
     /// Parked after a service-state failure: retried early once the volume
     /// answers again. Folder refusals keep their backoff.
@@ -66,6 +67,7 @@ impl FolderSizeState {
             .entry(folder_path)
             .or_insert(PendingFolderSizeRevalidation {
                 deadline: now + delay,
+                preview_requested: false,
                 release_batch_loading: false,
                 service_failure: false,
             })
@@ -104,6 +106,62 @@ impl FolderSizeState {
         self.pending_revalidation
             .get(folder_path)
             .is_some_and(|revalidation| !revalidation.release_batch_loading)
+    }
+
+    /// At most one speculative index lookup per settling window. The worker
+    /// verifies the filesystem, never probing a drive on the UI thread.
+    pub(super) fn can_preview_index(&self, path: &PathBuf, now: Instant) -> bool {
+        use crate::infrastructure::indexing_drives;
+        self.pending_revalidation.get(path).is_some_and(|entry| {
+            !entry.release_batch_loading && !entry.preview_requested && entry.deadline > now
+        }) && !self.panel_stale_cache.contains(path)
+            && crate::infrastructure::windows::extract_drive_letter(path).is_some()
+            && !indexing_drives::is_disabled_for_path(path)
+            && !indexing_drives::is_reindexing_for_path(path)
+    }
+
+    pub(super) fn reserve_index_preview(&mut self, path: &PathBuf) -> Option<Instant> {
+        let entry = self.pending_revalidation.get_mut(path)?;
+        if entry.release_batch_loading {
+            return None;
+        }
+        entry.preview_requested = true;
+        Some(entry.deadline)
+    }
+
+    /// Active requests can outlive the selection or the panel itself.
+    pub fn next_request_timeout(&self, now: Instant) -> Option<Duration> {
+        self.active_requests
+            .values()
+            .map(|request| request.deadline)
+            .chain(
+                self.batch_claims
+                    .values()
+                    .filter_map(|claim| claim.panel_deadline),
+            )
+            .map(|deadline| deadline.saturating_duration_since(now))
+            .min()
+    }
+
+    /// Re-arm on every render: a nearer repaint can supersede a previously
+    /// requested timer. Only retry overdue work while it is actually blocked.
+    pub fn panel_wake_delay(&self, path: &PathBuf, now: Instant) -> Option<Duration> {
+        let pending = self
+            .pending_revalidation
+            .get(path)
+            .map(|entry| entry.deadline);
+        let deferred = self
+            .panel_deferred_revalidation
+            .get(path)
+            .copied()
+            .filter(|_| !self.batch_scan_started(path));
+        let retry = self.failed_until.get(path).copied();
+        let deadline = pending.or(deferred.max(retry))?;
+        Some(if deadline > now {
+            deadline - now
+        } else {
+            Duration::from_millis(100)
+        })
     }
 
     /// A completed size ends the failure streak of that folder.
@@ -153,6 +211,10 @@ impl FolderSizeState {
     pub(crate) fn is_batch_request_in_flight(&self, folder_path: &PathBuf) -> bool {
         self.batch_loading.contains(folder_path)
             && !self
+                .batch_claims
+                .get(folder_path)
+                .is_some_and(|claim| claim.timed_out)
+            && !self
                 .pending_revalidation
                 .get(folder_path)
                 .is_some_and(|revalidation| revalidation.release_batch_loading)
@@ -177,6 +239,15 @@ impl FolderSizeState {
         self.pending_revalidation.retain(|path, revalidation| {
             let keep = revalidation.deadline > now;
             if !keep {
+                if !revalidation.release_batch_loading {
+                    super::panel_wait_trace::log_revalidation(
+                        path,
+                        revalidation.deadline,
+                        now,
+                        self.panel_stale_cache.contains(path),
+                        revalidation.preview_requested,
+                    );
+                }
                 expired.push((path.clone(), revalidation.release_batch_loading));
             }
             keep

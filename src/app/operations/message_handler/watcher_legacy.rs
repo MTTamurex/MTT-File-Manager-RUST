@@ -5,6 +5,18 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "notify-watcher")]
+fn may_change_folder_totals(kind: notify::EventKind) -> bool {
+    use notify::event::MetadataKind;
+    // Keep ambiguous modifications, writes, permissions and close-after-write
+    // events: they may be the only evidence of a changed or newly visible file.
+    !matches!(
+        kind,
+        notify::EventKind::Modify(ModifyKind::Metadata(MetadataKind::AccessTime))
+            | notify::EventKind::Access(notify::event::AccessKind::Read)
+    )
+}
+
 fn should_preserve_onedrive_media_thumbnail(path: &std::path::Path) -> bool {
     if !crate::infrastructure::onedrive::is_cloud_sync_path(path) {
         return false;
@@ -145,6 +157,7 @@ impl ImageViewerApp {
         let mut has_more_events = false;
 
         let mut folders_with_changed_contents: HashSet<PathBuf> = HashSet::new();
+        let mut metadata_only = HashSet::new();
         let mut paths_to_remove_from_ui: Vec<PathBuf> = Vec::new();
         let mut remove_parents_invalidated: HashSet<PathBuf> = HashSet::new();
         let mut forced_disk_cache_invalidations: Vec<PathBuf> = Vec::new();
@@ -630,7 +643,11 @@ impl ImageViewerApp {
                         );
                         self.register_changed_folder_for_path(
                             &cleaned,
-                            &mut folders_with_changed_contents,
+                            if may_change_folder_totals(evt.kind) {
+                                &mut folders_with_changed_contents
+                            } else {
+                                &mut metadata_only
+                            },
                         );
                         let preserve_media_thumb =
                             should_preserve_onedrive_media_thumbnail(&cleaned);
@@ -734,8 +751,9 @@ impl ImageViewerApp {
             has_more_events = true;
         }
 
+        self.invalidate_watched_folder_sizes(&folders_with_changed_contents);
+        folders_with_changed_contents.extend(metadata_only);
         for folder_path in &folders_with_changed_contents {
-            self.invalidate_folder_size_cache(folder_path);
             self.sidebar_tree.clear_children(folder_path);
         }
 
@@ -765,6 +783,24 @@ mod tests {
 
     fn normalized(path: &str) -> String {
         ImageViewerApp::normalize_for_match(Path::new(path))
+    }
+
+    #[test]
+    fn reads_and_access_timestamps_do_not_invalidate_totals_but_writes_do() {
+        use notify::event::{AccessKind, DataChange, MetadataKind};
+        assert!(!may_change_folder_totals(EventKind::Access(
+            AccessKind::Read
+        )));
+        assert!(!may_change_folder_totals(EventKind::Modify(
+            ModifyKind::Metadata(MetadataKind::AccessTime)
+        )));
+        for change in [
+            ModifyKind::Any,
+            ModifyKind::Data(DataChange::Size),
+            ModifyKind::Metadata(MetadataKind::WriteTime),
+        ] {
+            assert!(may_change_folder_totals(EventKind::Modify(change)));
+        }
     }
 
     #[test]

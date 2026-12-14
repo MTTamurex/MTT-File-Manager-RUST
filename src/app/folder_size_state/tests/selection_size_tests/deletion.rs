@@ -59,7 +59,7 @@ fn suspended_batch_results_release_loading_without_publishing_or_failure() {
     let (mut state, requests) = state_with_worker();
     let path = PathBuf::from(r"C:\Data\Folder");
     assert!(state.enqueue_batch_size(path.clone()).unwrap());
-    let (_, generation, epoch) = requests.recv().unwrap();
+    let (_, generation, epoch, _) = requests.recv().unwrap();
     let activity = state.delete_activity.clone();
     let deletion = activity.begin(std::slice::from_ref(&path));
     let result = BatchSizeResult {
@@ -100,7 +100,7 @@ fn cancellation_arriving_after_deletion_ends_allows_immediate_retry() {
     let (mut state, requests) = state_with_worker();
     let path = PathBuf::from(r"C:\Data\Folder");
     state.enqueue_batch_size(path.clone()).unwrap();
-    let (_, generation, epoch) = requests.recv().unwrap();
+    let (_, generation, epoch, _) = requests.recv().unwrap();
     let deletion = state
         .delete_activity
         .clone()
