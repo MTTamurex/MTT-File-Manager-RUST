@@ -112,7 +112,8 @@ pub struct RenderState {
     /// Wgpu adapter used for rendering.
     pub adapter: wgpu::Adapter,
 
-    /// All the available adapters.
+    /// All available adapters, or just the selected one when
+    /// [`WgpuConfiguration::release_unused_adapters`] is enabled on native platforms.
     ///
     /// This is not available on web.
     /// On web, we always select WebGPU is available, then fall back to WebGL if not.
@@ -279,6 +280,18 @@ impl RenderState {
 
         let renderer = Renderer::new(&device, target_format, options);
 
+        #[cfg(not(target_arch = "wasm32"))]
+        let available_adapters = if config.release_unused_adapters && available_adapters.len() > 1 {
+            // Driver teardown can take a frame. Keep the selected adapter alive
+            // while releasing the enumeration handles off the UI thread.
+            let _ = std::thread::Builder::new()
+                .name("wgpu-adapter-release".into())
+                .spawn(move || drop(available_adapters));
+            vec![adapter.clone()]
+        } else {
+            available_adapters
+        };
+
         // On wasm, depending on feature flags, wgpu objects may or may not implement sync.
         // It doesn't make sense to switch to Rc for that special usecase, so simply disable the lint.
         #[allow(clippy::allow_attributes, clippy::arc_with_non_send_sync)] // For wasm
@@ -340,6 +353,10 @@ pub struct WgpuConfiguration {
     /// How to create the wgpu adapter & device
     pub wgpu_setup: WgpuSetup,
 
+    /// Release unused native adapters after renderer creation instead of
+    /// keeping all enumerated devices alive for the lifetime of the renderer.
+    pub release_unused_adapters: bool,
+
     /// Callback for surface status changes.
     ///
     /// Called with the [`wgpu::CurrentSurfaceTexture`] result whenever acquiring a frame
@@ -362,11 +379,13 @@ impl std::fmt::Debug for WgpuConfiguration {
         let Self {
             surface,
             wgpu_setup,
+            release_unused_adapters,
             on_surface_status: _,
         } = self;
         f.debug_struct("WgpuConfiguration")
             .field("surface", &surface)
             .field("wgpu_setup", &wgpu_setup)
+            .field("release_unused_adapters", release_unused_adapters)
             .finish_non_exhaustive()
     }
 }
@@ -387,6 +406,7 @@ impl Default for WgpuConfiguration {
             // No display handle available at this point — callers should replace this with
             // `WgpuSetup::from_display_handle(...)` before creating the instance if one is available.
             wgpu_setup: WgpuSetup::without_display_handle(),
+            release_unused_adapters: false,
             on_surface_status: Arc::new(|status| match status {
                 wgpu::CurrentSurfaceTexture::Outdated => {
                     // The compositor changed the surface (resize, scale, output, …). wgpu

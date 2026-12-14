@@ -290,6 +290,7 @@ fn native_options_for_renderer(
         persist_window: false,
         wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
             surface: tuning.surface_config(),
+            release_unused_adapters: selected_backends == eframe::wgpu::Backends::DX12,
             wgpu_setup: eframe::egui_wgpu::WgpuSetup::CreateNew(wgpu_setup),
             ..Default::default()
         },
@@ -877,6 +878,10 @@ mod tests {
                 panic!("main renderer must create a graphics setup");
             };
             assert_eq!(setup.power_preference, eframe::wgpu::PowerPreference::None);
+            assert_eq!(
+                options.wgpu_options.release_unused_adapters,
+                setup.instance_descriptor.backends == eframe::wgpu::Backends::DX12
+            );
             assert_eq!(
                 setup.instance_descriptor.backends,
                 if renderer == StartupRenderer::Vulkan {

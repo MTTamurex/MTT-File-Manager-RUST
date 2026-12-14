@@ -1,3 +1,11 @@
+# Local adapter lifetime patch
+
+The File Manager enables `WgpuConfiguration::release_unused_adapters` for
+DX12. Selection still sees all adapters. After renderer creation, only the
+selected adapter stays in `RenderState::available_adapters`. A short-lived
+thread drops the enumeration handles to keep driver teardown off the UI thread.
+The option defaults to false for other clients, including viewers.
+
 # Local opaque-root-swapchain patch
 
 Upstream: egui-wgpu 0.35.0 (crates.io), source otherwise unchanged.
