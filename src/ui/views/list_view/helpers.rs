@@ -41,40 +41,24 @@ pub(super) fn render_status_badge(ui: &mut egui::Ui, pos: Pos2, status: SyncStat
         SyncStatus::CloudOnly => {
             // Blue cloud icon - file needs download
             painter.circle_filled(badge_center, badge_radius, Color32::from_rgb(0, 120, 215));
-            if !crate::ui::icon_pack::paint_glyph(
+            crate::ui::icon_pack::paint_badge_glyph(
                 painter,
                 crate::ui::icon_pack::IconId::Cloud,
                 badge_center,
-                9.0,
-                Color32::WHITE,
-            ) {
-                painter.text(
-                    badge_center,
-                    egui::Align2::CENTER_CENTER,
-                    "☁",
-                    FontId::proportional(11.0),
-                    Color32::WHITE,
-                );
-            }
+                badge_radius,
+                "☁",
+            );
         }
         SyncStatus::Syncing => {
             // Blue circular arrows - file is being synced
             painter.circle_filled(badge_center, badge_radius, Color32::from_rgb(0, 120, 215));
-            if !crate::ui::icon_pack::paint_glyph(
+            crate::ui::icon_pack::paint_badge_glyph(
                 painter,
                 crate::ui::icon_pack::IconId::Sync,
                 badge_center,
-                9.0,
-                Color32::WHITE,
-            ) {
-                painter.text(
-                    badge_center,
-                    egui::Align2::CENTER_CENTER,
-                    "⟳",
-                    FontId::proportional(12.0),
-                    Color32::WHITE,
-                );
-            }
+                badge_radius,
+                "⟳",
+            );
         }
         SyncStatus::Pinned => {
             // Green solid circle with check - always keep on device

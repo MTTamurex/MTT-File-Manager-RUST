@@ -10,7 +10,7 @@ mod icon_id;
 mod places;
 mod textures;
 
-pub(crate) use glyph::{paint_glyph, paint_named};
+pub(crate) use glyph::{paint_badge_glyph, paint_glyph, paint_named};
 pub(crate) use icon_id::IconId;
 pub(crate) use textures::{
     file_icon, file_texture, folder_texture, id_texture, location_icon, location_texture, PackIcon,
