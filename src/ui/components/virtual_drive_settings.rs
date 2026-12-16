@@ -84,8 +84,12 @@ fn render_drive_row(ui: &mut egui::Ui, drive_info: &VirtualDriveInfo) {
         .icon(SettingsIcon::Drive)
         .description(description.trim())
         .show(ui, |ui| {
+            ui.set_height(settings_ui::SEGMENTED_CHOICE_HEIGHT);
             if drive_info.current_override.is_some()
-                && ui.button(t!("vdrive_settings.remove")).clicked()
+                && ui
+                    .horizontal_centered(|ui| ui.button(t!("vdrive_settings.remove")))
+                    .inner
+                    .clicked()
             {
                 if let Err(e) = remove_drive_override(drive_info.letter) {
                     log::error!("[Config] Failed to remove override: {}", e);

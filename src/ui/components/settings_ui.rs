@@ -8,6 +8,8 @@ use eframe::egui::{
 };
 
 const SEGMENT_HEIGHT: f32 = 30.0;
+const SEGMENT_PADDING: f32 = 3.0;
+pub(super) const SEGMENTED_CHOICE_HEIGHT: f32 = SEGMENT_HEIGHT + 2.0 * SEGMENT_PADDING;
 const OPTION_ROW_HEIGHT: f32 = 36.0;
 
 mod badge;
@@ -112,11 +114,10 @@ pub fn segmented_choice(ui: &mut egui::Ui, labels: &[&str], selected: usize) -> 
             .layout_no_wrap(label.to_string(), font_id.clone(), text_color);
         max_text_width = max_text_width.max(galley.rect.width());
     }
-    let pad = 3.0;
     let seg_w = max_text_width + 24.0;
     let size = Vec2::new(
-        seg_w * labels.len() as f32 + pad * 2.0,
-        SEGMENT_HEIGHT + pad * 2.0,
+        seg_w * labels.len() as f32 + SEGMENT_PADDING * 2.0,
+        SEGMENTED_CHOICE_HEIGHT,
     );
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     let mut activated = None;
@@ -134,7 +135,10 @@ pub fn segmented_choice(ui: &mut egui::Ui, labels: &[&str], selected: usize) -> 
 
     for (i, label) in labels.iter().enumerate() {
         let seg_rect = Rect::from_min_size(
-            Pos2::new(rect.min.x + pad + i as f32 * seg_w, rect.min.y + pad),
+            Pos2::new(
+                rect.min.x + SEGMENT_PADDING + i as f32 * seg_w,
+                rect.min.y + SEGMENT_PADDING,
+            ),
             Vec2::new(seg_w, SEGMENT_HEIGHT),
         );
         let segment_response = ui
