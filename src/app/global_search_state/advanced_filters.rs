@@ -91,6 +91,47 @@ mod tests {
     }
 
     #[test]
+    fn drive_choices_survive_single_drive_pages_and_empty_results() {
+        let mut search = state();
+        search.active = true;
+        search.query = "file".into();
+        let page = |search: &mut GlobalSearchState, drives: &[char]| {
+            search.results = drives
+                .iter()
+                .map(|drive| mtt_search_protocol::SearchResultItem {
+                    name: "file.txt".into(),
+                    full_path: format!(r"{drive}:\file.txt"),
+                    is_dir: false,
+                    size: 1,
+                })
+                .collect();
+            search.results_generation += 1;
+            search.ensure_filter_cache(&Default::default(), 0, &GlobalSearchTagFilter::All);
+        };
+
+        page(&mut search, &['D', 'C']);
+        assert_eq!(search.cached_available_drives, ['C', 'D']);
+
+        search.drive_filter = Some('C');
+        page(&mut search, &['C']);
+        assert_eq!(search.cached_available_drives, ['C', 'D']);
+
+        search.drive_filter = Some('D');
+        assert_eq!(search.service_filter().drive, Some('D'));
+        search.clear_transient_results();
+        page(&mut search, &[]);
+        assert_eq!(search.cached_available_drives, ['C', 'D']);
+        // Supplemental tagged rows can introduce another drive.
+        page(&mut search, &['E', 'D']);
+        assert_eq!(search.cached_filtered_indices, [1]);
+        assert_eq!(search.cached_available_drives, ['C', 'D', 'E']);
+
+        search.remove_filter(ActiveFilter::Drive('D'));
+        page(&mut search, &['E']);
+        assert_eq!(search.cached_available_drives, ['E']);
+    }
+
+    #[test]
     fn defaults_and_unparsed_dates_are_not_active() {
         let mut search = state();
         assert!(search.active_filters().is_empty());

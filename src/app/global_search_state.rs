@@ -210,7 +210,7 @@ pub struct GlobalSearchState {
     pub results_generation: u64,
     /// Cached `build_filtered_indices` output.
     pub cached_filtered_indices: Vec<usize>,
-    /// Cached `available_drives` output.
+    /// Drives offered before the engine narrowed the search to one drive.
     pub cached_available_drives: Vec<char>,
     /// Generation + filter params when the cache was last built.
     filter_cache_key: (u64, GlobalSearchFilters, u64, u64),
@@ -594,7 +594,9 @@ impl GlobalSearchState {
         self.empty_results_loading_since = None;
         self.results.clear();
         self.cached_filtered_indices.clear();
-        self.cached_available_drives.clear();
+        if !self.active || self.drive_filter.is_none() {
+            self.cached_available_drives.clear();
+        }
         self.cached_sorted_indices.clear();
         self.sort_modified_cache.clear();
         self.sort_metadata_inflight.clear();
@@ -941,8 +943,18 @@ impl GlobalSearchState {
                     tag_filter,
                     tag_assignments,
                 );
+            // A single-drive page can add choices (e.g. tagged results), but
+            // only an all-drives search can tell us which drives disappeared.
+            let previous = if self.drive_filter.is_some() {
+                self.cached_available_drives.as_slice()
+            } else {
+                &[]
+            };
             self.cached_available_drives =
-                crate::ui::global_search_overlay::filters::available_drives(&self.results);
+                crate::ui::global_search_overlay::filters::available_drives(
+                    &self.results,
+                    previous,
+                );
 
             // Queue metadata for created-date filtering when active.
             if created_after.is_some() || created_before.is_some() {

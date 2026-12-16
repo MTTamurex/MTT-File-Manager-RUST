@@ -119,14 +119,17 @@ pub(crate) fn created_date_matches(
     after.is_none_or(|after| timestamp >= after) && before.is_none_or(|before| timestamp <= before)
 }
 
-pub(crate) fn available_drives(results: &[mtt_search_protocol::SearchResultItem]) -> Vec<char> {
-    let mut drives: Vec<char> = results
+pub(crate) fn available_drives(
+    results: &[mtt_search_protocol::SearchResultItem],
+    previous: &[char],
+) -> Vec<char> {
+    let known = mtt_search_protocol::drive_mask(previous);
+    let mask = results
         .iter()
         .filter_map(|r| extract_drive_letter(&r.full_path))
-        .collect();
-    drives.sort_unstable();
-    drives.dedup();
-    drives
+        .filter_map(mtt_search_protocol::drive_bit)
+        .fold(known, |mask, bit| mask | bit);
+    drives_from_mask(mask)
 }
 
 /// Drive letters of a `GetLogicalDrives` mask (bit 0 = A:).

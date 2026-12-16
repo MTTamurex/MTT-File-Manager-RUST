@@ -967,6 +967,7 @@ settings:
   clear_thumbnail_cache: "Limpar cache de miniaturas"
   folder_preview_cache_hint: "Prévias de pastas não são criadas enquanto esta opção está desligada. Limpe as já salvas para liberar espaço em disco."
   clear_folder_preview_cache: "Limpar cache de prévias de pastas"
+  cache_size: "Tamanho do cache: %{size}"
   cache_clearing: "Limpando…"
   cache_cleared: "Limpo, %{size} liberados"
   cache_cleared_space_pending: "Limpo, mas o espaço em disco ainda não pôde ser liberado. Tente novamente mais tarde."

@@ -2,11 +2,12 @@
 //! under it offers to delete that kind of stored preview to free disk space.
 
 use crate::infrastructure::disk_cache::{ClearOutcome, ThumbnailDiskCache};
+use crate::infrastructure::windows::format_size;
 use crate::ui::components::settings_ui::{self, Card, SettingRow, SettingsIcon};
 use eframe::egui;
 use parking_lot::Mutex;
 use rust_i18n::t;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum CacheKind {
@@ -23,6 +24,12 @@ enum ClearState {
 }
 
 type SharedClearState = Arc<Mutex<ClearState>>;
+
+#[derive(Clone)]
+struct SizeQuery {
+    last_pass: u64,
+    bytes: Arc<OnceLock<Option<u64>>>,
+}
 
 pub(super) fn render(card: &mut Card, app: &mut crate::app::ImageViewerApp) {
     let disk_cache = app.disk_cache.clone();
@@ -114,7 +121,7 @@ fn render_clear_row(
     let state = *shared.lock();
     settings_ui::hint(ui, &hint);
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let running = matches!(state, ClearState::Running);
         if ui
             .add_enabled(!running, egui::Button::new(button.as_ref()))
@@ -128,6 +135,9 @@ fn render_clear_row(
                 shared.clone(),
             );
         }
+        if !running {
+            render_cache_size(ui, disk_cache, kind);
+        }
         match state {
             ClearState::Idle => {}
             ClearState::Running => {
@@ -137,7 +147,7 @@ fn render_clear_row(
             ClearState::Done(outcome) if outcome.space_reclaimed => {
                 ui.label(t!(
                     "settings.cache_cleared",
-                    size = crate::infrastructure::windows::format_size(outcome.freed_bytes)
+                    size = format_size(outcome.freed_bytes)
                 ));
             }
             ClearState::Done(_) => {
@@ -148,6 +158,53 @@ fn render_clear_row(
             }
         }
     });
+}
+
+fn render_cache_size(ui: &mut egui::Ui, disk_cache: &Arc<ThumbnailDiskCache>, kind: CacheKind) {
+    let ctx = ui.ctx();
+    let id = egui::Id::new(("media_preview_cache_size", kind));
+    let pass = ctx.cumulative_pass_nr();
+    let start = || SizeQuery {
+        last_pass: pass,
+        bytes: measure_cache(ctx.clone(), disk_cache.clone(), kind),
+    };
+    let bytes = ctx.data_mut(|data| {
+        let query = data.get_temp_mut_or_insert_with(id, start);
+        // Remeasure when this row becomes visible again.
+        if pass > query.last_pass + 1 {
+            *query = start();
+        }
+        query.last_pass = pass;
+        query.bytes.get().copied()
+    });
+    let size = match bytes {
+        Some(Some(bytes)) => format_size(bytes),
+        Some(None) => t!("file_info.unavailable").to_string(),
+        None => t!("file_info.calculating").to_string(),
+    };
+    settings_ui::hint(ui, &t!("settings.cache_size", size = size));
+}
+
+fn measure_cache(
+    ctx: egui::Context,
+    disk_cache: Arc<ThumbnailDiskCache>,
+    kind: CacheKind,
+) -> Arc<OnceLock<Option<u64>>> {
+    // Each request owns its result, so a late read cannot overwrite a newer size.
+    let bytes = Arc::new(OnceLock::new());
+    let result = bytes.clone();
+    let spawned = crate::spawn_named("preview-cache-size", move || {
+        let size = match kind {
+            CacheKind::Thumbnails => disk_cache.thumbnail_cache_bytes(),
+            CacheKind::FolderPreviews => disk_cache.folder_preview_cache_bytes(),
+        };
+        let _ = result.set(size.ok());
+        ctx.request_repaint();
+    });
+    if spawned.is_err() {
+        let _ = bytes.set(None);
+    }
+    bytes
 }
 
 fn shared_state(ctx: &egui::Context, kind: CacheKind) -> SharedClearState {
@@ -179,6 +236,8 @@ fn start_clear(
                         disk_cache.clear_folder_previews(keep_folder_covers)
                     }
                 };
+                // Clearing folder previews can also remove their thumbnail covers.
+                ctx.data_mut(|data| data.remove_by_type::<SizeQuery>());
                 *shared.lock() = match result {
                     Ok(outcome) => ClearState::Done(outcome),
                     Err(error) => {

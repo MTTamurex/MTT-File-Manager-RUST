@@ -94,7 +94,9 @@ impl GlobalSearchState {
         // Row indices changed.
         self.clear_result_selection();
         self.cached_filtered_indices.clear();
-        self.cached_available_drives.clear();
+        if self.drive_filter.is_none() {
+            self.cached_available_drives.clear();
+        }
         self.reset_sort_metadata_for_current_results();
         self.results_generation = self.results_generation.wrapping_add(1);
     }

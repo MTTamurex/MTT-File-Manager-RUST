@@ -967,6 +967,7 @@ settings:
   clear_thumbnail_cache: "清除缩略图缓存"
   folder_preview_cache_hint: "关闭期间不会生成文件夹预览。清除已保存的预览以释放磁盘空间。"
   clear_folder_preview_cache: "清除文件夹预览缓存"
+  cache_size: "缓存大小：%{size}"
   cache_clearing: "正在清除…"
   cache_cleared: "已清除，释放了 %{size}"
   cache_cleared_space_pending: "已清除，但暂时无法释放磁盘空间。请稍后重试。"

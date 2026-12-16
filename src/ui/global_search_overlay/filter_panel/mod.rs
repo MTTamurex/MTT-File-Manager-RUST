@@ -162,17 +162,15 @@ fn drive_choice(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
         app.tag_assignments_epoch,
         &app.expanded_global_tag_filter(),
     );
-    // A virtual Everything list has no local results to take drives from;
-    // Everything indexes every drive, so offer the system's drives.
-    let available = if app.global_search.everything_view.is_active() {
-        filters::drives_from_mask(
-            crate::infrastructure::windows::drives::get_logical_drives_bitmask(),
-        )
-    } else {
-        app.global_search.cached_available_drives.clone()
-    };
-    let drives = filters::drive_choices(&available, app.global_search.drive_filter);
     let search = &mut app.global_search;
+    // A drive filter can move an Everything regex from the virtual list to
+    // loaded rows. Keep the same choices across that transition.
+    if search.everything_view.is_active() {
+        search.cached_available_drives = filters::drives_from_mask(
+            crate::infrastructure::windows::drives::get_logical_drives_bitmask(),
+        );
+    }
+    let drives = filters::drive_choices(&search.cached_available_drives, search.drive_filter);
     // The ID includes the drives so egui creates a fresh popup (no cached
     // size) whenever the drive list changes.
     egui::ComboBox::from_id_salt(egui::Id::new("global_search_drive_filter").with(&drives))

@@ -967,6 +967,7 @@ settings:
   clear_thumbnail_cache: "Очистить кэш миниатюр"
   folder_preview_cache_hint: "Пока параметр выключен, превью папок не создаются. Очистите сохранённые, чтобы освободить место на диске."
   clear_folder_preview_cache: "Очистить кэш превью папок"
+  cache_size: "Размер кэша: %{size}"
   cache_clearing: "Очистка…"
   cache_cleared: "Очищено, освобождено %{size}"
   cache_cleared_space_pending: "Очищено, но место на диске пока не удалось освободить. Повторите попытку позже."

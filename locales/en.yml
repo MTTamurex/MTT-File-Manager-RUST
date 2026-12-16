@@ -967,6 +967,7 @@ settings:
   clear_thumbnail_cache: "Clear thumbnail cache"
   folder_preview_cache_hint: "Folder previews are not created while this is off. Clear the stored ones to free disk space."
   clear_folder_preview_cache: "Clear folder preview cache"
+  cache_size: "Cache size: %{size}"
   cache_clearing: "Clearing…"
   cache_cleared: "Cleared, %{size} freed"
   cache_cleared_space_pending: "Cleared, but the disk space could not be reclaimed yet. Try again later."

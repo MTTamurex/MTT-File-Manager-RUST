@@ -22,6 +22,7 @@ pub use folder_previews::{FolderPreviewPixels, FolderPreviewSource};
 #[cfg(test)]
 mod compatibility_tests;
 mod gc;
+mod sizes;
 mod thumbnail_freshness;
 mod thumbnails_repo;
 mod write_gate;
