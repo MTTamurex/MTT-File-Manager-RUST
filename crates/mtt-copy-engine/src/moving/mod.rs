@@ -1,6 +1,9 @@
 //! Move files by identity-bound handles. Copy failures never authorize removal.
 pub(crate) mod source;
-use crate::{cache::CacheMode, plan, scheduler::Permit, telemetry::TimingStage, Progress, Summary};
+use crate::{
+    cache::CacheMode, plan, scheduler::Permit, telemetry::TimingStage, ItemFailure, Progress,
+    Summary,
+};
 use std::io;
 use std::sync::atomic::Ordering;
 
@@ -9,9 +12,13 @@ pub(crate) fn try_rename_single_directory(
     destination: &std::path::Path,
     progress: &Progress,
 ) -> io::Result<Option<Summary>> {
+    let [source] = sources else {
+        return Ok(None);
+    };
     try_rename_single_directory_with(sources, destination, progress, |file, target| {
         source::rename(file, target, false)
     })
+    .map_err(|error| progress.fail_at(source, error))
 }
 
 fn try_rename_single_directory_with(
@@ -27,7 +34,7 @@ fn try_rename_single_directory_with(
 
     let submitted_source = &sources[0];
     plan::check_path(submitted_source)?;
-    plan::check_path(destination)?;
+    plan::check_path(destination).map_err(|error| progress.fail_at(destination, error))?;
     let resolved_source = crate::path_resolution::resolve(submitted_source).map_err(|error| {
         io::Error::new(
             error.kind(),
@@ -35,18 +42,24 @@ fn try_rename_single_directory_with(
         )
     })?;
     let resolved_destination = crate::path_resolution::resolve(destination).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("Destination path resolution failed: {error}"),
+        progress.fail_at(
+            destination,
+            io::Error::new(
+                error.kind(),
+                format!("Destination path resolution failed: {error}"),
+            ),
         )
     })?;
     let source_path = resolved_source.path;
     let destination_path = resolved_destination.path;
     plan::check_path(&source_path)?;
-    plan::check_path(&destination_path)?;
+    plan::check_path(&destination_path).map_err(|error| progress.fail_at(destination, error))?;
 
     if !destination_path.is_dir() {
-        return Err(io::Error::other("Destination must be a directory"));
+        return Err(progress.fail_at(
+            destination,
+            io::Error::other("Destination must be a directory"),
+        ));
     }
     let metadata = std::fs::symlink_metadata(&source_path)?;
     if plan::is_link(&metadata) {
@@ -142,34 +155,41 @@ pub(crate) fn validate_selection(
     destination: &std::path::Path,
     progress: &Progress,
 ) -> io::Result<()> {
-    let destination = crate::path_resolution::resolve(destination)?.path;
+    let destination = crate::path_resolution::resolve(destination)
+        .map_err(|error| progress.fail_at(destination, error))?
+        .path;
     let destination_key = crate::target::key(&destination);
-    let mut roots = Vec::<String>::new();
+    let mut roots = Vec::new();
     for path in sources {
         progress.checkpoint()?;
-        plan::check_path(path)?;
-        let path = crate::path_resolution::resolve(path)?.path;
-        if path
+        let fail = |error| progress.fail_at(path, error);
+        plan::check_path(path).map_err(fail)?;
+        let resolved = crate::path_resolution::resolve(path).map_err(fail)?.path;
+        if resolved
             .parent()
             .is_some_and(|parent| crate::target::key(parent) == destination_key)
         {
-            return Err(io::Error::new(
+            return Err(fail(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Cannot move an item into its current folder",
-            ));
+            )));
         }
         // Trailing separators make an ancestor sort immediately before its
         // subtree, without confusing sibling names such as "folder-extra".
-        roots.push(format!(
-            "{}\\",
-            crate::target::key(&path).trim_end_matches('\\')
-        ));
+        let key = format!("{}\\", crate::target::key(&resolved).trim_end_matches('\\'));
+        roots.push((key, path));
     }
     roots.sort_unstable();
-    if roots.windows(2).any(|pair| pair[1].starts_with(&pair[0])) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Overlapping move sources are not supported",
+    if let Some(pair) = roots
+        .windows(2)
+        .find(|pair| pair[1].0.starts_with(&pair[0].0))
+    {
+        return Err(progress.fail_at(
+            pair[1].1,
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Overlapping move sources are not supported",
+            ),
         ));
     }
     Ok(())
@@ -249,6 +269,10 @@ fn transfer_with<'a>(
                 progress
                     .bytes_copied
                     .fetch_add(item.size, Ordering::Relaxed);
+                progress
+                    .telemetry
+                    .renamed
+                    .fetch_add(item.size, Ordering::Relaxed);
                 return Ok(None);
             }
             // Only an explicit cross-device failure selects staged copying.
@@ -293,13 +317,9 @@ fn transfer_with<'a>(
     Ok(finish().err())
 }
 
-pub(crate) fn cleanup(
-    directories: &[source::Directory],
-    progress: &Progress,
-    summary: &mut Summary,
-) {
+pub(crate) fn cleanup(plan: &plan::Plan, progress: &Progress, summary: &mut Summary) {
     let _participant = progress.participant();
-    for directory in directories.iter().rev() {
+    for directory in plan.move_directories.iter().rev() {
         if progress.checkpoint().is_err() {
             break;
         }
@@ -314,11 +334,16 @@ pub(crate) fn cleanup(
             // not enumerate/delete them recursively or claim they were moved.
             Err(error) if error.raw_os_error() == Some(145) => {
                 progress.sources_retained.fetch_add(1, Ordering::Relaxed);
+                if summary.failures == 0 && summary.items_skipped == 0 {
+                    summary.retained_directories.push(ItemFailure {
+                        path: plan.report.source(&directory.path),
+                        reason: error.to_string(),
+                    });
+                }
             }
             Err(error) => {
                 progress.sources_retained.fetch_add(1, Ordering::Relaxed);
-                summary.failures += 1;
-                summary.first_error.get_or_insert(error);
+                summary.record_failure(plan.report.source(&directory.path), error);
             }
         }
     }
@@ -327,35 +352,12 @@ pub(crate) fn cleanup(
 /// Keep OS-resolved/verbatim paths internal. Consumers index tags/caches using
 /// the namespace submitted by the caller, which may be a mounted-volume alias.
 pub(crate) fn report_paths(plan: &plan::Plan, summary: &mut Summary) {
-    let destination = |path: &std::path::Path| {
-        plan.move_destination
-            .as_ref()
-            .and_then(|(resolved, submitted)| {
-                path.strip_prefix(resolved)
-                    .ok()
-                    .map(|relative| submitted.join(relative))
-            })
-            .unwrap_or_else(|| path.to_owned())
-    };
     for (source, target) in &mut summary.moved_pairs {
-        if let Some((resolved, submitted)) = source.ancestors().find_map(|ancestor| {
-            plan.move_roots
-                .get(ancestor)
-                .map(|submitted| (ancestor, submitted))
-        }) {
-            let relative = source
-                .strip_prefix(resolved)
-                .expect("Matched source ancestor");
-            *source = if relative.as_os_str().is_empty() {
-                submitted.clone()
-            } else {
-                submitted.join(relative)
-            };
-        }
-        *target = destination(target);
+        *source = plan.report.source(source);
+        *target = plan.report.destination(target);
     }
     for path in &mut summary.destinations {
-        *path = destination(path);
+        *path = plan.report.destination(path);
     }
 }
 

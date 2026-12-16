@@ -27,6 +27,7 @@ fn copies_tree_and_empty_directories_without_changing_source() {
     );
     assert_eq!(fs::read(source.join("file.txt")).unwrap(), b"contents");
     assert!(target.join("source/empty").is_dir());
+    assert_eq!(progress.directories_created.load(Ordering::Relaxed), 2);
     assert_eq!(progress.total_bytes.load(Ordering::Relaxed), 8);
     assert_eq!(progress.bytes_copied.load(Ordering::Relaxed), 8);
     assert!(progress.active_files().is_empty());
@@ -98,6 +99,22 @@ fn cancellation_during_preflight_writes_nothing() {
         io::ErrorKind::Interrupted
     );
     assert_eq!(fs::read_dir(target).unwrap().count(), 0);
+    assert_eq!(progress.directories_created.load(Ordering::Relaxed), 0);
+    assert!(progress.preflight_failure_path().is_none());
+}
+
+#[test]
+fn cancellation_keeps_only_successfully_created_directories_in_progress() {
+    let (_root, _source, target) = fixture();
+    let progress = Progress::default();
+    let directory = target.join("folder");
+    directories::prepare(&directory, false, &progress).unwrap();
+    directories::prepare(&directory, true, &progress).unwrap();
+    assert!(directories::prepare(&directory, false, &progress).is_err());
+    progress.cancel();
+    assert!(directory.is_dir());
+    assert_eq!(progress.directories_created.load(Ordering::Relaxed), 1);
+    assert_eq!(progress.files_copied.load(Ordering::Relaxed), 0);
 }
 
 #[test]
@@ -113,12 +130,10 @@ fn duplicate_names_and_missing_sources_write_nothing() {
         &Progress::default()
     )
     .is_err());
-    assert!(copy(
-        &[source, other.join("missing.txt")],
-        &target,
-        &Progress::default()
-    )
-    .is_err());
+    let missing = other.join("missing.txt");
+    let progress = Progress::default();
+    assert!(copy(&[source, missing.clone()], &target, &progress).is_err());
+    assert_eq!(progress.preflight_failure_path(), Some(missing.as_path()));
     assert_eq!(fs::read_dir(target).unwrap().count(), 0);
 }
 

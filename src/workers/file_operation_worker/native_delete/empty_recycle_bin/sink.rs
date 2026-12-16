@@ -102,6 +102,7 @@ impl IFileOperationProgressSink_Impl for EmptyRecycleBinSink_Impl {
     fn PreDeleteItem(&self, dwflags: u32, psiitem: Ref<IShellItem>) -> Result<()> {
         self.check()?;
         if let Some(root) = &self.root {
+            self.tracking.started(root.index);
             if self.is_root(&psiitem) {
                 if let Some(identity) = psiitem.as_ref().and_then(Identity::new) {
                     *root

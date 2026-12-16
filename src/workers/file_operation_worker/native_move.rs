@@ -1,8 +1,6 @@
 //! Manual Move/MoveBatch only. Organizer and virtual transfers stay unchanged.
-use super::{
-    sanitize_operation_path, sanitize_operation_paths, FileOperationRequest, FileOperationResult,
-};
-use crate::infrastructure::copy_engine::{CopyRuntime, Outcome, OutcomeKind};
+use super::{native_transfer, FileOperationRequest, FileOperationResult};
+use crate::infrastructure::copy_engine::CopyRuntime;
 use std::sync::{atomic::Ordering, mpsc::Sender, Arc};
 
 pub(super) fn try_handle(
@@ -31,22 +29,9 @@ pub(super) fn try_handle(
     let job = runtime.start_move(paths.to_vec(), destination.clone());
     let _monitor =
         crate::infrastructure::copy_engine::diagnostics::Monitor::start(job.operation.clone());
-    let result = sanitize_operation_paths(paths)
-        .and_then(|paths| {
-            let destination = sanitize_operation_path(destination)?;
-            Ok((paths, destination))
-        })
-        .map_err(|_| {
-            std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "Move path validation failed",
-            )
-        })
-        .and_then(|(paths, destination)| {
-            mtt_copy_engine::move_with_conflicts(&paths, &destination, &job.operation.progress)
-        });
-    let outcome = outcome(&result);
-    let complete = result.as_ref().is_ok_and(|summary| {
+    let validated = native_transfer::validate(paths, destination);
+    let (result, outcome) = native_transfer::run(&job.operation, validated);
+    let complete = result.as_ref().is_some_and(|summary| {
         !summary.cancelled
             && summary.failures == 0
             && summary.items_skipped == 0
@@ -58,7 +43,6 @@ pub(super) fn try_handle(
         .unwrap_or_default();
     let fast_moved_directory = result
         .as_ref()
-        .ok()
         .and_then(|summary| summary.fast_moved_directory.clone());
     let mut source_folders: Vec<_> = paths
         .iter()
@@ -99,54 +83,6 @@ pub(super) fn try_handle(
     }
     job.finish(outcome);
     true
-}
-
-fn outcome(result: &std::io::Result<mtt_copy_engine::Summary>) -> Outcome {
-    let cancelled = match result {
-        Ok(summary) => summary.cancelled,
-        Err(error) => error.kind() == std::io::ErrorKind::Interrupted,
-    };
-    let failed = match result {
-        Ok(summary) => {
-            summary.failures > 0 || (summary.sources_retained > 0 && summary.items_skipped == 0)
-        }
-        Err(_) => true,
-    };
-    let kind = if cancelled {
-        OutcomeKind::Cancelled
-    } else if failed {
-        OutcomeKind::Failed
-    } else {
-        OutcomeKind::Completed
-    };
-    let mut messages = Vec::new();
-    if cancelled {
-        messages.push(rust_i18n::t!("move_engine.cancelled").to_string());
-    }
-    match result {
-        Ok(summary) => {
-            if summary.sources_retained > 0 {
-                messages.push(
-                    rust_i18n::t!("move_engine.retained", count = summary.sources_retained)
-                        .to_string(),
-                );
-            }
-            if let Some(error) = &summary.first_error {
-                messages.push(format!(
-                    "{}: {error}",
-                    rust_i18n::t!("copy_engine.failed", count = summary.failures)
-                ));
-            }
-        }
-        Err(error) if !cancelled => {
-            messages.push(format!("{}: {error}", rust_i18n::t!("copy_engine.error")))
-        }
-        _ => {}
-    }
-    Outcome {
-        kind,
-        message: (!messages.is_empty()).then(|| messages.join("\n")),
-    }
 }
 
 #[cfg(test)]

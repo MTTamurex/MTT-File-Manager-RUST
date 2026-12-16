@@ -13,8 +13,8 @@ fn center(shape: &egui::epaint::Shape, label: &str) -> Option<egui::Pos2> {
     }
 }
 
-fn run_case(scale: f32, apply_to_all: bool, allow: bool) {
-    let ctx = egui::Context::default();
+fn run_case(scale: f32, apply_to_all: bool, allow: bool, cycle_layout: bool) {
+    let ctx = context_with_icon_font();
     crate::ui::interface_scale::apply(&ctx, scale);
     let runtime = CopyRuntime::default();
     let job = runtime.start_delete(vec![PathBuf::from("source/file.txt")], false);
@@ -69,9 +69,24 @@ fn run_case(scale: f32, apply_to_all: bool, allow: bool) {
     };
     let output = draw(vec![]);
     let checkbox = point(&output, &t!("delete_engine.apply_to_remaining"));
-    if apply_to_all {
+    if apply_to_all || cycle_layout {
         draw(click(checkbox, true));
         draw(click(checkbox, false));
+    }
+    if cycle_layout {
+        // Check in the single-job view, uncheck while another job is visible,
+        // then confirm back in the single-job view.
+        let other = runtime.start(vec!["source/other.txt".into()], "target".into());
+        for _ in 0..6 {
+            draw(vec![]);
+        }
+        let checkbox = point(&draw(vec![]), &t!("delete_engine.apply_to_remaining"));
+        draw(click(checkbox, true));
+        draw(click(checkbox, false));
+        other.operation.close();
+        for _ in 0..6 {
+            draw(vec![]);
+        }
     }
     let output = draw(vec![]);
     let action = point(
@@ -133,8 +148,108 @@ fn run_case(scale: f32, apply_to_all: bool, allow: bool) {
 #[test]
 fn fallback_checkbox_is_unchecked_by_default_and_requires_an_explicit_click() {
     for scale in [1.0, 2.0] {
-        run_case(scale, false, true);
-        run_case(scale, true, true);
-        run_case(scale, true, false);
+        run_case(scale, false, true, false);
+        run_case(scale, true, true, false);
+        run_case(scale, true, false, false);
     }
+}
+
+#[test]
+fn returning_to_one_job_never_restores_a_revoked_fallback_authorization() {
+    for scale in [1.0, 2.0] {
+        run_case(scale, false, true, true);
+    }
+}
+
+#[test]
+fn space_on_a_clipped_checkbox_cannot_authorize_the_next_permanent_deletion() {
+    use egui::{Key, Modifiers};
+    let ctx = context_with_icon_font();
+    let runtime = CopyRuntime::default();
+    let job = runtime.start_delete(vec!["source/file.txt".into()], false);
+    let op = job.operation.clone();
+    let worker = std::thread::spawn(move || {
+        let first = ask(&op, Kind::RecycleUnavailable, &op.sources);
+        let second = ask(&op, Kind::RecycleUnavailable, &op.sources);
+        (first, second)
+    });
+    let request = wait_for_request(&job.operation);
+    let draw = |reveal, top, events| {
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(520.);
+                let mut clip = ui.clip_rect();
+                clip.min.y = top;
+                ui.set_clip_rect(clip);
+                super::super::confirmation::render(
+                    ui,
+                    &job.operation,
+                    &request,
+                    Default::default(),
+                    reveal,
+                );
+            },
+        )
+    };
+    let key = |key, modifiers| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    draw(true, 0., vec![]);
+    for _ in 0..2 {
+        draw(false, 0., vec![key(Key::Tab, Modifiers::SHIFT)]);
+        draw(false, 0., vec![]);
+    }
+    let checkbox = ctx
+        .read_response(ctx.memory(|m| m.focused()).unwrap())
+        .unwrap();
+    let label = t!("delete_engine.apply_to_remaining");
+    let output = draw(false, 0., vec![]);
+    assert!(output
+        .shapes
+        .iter()
+        .any(|shape| { center(&shape.shape, &label).is_some_and(|p| checkbox.rect.contains(p)) }));
+    let top = checkbox.rect.bottom() + 1.;
+    let output = draw(false, top, vec![key(Key::Space, Modifiers::NONE)]);
+    let pos = output
+        .shapes
+        .iter()
+        .find_map(|shape| {
+            center(&shape.shape, &t!("delete_engine.confirm_permanent"))
+                .filter(|pos| shape.clip_rect.contains(*pos))
+        })
+        .unwrap();
+    let click = |top| {
+        for pressed in [true, false] {
+            draw(
+                false,
+                top,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+    };
+    click(top);
+    let confirmation = &job.operation.deletion.as_ref().unwrap().confirmation;
+    assert_eq!(confirmation.pending_info().unwrap().0, request.id);
+    draw(false, 0., vec![]);
+    click(0.);
+    let next = wait_for_request(&job.operation);
+    confirmation.respond(next.id, false);
+    assert_eq!(worker.join().unwrap(), (true, false));
+    assert_ne!(request.id, next.id);
 }

@@ -71,6 +71,7 @@ fn moves_files_by_rename_and_cleans_only_empty_source_directories() {
         crate::replacement::Snapshot::capture(&target.join("source/file.txt")).unwrap()
     );
     assert_eq!(progress.telemetry.transferred.load(Ordering::Relaxed), 0);
+    assert_eq!(progress.telemetry.renamed.load(Ordering::Relaxed), 8);
     root.close().unwrap();
 }
 

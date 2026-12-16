@@ -55,6 +55,10 @@ fn row(ui: &mut egui::Ui, app: &mut ImageViewerApp, colors: &theme::SettingsColo
         ui.add_space(PADDING_X - 10.0);
         let close =
             settings_ui::icon_button(ui, SettingsIcon::Close, &t!("search.close")).clicked();
+        crate::ui::components::copy_progress_panel::indicator::search_errors(
+            ui,
+            &mut app.file_operation_state.copy_panel,
+        );
 
         let search = &app.global_search;
         let fallback = engine_picker::fallback_message(search);

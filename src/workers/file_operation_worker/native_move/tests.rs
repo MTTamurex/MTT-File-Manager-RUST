@@ -1,4 +1,5 @@
 use super::*;
+use crate::infrastructure::copy_engine::OutcomeKind;
 use std::path::PathBuf;
 
 fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {

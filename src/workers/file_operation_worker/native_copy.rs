@@ -1,7 +1,5 @@
-use super::{
-    sanitize_operation_path, sanitize_operation_paths, FileOperationRequest, FileOperationResult,
-};
-use crate::infrastructure::copy_engine::{CopyRuntime, Outcome, OutcomeKind};
+use super::{native_transfer, FileOperationRequest, FileOperationResult};
+use crate::infrastructure::copy_engine::CopyRuntime;
 use std::sync::atomic::Ordering;
 use std::sync::{mpsc::Sender, Arc};
 
@@ -26,66 +24,28 @@ pub(super) fn try_handle(
     if !super::shell_transfers::is_filesystem_transfer(paths, destination) {
         return false;
     }
-    let validated = sanitize_operation_paths(paths).and_then(|paths| {
-        sanitize_operation_path(destination).map(|destination| (paths, destination))
-    });
+    let validated = native_transfer::validate(paths, destination);
     let job = runtime.start(paths.to_vec(), destination.clone());
     let _monitor =
         crate::infrastructure::copy_engine::diagnostics::Monitor::start(job.operation.clone());
-    let result = match validated {
-        Ok((paths, destination)) => {
-            mtt_copy_engine::copy_with_conflicts(&paths, &destination, &job.operation.progress)
-        }
-        Err(_) => Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "Copy path validation failed",
-        )),
-    };
+    let (result, outcome) = native_transfer::run(&job.operation, validated);
     // Refresh even after partial failure/cancellation. Never retry an attempted
     // native job through Shell: some destination files may already exist.
     let copied_dests = result
-        .as_ref()
-        .map(|summary| summary.destinations.clone())
+        .map(|summary| summary.destinations)
         .unwrap_or_default();
     let _ = sender.send(FileOperationResult::CopyCompleted {
         dest_folder: destination.clone(),
         copied_dests,
     });
-    let kind = match &result {
-        Ok(summary) if summary.cancelled => OutcomeKind::Cancelled,
-        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => OutcomeKind::Cancelled,
-        Ok(summary) if summary.failures == 0 => OutcomeKind::Completed,
-        _ => OutcomeKind::Failed,
-    };
-    let message = match &result {
-        Ok(summary) if summary.cancelled => {
-            Some(rust_i18n::t!("copy_engine.cancelled").to_string())
-        }
-        Ok(summary) if summary.failures > 0 => Some(format!(
-            "{}: {}",
-            rust_i18n::t!("copy_engine.failed", count = summary.failures),
-            summary
-                .first_error
-                .as_ref()
-                .map(|error| error.to_string())
-                .unwrap_or_default()
-        )),
-        Ok(_) => None,
-        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
-            Some(rust_i18n::t!("copy_engine.cancelled").to_string())
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            Some(rust_i18n::t!("copy_engine.conflict").to_string())
-        }
-        Err(error) => Some(format!("{}: {}", rust_i18n::t!("copy_engine.error"), error)),
-    };
-    job.finish(Outcome { kind, message });
+    job.finish(outcome);
     true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::infrastructure::copy_engine::OutcomeKind;
     use std::path::PathBuf;
     #[test]
     fn default_runtime_does_not_intercept_copy() {

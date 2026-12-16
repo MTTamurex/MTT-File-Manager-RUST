@@ -12,18 +12,23 @@ use std::io;
 mod tree;
 use std::os::windows::fs::MetadataExt;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT};
 
 /// `data` is an `X:\$Recycle.Bin\<account>\$R…` entry. A folder's files
 /// are removed several at a time, and a cancellation stops it between files.
-pub(crate) fn remove_entry(data: &Path, cancelled: &(dyn Fn() -> bool + Sync)) -> io::Result<()> {
+pub(crate) fn remove_entry(
+    data: &Path,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    child_removed: &AtomicBool,
+) -> io::Result<()> {
     let metadata = std::fs::symlink_metadata(data)?;
     let is_link = metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0;
     // The attribute, not `is_dir`: a junction is a folder that the standard
     // library reports as a link rather than a directory.
     let is_folder = metadata.file_attributes() & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
     if is_folder && !is_link {
-        tree::remove_tree(data, cancelled)?;
+        tree::remove_tree(data, cancelled, child_removed)?;
     } else if is_folder {
         tree::remove_folder(data)?;
     } else {
@@ -49,7 +54,7 @@ pub(crate) fn bin_is_plain(bin: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::remove_entry;
+    use super::{remove_entry, AtomicBool};
 
     #[test]
     fn files_and_folders_go_before_their_index_records() {
@@ -64,8 +69,11 @@ mod tests {
         let unrelated = bin.path().join("$IOTHER");
         std::fs::write(&unrelated, b"index").unwrap();
 
-        remove_entry(&file, &|| false).unwrap();
-        remove_entry(&folder, &|| false).unwrap();
+        let child_removed = AtomicBool::default();
+        remove_entry(&file, &|| false, &child_removed).unwrap();
+        assert!(!child_removed.load(std::sync::atomic::Ordering::Relaxed));
+        remove_entry(&folder, &|| false, &child_removed).unwrap();
+        assert!(child_removed.load(std::sync::atomic::Ordering::Relaxed));
         let left: Vec<_> = std::fs::read_dir(bin.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
@@ -78,9 +86,9 @@ mod tests {
         let bin = tempfile::tempdir().unwrap();
         let file = bin.path().join("$RLONE.txt");
         std::fs::write(&file, b"data").unwrap();
-        remove_entry(&file, &|| false).unwrap();
+        remove_entry(&file, &|| false, &AtomicBool::default()).unwrap();
         assert!(!file.exists());
-        let error = remove_entry(&file, &|| false).unwrap_err();
+        let error = remove_entry(&file, &|| false, &AtomicBool::default()).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
     }
 
@@ -98,8 +106,8 @@ mod tests {
             permissions.set_readonly(true);
             std::fs::set_permissions(path, permissions).unwrap();
         }
-        remove_entry(&folder, &|| false).unwrap();
-        remove_entry(&file, &|| false).unwrap();
+        remove_entry(&folder, &|| false, &AtomicBool::default()).unwrap();
+        remove_entry(&file, &|| false, &AtomicBool::default()).unwrap();
         assert!(!folder.exists() && !file.exists());
     }
 
@@ -129,7 +137,7 @@ mod tests {
             .share_mode(1) // FILE_SHARE_READ only
             .open(&file)
             .unwrap();
-        assert!(remove_entry(&file, &|| false).is_err());
+        assert!(remove_entry(&file, &|| false, &AtomicBool::default()).is_err());
         assert!(file.exists() && index.exists());
     }
 }

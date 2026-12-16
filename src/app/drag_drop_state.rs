@@ -96,6 +96,9 @@ impl StaleItemDragMonitor {
 
 #[derive(Clone, Debug)]
 pub struct PendingDragMoveConfirmation {
+    pub(crate) filesystem_preview: bool,
+    pub(crate) preview_parent: Option<PathBuf>,
+    pub(crate) preview: std::sync::OnceLock<super::copy_panel_state::selection::Snapshot>,
     pub paths: Vec<PathBuf>,
     pub dest_folder: PathBuf,
     pub source_folder: Option<PathBuf>,
@@ -109,7 +112,22 @@ impl PendingDragMoveConfirmation {
         source_folder: Option<PathBuf>,
         origin: ItemDragOrigin,
     ) -> Self {
+        // Move resolution and drop validation already excluded archive entries.
+        // Only classify the remaining path syntax for the preview.
+        let filesystem_preview = !paths.is_empty()
+            && std::iter::once(&dest_folder).chain(&paths).all(|path| {
+                path.is_absolute()
+                    && crate::infrastructure::security::classify_shell_namespace_path(path)
+                        .is_none()
+            });
         Self {
+            filesystem_preview,
+            preview: Default::default(),
+            preview_parent: if filesystem_preview {
+                crate::infrastructure::copy_engine::selection_parent(&paths)
+            } else {
+                None
+            },
             paths,
             dest_folder,
             source_folder,

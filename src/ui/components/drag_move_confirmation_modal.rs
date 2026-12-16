@@ -3,11 +3,49 @@ use crate::ui::theme;
 use eframe::egui::{self, Color32, Margin, RichText, Vec2};
 use rust_i18n::t;
 
+pub(crate) mod mtt;
+
 const MAX_PREVIEW_ITEMS: usize = 5;
 const BACKDROP_ALPHA: u8 = 72;
 const MODAL_WIDTH: f32 = 480.0;
 
+/// The operations panel may regain focus in the same frame as the dismissal.
+pub(crate) fn consume_escape(ctx: &egui::Context) -> bool {
+    ctx.input_mut(|input| {
+        let pressed = input.key_pressed(egui::Key::Escape);
+        if pressed {
+            input.events.retain(|event| {
+                !matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::Escape,
+                        pressed: true,
+                        ..
+                    }
+                )
+            });
+        }
+        pressed
+    })
+}
+
 pub fn render_drag_move_confirmation_modal(app: &mut ImageViewerApp, ctx: &egui::Context) {
+    let screen_rect = ctx.viewport_rect();
+    let modal_width = MODAL_WIDTH.min(screen_rect.width() - 32.0);
+    if let Some(pending) = mtt::pending(app) {
+        pending.preview.get_or_init(|| {
+            use crate::app::copy_panel_state::selection::{Snapshot, Sources};
+            Snapshot::capture(app, Sources::Drag(pending.paths.clone()))
+        });
+        let (confirm, cancel) = mtt::show(ctx, modal_width, pending);
+        if cancel {
+            app.cancel_pending_drag_move();
+        } else if confirm {
+            app.confirm_pending_drag_move();
+        }
+        return;
+    }
+
     let Some((count, dest_folder, item_names, remaining_count)) =
         app.pending_drag_move_confirmation.as_ref().map(|pending| {
             let item_names: Vec<String> = pending
@@ -30,9 +68,6 @@ pub fn render_drag_move_confirmation_modal(app: &mut ImageViewerApp, ctx: &egui:
     else {
         return;
     };
-
-    let screen_rect = ctx.viewport_rect();
-    let modal_width = MODAL_WIDTH.min(screen_rect.width() - 32.0);
 
     // ── Backdrop (blocks interaction outside the modal) ────────────────────────
     let mut close_from_backdrop = false;
@@ -63,7 +98,7 @@ pub fn render_drag_move_confirmation_modal(app: &mut ImageViewerApp, ctx: &egui:
     }
 
     // ESC cancels
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if consume_escape(ctx) {
         app.cancel_pending_drag_move();
         return;
     }

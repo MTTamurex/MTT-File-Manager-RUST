@@ -4,6 +4,8 @@ mod active_files;
 mod cache;
 pub mod conflicts;
 mod control;
+mod directories;
+mod failures;
 mod moving;
 mod ordering;
 mod path_resolution;
@@ -17,6 +19,7 @@ mod target;
 mod telemetry;
 mod verify;
 pub use control::PauseState;
+pub use failures::ItemFailure;
 pub use profile::PolicyInfo;
 pub use telemetry::{
     InventorySnapshot, MoveStrategy, Phase, StageTimingSnapshot, Telemetry, TimingSnapshot,
@@ -25,14 +28,17 @@ pub use telemetry::{
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 #[derive(Default)]
 pub struct Progress {
     pub files_moved: AtomicUsize,
     pub directories_moved: AtomicUsize,
+    /// Directories actually created in the destination, excluding merges.
+    pub directories_created: AtomicUsize,
     pub sources_retained: AtomicUsize,
     interactive_started: AtomicBool,
+    preflight_failure: OnceLock<PathBuf>,
     pub conflicts: conflicts::Conflicts,
     pub items_skipped: AtomicUsize,
     cancel: AtomicBool,
@@ -88,6 +94,10 @@ pub struct Summary {
     pub destinations: Vec<PathBuf>,
     pub files_copied: usize,
     pub failures: usize,
+    pub failed_items: Vec<ItemFailure>,
+    /// A nonempty directory can remain without an individual file error.
+    /// Keep these separate: skipped children are not transfer failures.
+    pub retained_directories: Vec<ItemFailure>,
     pub first_error: Option<io::Error>,
     pub cancelled: bool,
 }
@@ -214,26 +224,10 @@ fn run(
             summary.cancelled = true;
             return Ok(summary);
         }
-        // A preflight merge never authorizes a late-created directory or link.
-        let result = directory
-            .parent()
-            .ok_or_else(|| io::Error::other("Invalid parent"))
-            .and_then(plan::check_path)
-            .and_then(|()| {
-                let _pins = replacement::pin_parents(directory.parent().unwrap())?;
-                if plan.merges.contains(directory) {
-                    plan::check_path(directory)?;
-                    if !directory.is_dir() {
-                        return Err(io::Error::other("Merge target changed"));
-                    }
-                    Ok(())
-                } else {
-                    std::fs::create_dir(directory)
-                }
-            });
-        if let Err(error) = result {
-            summary.failures += 1;
-            summary.first_error = Some(error);
+        if let Err(error) =
+            directories::prepare(directory, plan.merges.contains(directory), progress)
+        {
+            summary.record_failure(plan.report.destination(directory), error);
             return Ok(summary);
         }
         if plan.roots.contains(directory) {
@@ -260,8 +254,7 @@ fn run(
     progress.copying.store(true, Ordering::Relaxed);
     let next_small = AtomicUsize::new(0);
     let next_large = AtomicUsize::new(0);
-    let failures = AtomicUsize::new(0);
-    let first_error = Mutex::new(None);
+    let failures = Mutex::new(Vec::new());
     let published = Mutex::new(Vec::new());
     let moved_pairs = Mutex::new(Vec::new());
     let (small, large): (Vec<_>, Vec<_>) = plan
@@ -284,7 +277,6 @@ fn run(
             let next_small = &next_small;
             let next_large = &next_large;
             let failures = &failures;
-            let first_error = &first_error;
             let published = &published;
             let moved_pairs = &moved_pairs;
             let policy = &policy;
@@ -325,11 +317,10 @@ fn run(
                                 if moving {
                                     if let Some(error) = retained_error {
                                         progress.sources_retained.fetch_add(1, Ordering::Relaxed);
-                                        failures.fetch_add(1, Ordering::Relaxed);
-                                        first_error
+                                        failures
                                             .lock()
                                             .unwrap_or_else(|e| e.into_inner())
-                                            .get_or_insert(error);
+                                            .push((&item.source, error));
                                     } else {
                                         progress.files_moved.fetch_add(1, Ordering::Relaxed);
                                         moved_pairs
@@ -345,11 +336,10 @@ fn run(
                             }
                             Err(_) if progress.cancel.load(Ordering::Relaxed) => return,
                             Err(error) => {
-                                failures.fetch_add(1, Ordering::Relaxed);
-                                first_error
+                                failures
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner())
-                                    .get_or_insert(error);
+                                    .push((&item.source, error));
                             }
                         }
                     }
@@ -361,12 +351,13 @@ fn run(
         .destinations
         .extend(published.into_inner().unwrap_or_else(|e| e.into_inner()));
     summary.files_copied = progress.files_copied.load(Ordering::Relaxed);
-    summary.failures = failures.load(Ordering::Relaxed);
-    summary.first_error = first_error.into_inner().unwrap_or_else(|e| e.into_inner());
+    for (source, error) in failures.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        summary.record_failure(plan.report.source(source), error);
+    }
     summary.cancelled = progress.cancel.load(Ordering::Relaxed);
     summary.moved_pairs = moved_pairs.into_inner().unwrap_or_else(|e| e.into_inner());
     if moving && !summary.cancelled {
-        moving::cleanup(&plan.move_directories, progress, &mut summary);
+        moving::cleanup(&plan, progress, &mut summary);
     }
     summary.cancelled |= progress.is_cancelled();
     summary.files_moved = progress.files_moved.load(Ordering::Relaxed);

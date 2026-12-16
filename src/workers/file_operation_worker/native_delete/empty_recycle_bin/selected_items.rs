@@ -3,7 +3,9 @@ use super::{
     identity, live_progress::LiveProgress, physical, physical::Selection, reconciliation, removal,
     tracking, RefreshOnDrop, Running,
 };
-use crate::infrastructure::copy_engine::{CopyOperation, CopyRuntime, Outcome, OutcomeKind};
+use crate::infrastructure::copy_engine::{
+    CopyOperation, CopyRuntime, OperationText, Outcome, OutcomeKind,
+};
 use crate::infrastructure::delete_engine::confirmation;
 use crate::infrastructure::windows::recycle_bin::{self, RecycleBinShellItem};
 use crate::workers::file_operation_worker::{FileOperationRequest, FileOperationResult, SendHwnd};
@@ -42,7 +44,7 @@ pub(super) fn is_recycle_bin_request(paths: &[PathBuf]) -> bool {
 }
 
 fn handle(paths: &[PathBuf], hwnd: SendHwnd, runtime: &Arc<CopyRuntime>) {
-    let label = rust_i18n::t!("delete_engine.recycle_bin").to_string();
+    let label = OperationText::Key("delete_engine.recycle_bin");
     let job = runtime.start_delete_with_label(Vec::new(), true, Some(label));
     let operation = &job.operation;
     let progress = operation.deletion.as_ref().unwrap();
@@ -59,7 +61,7 @@ fn handle(paths: &[PathBuf], hwnd: SendHwnd, runtime: &Arc<CopyRuntime>) {
                     OutcomeKind::Failed
                 },
                 message: (!cancelled)
-                    .then(|| tracking::error_message(tracking::Scope::SelectedItems, &error)),
+                    .then(|| tracking::Scope::SelectedItems.diagnostic(Some(&error), false)),
             });
             return;
         }
@@ -69,7 +71,7 @@ fn handle(paths: &[PathBuf], hwnd: SendHwnd, runtime: &Arc<CopyRuntime>) {
     if total == 0 {
         job.finish(Outcome {
             kind: OutcomeKind::Failed,
-            message: Some(rust_i18n::t!("operations.selection_operation_blocked").to_string()),
+            message: Some(OperationText::Key("operations.selection_operation_blocked")),
         });
         return;
     }

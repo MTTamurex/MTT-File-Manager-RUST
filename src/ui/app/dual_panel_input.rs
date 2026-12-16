@@ -6,6 +6,7 @@ pub(super) fn consume_panel_tab(ctx: &egui::Context, enabled: bool) -> bool {
         || ctx.text_edit_focused()
         || egui::Popup::is_any_open(ctx)
         || ctx.memory(|memory| memory.top_modal_layer().is_some())
+        || crate::ui::components::copy_progress_panel::owns_tab(ctx)
     {
         return false;
     }

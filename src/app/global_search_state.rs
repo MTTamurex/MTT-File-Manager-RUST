@@ -86,13 +86,20 @@ pub enum GlobalSearchInteractionTarget {
     RenameInput,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RenameFocus {
+    SelectName,
+    Editing,
+    Resume,
+}
+
 pub struct GlobalSearchRenameState {
     pub source_index: usize,
     pub path: String,
     pub original_name: String,
     pub text: String,
     pub is_dir: bool,
-    pub focus_request: bool,
+    pub focus: RenameFocus,
 }
 
 /// Combined filter parameters used for cache invalidation.

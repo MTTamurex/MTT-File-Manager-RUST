@@ -1,7 +1,110 @@
 use super::*;
-use crate::infrastructure::copy_engine::{Outcome, OutcomeKind};
+use crate::infrastructure::copy_engine::{OperationText, Outcome, OutcomeKind};
 use crate::infrastructure::delete_engine::confirmation::{ask, Kind};
 use std::time::{Duration, Instant};
+
+#[test]
+fn search_and_minimized_indicators_keep_failures_prior_to_cancellation() {
+    use crate::ui::components::copy_progress_panel::indicator::CopyIndicator;
+    let ctx = context_with_icon_font();
+    let runtime = CopyRuntime::default();
+    let cancelled = runtime.start(vec!["source/file.txt".into()], "target".into());
+    cancelled.finish(Outcome {
+        kind: OutcomeKind::Cancelled,
+        message: None,
+    });
+    let failed = runtime.start_move(vec!["source/other.txt".into()], "target".into());
+    failed.finish(Outcome {
+        kind: OutcomeKind::Cancelled,
+        message: Some(OperationText::TransferFailures(
+            [mtt_copy_engine::ItemFailure {
+                path: "source/other.txt".into(),
+                reason: "I/O".into(),
+            }]
+            .into(),
+        )),
+    });
+    let active = runtime.start_delete(vec!["source/item.txt".into()], false);
+    let summary = CopyIndicator::from_runtime(&runtime).unwrap();
+    assert_eq!(
+        (summary.finished, summary.failed, summary.active),
+        (2, 1, 1)
+    );
+    let mut panel = CopyPanelState {
+        search_errors_open: true,
+        ..Default::default()
+    };
+    let mut visible = Vec::new();
+    let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        visible.clear();
+        let window = show_with(
+            ui.ctx(),
+            &runtime.jobs(),
+            &mut panel,
+            true,
+            |_, job, _, _| {
+                visible.push(job.sources[0].clone());
+                false
+            },
+        );
+        assert!(window.over_search);
+    });
+    assert_eq!(panel.search_error_count, 1);
+    assert_eq!(visible, failed.operation.sources);
+    assert!(!active.operation.progress.is_cancelled());
+}
+
+#[test]
+fn interrupted_transfers_before_the_first_file_report_created_directories() {
+    for (moving, kind) in [
+        (false, OutcomeKind::Cancelled),
+        (true, OutcomeKind::Cancelled),
+        (false, OutcomeKind::Failed),
+        (true, OutcomeKind::Failed),
+    ] {
+        let ctx = context_with_icon_font();
+        let runtime = CopyRuntime::default();
+        let sources = vec!["source/folder".into()];
+        let (job, message) = if moving {
+            (
+                runtime.start_move(sources, "target".into()),
+                t!("move_engine.cancelled"),
+            )
+        } else {
+            (
+                runtime.start(sources, "target".into()),
+                t!("copy_engine.cancelled"),
+            )
+        };
+        job.operation
+            .progress
+            .directories_created
+            .store(2, std::sync::atomic::Ordering::Relaxed);
+        let message = if kind == OutcomeKind::Failed {
+            "Operation failed".into()
+        } else {
+            message
+        };
+        job.finish(Outcome {
+            kind,
+            message: (kind == OutcomeKind::Failed)
+                .then(|| OperationText::Plain(message.to_string())),
+        });
+        let mut panel = CopyPanelState::default();
+        let size = egui::vec2(1200., 900.);
+        for _ in 0..5 {
+            draw(&ctx, &runtime, &mut panel, size);
+        }
+        let texts = draw(&ctx, &runtime, &mut panel, size);
+        assert!(texts.iter().any(|text| text.value == message));
+        assert!(texts
+            .iter()
+            .any(|text| text.value == t!("operation_ui.created_folders", count = 2)));
+        assert!(!texts.iter().any(|text| text
+            .value
+            .contains(t!("move_engine.folders_moved", count = 2).as_ref())));
+    }
+}
 
 #[test]
 fn close_cancels_pending_copy_move_and_delete_confirmations_without_authorization() {
@@ -60,7 +163,7 @@ fn close_cancels_pending_copy_move_and_delete_confirmations_without_authorizatio
             if kind != 2 {
                 job.operation.progress.pause();
             }
-            let ctx = egui::Context::default();
+            let ctx = context_with_icon_font();
             crate::ui::interface_scale::apply(&ctx, scale);
             let size = egui::vec2(1200.0, 1000.0);
             let mut panel = CopyPanelState::default();
@@ -68,7 +171,7 @@ fn close_cancels_pending_copy_move_and_delete_confirmations_without_authorizatio
                 draw(&ctx, &runtime, &mut panel, size);
             }
             let position = ctx
-                .read_response(egui::Id::new(controls::CLOSE_ID))
+                .read_response(controls::close_id(true, &runtime.jobs()))
                 .unwrap()
                 .rect
                 .center();

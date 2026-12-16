@@ -444,21 +444,22 @@ pub fn handle_input(app: &mut ImageViewerApp, ctx: &egui::Context) {
         if !consumed_preview_shortcut_action {
             super::quick_search::handle_quick_search(app, ctx);
         }
-    } else {
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            // Batch Rename handles Escape itself so its popups can close first.
-            if app.batch_rename_state.is_none() {
-                if app.pending_drag_move_confirmation.is_some() {
-                    app.cancel_pending_drag_move();
-                } else if app.sidebar_folder_rename.is_some() {
-                    app.cancel_sidebar_folder_rename();
-                } else {
-                    app.renaming_state = None;
-                    app.focus_rename = false;
-                }
-            }
+    } else if app.pending_drag_move_confirmation.is_some() && app.batch_rename_state.is_none() {
+        if crate::ui::components::drag_move_confirmation_modal::consume_escape(ctx) {
+            app.cancel_pending_drag_move();
             user_active = true;
         }
+    } else if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        // Batch Rename handles Escape itself so its popups can close first.
+        if app.batch_rename_state.is_none() {
+            if app.sidebar_folder_rename.is_some() {
+                app.cancel_sidebar_folder_rename();
+            } else {
+                app.renaming_state = None;
+                app.focus_rename = false;
+            }
+        }
+        user_active = true;
     }
     if user_active {
         app.last_user_activity = std::time::Instant::now();

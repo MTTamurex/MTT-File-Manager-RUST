@@ -42,6 +42,16 @@ impl Transfer<'_> {
             .transferred
             .fetch_add(current.saturating_sub(previous), Ordering::Relaxed);
     }
+    fn compared(&self, bytes: u64) {
+        self.verified.set(self.verified.get() + bytes);
+        self.progress
+            .bytes_verified
+            .fetch_add(bytes, Ordering::Relaxed);
+        self.progress
+            .telemetry
+            .read_back
+            .fetch_add(bytes, Ordering::Relaxed);
+    }
     fn mark_first_progress(&self) {
         if self.first_progress_delay.get().is_none() {
             if let Some(started) = self.first_progress_started {
@@ -63,6 +73,10 @@ impl Drop for Transfer<'_> {
             self.progress
                 .bytes_verified
                 .fetch_sub(self.verified.get(), Ordering::Relaxed);
+            self.progress
+                .telemetry
+                .rolled_back
+                .fetch_add(self.bytes.get(), Ordering::Relaxed);
         }
     }
 }
@@ -158,10 +172,7 @@ pub(crate) fn copy_file_impl<'a>(
             &item.source,
             temporary.path(),
             || transfer.checkpoint(),
-            |bytes| {
-                transfer.verified.set(transfer.verified.get() + bytes);
-                progress.bytes_verified.fetch_add(bytes, Ordering::Relaxed);
-            },
+            |bytes| transfer.compared(bytes),
         )?;
         // The source must still be the file that was compared.
         check_source(item)?;
@@ -297,6 +308,7 @@ mod tests {
     fn failed_transfer_rolls_back_only_its_own_progress() {
         let progress = Progress::default();
         progress.bytes_copied.store(100, Ordering::Relaxed);
+        progress.bytes_verified.store(40, Ordering::Relaxed);
         {
             let transfer = Transfer {
                 progress: &progress,
@@ -310,10 +322,16 @@ mod tests {
             transfer.update(12);
             transfer.update(8);
             transfer.update(16);
+            transfer.compared(6);
+            transfer.compared(4);
             assert_eq!(progress.bytes_copied.load(Ordering::Relaxed), 116);
+            assert_eq!(progress.bytes_verified.load(Ordering::Relaxed), 50);
         }
         assert_eq!(progress.bytes_copied.load(Ordering::Relaxed), 100);
+        assert_eq!(progress.bytes_verified.load(Ordering::Relaxed), 40);
+        assert_eq!(progress.telemetry.read_back.load(Ordering::Relaxed), 10);
         assert_eq!(progress.telemetry.transferred.load(Ordering::Relaxed), 16);
+        assert_eq!(progress.telemetry.rolled_back.load(Ordering::Relaxed), 16);
     }
 
     #[test]

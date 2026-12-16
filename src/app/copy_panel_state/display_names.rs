@@ -9,6 +9,10 @@ pub struct DisplayNames {
 }
 
 impl DisplayNames {
+    pub fn current(&self) -> Vec<PathBuf> {
+        self.paths.clone()
+    }
+
     pub fn snapshot(&mut self, paths: Vec<PathBuf>, now: Instant) -> Vec<PathBuf> {
         if self
             .sampled
@@ -17,7 +21,7 @@ impl DisplayNames {
             self.paths = paths;
             self.sampled = Some(now);
         }
-        self.paths.clone()
+        self.current()
     }
 }
 

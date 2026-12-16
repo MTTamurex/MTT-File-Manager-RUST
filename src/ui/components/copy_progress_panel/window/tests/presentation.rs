@@ -1,10 +1,10 @@
 use super::*;
 
 #[test]
-fn move_window_uses_move_status_and_retains_cancellation_details() {
+fn move_window_uses_move_status_and_only_warns_after_processing() {
     use crate::infrastructure::copy_engine::{Outcome, OutcomeKind};
     for scale in [1.0, 2.0] {
-        let ctx = egui::Context::default();
+        let ctx = context_with_icon_font();
         crate::ui::interface_scale::apply(&ctx, scale);
         let runtime = CopyRuntime::default();
         let job = runtime.start_move(
@@ -34,43 +34,168 @@ fn move_window_uses_move_status_and_retains_cancellation_details() {
         let message = t!("move_engine.cancelled").to_string();
         job.finish(Outcome {
             kind: OutcomeKind::Cancelled,
-            message: Some(message.clone()),
+            message: None,
         });
         let texts = draw(&ctx, &runtime, &mut panel, size);
         assert!(texts
             .iter()
             .any(|text| text.value == t!("move_engine.cancelled_title")));
+        assert!(!texts.iter().any(|text| text.value == message));
+        job.operation
+            .progress
+            .files_moved
+            .store(1, std::sync::atomic::Ordering::Relaxed);
+        let texts = draw(&ctx, &runtime, &mut panel, size);
         assert!(texts.iter().any(|text| text.value == message));
+        assert!(texts
+            .iter()
+            .any(|text| text.value == t!("operation_ui.moved", count = 1)));
     }
 }
 
-fn click(
-    ctx: &egui::Context,
-    runtime: &CopyRuntime,
-    panel: &mut CopyPanelState,
-    size: egui::Vec2,
-    pos: egui::Pos2,
-) {
-    for pressed in [true, false] {
-        let _ = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
-                events: vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-                ..Default::default()
-            },
-            |ui| {
-                show(ui.ctx(), &runtime.jobs(), panel);
-            },
+#[test]
+fn expanding_details_uses_real_transfer_history_and_never_changes_control_state() {
+    use std::sync::atomic::Ordering::Relaxed;
+    for moving in [false, true] {
+        let ctx = context_with_icon_font();
+        let runtime = CopyRuntime::default();
+        let sources = vec![PathBuf::from("source/file.bin")];
+        let job = if moving {
+            runtime.start_move(sources, "target".into())
+        } else {
+            runtime.start(sources, "target".into())
+        };
+        let p = &job.operation.progress;
+        p.copying.store(true, Relaxed);
+        p.total_bytes.store(20 << 20, Relaxed);
+        p.bytes_copied.store(10 << 20, Relaxed);
+        if moving {
+            p.telemetry.renamed.store(10 << 20, Relaxed);
+        }
+        let mut panel = CopyPanelState::default();
+        let id = runtime.jobs()[0].0;
+        let metrics = panel.metrics.entry(id).or_default();
+        metrics.speed = 2. * 1_048_576.;
+        metrics.history.extend([1., 2.]);
+        let size = egui::vec2(920., 840.);
+        for _ in 0..6 {
+            draw(&ctx, &runtime, &mut panel, size);
+        }
+        let compact = draw(&ctx, &runtime, &mut panel, size);
+        assert!(!compact.iter().any(|t| t.value.contains("2.00 MiB/s")));
+        let more = compact
+            .iter()
+            .find(|text| text.value == t!("operation_ui.more"))
+            .unwrap();
+        click(&ctx, &runtime, &mut panel, size, more.rect.center());
+        for _ in 0..5 {
+            draw(&ctx, &runtime, &mut panel, size);
+        }
+        let expanded = draw(&ctx, &runtime, &mut panel, size);
+        assert_eq!(
+            expanded
+                .iter()
+                .any(|text| text.value.contains("2.00 MiB/s")),
+            !moving
+        );
+        assert_eq!(
+            expanded
+                .iter()
+                .any(|text| text.value == t!("operation_ui.data")),
+            !moving
+        );
+        let other = runtime.start(vec!["source/other.txt".into()], "target".into());
+        let grouped = draw(&ctx, &runtime, &mut panel, size);
+        assert_eq!(
+            grouped
+                .iter()
+                .filter(|text| text.value == t!("operation_ui.less"))
+                .count(),
+            1
+        );
+        other.operation.close();
+        for _ in 0..5 {
+            draw(&ctx, &runtime, &mut panel, size);
+        }
+        let expanded = draw(&ctx, &runtime, &mut panel, size);
+        let less = expanded
+            .iter()
+            .find(|text| text.value == t!("operation_ui.less"))
+            .unwrap();
+        click(&ctx, &runtime, &mut panel, size, less.rect.center());
+        assert!(draw(&ctx, &runtime, &mut panel, size)
+            .iter()
+            .any(|text| text.value == t!("operation_ui.more")));
+        assert_eq!(panel.metrics[&id].history.len(), 2);
+        assert!(!p.is_cancelled());
+        assert_eq!(p.pause_state(), mtt_copy_engine::PauseState::Running);
+    }
+}
+
+#[test]
+fn failed_move_attempt_preserves_live_metrics_and_only_reports_published_bytes() {
+    use crate::infrastructure::copy_engine::{Outcome, OutcomeKind};
+    use std::sync::atomic::Ordering::Relaxed;
+    let ctx = context_with_icon_font();
+    let size = egui::vec2(1100., 1000.);
+    let runtime = CopyRuntime::default();
+    runtime.verify_copies.store(true, Relaxed);
+    let job = runtime.start_move(vec!["source/folder".into()], "target".into());
+    let p = &job.operation.progress;
+    p.copying.store(true, Relaxed);
+    p.total_bytes.store(100 << 20, Relaxed);
+    p.bytes_copied.store(30 << 20, Relaxed);
+    p.bytes_verified.store(30 << 20, Relaxed);
+    p.telemetry.transferred.store(50 << 20, Relaxed);
+    p.telemetry.rolled_back.store(20 << 20, Relaxed);
+    let mut panel = CopyPanelState::default();
+    let metrics = panel.metrics.entry(runtime.jobs()[0].0).or_default();
+    metrics.speed = 2. * 1_048_576.;
+    metrics.history.extend([1., 2.]);
+    for _ in 0..6 {
+        draw(&ctx, &runtime, &mut panel, size);
+    }
+    let compact = draw(&ctx, &runtime, &mut panel, size);
+    let more = compact
+        .iter()
+        .find(|t| t.value == t!("operation_ui.more"))
+        .unwrap();
+    click(&ctx, &runtime, &mut panel, size, more.rect.center());
+    for _ in 0..6 {
+        draw(&ctx, &runtime, &mut panel, size);
+    }
+    let expanded = draw(&ctx, &runtime, &mut panel, size);
+    for label in ["30%", "2.0 MiB/s", "0 – 2.00 MiB/s", "30.0 MiB / 100.0 MiB"] {
+        assert!(
+            expanded.iter().any(|t| t.value == label),
+            "Missing: {label}"
         );
     }
+    assert!(expanded
+        .iter()
+        .any(|t| t.value == t!("copy_engine.verification_on")));
+    assert!(expanded
+        .iter()
+        .any(|t| t.value.starts_with(t!("copy_engine.remaining").as_ref())));
+    // A 40 MiB rename advances both passes without increasing the 30 MiB
+    // actually transferred, even though another 20 MiB were rolled back.
+    p.bytes_copied.store(70 << 20, Relaxed);
+    p.telemetry.renamed.store(40 << 20, Relaxed);
+    let mixed = draw(&ctx, &runtime, &mut panel, size);
+    assert!(mixed.iter().any(|t| t.value == "70%"));
+    assert!(mixed.iter().any(|t| t.value == "30.0 MiB"));
+    assert!(!mixed
+        .iter()
+        .any(|t| t.value.starts_with(t!("copy_engine.remaining").as_ref())));
+    job.finish(Outcome {
+        kind: OutcomeKind::Failed,
+        message: None,
+    });
+    let result = draw(&ctx, &runtime, &mut panel, size);
+    assert!(result.iter().any(|t| t.value == "30.0 MiB"));
+    assert!(!result
+        .iter()
+        .any(|t| t.value.contains("MiB/s") || t.value.contains("50.0 MiB")));
 }
 
 #[test]
@@ -78,7 +203,7 @@ fn operation_actions_are_right_aligned_visible_and_still_work() {
     for scale in [1.0, 2.0] {
         for size in [egui::vec2(1200.0, 1000.0), egui::vec2(600.0, 1000.0)] {
             for deletion in [false, true] {
-                let ctx = egui::Context::default();
+                let ctx = context_with_icon_font();
                 crate::ui::interface_scale::apply(&ctx, scale);
                 let runtime = CopyRuntime::default();
                 let paths = vec![PathBuf::from("source/file.txt")];
@@ -159,7 +284,7 @@ fn window_presents_local_and_unc_paths_without_changing_operation_paths() {
             r"\\server\target",
         ),
     ] {
-        let ctx = egui::Context::default();
+        let ctx = context_with_icon_font();
         let runtime = CopyRuntime::default();
         let job = runtime.start(vec![PathBuf::from(source)], PathBuf::from(destination));
         let mut panel = CopyPanelState::default();
@@ -186,7 +311,7 @@ fn verified_copies_say_so_while_they_run() {
                 .contains(t!("copy_engine.verification_on").as_ref())
         })
     };
-    let ctx = egui::Context::default();
+    let ctx = context_with_icon_font();
     let size = egui::vec2(1200.0, 1000.0);
     let runtime = CopyRuntime::default();
     let plain = runtime.start(vec![PathBuf::from("source/a.txt")], PathBuf::from("target"));
@@ -216,7 +341,7 @@ fn verified_copies_say_so_while_they_run() {
 #[test]
 fn reading_copies_back_is_shown_as_its_own_progress() {
     use std::sync::atomic::Ordering;
-    let ctx = egui::Context::default();
+    let ctx = context_with_icon_font();
     let size = egui::vec2(1200.0, 1000.0);
     let runtime = CopyRuntime::default();
     runtime.verify_copies.store(true, Ordering::Relaxed);

@@ -93,6 +93,7 @@ pub(super) fn delete_recycle_bin_items_with_progress(
     sink: &IFileOperationProgressSink,
     item_sink: impl Fn(usize, &IShellItem) -> IFileOperationProgressSink,
     cancelled: impl Fn() -> bool,
+    on_perform: impl FnOnce(),
 ) -> Result<bool> {
     unsafe {
         let file_op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
@@ -110,6 +111,7 @@ pub(super) fn delete_recycle_bin_items_with_progress(
             if cancelled() {
                 return Err(Error::from_hresult(E_ABORT));
             }
+            on_perform();
             file_op.PerformOperations()?;
             Ok(file_op.GetAnyOperationsAborted()?.as_bool())
         })();

@@ -31,14 +31,14 @@ struct Fixture {
     runtime: CopyRuntime,
     panel: CopyPanelState,
     job: CopyJob,
-    request: Request,
+    request: std::sync::Arc<Request>,
     worker: Option<std::thread::JoinHandle<bool>>,
     frame: u64,
 }
 
 impl Fixture {
     fn new(scale: f32, count: usize) -> Self {
-        let ctx = egui::Context::default();
+        let ctx = context_with_icon_font();
         crate::ui::interface_scale::apply(&ctx, scale);
         ctx.global_style_mut(|style| {
             style.interaction.tooltip_delay = 0.0;
@@ -125,22 +125,20 @@ fn confirmation_has_one_question_and_no_progress_or_redundant_summaries() {
         assert_eq!(
             texts
                 .iter()
-                .filter(|text| text.value == t!("delete_engine.awaiting_confirmation"))
+                .filter(|text| text.value == t!("delete_engine.confirm_recycle"))
                 .count(),
-            1
+            2
         );
         for label in [
             t!("copy_engine.elapsed"),
             t!("delete_engine.recycled_count"),
             t!("delete_engine.permanent_count"),
-            t!("copy_engine.source"),
+            t!("delete_engine.awaiting_confirmation"),
             t!("delete_engine.mode"),
         ] {
             assert!(!texts.iter().any(|text| text.value == label));
         }
-        assert!(!texts
-            .iter()
-            .any(|text| text.value.contains("source/nested")));
+        assert!(texts.iter().any(|text| text.value == "source/nested"));
         assert!(!texts
             .iter()
             .any(|text| text.value == t!("delete_engine.apply_to_remaining")));
@@ -159,15 +157,19 @@ fn confirmation_has_one_question_and_no_progress_or_redundant_summaries() {
             .unwrap();
         assert!(first.rect.top() - question.rect.bottom() >= 10.0);
         assert!(
-            (0.0..=16.0).contains(&(first.rect.left() - question.rect.left())),
-            "Filenames must be left-aligned with the question"
+            (16.0..=48.0).contains(&(first.rect.left() - question.rect.left())),
+            "Allow space for the item icon and padding"
         );
         assert!(cancel.rect.top() - last.rect.bottom() >= 10.0);
         for control in [
             t!("copy_engine.cancel"),
             t!("delete_engine.confirm_recycle"),
         ] {
-            let text = texts.iter().find(|text| text.value == control).unwrap();
+            let text = texts
+                .iter()
+                .rev()
+                .find(|text| text.value == control)
+                .unwrap();
             assert!(
                 text.clip.contains_rect(text.rect),
                 "Clipped confirmation button at scale {scale}"
@@ -189,7 +191,7 @@ fn confirmation_has_one_question_and_no_progress_or_redundant_summaries() {
             .any(|text| text.value == t!("copy_engine.elapsed")));
         assert!(texts
             .iter()
-            .any(|text| text.value == t!("delete_engine.recycled_count")));
+            .any(|text| text.value == t!("delete_engine.header_recycled", count = 0)));
         assert!(!texts
             .iter()
             .any(|text| text.value == t!("delete_engine.confirm_recycle")));
@@ -198,11 +200,34 @@ fn confirmation_has_one_question_and_no_progress_or_redundant_summaries() {
 
 #[test]
 fn large_selection_keeps_five_rows_and_can_scroll_to_the_last_item() {
+    use crate::app::copy_panel_state::selection::{Item, Snapshot, Sources};
+
     for scale in [1.0, 2.0] {
         let mut small = Fixture::new(scale, 5);
         small.settle();
         let small_size = small.size();
         let mut large = Fixture::new(scale, 1000);
+        let (id, operation) = large.runtime.jobs().pop().unwrap();
+        let metadata = operation
+            .sources
+            .iter()
+            .enumerate()
+            .map(|(i, path)| {
+                (
+                    path.clone(),
+                    Item {
+                        is_dir: false,
+                        size: Some(i as u64),
+                    },
+                )
+            })
+            .collect();
+        large.panel.metrics.entry(id).or_default().selection = Some(Snapshot::from_listings(
+            &large.ctx,
+            Sources::Job(operation),
+            vec![],
+            metadata,
+        ));
         let texts = large.settle();
         let size = large.size();
         assert!(
@@ -224,6 +249,10 @@ fn large_selection_keeps_five_rows_and_can_scroll_to_the_last_item() {
                 .collect::<Vec<_>>()
         );
         assert!(!texts.iter().any(|text| text.value == "file-0999.txt"));
+        assert!(texts
+            .iter()
+            .any(|text| text.value == "0 B" && text.clip.contains_rect(text.rect)));
+        assert!(!texts.iter().any(|text| text.value == "999 B"));
         let pointer = rows[2].rect.center();
         large.draw(vec![
             egui::Event::PointerMoved(pointer),
@@ -238,6 +267,9 @@ fn large_selection_keeps_five_rows_and_can_scroll_to_the_last_item() {
         assert!(texts
             .iter()
             .any(|text| text.value == "file-0999.txt" && text.clip.contains_rect(text.rect)));
+        assert!(texts
+            .iter()
+            .any(|text| text.value == "999 B" && text.clip.contains_rect(text.rect)));
         assert!((large.size().y - size.y).abs() <= 1.0);
     }
 }

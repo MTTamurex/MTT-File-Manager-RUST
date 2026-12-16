@@ -20,6 +20,7 @@ const LABEL_SIZE: f32 = 12.0;
 /// Closes the panel's popups, for when the panel or the window goes away.
 pub(super) fn close_popups(ctx: &egui::Context) {
     tag_picker::close(ctx);
+    super::keyboard::clear_filter_focus(ctx);
 }
 
 pub(super) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp, rect: egui::Rect) {
@@ -207,6 +208,7 @@ fn size_input(ui: &mut egui::Ui, value: &mut Option<u64>) {
             })
             .custom_parser(parse_megabytes),
     );
+    super::keyboard::track_filter_focus(&response);
     if response.changed() {
         *value = (megabytes > 0).then_some(megabytes);
     }
@@ -225,12 +227,104 @@ fn parse_megabytes(text: &str) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_megabytes;
+    use super::{date_input, egui, parse_megabytes, size_input};
+    use crate::app::global_search_state::{GlobalSearchState, RowOrder};
+    use crate::app::shortcuts::ShortcutBindings;
+    use crate::ui::global_search_overlay::{keyboard, layout};
 
     #[test]
     fn sizes_parse_whole_megabytes_only() {
         assert_eq!(parse_megabytes("250 MB"), Some(250.0));
         assert_eq!(parse_megabytes(" 1.5"), Some(1.0));
         assert_eq!(parse_megabytes("Any"), Some(0.0));
+    }
+
+    #[test]
+    fn interrupted_filter_keeps_delete_away_from_selected_files() {
+        use egui::{Event, Key, Modifiers};
+        for date in [true, false] {
+            let ctx = egui::Context::default();
+            let (tx, _) = std::sync::mpsc::channel();
+            let (_, rx) = std::sync::mpsc::channel();
+            let mut search = GlobalSearchState::new(tx, rx);
+            search.results.push(mtt_search_protocol::SearchResultItem {
+                name: "file.txt".into(),
+                full_path: "source/file.txt".into(),
+                is_dir: false,
+                size: 1,
+            });
+            search.select_single_result(0);
+            let mut point = egui::Pos2::ZERO;
+            let mut editor = None;
+            for step in 0..15 {
+                let events = match step {
+                    4 | 5 => vec![
+                        Event::PointerMoved(point),
+                        Event::PointerButton {
+                            pos: point,
+                            button: egui::PointerButton::Primary,
+                            pressed: step == 4,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                    11..=13 => vec![Event::Key {
+                        key: Key::Delete,
+                        physical_key: None,
+                        pressed: step != 12,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    }],
+                    _ => vec![],
+                };
+                let _ = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |_| {
+                        let covered = (7..11).contains(&step);
+                        if covered {
+                            egui::Modal::new(egui::Id::new("operation")).show(&ctx, |ui| {
+                                ui.button("Cancel").request_focus();
+                            });
+                        }
+                        keyboard::sync_input_focus(&ctx, &mut search, covered);
+                        if covered {
+                            return;
+                        }
+                        layout::centered_modal_area(ctx.viewport_rect()).show(&ctx, |ui| {
+                            ui.set_width(200.);
+                            if date {
+                                date_input::render(
+                                    ui,
+                                    &mut search.created_after_text,
+                                    &mut search.created_after_input_format,
+                                );
+                            } else {
+                                size_input(ui, &mut search.min_size_mb);
+                            }
+                            point = ui.min_rect().center();
+                            if step == 6 {
+                                editor = ui.memory(|m| m.focused());
+                                assert!(editor.is_some());
+                            }
+                            if step >= 11 {
+                                assert!(
+                                    keyboard::selection_action(
+                                        &mut search,
+                                        &ShortcutBindings::default(),
+                                        &ctx,
+                                        &RowOrder::from(vec![0]),
+                                    )
+                                    .is_none(),
+                                    "date={date}, step={step}"
+                                );
+                                assert_eq!(ui.memory(|m| m.focused()), editor);
+                            }
+                        });
+                    },
+                );
+            }
+        }
     }
 }

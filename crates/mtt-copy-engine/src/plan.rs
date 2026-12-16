@@ -13,9 +13,37 @@ pub(crate) struct File {
     pub modified: Option<std::time::SystemTime>,
 }
 
+pub(crate) struct ReportPaths {
+    roots: HashMap<PathBuf, PathBuf>,
+    destination: (PathBuf, PathBuf),
+}
+
+// Keep submitted aliases in results, including failures inside a mounted folder.
+impl ReportPaths {
+    pub fn source(&self, path: &Path) -> PathBuf {
+        for root in path.ancestors() {
+            if let Some(submitted) = self.roots.get(root) {
+                let relative = path.strip_prefix(root).expect("Matched source ancestor");
+                return if relative.as_os_str().is_empty() {
+                    submitted.clone()
+                } else {
+                    submitted.join(relative)
+                };
+            }
+        }
+        path.to_owned()
+    }
+
+    pub fn destination(&self, path: &Path) -> PathBuf {
+        let (resolved, submitted) = &self.destination;
+        path.strip_prefix(resolved)
+            .map(|relative| submitted.join(relative))
+            .unwrap_or_else(|_| path.to_owned())
+    }
+}
+
 pub(crate) struct Plan {
-    pub move_roots: HashMap<PathBuf, PathBuf>,
-    pub move_destination: Option<(PathBuf, PathBuf)>,
+    pub report: ReportPaths,
     pub move_directories: Vec<crate::moving::source::Directory>,
     pub merges: HashSet<PathBuf>,
     pub files: Vec<File>,
@@ -127,22 +155,25 @@ fn build_impl(
     if sources.is_empty() {
         return Err(io::Error::other("No copy sources"));
     }
-    check_path(destination)?;
+    let fail = |error| progress.fail_at(destination, error);
+    check_path(destination).map_err(fail)?;
     let reported_destination = destination.to_owned();
     let destination = resolve(destination).map_err(|error| {
-        io::Error::new(
+        fail(io::Error::new(
             error.kind(),
             format!("Destination path resolution failed: {error}"),
-        )
+        ))
     })?;
     let destination_virtual = destination.virtual_volume;
     let destination = destination.path;
     if !destination.is_dir() {
-        return Err(io::Error::other("Destination must be a directory"));
+        return Err(fail(io::Error::other("Destination must be a directory")));
     }
     let mut plan = Plan {
-        move_roots: HashMap::new(),
-        move_destination: moving.then(|| (destination.clone(), reported_destination)),
+        report: ReportPaths {
+            roots: HashMap::new(),
+            destination: (destination.clone(), reported_destination),
+        },
         move_directories: Vec::new(),
         merges: HashSet::new(),
         files: Vec::new(),
@@ -154,41 +185,44 @@ fn build_impl(
     let mut stack = Vec::new();
     for source in sources {
         check_cancel(progress)?;
-        check_path(source)?;
+        let fail = |error| progress.fail_at(source, error);
+        check_path(source).map_err(fail)?;
         let resolved = resolve(source).map_err(|error| {
-            io::Error::new(
+            fail(io::Error::new(
                 error.kind(),
                 format!("Source path resolution failed: {error}"),
-            )
+            ))
         })?;
-        let reported_source = source.clone();
-        let source = resolved.path;
-        if moving {
-            plan.move_roots.insert(source.clone(), reported_source);
+        if moving || resolved.virtual_volume {
+            plan.report
+                .roots
+                .insert(resolved.path.clone(), source.clone());
         }
+        let source = resolved.path;
         let name = source
             .file_name()
-            .ok_or_else(|| io::Error::other("Cannot copy a volume root"))?;
+            .ok_or_else(|| fail(io::Error::other("Cannot copy a volume root")))?;
         // Windows targets are normally case insensitive. Reject ambiguous
         // top-level names even on case-sensitive directories.
         if !interactive && !names.insert(name.to_string_lossy().to_lowercase()) {
-            return Err(io::Error::new(
+            return Err(fail(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "Duplicate copy targets",
-            ));
+            )));
         }
         if destination.starts_with(&source)
             || ((resolved.virtual_volume || destination_virtual)
-                && crate::path_resolution::contains_directory(&source, &destination)?)
+                && crate::path_resolution::contains_directory(&source, &destination)
+                    .map_err(fail)?)
         {
-            return Err(io::Error::new(
+            return Err(fail(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Cannot copy a directory into itself",
-            ));
+            )));
         }
         let target = destination.join(name);
         if !interactive {
-            require_absent(&target)?;
+            require_absent(&target).map_err(fail)?;
         }
         stack.push((source, target, true));
     }
@@ -196,12 +230,13 @@ fn build_impl(
     let mut reserved = HashSet::new();
     while let Some((source, destination, root)) = stack.pop() {
         check_cancel(progress)?;
-        let metadata = fs::symlink_metadata(&source)?;
+        let fail = |error| progress.fail_at(&plan.report.source(&source), error);
+        let metadata = fs::symlink_metadata(&source).map_err(fail)?;
         if is_link(&metadata) {
-            return Err(io::Error::new(
+            return Err(fail(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "Links and reparse points are not supported",
-            ));
+            )));
         }
         if metadata.is_dir() {
             progress.telemetry.record_examined_directory();
@@ -209,15 +244,12 @@ fn build_impl(
             progress.telemetry.record_examined_file(metadata.len());
         }
         let move_source = if moving && metadata.is_file() {
-            Some(crate::replacement::Snapshot::capture(&source)?)
+            Some(crate::replacement::Snapshot::capture(&source).map_err(fail)?)
         } else {
             None
         };
         let move_directory = if moving && metadata.is_dir() {
-            Some(crate::moving::source::Directory::capture(
-                &source,
-                &destination,
-            )?)
+            Some(crate::moving::source::Directory::capture(&source, &destination).map_err(fail)?)
         } else {
             None
         };
@@ -228,7 +260,9 @@ fn build_impl(
                 metadata.is_dir(),
                 &reserved,
                 progress,
-            )? {
+            )
+            .map_err(fail)?
+            {
                 crate::target::Target::Skip => continue,
                 crate::target::Target::Absent(path) => (path, None),
                 crate::target::Target::Merge(path) => {
@@ -250,16 +284,16 @@ fn build_impl(
                 plan.move_directories.push(directory);
             }
             plan.directories.push(destination.clone());
-            for entry in fs::read_dir(source)? {
+            for entry in fs::read_dir(&source).map_err(fail)? {
                 check_cancel(progress)?;
-                let entry = entry?;
+                let entry = entry.map_err(fail)?;
                 stack.push((entry.path(), destination.join(entry.file_name()), false));
             }
         } else if metadata.is_file() {
             plan.bytes = plan
                 .bytes
                 .checked_add(metadata.len())
-                .ok_or_else(|| io::Error::other("Copy size overflow"))?;
+                .ok_or_else(|| fail(io::Error::other("Copy size overflow")))?;
             plan.files.push(File {
                 move_source,
                 replacement,
@@ -269,10 +303,10 @@ fn build_impl(
                 modified: metadata.modified().ok(),
             });
         } else {
-            return Err(io::Error::new(
+            return Err(fail(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "Not a regular file",
-            ));
+            )));
         }
     }
     Ok(plan)

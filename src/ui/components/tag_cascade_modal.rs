@@ -6,21 +6,23 @@ use rust_i18n::t;
 /// Confirms removing a parent tag's sub-tags from the selected files. Shown
 /// only when unchecking would remove at least one sub-tag assignment.
 pub fn render_tag_cascade_modal(app: &mut ImageViewerApp, ctx: &egui::Context) {
-    let Some((tag_name, count)) = app
-        .pending_tag_cascade
-        .as_ref()
-        .map(|pending| (pending.tag_name.clone(), pending.sub_tag_assignments))
-    else {
+    let Some(pending) = &app.pending_tag_cascade else {
         return;
     };
+    match show(ctx, &pending.tag_name, pending.sub_tag_assignments) {
+        Some(true) => app.confirm_pending_tag_cascade(),
+        Some(false) => app.cancel_pending_tag_cascade(),
+        None => {}
+    }
+}
 
-    if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
-        app.cancel_pending_tag_cascade();
-        return;
+pub(super) fn show(ctx: &egui::Context, tag_name: &str, count: usize) -> Option<bool> {
+    // The operations panel can resume in this same frame.
+    if ctx.input_mut(|input| input.consume_key(input.modifiers, egui::Key::Escape)) {
+        return Some(false);
     }
 
-    let mut confirm = false;
-    let mut cancel = false;
+    let mut answer = None;
     egui::Window::new(t!("tags.cascade_title"))
         .id(egui::Id::new("tag_cascade_confirm"))
         .collapsible(false)
@@ -30,12 +32,7 @@ pub fn render_tag_cascade_modal(app: &mut ImageViewerApp, ctx: &egui::Context) {
         .show(ctx, |ui| {
             ui.label(
                 RichText::new(
-                    t!(
-                        "tags.cascade_message",
-                        name = tag_name.clone(),
-                        count = count
-                    )
-                    .to_string(),
+                    t!("tags.cascade_message", name = tag_name, count = count).to_string(),
                 )
                 .color(ui.visuals().warn_fg_color),
             );
@@ -47,17 +44,13 @@ pub fn render_tag_cascade_modal(app: &mut ImageViewerApp, ctx: &egui::Context) {
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 if ui.button(t!("tags.cascade_confirm")).clicked() {
-                    confirm = true;
+                    answer = Some(true);
                 }
                 if ui.button(t!("tags.cascade_cancel")).clicked() {
-                    cancel = true;
+                    answer = Some(false);
                 }
             });
         });
 
-    if confirm {
-        app.confirm_pending_tag_cascade();
-    } else if cancel {
-        app.cancel_pending_tag_cascade();
-    }
+    answer
 }

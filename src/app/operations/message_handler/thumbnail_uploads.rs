@@ -169,11 +169,11 @@ fn snapshot_items_for_upload_rank(
 
 fn insert_grouped_visible_upload_ranks(
     ranks: &mut FxHashMap<PathBuf, usize>,
-    visible_paths: &[PathBuf],
+    visible_paths: &[(usize, PathBuf)],
     base_rank: usize,
 ) -> usize {
     let mut inserted = 0usize;
-    for path in visible_paths {
+    for (_, path) in visible_paths {
         if let std::collections::hash_map::Entry::Vacant(entry) = ranks.entry(path.clone()) {
             entry.insert(base_rank + inserted);
             inserted += 1;
@@ -780,20 +780,7 @@ impl ImageViewerApp {
                 self.upload_budget_persist_pending = true;
             }
             if self.upload_budget_persist_pending {
-                match self
-                    .app_state_db
-                    .try_set_preference("upload_budget_ms", &self.upload_budget_ms.to_string())
-                {
-                    crate::infrastructure::app_state_db::PreferenceWriteOutcome::Persisted => {
-                        self.upload_budget_persist_pending = false;
-                    }
-                    crate::infrastructure::app_state_db::PreferenceWriteOutcome::Busy => {
-                        log::debug!("[PERF-THUMB-UPLOAD] Upload budget writer busy")
-                    }
-                    crate::infrastructure::app_state_db::PreferenceWriteOutcome::Failed(error) => {
-                        log::warn!("[PERF-THUMB-UPLOAD] Failed to persist upload budget: {error}")
-                    }
-                }
+                self.enqueue_upload_budget();
             }
             self.last_upload_budget_update = now;
         }
@@ -1485,17 +1472,17 @@ mod visible_rank_tests {
     #[test]
     fn grouped_upload_ranks_preserve_visual_path_order() {
         let paths = vec![
-            PathBuf::from("C:/three.jpg"),
-            PathBuf::from("C:/one.jpg"),
-            PathBuf::from("C:/two.jpg"),
+            (2, PathBuf::from("C:/three.jpg")),
+            (0, PathBuf::from("C:/one.jpg")),
+            (1, PathBuf::from("C:/two.jpg")),
         ];
         let mut ranks = FxHashMap::default();
 
         let inserted = insert_grouped_visible_upload_ranks(&mut ranks, &paths, 4);
 
         assert_eq!(inserted, 3);
-        assert_eq!(ranks[&paths[0]], 4);
-        assert_eq!(ranks[&paths[1]], 5);
-        assert_eq!(ranks[&paths[2]], 6);
+        assert_eq!(ranks[&paths[0].1], 4);
+        assert_eq!(ranks[&paths[1].1], 5);
+        assert_eq!(ranks[&paths[2].1], 6);
     }
 }

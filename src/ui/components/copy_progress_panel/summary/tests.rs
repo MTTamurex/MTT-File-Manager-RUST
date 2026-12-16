@@ -38,7 +38,7 @@ fn header_weights_bytes_and_sums_counts_and_speeds_excluding_old_results() {
         summary.label(),
         format!(
             "35% · {} · 3.0 MiB/s",
-            t!("copy_engine.header_files", copied = 4, total = 10)
+            t!("operation_ui.files", done = 4, total = 10)
         )
     );
 }

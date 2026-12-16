@@ -54,7 +54,7 @@ fn drag(
 #[test]
 fn new_deletion_is_centered_even_after_cached_copy_geometry_and_remains_draggable() {
     for scale in [1.0, 2.0] {
-        let ctx = egui::Context::default();
+        let ctx = context_with_icon_font();
         crate::ui::interface_scale::apply(&ctx, scale);
         let size = egui::vec2(1200.0, 1000.0);
         let center = egui::pos2(size.x / 2.0, size.y / 2.0);
@@ -70,9 +70,7 @@ fn new_deletion_is_centered_even_after_cached_copy_geometry_and_remains_draggabl
             "Initial copy at scale {scale}: {:?}",
             rect(&ctx)
         );
-        let title = super::super::super::summary::Summary::from_jobs(&runtime.jobs(), &panel)
-            .unwrap()
-            .label();
+        let title = t!("copy_engine.preparing");
         let title = texts.iter().find(|text| text.value == title).unwrap();
         drag(&ctx, &runtime, &mut panel, size, title.rect.center());
         settle(&ctx, &runtime, &mut panel, size);
@@ -91,7 +89,7 @@ fn new_deletion_is_centered_even_after_cached_copy_geometry_and_remains_draggabl
         );
         let title = texts
             .iter()
-            .find(|text| text.value == t!("delete_engine.header_recycled", count = 0))
+            .find(|text| text.value == t!("delete_engine.recycling"))
             .unwrap();
         drag(&ctx, &runtime, &mut panel, size, title.rect.center());
         settle(&ctx, &runtime, &mut panel, size);
@@ -114,7 +112,7 @@ fn new_deletion_is_centered_even_after_cached_copy_geometry_and_remains_draggabl
 #[test]
 fn each_new_copy_centers_once_and_preserves_manual_position_between_updates() {
     for scale in [1.0, 2.0] {
-        let ctx = egui::Context::default();
+        let ctx = context_with_icon_font();
         crate::ui::interface_scale::apply(&ctx, scale);
         let size = egui::vec2(1200.0, 1000.0);
         let center = egui::pos2(size.x / 2.0, size.y / 2.0);
@@ -144,9 +142,7 @@ fn each_new_copy_centers_once_and_preserves_manual_position_between_updates() {
             (rect(&ctx).center() - center).length() <= 1.0,
             "Copy must open centered at scale {scale}"
         );
-        let title = super::super::super::summary::Summary::from_jobs(&runtime.jobs(), &panel)
-            .unwrap()
-            .label();
+        let title = t!("copy_engine.preparing");
         let title = texts.iter().find(|text| text.value == title).unwrap();
         drag(&ctx, &runtime, &mut panel, size, title.rect.center());
         settle(&ctx, &runtime, &mut panel, size);

@@ -117,7 +117,9 @@ pub(super) fn cut_search_results(app: &mut ImageViewerApp, paths: &[PathBuf]) {
 }
 
 pub(crate) fn begin_search_result_rename(app: &mut ImageViewerApp, source_index: usize) {
-    use crate::app::global_search_state::{GlobalSearchInteractionTarget, GlobalSearchRenameState};
+    use crate::app::global_search_state::{
+        GlobalSearchInteractionTarget, GlobalSearchRenameState, RenameFocus,
+    };
 
     if app.global_search.selected_indices.len() != 1 {
         return;
@@ -140,7 +142,7 @@ pub(crate) fn begin_search_result_rename(app: &mut ImageViewerApp, source_index:
         original_name: result.name.clone(),
         text: result.name.clone(),
         is_dir: result.is_dir,
-        focus_request: true,
+        focus: RenameFocus::SelectName,
     });
     app.global_search.interaction_target = GlobalSearchInteractionTarget::RenameInput;
 }

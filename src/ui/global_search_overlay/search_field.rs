@@ -161,12 +161,7 @@ pub(super) fn render(
         search_resp.request_focus();
         app.global_search.interaction_target = GlobalSearchInteractionTarget::SearchInput;
     }
-    if app.global_search.focus_request {
-        search_resp.request_focus();
-        app.global_search.interaction_target = GlobalSearchInteractionTarget::SearchInput;
-        app.global_search.focus_request = false;
-    }
-    keyboard::remember_search_input(ui.ctx(), search_resp.id);
+    keyboard::track_query_focus(&mut app.global_search, &search_resp);
     let search_changed = search_resp.changed() || regex_changed;
     if search_resp.clicked()
         || search_resp.gained_focus()

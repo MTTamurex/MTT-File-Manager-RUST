@@ -6,7 +6,7 @@ use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use windows::core::PCWSTR;
 use windows::Win32::Storage::FileSystem::{
@@ -28,15 +28,22 @@ struct Leaf {
 /// error does not stop the other files; the first one is returned, and the
 /// folders holding what is left stay. A cancellation stops before the next
 /// file or folder.
-pub(super) fn remove_tree(folder: &Path, cancelled: &(dyn Fn() -> bool + Sync)) -> io::Result<()> {
+pub(super) fn remove_tree(
+    folder: &Path,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    child_removed: &AtomicBool,
+) -> io::Result<()> {
     let (leaves, folders) = walk(folder, cancelled)?;
-    remove_leaves(&leaves, cancelled)?;
-    // Breadth-first order lists every folder after its parent.
-    for folder in folders.iter().rev() {
+    remove_leaves(&leaves, cancelled, child_removed)?;
+    // Breadth-first order starts with the selected root. Its removal is
+    // accounted separately, after the caller verifies it is gone.
+    for child in folders.iter().skip(1).rev() {
         check(cancelled)?;
-        remove_folder(folder)?;
+        remove_folder(child)?;
+        child_removed.store(true, Ordering::Relaxed);
     }
-    Ok(())
+    check(cancelled)?;
+    remove_folder(folder)
 }
 
 /// Removes an empty folder, or a link to one. `RemoveDirectoryW` refuses a
@@ -91,10 +98,15 @@ fn walk(folder: &Path, cancelled: &dyn Fn() -> bool) -> io::Result<(Vec<Leaf>, V
     Ok((leaves, folders))
 }
 
-fn remove_leaves(leaves: &[Leaf], cancelled: &(dyn Fn() -> bool + Sync)) -> io::Result<()> {
+fn remove_leaves(
+    leaves: &[Leaf],
+    cancelled: &(dyn Fn() -> bool + Sync),
+    child_removed: &AtomicBool,
+) -> io::Result<()> {
     let next = AtomicUsize::new(0);
     let first_error = Mutex::new(None);
     let work = || {
+        let mut removed_any = false;
         while let Some(leaf) = leaves.get(next.fetch_add(1, Ordering::Relaxed)) {
             if cancelled() {
                 break;
@@ -109,7 +121,13 @@ fn remove_leaves(leaves: &[Leaf], cancelled: &(dyn Fn() -> bool + Sync)) -> io::
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .get_or_insert(error);
+            } else {
+                removed_any = true;
             }
+        }
+        // Publish even on interruption or error, once per worker.
+        if removed_any {
+            child_removed.store(true, Ordering::Relaxed);
         }
     };
     if leaves.len() < PARALLEL_MIN_FILES {
@@ -157,7 +175,7 @@ mod tests {
         for files_per_folder in [3, PARALLEL_MIN_FILES] {
             let root = tree(files_per_folder);
             let folder = root.path().join("tree");
-            remove_tree(&folder, &|| false).unwrap();
+            remove_tree(&folder, &|| false, &AtomicBool::default()).unwrap();
             assert!(!folder.exists());
         }
     }
@@ -179,7 +197,7 @@ mod tests {
             .unwrap()
             .status;
         assert!(status.success());
-        remove_tree(&root.path().join("tree"), &|| false).unwrap();
+        remove_tree(&root.path().join("tree"), &|| false, &AtomicBool::default()).unwrap();
         assert!(!root.path().join("tree").exists());
         assert!(kept.exists());
     }
@@ -193,7 +211,7 @@ mod tests {
             permissions.set_readonly(true);
             std::fs::set_permissions(&path, permissions).unwrap();
         }
-        remove_tree(&folder, &|| false).unwrap();
+        remove_tree(&folder, &|| false, &AtomicBool::default()).unwrap();
         assert!(!folder.exists());
     }
 
@@ -211,8 +229,10 @@ mod tests {
     fn cancellation_stops_and_leaves_the_folder() {
         let root = tree(PARALLEL_MIN_FILES);
         let folder = root.path().join("tree");
-        let error = remove_tree(&folder, &|| true).unwrap_err();
+        let child_removed = AtomicBool::default();
+        let error = remove_tree(&folder, &|| true, &child_removed).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert!(!child_removed.load(Ordering::Relaxed));
         assert!(folder.exists());
     }
 
@@ -227,7 +247,9 @@ mod tests {
             .share_mode(1) // FILE_SHARE_READ only
             .open(&busy)
             .unwrap();
-        assert!(remove_tree(&folder, &|| false).is_err());
+        let child_removed = AtomicBool::default();
+        assert!(remove_tree(&folder, &|| false, &child_removed).is_err());
+        assert!(child_removed.load(Ordering::Relaxed));
         assert!(busy.exists());
         // Every other file went.
         assert!(!folder.join("c").join("file-1.txt").exists());

@@ -30,18 +30,24 @@ impl ImageViewerApp {
         self.preferences_dirty = true;
     }
 
-    /// Flushes dirty preferences to SQLite if enough time has passed.
-    /// Called once per frame from the update loop.
-    pub fn flush_preferences_if_needed(&mut self) {
-        self.columns.folder_widths.poll_pending();
+    fn discard_stopped_preference_writer(&mut self) {
         if self
             .preference_writer
             .as_ref()
             .is_some_and(|writer| !writer.is_running())
         {
             self.preference_writer = None;
+            // A budget-only update can restart the writer before the next flush.
+            // The stopped worker may still have held a full snapshot.
             self.preferences_dirty = true;
         }
+    }
+
+    /// Flushes dirty preferences to SQLite if enough time has passed.
+    /// Called once per frame from the update loop.
+    pub fn flush_preferences_if_needed(&mut self) {
+        self.columns.folder_widths.poll_pending();
+        self.discard_stopped_preference_writer();
         if self
             .preference_writer
             .as_ref()
@@ -98,23 +104,25 @@ impl ImageViewerApp {
         self.save_preferences_async();
     }
 
+    // Even a zero-timeout SQLite write can wait for disk I/O during commit.
+    // Queue only this adaptive value without resetting the full snapshot debounce.
+    pub(crate) fn enqueue_upload_budget(&mut self) {
+        let update = vec![("upload_budget_ms", self.upload_budget_ms.to_string())];
+        self.upload_budget_persist_pending = self.submit_preferences(update).is_none();
+    }
+
+    fn submit_preferences(&mut self, entries: Vec<(&'static str, String)>) -> Option<u64> {
+        self.discard_stopped_preference_writer();
+        if self.preference_writer.is_none() {
+            self.preference_writer = writer::PreferenceWriter::new(self.app_state_db.clone()).ok();
+        }
+        self.preference_writer.as_mut()?.submit(entries)
+    }
+
     fn enqueue_preferences(&mut self) -> Option<u64> {
         self.sync_to_tab();
         self.preferences_last_save = std::time::Instant::now();
         self.preferences_dirty = true;
-        if self
-            .preference_writer
-            .as_ref()
-            .is_some_and(|writer| !writer.is_running())
-        {
-            self.preference_writer = None;
-        }
-        if self.preference_writer.is_none() {
-            match writer::PreferenceWriter::new(self.app_state_db.clone()) {
-                Ok(writer) => self.preference_writer = Some(writer),
-                Err(_) => return None,
-            }
-        }
         let mut snapshot = self.collect_preferences();
         // A different window may have changed this preference since startup.
         // Only an explicit selection in this window should write the key.
@@ -131,8 +139,9 @@ impl ImageViewerApp {
                 crate::infrastructure::folder_size_policy::current().to_preference(),
             ));
         }
-        let id = self.preference_writer.as_mut()?.submit(snapshot)?;
+        let id = self.submit_preferences(snapshot)?;
         self.preferences_dirty = false;
+        self.upload_budget_persist_pending = false;
         self.global_search_engine_dirty = false;
         self.folder_size_policy_dirty = false;
         Some(id)

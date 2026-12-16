@@ -1,11 +1,27 @@
 use eframe::egui;
 use rust_i18n::t;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 const VISIBLE_FILES: usize = 3;
 const EXPANSION_ID: &str = "additional_active_files";
 
-pub(super) fn render_paths(ui: &mut egui::Ui, paths: &[PathBuf], workers: usize) {
+pub(super) fn snapshot(
+    ui: &egui::Ui,
+    metrics: &mut super::TransferMetrics,
+    paths: Vec<PathBuf>,
+    now: Instant,
+) -> Vec<PathBuf> {
+    // Don't remove a pressed expander or move the footer before mouse-up.
+    if ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released())
+        && ui.rect_contains_pointer(ui.response().rect)
+    {
+        return metrics.names.current();
+    }
+    metrics.names.snapshot(paths, now)
+}
+
+pub(super) fn render_paths(ui: &mut egui::Ui, paths: &[PathBuf]) {
     let width = ui.available_width();
     let row_height = ui.text_style_height(&egui::TextStyle::Body);
     ui.add_space(6.0);
@@ -15,55 +31,44 @@ pub(super) fn render_paths(ui: &mut egui::Ui, paths: &[PathBuf], workers: usize)
             .truncate()
             .halign(egui::Align::Min),
     );
-    let visible_files = workers.clamp(1, VISIBLE_FILES);
-    // Reserve the worker budget (up to three rows) even between transfers. Filenames and
-    // temporary empty snapshots must not change the window's desired size.
-    for index in 0..visible_files {
-        if let Some(path) = paths.get(index) {
-            file_row(ui, path);
-        } else {
-            ui.allocate_space(egui::vec2(width, row_height));
-        }
+    let (preview, extra) = paths.split_at(paths.len().min(VISIBLE_FILES));
+    for path in preview {
+        file_row(ui, path);
+    }
+    if extra.is_empty() {
+        return;
     }
     let id = ui.make_persistent_id(EXPANSION_ID);
     let mut expanded = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
     let header_height = (ui.text_style_height(&egui::TextStyle::Button)
         + 2.0 * ui.spacing().button_padding.y)
-        .max(ui.spacing().interact_size.y);
-    if paths.len() > visible_files || expanded {
-        let label = format!(
-            "{} {}",
-            if expanded { "▾" } else { "▸" },
-            t!(
-                "copy_engine.more_active_files",
-                count = paths.len().saturating_sub(visible_files)
-            )
-        );
-        // Expansion has its own id, independent of filename widget counts.
-        let response = ui
-            .allocate_ui_with_layout(
-                egui::vec2(width, header_height),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| ui.add(egui::Button::new(label).frame(false).truncate()),
-            )
-            .inner;
-        if response.clicked() {
-            expanded = !expanded;
-            ui.data_mut(|data| data.insert_temp(id, expanded));
-            ui.ctx().request_repaint();
-        }
-    } else if workers > VISIBLE_FILES {
-        // Reserve the expansion row before a fourth transfer arrives.
-        ui.allocate_space(egui::vec2(width, header_height));
+        .max(ui.spacing().interact_size.y)
+        .max(28.);
+    let label = if expanded {
+        t!("operation_ui.less")
+    } else {
+        t!("copy_engine.more_active_files", count = extra.len())
+    };
+    let toggle_files = ui
+        .allocate_ui_with_layout(
+            egui::vec2(width, header_height),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| super::presentation::expander(ui, id, expanded, &label),
+        )
+        .inner;
+    if toggle_files {
+        expanded = !expanded;
+        ui.data_mut(|data| data.insert_temp(id, expanded));
+        ui.ctx().request_repaint();
     }
     if expanded {
         egui::ScrollArea::vertical()
             .id_salt("active_files_scroll")
             .max_height(120.0)
-            .min_scrolled_height(120.0)
-            .auto_shrink([false, false])
+            .min_scrolled_height(row_height)
+            .auto_shrink([false, true])
             .show(ui, |ui| {
-                for path in paths.iter().skip(visible_files) {
+                for path in extra {
                     file_row(ui, path);
                 }
             });
@@ -80,7 +85,7 @@ fn file_row(ui: &mut egui::Ui, path: &Path) {
             ui.available_width(),
             ui.text_style_height(&egui::TextStyle::Body),
         ],
-        egui::Label::new(name).truncate().halign(egui::Align::Min),
+        super::presentation::filename_label(name).halign(egui::Align::Min),
     )
     .on_hover_ui(|ui| {
         ui.label(super::display_paths::text(&path.display().to_string()));
@@ -90,6 +95,7 @@ fn file_row(ui: &mut egui::Ui, path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::components::settings_ui::context_with_icon_font;
 
     fn text(shape: &egui::epaint::Shape, result: &mut Vec<String>) {
         match shape {
@@ -105,19 +111,19 @@ mod tests {
 
     #[test]
     fn large_active_snapshots_keep_the_list_compact() {
-        let ctx = egui::Context::default();
+        let ctx = context_with_icon_font();
         let paths: Vec<_> = (0..100)
             .map(|index| PathBuf::from(format!("folder/file-{index}.txt")))
             .collect();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.set_width(420.0);
-            render_paths(ui, &paths, usize::MAX);
+            render_paths(ui, &paths);
         });
         // A second frame also covers egui's initial sizing pass.
         output.shapes.extend(
             ctx.run_ui(egui::RawInput::default(), |ui| {
                 ui.set_width(420.0);
-                render_paths(ui, &paths, usize::MAX);
+                render_paths(ui, &paths);
             })
             .shapes,
         );
@@ -135,66 +141,36 @@ mod tests {
     }
 
     #[test]
-    fn expanded_list_keeps_its_reserved_height_when_transfers_disappear() {
+    fn expanded_list_fits_extra_rows_and_remembers_expansion_across_short_snapshots() {
         for scale in [1.0, 2.0] {
-            let ctx = egui::Context::default();
+            let ctx = context_with_icon_font();
             crate::ui::interface_scale::apply(&ctx, scale);
-            let paths: Vec<_> = (0..5)
+            let paths: Vec<_> = (0..30)
                 .map(|i| PathBuf::from(format!("source/file-{i}.bin")))
                 .collect();
-            let draw = |paths: &[PathBuf]| {
-                let mut height = 0.0;
-                for _ in 0..8 {
-                    let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
-                        ui.set_width(420.0);
-                        let id = ui.make_persistent_id(EXPANSION_ID);
-                        ui.data_mut(|data| data.insert_temp(id, true));
-                        let before = ui.cursor().top();
-                        render_paths(ui, paths, usize::MAX);
-                        height = ui.cursor().top() - before;
-                    });
-                }
-                height
-            };
-            let expanded_height = draw(&paths);
-            assert!(expanded_height >= 120.0);
-            let empty_height = draw(&[]);
-            assert!(
-                (expanded_height - empty_height).abs() <= 1.0,
-                "Expanded area changed size: {expanded_height} -> {empty_height}"
-            );
-        }
-    }
-
-    #[test]
-    fn known_worker_budgets_keep_small_operations_compact_and_stable() {
-        for scale in [1.0, 2.0] {
-            let ctx = egui::Context::default();
-            crate::ui::interface_scale::apply(&ctx, scale);
-            let paths: Vec<_> = (0..4)
-                .map(|i| PathBuf::from(format!("source/file-{i}.bin")))
-                .collect();
-            let measure = |workers, paths: &[PathBuf]| {
+            let draw = |count, expand| {
                 let mut height = 0.0;
                 let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
                     ui.set_width(420.0);
+                    if expand {
+                        let id = ui.make_persistent_id(EXPANSION_ID);
+                        ui.data_mut(|data| data.insert_temp(id, true));
+                    }
                     let before = ui.cursor().top();
-                    render_paths(ui, paths, workers);
+                    render_paths(ui, &paths[..count]);
                     height = ui.cursor().top() - before;
                 });
                 height
             };
-            let mut previous = 0.0;
-            for workers in [1, 2, 4] {
-                let empty = measure(workers, &[]);
-                let transferring = measure(workers, &paths[..workers]);
-                assert!(
-                    (empty - transferring).abs() <= 1.0,
-                    "File transitions resized a {workers}-worker area: {empty} -> {transferring}"
-                );
-                assert!(empty > previous);
-                previous = empty;
-            }
+            let single = draw(1, false);
+            let row = draw(2, false) - single;
+            assert!(row > 0.);
+            let collapsed = draw(4, false);
+            let large = draw(30, true);
+            assert!((draw(20, false) - large).abs() <= 1.);
+            assert!((draw(5, false) - collapsed - 2. * row).abs() <= 1.);
+            assert!((draw(1, false) - single).abs() <= 1.);
+            assert!((draw(4, false) - collapsed - row).abs() <= 1.);
         }
     }
 
@@ -202,7 +178,9 @@ mod tests {
     fn expansion_button_still_reacts_when_files_disappear_between_press_and_release() {
         fn center(shape: &egui::epaint::Shape) -> Option<egui::Pos2> {
             match shape {
-                egui::epaint::Shape::Text(text) if text.galley.job.text.starts_with("▾ ") => {
+                egui::epaint::Shape::Text(text)
+                    if text.galley.job.text == t!("operation_ui.less") =>
+                {
                     Some(text.galley.rect.translate(text.pos.to_vec2()).center())
                 }
                 egui::epaint::Shape::Vec(shapes) => shapes.iter().find_map(center),
@@ -210,12 +188,15 @@ mod tests {
             }
         }
         for scale in [1.0, 2.0] {
-            let ctx = egui::Context::default();
+            let ctx = context_with_icon_font();
             crate::ui::interface_scale::apply(&ctx, scale);
             let paths: Vec<_> = (0..4)
                 .map(|i| PathBuf::from(format!("source/file-{i}.bin")))
                 .collect();
-            let draw = |paths: &[PathBuf], events, initialize| {
+            let mut metrics = super::super::TransferMetrics::default();
+            let mut now = Instant::now();
+            let mut draw = |paths: &[PathBuf], events, initialize| {
+                now += std::time::Duration::from_millis(350);
                 let mut open = false;
                 let output = ctx.run_ui(
                     egui::RawInput {
@@ -232,7 +213,8 @@ mod tests {
                         if initialize {
                             ui.data_mut(|data| data.insert_temp(id, true));
                         }
-                        render_paths(ui, paths, 4);
+                        let paths = snapshot(ui, &mut metrics, paths.to_vec(), now);
+                        render_paths(ui, &paths);
                         open = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
                     },
                 );

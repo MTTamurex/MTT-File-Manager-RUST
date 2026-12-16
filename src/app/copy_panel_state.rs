@@ -1,17 +1,25 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 mod display_names;
+pub(crate) mod selection;
 
 #[derive(Default)]
 pub struct CopyPanelState {
     pub(crate) last_centered_operation: Option<u64>,
     pub(crate) pending_initial_center: bool,
+    pub(crate) revealed_decision: Option<u64>,
+    pub(crate) refocus_decision: bool,
+    pub(crate) search_error_count: usize,
+    pub(crate) search_errors_open: bool,
     pub metrics: HashMap<u64, TransferMetrics>,
     pub minimized: bool,
 }
 
 impl CopyPanelState {
     pub fn minimize(&mut self) {
+        // egui drops keyboard focus when the card is no longer rendered.
+        self.refocus_decision = self.revealed_decision.is_some();
+        self.search_errors_open = false;
         self.minimized = true;
     }
     pub fn restore(&mut self) {
@@ -23,6 +31,7 @@ impl CopyPanelState {
 pub struct TransferMetrics {
     pub confirmation_seen: Option<u64>,
     pub names: display_names::DisplayNames,
+    pub(crate) selection: Option<selection::Snapshot>,
     last: Option<(u64, Duration)>,
     sampling: bool,
     pub speed: f64,

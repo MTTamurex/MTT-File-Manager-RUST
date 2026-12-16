@@ -233,7 +233,8 @@ fn render_grouped_sections(
                     if is_visible {
                         visible_min = visible_min.min(index);
                         visible_max = visible_max.max(index);
-                        ctx.visible_group_paths.push(ctx.items[index].path.clone());
+                        ctx.visible_group_paths
+                            .push((index, ctx.items[index].path.clone()));
                     } else if collect_prefetch_candidates {
                         grouped_prefetch_candidates.push(GroupedPrefetchCandidate {
                             item_index: index,
@@ -292,6 +293,7 @@ fn cleanup_grouped_loading_set(
     let keep_paths: FxHashSet<&PathBuf> = ctx
         .visible_group_paths
         .iter()
+        .map(|(_, path)| path)
         .chain(
             grouped_prefetch_candidates
                 .iter()

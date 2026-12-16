@@ -1,6 +1,6 @@
 //! Status-bar entry for a hidden copy panel. Reading it never changes a job.
 use crate::app::copy_panel_state::CopyPanelState;
-use crate::infrastructure::copy_engine::{CopyRuntime, OutcomeKind};
+use crate::infrastructure::copy_engine::CopyRuntime;
 use crate::ui::theme;
 use eframe::egui::{self, RichText};
 use rust_i18n::t;
@@ -34,7 +34,7 @@ impl CopyIndicator {
         for (_, job) in jobs {
             if let Some(outcome) = job.outcome() {
                 result.finished += 1;
-                result.failed += usize::from(outcome.kind == OutcomeKind::Failed);
+                result.failed += usize::from(outcome.has_error());
                 continue;
             }
             result.active += 1;
@@ -45,7 +45,7 @@ impl CopyIndicator {
             }
             preparing |= !progress.copying.load(Ordering::Relaxed);
             // Reading verified copies back counts as work too.
-            let (worked, work) = progress.work();
+            let (worked, work) = super::TransferWork::read(&job).progress();
             bytes = bytes.saturating_add(worked);
             total = total.saturating_add(work);
             files = files.saturating_add(progress.files_copied.load(Ordering::Relaxed));
@@ -102,6 +102,28 @@ impl CopyIndicator {
         (galley.size().x + ui.spacing().button_padding.x * 2.0 + 12.0)
             .min(ui.available_width() * 0.4)
     }
+}
+
+/// Search covers the status bar. Keep failures accessible in its own header.
+pub(crate) fn search_errors(
+    ui: &mut egui::Ui,
+    panel: &mut CopyPanelState,
+) -> Option<egui::Response> {
+    use crate::ui::components::settings_ui::{SettingsIcon, ToolButton};
+    let count = panel.search_error_count;
+    if count == 0 {
+        return None;
+    }
+    let tooltip = t!("operation_ui.show_errors", count = count);
+    let response = ToolButton::new(SettingsIcon::Warning, &tooltip)
+        .label(&count.to_string())
+        .show(ui);
+    if response.clicked() {
+        panel.restore();
+        panel.search_errors_open = true;
+        ui.ctx().request_repaint();
+    }
+    Some(response)
 }
 
 pub(crate) fn render(

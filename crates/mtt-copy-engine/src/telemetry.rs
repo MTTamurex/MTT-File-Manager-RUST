@@ -21,6 +21,12 @@ pub struct Telemetry {
     pub peak_active: AtomicUsize,
     /// Monotonic bytes reported by CopyFileEx, including failed attempts.
     pub transferred: AtomicU64,
+    /// Monotonic verification work, including comparisons later rolled back.
+    pub read_back: AtomicU64,
+    /// Portion of `transferred` discarded before publication.
+    pub rolled_back: AtomicU64,
+    /// Logical bytes completed by successful file renames, without transfer I/O.
+    pub renamed: AtomicU64,
     detailed_timings_enabled: AtomicBool,
     timings: Timings,
     inventory: Inventory,

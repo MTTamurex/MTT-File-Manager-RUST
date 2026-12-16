@@ -161,8 +161,11 @@ pub(crate) fn delete_recycle_bin_items_with_progress(
     sink: &IFileOperationProgressSink,
     item_sink: impl Fn(usize, &IShellItem) -> IFileOperationProgressSink,
     cancelled: impl Fn() -> bool,
+    on_perform: impl FnOnce(),
 ) -> Result<bool> {
-    operations::delete_recycle_bin_items_with_progress(hwnd, items, sink, item_sink, cancelled)
+    operations::delete_recycle_bin_items_with_progress(
+        hwnd, items, sink, item_sink, cancelled, on_perform,
+    )
 }
 
 /// Restore a file from the Recycle Bin to its original location.

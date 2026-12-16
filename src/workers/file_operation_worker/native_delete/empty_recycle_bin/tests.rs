@@ -79,8 +79,10 @@ fn empty_recycle_bin_unreported_items_are_unconfirmed_not_deletion_errors() {
     tracking.record(0, true, S_OK);
     let outcome = tracking.outcome(Ok(false));
     assert_eq!(outcome.kind, OutcomeKind::Failed);
+    let progress = job.operation.deletion.as_ref().unwrap();
+    assert_eq!(progress.unconfirmed.load(Ordering::Relaxed), 2);
     assert_eq!(
-        outcome.message.unwrap(),
+        outcome.message.unwrap().localized(&rust_i18n::locale()),
         rust_i18n::t!("operations.empty_recycle_bin_unconfirmed").to_string()
     );
     assert_eq!(
@@ -112,8 +114,43 @@ fn empty_recycle_bin_cancelled_items_remain_pending_without_fake_failures() {
     tracking.record(1, true, COPYENGINE_E_USER_CANCELLED);
     assert_eq!(tracking.outcome(Ok(true)).kind, OutcomeKind::Cancelled);
     let progress = job.operation.deletion.as_ref().unwrap();
+    assert_eq!(progress.unconfirmed.load(Ordering::Relaxed), 1);
     assert_eq!(progress.failures.load(Ordering::Relaxed), 0);
     assert_eq!(progress.permanently_removed.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn interrupted_folder_remembers_child_removal_without_counting_the_root() {
+    for (status, removed) in [
+        (S_OK, true),
+        (S_FALSE, false),
+        (COPYENGINE_S_PENDING_DELETE, false),
+    ] {
+        let (job, tracking) = batch(1);
+        tracking.record(0, false, status);
+        tracking.record(0, true, COPYENGINE_E_USER_CANCELLED);
+        tracking.reconcile_item(0, true);
+        assert_eq!(tracking.outcome(Ok(true)).kind, OutcomeKind::Cancelled);
+        let d = job.operation.deletion.as_ref().unwrap();
+        assert_eq!(d.child_removed.load(Ordering::Relaxed), removed);
+        assert_eq!(d.removed.load(Ordering::Relaxed), 0);
+        assert_eq!(d.unconfirmed.load(Ordering::Relaxed), 1);
+        assert_eq!(d.failures.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[test]
+fn cancelled_preparation_leaves_untouched_roots_unprocessed() {
+    let (job, tracking) = batch(3);
+    job.operation.progress.cancel();
+    for index in 0..3 {
+        tracking.reconcile_item(index, true);
+    }
+    assert_eq!(tracking.outcome(Ok(false)).kind, OutcomeKind::Cancelled);
+    let progress = job.operation.deletion.as_ref().unwrap();
+    assert_eq!(progress.unconfirmed.load(Ordering::Relaxed), 0);
+    assert_eq!(progress.removed.load(Ordering::Relaxed), 0);
+    assert_eq!(progress.failures.load(Ordering::Relaxed), 0);
 }
 
 #[test]
@@ -157,13 +194,16 @@ fn empty_recycle_bin_nonterminal_and_skip_statuses_never_count_as_removals() {
 
 #[test]
 fn empty_recycle_bin_error_without_callbacks_is_a_failure() {
-    let (_, tracking) = batch(1);
-    assert_eq!(
-        tracking
-            .outcome(Err(windows::core::Error::from_hresult(E_ACCESSDENIED)))
-            .kind,
-        OutcomeKind::Failed,
-    );
+    let (job, tracking) = batch(1);
+    let outcome = tracking.outcome(Err(windows::core::Error::from_hresult(E_ACCESSDENIED)));
+    assert_eq!(outcome.kind, OutcomeKind::Failed);
+    let progress = job.operation.deletion.as_ref().unwrap();
+    assert_eq!(progress.unconfirmed.load(Ordering::Relaxed), 0);
+    assert!(!outcome
+        .message
+        .unwrap()
+        .localized(&rust_i18n::locale())
+        .contains(rust_i18n::t!("operations.empty_recycle_bin_unconfirmed").as_ref()));
 }
 
 #[test]

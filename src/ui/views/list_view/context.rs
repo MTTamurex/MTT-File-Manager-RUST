@@ -65,7 +65,7 @@ pub struct ListViewContext<'a> {
     pub is_on_hdd: bool,
     pub prefetch_rows: usize,
     pub visible_index_range: &'a mut Option<(usize, usize)>,
-    pub visible_group_paths: &'a mut Vec<PathBuf>,
+    pub visible_group_paths: &'a mut Vec<(usize, PathBuf)>,
     pub is_item_dragging: bool,
     pub drag_target_folder: Option<PathBuf>,
     pub external_drop_pointer_pos: Option<egui::Pos2>,

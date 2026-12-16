@@ -7,6 +7,24 @@ use windows::Win32::UI::Shell::{
 };
 
 #[test]
+fn setup_error_leaves_queued_entries_unprocessed_but_keeps_direct_attempts() {
+    for (performed, expected) in [(false, 1), (true, 3)] {
+        let (job, tracking) = batch(4);
+        tracking.confirm_gone(0);
+        tracking.started(1);
+        if performed {
+            tracking.shell_started();
+        }
+        let result = tracking.outcome(Err(windows::core::Error::from_hresult(E_ACCESSDENIED)));
+        assert_eq!(result.kind, OutcomeKind::Failed);
+        let progress = job.operation.deletion.as_ref().unwrap();
+        assert_eq!(progress.removed.load(Ordering::Relaxed), 1);
+        assert_eq!(progress.unconfirmed.load(Ordering::Relaxed), expected);
+        assert_eq!(progress.failures.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[test]
 fn empty_recycle_bin_successful_nonzero_results_count_all_selected_roots_once() {
     for result in [
         S_OK,
@@ -53,7 +71,7 @@ fn empty_recycle_bin_informational_results_are_not_deletion_errors_or_success() 
         assert_eq!(progress.failures.load(Ordering::Relaxed), 0);
         assert_eq!(outcome.kind, OutcomeKind::Failed);
         assert_eq!(
-            outcome.message.unwrap(),
+            outcome.message.unwrap().localized(&rust_i18n::locale()),
             rust_i18n::t!("operations.empty_recycle_bin_unconfirmed").to_string()
         );
     }
@@ -72,8 +90,6 @@ fn empty_recycle_bin_pending_then_completed_callbacks_count_the_final_result() {
     assert_eq!(progress.permanently_removed.load(Ordering::Relaxed), 2);
     assert_eq!(progress.failures.load(Ordering::Relaxed), 1);
     assert_eq!(outcome.kind, OutcomeKind::Failed);
-    assert_eq!(
-        outcome.message.unwrap(),
-        rust_i18n::t!("delete_engine.failed", count = 1).to_string()
-    );
+    // The dashboard already has the failure count; this is not a second diagnostic.
+    assert!(outcome.message.is_none());
 }

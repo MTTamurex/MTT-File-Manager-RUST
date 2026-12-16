@@ -57,6 +57,54 @@ fn panel_switch_recovers_from_non_text_widget_focus() {
 }
 
 #[test]
+fn tab_on_a_pending_decision_keeps_enter_out_of_the_file_list() {
+    use crate::app::copy_panel_state::CopyPanelState;
+    use crate::app::operations::navigation::keyboard::process_list_keyboard_input;
+    use crate::infrastructure::copy_engine::CopyRuntime;
+    use crate::infrastructure::delete_engine::confirmation::{ask, tests::wait_for_request, Kind};
+    use crate::ui::components::{copy_progress_panel, settings_ui::context_with_icon_font};
+
+    let ctx = context_with_icon_font();
+    let runtime = CopyRuntime::default();
+    let mut panel = CopyPanelState::default();
+    let job = runtime.start_delete(vec!["source/file.txt".into()], true);
+    let op = job.operation.clone();
+    let worker = std::thread::spawn(move || ask(&op, Kind::Permanent, &op.sources));
+    wait_for_request(&job.operation);
+    for step in 0..10 {
+        let events = match step {
+            6 | 7 => vec![tab(egui::Modifiers::NONE, step == 6)],
+            9 => vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            _ => vec![],
+        };
+        let _ = ctx.run_ui(raw_input(events), |ui| {
+            assert!(!consume_panel_tab(ui.ctx(), true));
+            let nav = process_list_keyboard_input(ui, Some(1), 20, 24., 480., None);
+            assert!(!nav.enter_pressed);
+            assert!(!ui.button("Toolbar action").has_focus());
+            copy_progress_panel::show_for_test(ui.ctx(), &runtime.jobs(), &mut panel);
+        });
+    }
+    let pending = job
+        .operation
+        .deletion
+        .as_ref()
+        .unwrap()
+        .confirmation
+        .pending_info();
+    job.operation.progress.cancel();
+    assert!(!worker.join().unwrap());
+    assert!(pending.is_some());
+    assert!(panel.minimized);
+}
+
+#[test]
 fn modified_tabs_remain_available_for_other_shortcuts() {
     for modifiers in [
         egui::Modifiers::CTRL,

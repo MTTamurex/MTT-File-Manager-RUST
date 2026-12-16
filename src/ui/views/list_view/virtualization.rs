@@ -404,7 +404,7 @@ fn render_grouped_virtualized(
                     ctx.autofit_visible_indices.push(index);
                     visible_min = visible_min.min(index);
                     visible_max = visible_max.max(index);
-                    ctx.visible_group_paths.push(item.path.clone());
+                    ctx.visible_group_paths.push((index, item.path.clone()));
                 }
                 render_list_item(
                     child_ui,

@@ -43,7 +43,7 @@ fn file_conflict_uses_app_window_and_keyboard_defaults_to_cancel() {
             assert!(Instant::now() < deadline);
             std::thread::yield_now();
         }
-        let ctx = egui::Context::default();
+        let ctx = crate::ui::components::settings_ui::context_with_icon_font();
         crate::ui::interface_scale::apply(&ctx, scale);
         let mut panel = CopyPanelState::default();
         let mut draw = |events| {
@@ -153,7 +153,7 @@ fn explicit_replace_or_merge_and_apply_all_complete_without_repeated_dialogs() {
                 assert!(Instant::now() < deadline);
                 std::thread::yield_now();
             }
-            let ctx = egui::Context::default();
+            let ctx = crate::ui::components::settings_ui::context_with_icon_font();
             crate::ui::interface_scale::apply(&ctx, scale);
             let mut panel = CopyPanelState::default();
             let mut draw = |events| {

@@ -29,6 +29,7 @@ pub(super) fn render(ui: &mut egui::Ui, text: &mut String, order: &mut DateForma
                     .margin(egui::Vec2::ZERO)
                     .frame(egui::Frame::NONE),
             );
+            super::super::keyboard::track_filter_focus(&response);
             if !response.changed() {
                 return;
             }

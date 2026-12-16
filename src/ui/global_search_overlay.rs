@@ -48,8 +48,12 @@ pub(crate) fn reset_popups(ctx: &egui::Context) {
     filter_panel::close_popups(ctx);
 }
 
-/// Render the global search overlay. Returns true if the overlay should remain open.
-pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Context) {
+/// Keep search state and its backdrop while showing a decision or requested errors.
+pub fn render_global_search_overlay(
+    app: &mut ImageViewerApp,
+    ctx: &egui::Context,
+    operations_over_search: bool,
+) {
     if !app.global_search.active {
         return;
     }
@@ -90,6 +94,11 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
                 }
             }
         });
+
+    keyboard::sync_input_focus(ctx, &mut app.global_search, operations_over_search);
+    if operations_over_search {
+        return;
+    }
 
     // Escape cancels an inline rename before closing the overlay.
     if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {

@@ -57,7 +57,8 @@ impl Summary {
                 .is_some_and(|result| result.kind == OutcomeKind::Completed);
             completed &= done;
             // Reading verified copies back counts as work too.
-            let (worked, work) = progress.work();
+            let transfer = super::TransferWork::read(job);
+            let (worked, work) = transfer.progress();
             total_bytes += u128::from(work);
             bytes += u128::from(if done { work } else { worked });
             let total_count = progress.total_files.load(Ordering::Relaxed);
@@ -74,6 +75,7 @@ impl Summary {
             });
             if outcome.is_none()
                 && copying
+                && transfer.show_transfer
                 && !progress.is_cancelled()
                 && progress.pause_state() == PauseState::Running
             {
@@ -127,15 +129,20 @@ impl Summary {
                     "—".into()
                 }
             });
-        let copy = format!(
-            "{progress} · {} · {:.1} MiB/s",
-            t!(
-                "copy_engine.header_files",
-                copied = self.files,
-                total = self.total_files
-            ),
-            self.speed / 1_048_576.0
-        );
+        let mut copy = progress;
+        if self.total_files > 0 {
+            copy.push_str(&format!(
+                " · {}",
+                t!(
+                    "operation_ui.files",
+                    done = self.files,
+                    total = self.total_files
+                )
+            ));
+        }
+        if self.speed > 0. {
+            copy.push_str(&format!(" · {:.1} MiB/s", self.speed / 1_048_576.));
+        }
         if let Some(removed) = &self.removed {
             format!("{copy} · {}", removed.label())
         } else {

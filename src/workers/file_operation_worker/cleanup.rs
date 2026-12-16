@@ -23,7 +23,9 @@ use std::sync::Arc;
 
 use super::{FileOperationResult, SendHwnd};
 use crate::domain::cleanup::CleanupRunSummary;
-use crate::infrastructure::copy_engine::{CopyJob, CopyRuntime, Outcome, OutcomeKind};
+use crate::infrastructure::copy_engine::{
+    CopyJob, CopyRuntime, OperationText, Outcome, OutcomeKind,
+};
 use crate::infrastructure::delete_engine::DeleteProgress;
 
 /// Never follow (or delete) reparse points; junctions need the raw bit.
@@ -58,11 +60,9 @@ enum CandidateStatus {
 }
 
 pub(crate) fn handle_cleanup_delete(context: CleanupDeleteContext<'_>) {
-    let job = context.runtime.start_delete_with_label(
-        Vec::new(),
-        context.permanent,
-        Some(context.label.clone()),
-    );
+    let job = context
+        .runtime
+        .start_cleanup(context.label, context.permanent);
     let operation = job.operation.clone();
     let cancelled = || operation.progress.is_cancelled();
     let sizes: HashMap<PathBuf, u64> = context
@@ -299,7 +299,10 @@ impl<'a> RunOutcome<'a> {
                 Some(rust_i18n::t!("cleanup.panel_skipped", count = skipped).to_string())
             }
         };
-        self.job.finish(Outcome { kind, message });
+        self.job.finish(Outcome {
+            kind,
+            message: message.map(OperationText::Plain),
+        });
         let _ = self
             .sender
             .send(FileOperationResult::CleanupDeleteCompleted {

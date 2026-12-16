@@ -1,10 +1,20 @@
 //! Optional filesystem transfers/deletion, retained until results are dismissed.
 pub(crate) mod diagnostics;
+mod text;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+pub use text::OperationText;
+
+/// Snapshot the display folder once, using only the submitted paths.
+pub(crate) fn selection_parent(paths: &[PathBuf]) -> Option<PathBuf> {
+    let (first, rest) = paths.split_first()?;
+    let parent = first.parent()?;
+    (!parent.as_os_str().is_empty() && rest.iter().all(|path| path.parent() == Some(parent)))
+        .then(|| parent.to_path_buf())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutcomeKind {
@@ -16,13 +26,26 @@ pub enum OutcomeKind {
 #[derive(Clone, Debug)]
 pub struct Outcome {
     pub kind: OutcomeKind,
-    pub message: Option<String>,
+    /// Additional diagnostics only. The dashboard derives cancellation,
+    /// deletion errors and retained sources from the outcome and counters.
+    pub message: Option<OperationText>,
+}
+
+impl Outcome {
+    /// Cancelling a transfer doesn't erase failures that already occurred.
+    pub(crate) fn has_error(&self) -> bool {
+        self.kind == OutcomeKind::Failed
+            || matches!(
+                self.message,
+                Some(OperationText::TransferFailures(_) | OperationText::TransferError(_))
+            )
+    }
 }
 
 pub struct CopyOperation {
     pub moving: bool,
     pub deletion: Option<crate::infrastructure::delete_engine::DeleteProgress>,
-    pub source_label: Option<String>,
+    pub source_label: Option<OperationText>,
     pub sources: Vec<PathBuf>,
     pub destination: PathBuf,
     pub progress: mtt_copy_engine::Progress,
@@ -31,6 +54,10 @@ pub struct CopyOperation {
 }
 
 impl CopyOperation {
+    pub(crate) fn is_cleanup(&self) -> bool {
+        self.deletion.as_ref().is_some_and(|d| d.is_cleanup)
+    }
+
     /// Closing is not minimization: exclude the job from the dashboard and its
     /// restore indicator, while its worker safely completes cancellation.
     pub fn close(&self) {
@@ -87,11 +114,23 @@ impl CopyRuntime {
         self.start_delete_with_label(sources, permanently, None)
     }
 
+    pub(crate) fn start_cleanup(&self, label: String, permanently: bool) -> CopyJob {
+        let mut deletion = crate::infrastructure::delete_engine::DeleteProgress::new(permanently);
+        deletion.is_cleanup = true;
+        self.start_operation(
+            Vec::new(),
+            PathBuf::new(),
+            Some(deletion),
+            false,
+            Some(OperationText::Plain(label)),
+        )
+    }
+
     pub fn start_delete_with_label(
         &self,
         sources: Vec<PathBuf>,
         permanently: bool,
-        source_label: Option<String>,
+        source_label: Option<OperationText>,
     ) -> CopyJob {
         self.start_operation(
             sources,
@@ -110,7 +149,7 @@ impl CopyRuntime {
         destination: PathBuf,
         deletion: Option<crate::infrastructure::delete_engine::DeleteProgress>,
         moving: bool,
-        source_label: Option<String>,
+        source_label: Option<OperationText>,
     ) -> CopyJob {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let progress = mtt_copy_engine::Progress::default();
@@ -184,13 +223,13 @@ impl Drop for CopyJob {
             *outcome = Some((
                 Outcome {
                     kind: OutcomeKind::Failed,
-                    message: Some(if self.operation.deletion.is_some() {
-                        rust_i18n::t!("delete_engine.interrupted").to_string()
+                    message: Some(OperationText::Key(if self.operation.deletion.is_some() {
+                        "delete_engine.interrupted"
                     } else if self.operation.moving {
-                        rust_i18n::t!("move_engine.interrupted").to_string()
+                        "move_engine.interrupted"
                     } else {
-                        rust_i18n::t!("copy_engine.interrupted").to_string()
-                    }),
+                        "copy_engine.interrupted"
+                    })),
                 },
                 self.operation.progress.active_elapsed(),
             ));

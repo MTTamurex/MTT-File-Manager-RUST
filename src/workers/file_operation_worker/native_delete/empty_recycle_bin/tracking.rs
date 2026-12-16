@@ -1,7 +1,8 @@
 //! Count selected roots once, never Shell work units or recursive child callbacks.
-use crate::infrastructure::copy_engine::{CopyOperation, Outcome, OutcomeKind};
+use crate::infrastructure::copy_engine::{CopyOperation, OperationText, Outcome, OutcomeKind};
 use std::collections::BTreeMap;
-use std::sync::{atomic::Ordering, Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use windows::core::{Error, Result, HRESULT};
 use windows::Win32::Foundation::{ERROR_CANCELLED, E_ABORT, S_OK};
 use windows::Win32::UI::Shell::{
@@ -11,6 +12,7 @@ use windows::Win32::UI::Shell::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ItemState {
+    NotStarted,
     Pending,
     Removed,
     Failed,
@@ -23,10 +25,24 @@ pub(super) enum Scope {
     SelectedItems,
 }
 
+impl Scope {
+    pub(super) fn diagnostic(self, error: Option<&Error>, unconfirmed: bool) -> OperationText {
+        let key = match self {
+            Self::WholeBin => "operations.empty_recycle_bin_failed",
+            Self::SelectedItems => "operations.delete_recycle_bin_items_failed",
+        };
+        OperationText::RecycleBin {
+            error: error.map(|error| (key, error.to_string())),
+            unconfirmed,
+        }
+    }
+}
+
 pub(super) struct Tracking {
     pub(super) operation: Arc<CopyOperation>,
     scope: Scope,
     items: Mutex<Vec<ItemState>>,
+    shell_started: AtomicBool,
     finish_error: Mutex<Option<HRESULT>>,
     callback_results: Mutex<BTreeMap<(i32, bool), usize>>,
 }
@@ -40,9 +56,21 @@ impl Tracking {
         Self {
             operation,
             scope,
-            items: Mutex::new(vec![ItemState::Pending; total]),
+            items: Mutex::new(vec![ItemState::NotStarted; total]),
+            shell_started: AtomicBool::new(false),
             finish_error: Mutex::new(None),
             callback_results: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    pub(super) fn shell_started(&self) {
+        self.shell_started.store(true, Ordering::Relaxed);
+    }
+
+    pub(super) fn started(&self, index: usize) {
+        let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
+        if items[index] == ItemState::NotStarted {
+            items[index] = ItemState::Pending;
         }
     }
 
@@ -53,6 +81,8 @@ impl Tracking {
             .unwrap_or_else(|e| e.into_inner())
             .entry((result.0, is_root))
             .or_default() += 1;
+        // A post callback is itself evidence of an attempt, even without a pre.
+        self.started(index);
         if is_cancellation(result) {
             self.operation.progress.cancel();
             return;
@@ -83,7 +113,10 @@ impl Tracking {
             }
             items[index] = ItemState::Failed;
             progress.failed();
-        } else if is_root && completed && items[index] == ItemState::Pending {
+        } else if !is_root {
+            // Keep the evidence of partial processing separate from root counts.
+            progress.child_removed.store(true, Ordering::Relaxed);
+        } else if items[index] == ItemState::Pending {
             items[index] = ItemState::Removed;
             progress.removed();
         }
@@ -101,7 +134,7 @@ impl Tracking {
         let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
         let progress = self.operation.deletion.as_ref().unwrap();
         match (items[index], present) {
-            (ItemState::Pending, false) => {
+            (ItemState::NotStarted | ItemState::Pending, false) => {
                 items[index] = ItemState::Removed;
                 progress.removed();
             }
@@ -137,7 +170,7 @@ impl Tracking {
                 progress.failures.fetch_sub(1, Ordering::Relaxed);
                 progress.removed();
             }
-            ItemState::Pending => {
+            ItemState::NotStarted | ItemState::Pending => {
                 items[index] = ItemState::Removed;
                 progress.removed();
             }
@@ -174,30 +207,33 @@ impl Tracking {
             || (matches!(result, Ok(true)) && error.is_none());
         let progress = self.operation.deletion.as_ref().unwrap();
         progress.set_current(None);
-        // Missing callbacks do not prove a deletion error, nor success.
-        let unconfirmed = !cancelled
-            && self
-                .items
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .contains(&ItemState::Pending);
+        // Queuing does not remove entries. Once PerformOperations runs, even
+        // an error can follow removals for which Shell omitted callbacks.
+        let may_have_missing_callbacks =
+            !cancelled && (result.is_ok() || self.shell_started.load(Ordering::Relaxed));
+        let unresolved = self
+            .items
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|&&state| {
+                state == ItemState::Pending
+                    || (may_have_missing_callbacks && state == ItemState::NotStarted)
+            })
+            .count() as u64;
+        progress.unconfirmed.store(unresolved, Ordering::Relaxed);
+        let unconfirmed = !cancelled && unresolved > 0;
         let failures = progress.failures.load(Ordering::Relaxed);
         let operation_error = error.filter(|code| !is_cancellation(*code));
         if failures > 0 || operation_error.is_some() || unconfirmed {
-            let mut messages = Vec::new();
-            if failures > 0 {
-                messages.push(rust_i18n::t!("delete_engine.failed", count = failures).to_string());
-            }
-            if let Some(code) = operation_error {
-                messages.push(error_message(self.scope, &Error::from_hresult(code)));
-            }
-            if unconfirmed {
-                messages
-                    .push(rust_i18n::t!("operations.empty_recycle_bin_unconfirmed").to_string());
-            }
             Outcome {
                 kind: OutcomeKind::Failed,
-                message: Some(messages.join("\n")),
+                message: (operation_error.is_some() || unconfirmed).then(|| {
+                    self.scope.diagnostic(
+                        operation_error.map(Error::from_hresult).as_ref(),
+                        unconfirmed,
+                    )
+                }),
             }
         } else if cancelled {
             Outcome {
@@ -221,12 +257,7 @@ pub(super) fn is_cancellation(result: HRESULT) -> bool {
 }
 
 pub(super) fn error_message(scope: Scope, error: &Error) -> String {
-    let error = error.to_string();
-    match scope {
-        Scope::WholeBin => rust_i18n::t!("operations.empty_recycle_bin_failed", error = error),
-        Scope::SelectedItems => {
-            rust_i18n::t!("operations.delete_recycle_bin_items_failed", error = error)
-        }
-    }
-    .to_string()
+    scope
+        .diagnostic(Some(error), false)
+        .localized(&rust_i18n::locale())
 }

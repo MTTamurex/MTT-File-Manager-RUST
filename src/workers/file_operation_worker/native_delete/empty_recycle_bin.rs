@@ -1,6 +1,6 @@
 //! Select themed snapshot-scoped emptying or the legacy Shell UI by engine preference.
 use super::super::{FileOperationRequest, FileOperationResult, SendHwnd};
-use crate::infrastructure::copy_engine::{CopyRuntime, Outcome, OutcomeKind};
+use crate::infrastructure::copy_engine::{CopyRuntime, OperationText, Outcome, OutcomeKind};
 use crate::infrastructure::delete_engine::confirmation;
 use crate::infrastructure::windows::recycle_bin;
 use std::sync::{atomic::Ordering, mpsc::Sender, Arc};
@@ -106,7 +106,7 @@ fn handle(hwnd: SendHwnd, runtime: &Arc<CopyRuntime>) {
     let job = runtime.start_delete_with_label(
         Vec::new(),
         true,
-        Some(rust_i18n::t!("delete_engine.recycle_bin").to_string()),
+        Some(OperationText::Key("delete_engine.recycle_bin")),
     );
     let operation = &job.operation;
     let progress = operation.deletion.as_ref().unwrap();
@@ -124,7 +124,7 @@ fn handle(hwnd: SendHwnd, runtime: &Arc<CopyRuntime>) {
                     OutcomeKind::Failed
                 },
                 message: (!cancelled)
-                    .then(|| tracking::error_message(tracking::Scope::WholeBin, &error)),
+                    .then(|| tracking::Scope::WholeBin.diagnostic(Some(&error), false)),
             });
             return;
         }

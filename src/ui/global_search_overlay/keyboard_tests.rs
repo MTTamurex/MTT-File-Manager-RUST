@@ -143,6 +143,56 @@ fn search_shift_delete_native_event_does_not_cut_files() {
 }
 
 #[test]
+fn interrupted_query_recovers_focus_without_stealing_it_from_results() {
+    for typing in [true, false] {
+        let ctx = egui::Context::default();
+        let mut search = state();
+        search.focus_request = true;
+        for step in 0..16 {
+            let events = match step {
+                4 => vec![egui::Event::Text("a".into())],
+                12 => vec![egui::Event::Text("b".into())],
+                15 => vec![egui::Event::Text("c".into())],
+                _ => Vec::new(),
+            };
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |_| {
+                    let interrupted = (6..=11).contains(&step);
+                    if interrupted {
+                        egui::Modal::new(egui::Id::new("operation")).show(&ctx, |ui| {
+                            ui.button("Cancel").request_focus();
+                        });
+                    }
+                    sync_input_focus(&ctx, &mut search, interrupted);
+                    if interrupted {
+                        return;
+                    }
+                    super::super::layout::centered_modal_area(ctx.viewport_rect()).show(
+                        &ctx,
+                        |ui| {
+                            let input = ui.add(
+                                egui::TextEdit::singleline(&mut search.query)
+                                    .id_source("global_search_input"),
+                            );
+                            track_query_focus(&mut search, &input);
+                            if !typing && step == 5 {
+                                search.interaction_target = GlobalSearchInteractionTarget::Results;
+                                input.surrender_focus();
+                            }
+                        },
+                    );
+                },
+            );
+        }
+        assert_eq!(search.query, if typing { "abc" } else { "a" });
+    }
+}
+
+#[test]
 fn search_file_shortcuts_do_not_escape_focused_filter_text_fields() {
     let mut state = state();
     let mut text = String::new();

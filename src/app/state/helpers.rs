@@ -1870,7 +1870,7 @@ impl ImageViewerApp {
                 snapshot.view_mode,
                 &snapshot.group_projection,
             ) {
-                visible_paths.extend(snapshot.visible_group_paths.iter().cloned());
+                visible_paths.extend(snapshot.visible_group_paths.iter().map(|(_, p)| p.clone()));
             } else {
                 insert_visible_paths_from_range(
                     &mut visible_paths,
@@ -2438,7 +2438,7 @@ impl ImageViewerApp {
                 &self.group_projection,
             ) {
                 self.visible_paths_cache
-                    .extend(self.visible_group_paths.iter().cloned());
+                    .extend(self.visible_group_paths.iter().map(|(_, p)| p.clone()));
             } else {
                 insert_visible_paths_from_range(
                     &mut self.visible_paths_cache,
@@ -2459,7 +2459,7 @@ impl ImageViewerApp {
                         &snapshot.group_projection,
                     ) {
                         self.visible_paths_cache
-                            .extend(snapshot.visible_group_paths.iter().cloned());
+                            .extend(snapshot.visible_group_paths.iter().map(|(_, p)| p.clone()));
                     } else {
                         insert_visible_paths_from_range(
                             &mut self.visible_paths_cache,

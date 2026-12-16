@@ -73,9 +73,8 @@ pub fn render_cleanup_modal(app: &mut ImageViewerApp, ctx: &egui::Context) {
     // review and details views a stray click must not discard them. ESC
     // closes in every phase. A confirmed run lives in the operations panel,
     // not here, so nothing in this modal can cancel it.
-    if (close_from_backdrop && app.cleanup_state.is_working())
-        || ctx.input(|input| input.key_pressed(egui::Key::Escape))
-    {
+    let escape = ctx.input_mut(|input| input.consume_key(input.modifiers, egui::Key::Escape));
+    if (close_from_backdrop && app.cleanup_state.is_working()) || escape {
         app.close_cleanup_modal();
         return;
     }

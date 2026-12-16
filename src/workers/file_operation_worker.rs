@@ -18,6 +18,7 @@ mod message_pump;
 mod native_copy;
 mod native_delete;
 mod native_move;
+mod native_transfer;
 mod search_delete;
 mod shell_transfers;
 mod shortcuts;

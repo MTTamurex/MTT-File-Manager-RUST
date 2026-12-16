@@ -268,6 +268,10 @@ impl ImageViewerApp {
 }
 
 impl eframe::App for ImageViewerApp {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        crate::ui::components::copy_progress_panel::filter_held_keys(ctx, input);
+    }
+
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         // Floating tabs need a genuinely transparent backbuffer on both WGPU and Glow.
         // The main UI paints its original opaque background separately.
@@ -638,6 +642,8 @@ impl eframe::App for ImageViewerApp {
         }
 
         diagnostic_frame.checkpoint("frame_async_results");
+        use crate::ui::components::drag_move_confirmation_modal::mtt as drag_modal;
+        let drag_keyboard = drag_modal::pending(self).map(|_| drag_modal::take_keyboard(ctx));
         // 5. Input: Keyboard shortcuts (resize borders handled by native subclass)
         if !is_in_size_move {
             app::input::handle_input(self, ctx);
@@ -810,13 +816,17 @@ impl eframe::App for ImageViewerApp {
         }
 
         // 14. Notifications
-        crate::ui::components::copy_progress_panel::render(self, ctx);
+        let operations_over_search = crate::ui::components::copy_progress_panel::render(self, ctx);
         app::notifications::render_notifications(self, ctx);
 
-        // 15. Global Search Overlay (on top of everything)
-        crate::ui::global_search_overlay::render_global_search_overlay(self, ctx);
+        // 15. Global Search Overlay
+        crate::ui::global_search_overlay::render_global_search_overlay(
+            self,
+            ctx,
+            operations_over_search,
+        );
 
-        if self.global_search.active {
+        if self.global_search.active && !operations_over_search {
             app::menu_handler::handle_context_menu(self, ctx);
         }
 
@@ -846,6 +856,9 @@ impl eframe::App for ImageViewerApp {
         }
 
         if self.pending_drag_move_confirmation.is_some() {
+            if let Some(events) = drag_keyboard {
+                ctx.input_mut(|input| input.events.extend(events));
+            }
             crate::ui::components::drag_move_confirmation_modal::render_drag_move_confirmation_modal(
                 self, ctx,
             );

@@ -1,11 +1,17 @@
 //! Conflict controls never probe the filesystem on the UI thread.
-use super::path_row;
+use super::presentation::{self, path_row, Icon};
 use crate::infrastructure::copy_engine::CopyOperation;
 use eframe::egui::{self, RichText};
 use mtt_copy_engine::conflicts::{Conflict, ConflictAction, ConflictKind};
 use rust_i18n::t;
 
-pub(super) fn render(ui: &mut egui::Ui, operation: &CopyOperation, request: &Conflict) {
+pub(super) fn render(
+    ui: &mut egui::Ui,
+    operation: &CopyOperation,
+    request: &Conflict,
+    selection: presentation::Selection<'_>,
+    reveal: bool,
+) {
     let progress = &operation.progress;
     let question = match request.kind {
         ConflictKind::File => t!("copy_engine.file_conflict"),
@@ -20,76 +26,66 @@ pub(super) fn render(ui: &mut egui::Ui, operation: &CopyOperation, request: &Con
         .file_name()
         .unwrap_or(request.destination.as_os_str())
         .to_string_lossy();
-    ui.add(egui::Label::new(RichText::new(name).strong()).truncate())
+    ui.add(presentation::filename_label(RichText::new(name).strong()))
         .on_hover_text(super::display_paths::text(
             &request.destination.display().to_string(),
         ));
     ui.add_space(12.0);
-    egui::Frame::group(ui.style()).show(ui, |ui| {
-        path_row(
-            ui,
-            &t!("copy_engine.source"),
-            &request.source.display().to_string(),
-            || request.source.display().to_string(),
-        );
-        path_row(
-            ui,
-            &t!("copy_engine.destination"),
-            &request.destination.display().to_string(),
-            || request.destination.display().to_string(),
-        );
-    });
+    let is_dir = match request.kind {
+        ConflictKind::File => Some(false),
+        ConflictKind::Directory => Some(true),
+        _ => selection.known_type(&request.source),
+    };
+    presentation::item_row(ui, &t!("copy_engine.source"), &request.source, is_dir);
+    path_row(
+        ui,
+        Icon::Transfer,
+        &t!("copy_engine.destination"),
+        &request.destination,
+    );
     ui.add_space(12.0);
-    let scope_id = ui.make_persistent_id("copy_conflict_scope");
-    let mut all = ui
-        .data(|data| data.get_temp::<(u64, bool)>(scope_id))
-        .filter(|(id, _)| *id == request.id)
-        .is_some_and(|(_, value)| value);
-    let checkbox = ui.checkbox(&mut all, t!("copy_engine.apply_conflicts"));
-    if checkbox.clicked() {
-        checkbox.request_focus();
-    }
-    let mut focused = checkbox.has_focus() || checkbox.lost_focus();
-    ui.data_mut(|data| data.insert_temp(scope_id, (request.id, all)));
+    let (all, mut focused) =
+        presentation::decision_scope(ui, request.id, &t!("copy_engine.apply_conflicts"));
     ui.add_space(12.0);
     let mut action = None;
-    ui.horizontal_wrapped(|ui| {
-        let cancel = ui.button(t!("copy_engine.cancel"));
-        let focus_id = ui.make_persistent_id("copy_conflict_focus");
-        if ui.data(|data| data.get_temp::<u64>(focus_id)) != Some(request.id) {
-            cancel.request_focus();
-            ui.data_mut(|data| data.insert_temp(focus_id, request.id));
-        }
-        focused |= cancel.has_focus() || cancel.lost_focus();
-        if cancel.clicked() {
-            action = Some(ConflictAction::Cancel);
-        }
+    presentation::footer(ui, |ui| {
         for (choice, label) in [
             (ConflictAction::Skip, t!("copy_engine.skip")),
             (ConflictAction::KeepBoth, t!("copy_engine.keep_both")),
             (ConflictAction::Merge, t!("copy_engine.merge")),
             (ConflictAction::Replace, t!("copy_engine.replace")),
-        ] {
+        ]
+        .into_iter()
+        .rev()
+        {
             if !request.allows(choice) {
                 continue;
             }
-            let color = if choice == ConflictAction::Replace {
-                ui.visuals().error_fg_color
+            let button = if matches!(choice, ConflictAction::Replace | ConflictAction::Merge) {
+                presentation::action(
+                    ui,
+                    &label,
+                    choice == ConflictAction::Replace,
+                    !progress.is_cancelled(),
+                )
             } else {
-                ui.visuals().text_color()
+                ui.add_enabled(!progress.is_cancelled(), egui::Button::new(label))
             };
-            let button = ui.add_enabled(
-                !progress.is_cancelled(),
-                egui::Button::new(RichText::new(label).color(color)),
-            );
-            focused |= button.has_focus() || button.lost_focus();
-            if button.clicked() {
+            focused |= presentation::had_visible_focus(ui, &button);
+            if !reveal && presentation::decision_clicked(ui, &button) {
                 action = Some(choice);
             }
         }
+        let cancel = ui.button(t!("copy_engine.cancel"));
+        if reveal {
+            cancel.request_focus();
+        }
+        focused |= presentation::had_visible_focus(ui, &cancel);
+        if presentation::decision_clicked(ui, &cancel) {
+            action = Some(ConflictAction::Cancel);
+        }
     });
-    if focused && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-    {
+    if focused && presentation::consume_escape(ui.ctx()) {
         action = Some(ConflictAction::Cancel);
     }
     if let Some(action) = action {

@@ -11,6 +11,12 @@ use std::sync::Mutex;
 pub(crate) type RemovalObserver = std::sync::Arc<dyn Fn(&Path) + Send + Sync>;
 
 pub struct DeleteProgress {
+    /// Cleanup shares the operation window but uses its own deletion workflow.
+    pub(crate) is_cleanup: bool,
+    /// A Shell batch can leave roots without a definitive result, even on cancel.
+    pub(crate) unconfirmed: AtomicU64,
+    /// A child can be gone even though its selected Recycle Bin root remains.
+    pub(crate) child_removed: AtomicBool,
     pub permanent_phase: AtomicBool,
     pub used_permanent_fallback: AtomicBool,
     pub confirmation: confirmation::Confirmation,
@@ -26,6 +32,9 @@ pub struct DeleteProgress {
 impl DeleteProgress {
     pub fn new(permanently: bool) -> Self {
         Self {
+            is_cleanup: false,
+            unconfirmed: AtomicU64::new(0),
+            child_removed: AtomicBool::new(false),
             permanent_phase: AtomicBool::new(false),
             used_permanent_fallback: AtomicBool::new(false),
             confirmation: Default::default(),

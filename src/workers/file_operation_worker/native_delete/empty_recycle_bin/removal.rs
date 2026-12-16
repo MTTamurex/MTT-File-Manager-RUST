@@ -61,8 +61,9 @@ pub(super) fn remove(
         });
     }
     let direct = named;
+    let progress = tracking.operation.deletion.as_ref().unwrap();
     shell.extend(remove_directly(&direct, tracking, &cancelled, |data| {
-        purge::remove_entry(data, &cancelled)
+        purge::remove_entry(data, &cancelled, &progress.child_removed)
     }));
     if shell.is_empty() || cancelled() {
         return Ok(false);
@@ -81,6 +82,7 @@ pub(super) fn remove(
         &global,
         |position, item| sink::item(tracking.clone(), shell[position], item),
         cancelled,
+        || tracking.shell_started(),
     )
 }
 
@@ -147,6 +149,7 @@ fn remove_directly(
                     continue;
                 }
                 progress.set_current(entry.name.as_deref());
+                tracking.started(entry.index);
                 let _ = remove(entry.data);
                 let gone = std::fs::symlink_metadata(entry.data)
                     .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
@@ -245,6 +248,43 @@ mod tests {
         let progress = job.operation.deletion.as_ref().unwrap();
         assert_eq!(progress.removed.load(Ordering::Relaxed), 7);
         assert_eq!(progress.failures.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn cancelling_inside_a_direct_folder_preserves_evidence_without_counting_the_root() {
+        use crate::infrastructure::copy_engine::OutcomeKind;
+        for directory in [false, true] {
+            let bin = tempfile::tempdir().unwrap();
+            let folder = bin.path().join("$RFOLDER");
+            std::fs::create_dir(&folder).unwrap();
+            let child = folder.join("child");
+            if directory {
+                std::fs::create_dir(&child).unwrap();
+            } else {
+                std::fs::write(&child, b"data").unwrap();
+            }
+            let runtime = CopyRuntime::default();
+            let job = runtime.start_delete(Vec::new(), true);
+            let tracking = Tracking::new(job.operation.clone(), 1);
+            let progress = job.operation.deletion.as_ref().unwrap();
+            let cancelled = || {
+                if !child.exists() {
+                    job.operation.progress.cancel();
+                }
+                job.operation.progress.is_cancelled()
+            };
+            let roots = [folder];
+            let left = remove_directly(&entries(&roots), &tracking, &cancelled, |data| {
+                purge::remove_entry(data, &cancelled, &progress.child_removed)
+            });
+            assert_eq!(left, [0]);
+            assert!(roots[0].exists() && !child.exists());
+            assert_eq!(tracking.outcome(Ok(false)).kind, OutcomeKind::Cancelled);
+            assert!(progress.child_removed.load(Ordering::Relaxed));
+            assert_eq!(progress.unconfirmed.load(Ordering::Relaxed), 1);
+            assert_eq!(progress.removed.load(Ordering::Relaxed), 0);
+            assert_eq!(progress.failures.load(Ordering::Relaxed), 0);
+        }
     }
 
     #[test]

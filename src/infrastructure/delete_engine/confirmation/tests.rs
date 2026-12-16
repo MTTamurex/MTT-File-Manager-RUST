@@ -3,7 +3,7 @@ use crate::infrastructure::copy_engine::{CopyOperation, CopyRuntime};
 use std::sync::Arc;
 use std::time::Instant;
 
-pub(crate) fn wait_for_request(operation: &CopyOperation) -> Request {
+pub(crate) fn wait_for_request(operation: &CopyOperation) -> Arc<Request> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Some(request) = operation.deletion.as_ref().unwrap().confirmation.pending() {
@@ -11,6 +11,31 @@ pub(crate) fn wait_for_request(operation: &CopyOperation) -> Request {
         }
         assert!(Instant::now() < deadline, "Confirmation was not published");
         std::thread::yield_now();
+    }
+}
+
+#[test]
+fn large_confirmations_share_one_snapshot_and_preserve_mixed_parents() {
+    for mixed in [false, true] {
+        let runtime = CopyRuntime::default();
+        let mut paths: Vec<_> = (0..10_000)
+            .map(|i| PathBuf::from(format!("source/file-{i}.txt")))
+            .collect();
+        if mixed {
+            paths.push("other/file-0.txt".into());
+        }
+        let job = runtime.start_delete(paths, true);
+        let operation = job.operation.clone();
+        let worker =
+            std::thread::spawn(move || ask(&operation, Kind::Permanent, &operation.sources));
+        let first = wait_for_request(&job.operation);
+        let second = wait_for_request(&job.operation);
+        let confirmation = &job.operation.deletion.as_ref().unwrap().confirmation;
+        assert!(confirmation.respond(first.id, false));
+        assert!(!worker.join().unwrap());
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(first.parent, (!mixed).then(|| PathBuf::from("source")));
+        assert_eq!(first.paths, job.operation.sources);
     }
 }
 

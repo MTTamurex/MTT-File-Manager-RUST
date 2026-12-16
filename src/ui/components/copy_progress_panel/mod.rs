@@ -1,25 +1,39 @@
-//! Non-modal copy/deletion dashboard, inheriting the application's theme.
+//! Non-modal MTT dashboard. Rendering never drives job execution or sampling.
 mod active_files;
+mod cleanup;
 mod conflicts;
 mod deletion;
 mod deletion_counts;
 mod display_paths;
 mod graph;
 pub(crate) mod indicator;
+pub(super) mod presentation;
+mod progress;
+mod result;
 mod summary;
 mod window;
+mod work;
 
-use crate::app::copy_panel_state::TransferMetrics;
+pub(crate) use presentation::filter_held_keys;
+pub(crate) use window::owns_tab;
+#[cfg(test)]
+pub(crate) use window::show as show_for_test;
+
+use crate::app::copy_panel_state::{
+    selection::{Snapshot, Sources},
+    TransferMetrics,
+};
 use crate::app::ImageViewerApp;
 use crate::infrastructure::copy_engine::{CopyOperation, CopyRuntime, OutcomeKind};
-use crate::ui::theme;
-use eframe::egui::{self, RichText};
+use eframe::egui;
 use mtt_copy_engine::PauseState;
 use rust_i18n::t;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+use work::TransferWork;
 
-pub fn render(app: &mut ImageViewerApp, ctx: &egui::Context) {
+/// Returns whether the dashboard owns the global search overlay this frame.
+pub fn render(app: &mut ImageViewerApp, ctx: &egui::Context) -> bool {
     let _stage =
         crate::infrastructure::diagnostic_logger::navigation_trace::Stage::new("copy_dashboard");
     let mut jobs = app.file_operation_state.copy_runtime.jobs();
@@ -35,53 +49,58 @@ pub fn render(app: &mut ImageViewerApp, ctx: &egui::Context) {
         .retain(|id, _| jobs.iter().any(|(job, _)| job == id));
     if jobs.is_empty() {
         app.file_operation_state.copy_panel.restore();
-        return;
+        app.file_operation_state.copy_panel.revealed_decision = None;
+        app.file_operation_state.copy_panel.search_error_count = 0;
+        app.file_operation_state.copy_panel.search_errors_open = false;
+        return false;
     }
     // Keep counters and graph sampling current even while the panel is hidden.
-    let mut reveal_confirmation = false;
     for (id, operation) in &jobs {
+        let capture = !operation.sources.is_empty()
+            && !app.file_operation_state.copy_panel.metrics.contains_key(id);
+        let selection = capture.then(|| Snapshot::capture(app, Sources::Job(operation.clone())));
         let metrics = app
             .file_operation_state
             .copy_panel
             .metrics
             .entry(*id)
             .or_default();
-        sample(operation, metrics);
-        if operation.outcome().is_none() && !operation.progress.is_cancelled() {
-            let request_id = operation
-                .deletion
-                .as_ref()
-                .and_then(|deletion| deletion.confirmation.pending())
-                .map(|request| request.id)
-                .or_else(|| {
-                    operation
-                        .progress
-                        .conflicts
-                        .pending()
-                        .map(|request| request.id)
-                });
-            if let Some(id) = request_id {
-                if metrics.confirmation_seen != Some(id) {
-                    metrics.confirmation_seen = Some(id);
-                    reveal_confirmation = true;
-                }
-            }
+        if selection.is_some() {
+            metrics.selection = selection;
+        }
+        if operation.deletion.is_none() {
+            sample(operation, metrics, operation.progress.active_elapsed());
         }
     }
     if jobs.iter().any(|(_, job)| job.outcome().is_none()) {
         ctx.request_repaint_after(Duration::from_millis(100));
     }
-    if reveal_confirmation {
-        app.file_operation_state.copy_panel.restore();
+    let panel = &mut app.file_operation_state.copy_panel;
+    if app.pending_tag_cascade.is_some()
+        || app.pending_drag_move_confirmation.is_some()
+        || app.command_palette.active
+        || app.cleanup_state.is_open()
+    {
+        // Defer new requests and restore safe focus when the modal goes away.
+        panel.refocus_decision = panel.revealed_decision.is_some();
+        return false;
     }
-    if app.file_operation_state.copy_panel.minimized {
-        return;
-    }
-    let dismissed = window::show(ctx, &jobs, &mut app.file_operation_state.copy_panel);
-    for id in dismissed {
+    let search = app.global_search.active && !app.global_search.suspended_for_drag;
+    let visible = presentation::visible_entries(
+        &app.items,
+        app.visible_index_range,
+        app.group_projection
+            .is_grouped()
+            .then_some(&app.visible_group_paths),
+    );
+    let window = window::show_with(ctx, &jobs, panel, search, |ui, job, metrics, reveal| {
+        card(ui, job, metrics, &visible, reveal)
+    });
+    for id in window.dismissed {
         app.file_operation_state.copy_runtime.dismiss(id);
         ctx.request_repaint();
     }
+    window.over_search
 }
 
 fn dismiss_successful_transfers(
@@ -110,15 +129,16 @@ fn dismiss_successful_transfers(
     });
 }
 
-fn sample(operation: &CopyOperation, metrics: &mut TransferMetrics) {
-    if operation.deletion.is_some() {
-        return;
-    }
+fn sample(operation: &CopyOperation, metrics: &mut TransferMetrics, elapsed: Duration) {
     let progress = &operation.progress;
-    // Verified copies keep the graph moving while files are read back.
+    // Neither counter rolls back when an unpublished file is discarded.
     metrics.sample(
-        progress.work().0,
-        progress.active_elapsed(),
+        progress
+            .telemetry
+            .transferred
+            .load(Ordering::Relaxed)
+            .saturating_add(progress.telemetry.read_back.load(Ordering::Relaxed)),
+        elapsed,
         operation.outcome().is_none()
             && progress.copying.load(Ordering::Relaxed)
             && !progress.is_cancelled()
@@ -127,261 +147,50 @@ fn sample(operation: &CopyOperation, metrics: &mut TransferMetrics) {
     );
 }
 
-fn card(ui: &mut egui::Ui, operation: &CopyOperation, metrics: &mut TransferMetrics) -> bool {
+fn card(
+    ui: &mut egui::Ui,
+    operation: &CopyOperation,
+    metrics: &mut TransferMetrics,
+    visible: &[&crate::domain::file_entry::FileEntry],
+    reveal: bool,
+) -> bool {
+    let now = std::time::Instant::now();
     let paths = if let Some(deletion) = &operation.deletion {
-        deletion.current()
+        metrics.names.snapshot(deletion.current(), now)
     } else {
-        operation.progress.active_files()
+        active_files::snapshot(ui, metrics, operation.progress.active_files(), now)
     };
-    let paths = metrics.names.snapshot(paths, std::time::Instant::now());
-    if operation.deletion.is_some() {
-        deletion::card(ui, operation, &paths)
-    } else {
-        card_with_paths(ui, operation, metrics, &paths)
-    }
-}
-
-/// Reminds that "Verify copies" is on, since it is what makes copies slower:
-/// a tag filled with the theme's accent color, hard to overlook.
-fn verification_badge(ui: &mut egui::Ui) {
-    let fill = theme::accent_color(ui.ctx());
-    let text = format!("✔ {}", t!("copy_engine.verification_on"));
-    egui::Frame::new()
-        .fill(fill)
-        .corner_radius(egui::CornerRadius::same(4))
-        .inner_margin(egui::Margin::symmetric(8, 3))
-        .show(ui, |ui| {
-            ui.add(
-                egui::Label::new(RichText::new(text).strong().color(text_on(fill)))
-                    .selectable(false),
-            );
-        })
-        .response
-        .on_hover_text(t!("copy_engine.verification_on_hint"));
-}
-
-/// Black or white, whichever reads better on `fill`.
-fn text_on(fill: egui::Color32) -> egui::Color32 {
-    let luma =
-        0.299 * f32::from(fill.r()) + 0.587 * f32::from(fill.g()) + 0.114 * f32::from(fill.b());
-    if luma > 150.0 {
-        egui::Color32::BLACK
-    } else {
-        egui::Color32::WHITE
-    }
-}
-
-fn dismiss_button(ui: &mut egui::Ui) -> bool {
-    ui.small_button("×")
-        .on_hover_text(t!("copy_engine.dismiss"))
-        .clicked()
+    card_with_paths(ui, operation, metrics, &paths, visible, reveal)
 }
 
 fn card_with_paths(
     ui: &mut egui::Ui,
     operation: &CopyOperation,
-    metrics: &mut TransferMetrics,
-    active_paths: &[std::path::PathBuf],
+    metrics: &TransferMetrics,
+    paths: &[std::path::PathBuf],
+    visible: &[&crate::domain::file_entry::FileEntry],
+    reveal: bool,
 ) -> bool {
-    let progress = &operation.progress;
-    let outcome = operation.outcome();
-    let active = outcome.is_none();
-    let copying = progress.copying.load(Ordering::Relaxed);
-    let cancelled = progress.is_cancelled();
-    let pause = progress.pause_state();
-    let bytes = progress.bytes_copied.load(Ordering::Relaxed);
-    let total_bytes = progress.total_bytes.load(Ordering::Relaxed);
-    let files = progress.files_copied.load(Ordering::Relaxed);
-    let total_files = progress.total_files.load(Ordering::Relaxed);
-    // Copying plus, for verified copies, reading every byte back.
-    let (worked, work) = progress.work();
-    let verify = progress.verify.load(Ordering::Relaxed);
-    let mut dismissed = false;
-    egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.set_min_width((ui.available_width() - 2.0).max(0.0));
-        if active && !cancelled {
-            if let Some(request) = progress.conflicts.pending() {
-                conflicts::render(ui, operation, &request);
-                return;
-            }
-        }
-        let status = match outcome.as_ref().map(|result| result.kind) {
-            Some(OutcomeKind::Completed) if operation.moving => t!("move_engine.completed"),
-            Some(OutcomeKind::Cancelled) if operation.moving => t!("move_engine.cancelled_title"),
-            Some(OutcomeKind::Failed) if operation.moving => t!("move_engine.failed_title"),
-            Some(OutcomeKind::Completed) => t!("copy_engine.completed"),
-            Some(OutcomeKind::Cancelled) => t!("copy_engine.cancelled_title"),
-            Some(OutcomeKind::Failed) => t!("copy_engine.failed_title"),
-            None if cancelled => t!("copy_engine.cancelling"),
-            None if pause == PauseState::Paused => t!("copy_engine.paused"),
-            None if pause == PauseState::Pausing => t!("copy_engine.pausing"),
-            None if copying && progress.verifying() => t!("copy_engine.verifying"),
-            None if copying && operation.moving => t!("move_engine.moving"),
-            None if copying => t!("copy_engine.copying"),
-            None if operation.moving => t!("move_engine.preparing"),
-            None => t!("copy_engine.preparing"),
-        };
-        let status_color = if outcome
-            .as_ref()
-            .is_some_and(|result| result.kind == OutcomeKind::Failed)
-        {
-            ui.visuals().error_fg_color
-        } else {
-            theme::accent_color(ui.ctx())
-        };
-        ui.horizontal(|ui| {
-            if active && verify {
-                verification_badge(ui);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !active {
-                    dismissed = dismiss_button(ui);
-                }
-                ui.add(
-                    egui::Label::new(RichText::new(status).strong().color(status_color)).truncate(),
-                );
+    if operation.is_cleanup() {
+        return cleanup::card(ui, operation, paths);
+    }
+    let selection = presentation::Selection::new(metrics.selection.as_ref(), visible);
+    if operation.deletion.is_some() {
+        return deletion::card(ui, operation, paths, selection, reveal);
+    }
+    if let Some(outcome) = operation.outcome() {
+        return result::render(ui, operation, &outcome, selection);
+    }
+    if !operation.progress.is_cancelled() {
+        if let Some(request) = operation.progress.conflicts.pending() {
+            ui.push_id(("conflict", request.id), |ui| {
+                conflicts::render(ui, operation, &request, selection, reveal)
             });
-        });
-        ui.add_space(6.0);
-        let source = if operation.sources.len() == 1 {
-            operation.sources[0].display().to_string()
-        } else {
-            t!("copy_engine.source_count", count = operation.sources.len()).to_string()
-        };
-        path_row(ui, &t!("copy_engine.source"), &source, || {
-            operation
-                .sources
-                .iter()
-                .map(|path| path.display().to_string())
-                .collect::<Vec<_>>()
-                .join("\n")
-        });
-        path_row(
-            ui,
-            &t!("copy_engine.destination"),
-            &operation.destination.display().to_string(),
-            || operation.destination.display().to_string(),
-        );
-        if active {
-            let workers = progress
-                .telemetry
-                .policy()
-                .map_or(usize::MAX, |policy| policy.workers);
-            active_files::render_paths(ui, active_paths, workers);
+            return false;
         }
-        ui.add_space(10.0);
-        ui.columns(2, |columns| {
-            stat(
-                &mut columns[0],
-                &if active {
-                    t!("copy_engine.elapsed")
-                } else {
-                    t!("copy_engine.total_time")
-                },
-                format_duration(operation.elapsed()),
-            );
-            let eta = if active && copying && !cancelled && pause == PauseState::Running {
-                metrics.remaining(worked, work).map(format_duration)
-            } else {
-                None
-            };
-            stat(
-                &mut columns[1],
-                &t!("copy_engine.remaining"),
-                eta.unwrap_or_else(|| "—".into()),
-            );
-        });
-        ui.add_space(8.0);
-        graph::render(ui, metrics);
-        let completed = outcome
-            .as_ref()
-            .is_some_and(|result| result.kind == OutcomeKind::Completed);
-        let fraction = fraction(worked, work, files, total_files, completed);
-        ui.add_space(8.0);
-        ui.add(
-            egui::ProgressBar::new(fraction)
-                .fill(theme::accent_color(ui.ctx()))
-                .show_percentage(),
-        );
-        let folder_only_move = operation.moving
-            && total_files == 0
-            && total_bytes == 0
-            && progress.directories_moved.load(Ordering::Relaxed) > 0;
-        if !folder_only_move {
-            ui.add(
-                egui::Label::new(format!(
-                    "{:.1} / {:.1} MiB",
-                    bytes as f64 / 1_048_576.0,
-                    total_bytes as f64 / 1_048_576.0
-                ))
-                .truncate(),
-            );
-            if verify {
-                let verified = progress.bytes_verified.load(Ordering::Relaxed);
-                ui.add(
-                    egui::Label::new(t!(
-                        "copy_engine.verified_amount",
-                        done = format!("{:.1}", verified.min(total_bytes) as f64 / 1_048_576.0),
-                        total = format!("{:.1}", total_bytes as f64 / 1_048_576.0)
-                    ))
-                    .truncate(),
-                );
-            }
-        }
-        ui.add_space(6.0);
-        let skipped = progress.items_skipped.load(Ordering::Relaxed);
-        if skipped > 0 {
-            ui.label(t!("copy_engine.skipped", count = skipped));
-        }
-        if active {
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add_enabled(!cancelled, egui::Button::new(t!("copy_engine.cancel")))
-                        .clicked()
-                    {
-                        progress.cancel();
-                    }
-                    let label = if pause == PauseState::Running {
-                        t!("copy_engine.pause")
-                    } else {
-                        t!("copy_engine.resume")
-                    };
-                    if ui
-                        .add_enabled(!cancelled, egui::Button::new(label))
-                        .clicked()
-                    {
-                        if pause == PauseState::Running {
-                            progress.pause();
-                        } else {
-                            progress.resume();
-                        }
-                    }
-                });
-            });
-        }
-        if let Some(message) = outcome.as_ref().and_then(|result| result.message.as_ref()) {
-            ui.add_space(6.0);
-            ui.label(message);
-        }
-    });
-    dismissed
-}
-
-fn path_row(ui: &mut egui::Ui, label: &str, value: &str, tooltip: impl FnOnce() -> String) {
-    ui.horizontal(|ui| {
-        ui.weak(label);
-        let response = ui.add(egui::Label::new(display_paths::text(value)).truncate());
-        response.on_hover_ui(|ui| {
-            ui.label(display_paths::text(&tooltip()));
-        });
-    });
-}
-
-fn stat(ui: &mut egui::Ui, label: &str, value: String) {
-    ui.add(egui::Label::new(RichText::new(label).weak()).truncate());
-    ui.add(egui::Label::new(RichText::new(&value).strong()).truncate())
-        .on_hover_text(value);
+    }
+    progress::transfer(ui, operation, metrics, paths, selection);
+    false
 }
 
 fn fraction(bytes: u64, total: u64, files: usize, total_files: usize, completed: bool) -> f32 {
@@ -398,16 +207,24 @@ fn fraction(bytes: u64, total: u64, files: usize, total_files: usize, completed:
 
 fn format_duration(duration: Duration) -> String {
     let seconds = duration.as_secs();
-    if seconds >= 3600 {
-        format!(
-            "{} h {:02} min {:02} s",
-            seconds / 3600,
-            seconds / 60 % 60,
-            seconds % 60
-        )
-    } else {
-        format!("{} min {:02} s", seconds / 60, seconds % 60)
+    if seconds == 0 && !duration.is_zero() {
+        return format!("< 1 {}", t!("operation_ui.second"));
     }
+    let mut parts = Vec::with_capacity(3);
+    if seconds >= 3600 {
+        parts.push(format!("{} {}", seconds / 3600, t!("operation_ui.hour")));
+    }
+    if seconds / 60 % 60 != 0 {
+        parts.push(format!(
+            "{} {}",
+            seconds / 60 % 60,
+            t!("operation_ui.minute")
+        ));
+    }
+    if seconds % 60 != 0 || seconds == 0 {
+        parts.push(format!("{} {}", seconds % 60, t!("operation_ui.second")));
+    }
+    parts.join(" ")
 }
 
 #[cfg(test)]

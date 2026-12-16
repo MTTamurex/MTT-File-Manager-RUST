@@ -3,6 +3,24 @@ use std::os::windows::fs::OpenOptionsExt;
 use windows::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
 
 #[test]
+fn a_directory_repopulated_after_inventory_is_identified_and_preserved() {
+    let (root, source, target) = fixture();
+    let other = root.path().join("other.txt");
+    fs::write(&other, b"source").unwrap();
+    fs::write(target.join("other.txt"), b"existing").unwrap();
+    let (result, _) = run(vec![source.clone(), other], target, |_| {
+        fs::write(source.join("new.txt"), b"new").unwrap();
+        ConflictAction::KeepBoth
+    });
+    let summary = result.unwrap();
+    assert_eq!(summary.failures, 0);
+    assert_eq!(summary.sources_retained, 1);
+    assert_eq!(summary.retained_directories.len(), 1);
+    assert_eq!(summary.retained_directories[0].path, source);
+    assert_eq!(fs::read(source.join("new.txt")).unwrap(), b"new");
+}
+
+#[test]
 fn rename_preserves_exact_names_at_every_buffer_alignment_and_for_unicode() {
     let (root, source, target) = fixture();
     let mut names: Vec<_> = (1..=16)

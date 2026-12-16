@@ -1,5 +1,5 @@
 use super::*;
-use crate::infrastructure::copy_engine::Outcome;
+use crate::infrastructure::copy_engine::{OperationText, Outcome, OutcomeKind};
 use std::path::PathBuf;
 
 #[test]
@@ -66,7 +66,7 @@ fn summary_weights_only_active_jobs_and_keeps_terminal_results_accessible() {
     assert_eq!(summary.fraction, Some(0.0));
     second.finish(Outcome {
         kind: OutcomeKind::Failed,
-        message: Some("Copy error".into()),
+        message: Some(OperationText::TransferError("Copy error".into())),
     });
     let summary = CopyIndicator::from_runtime(&runtime).unwrap();
     assert_eq!(summary.active, 0);

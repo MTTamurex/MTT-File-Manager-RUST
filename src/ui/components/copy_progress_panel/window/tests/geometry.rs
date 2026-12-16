@@ -2,28 +2,36 @@ use super::*;
 use crate::ui::components::copy_progress_panel::card_with_paths;
 
 #[test]
-fn file_transitions_keep_the_full_window_size_stable() {
+fn transfer_details_fit_the_active_rows_and_keep_the_window_width_stable() {
+    use std::sync::atomic::Ordering::Relaxed;
     for scale in [1.0, 2.0] {
-        let ctx = egui::Context::default();
+        let ctx = context_with_icon_font();
         crate::ui::interface_scale::apply(&ctx, scale);
         let runtime = CopyRuntime::default();
         let job = runtime.start(
             vec![PathBuf::from("source/file.bin")],
             PathBuf::from("target"),
         );
-        job.operation
-            .progress
-            .copying
-            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let progress = &job.operation.progress;
+        progress.copying.store(true, Relaxed);
+        progress.total_bytes.store(1024, Relaxed);
         let mut panel = CopyPanelState::default();
+        let size = egui::vec2(1200., 1000.);
+        for _ in 0..6 {
+            draw(&ctx, &runtime, &mut panel, size);
+        }
+        let compact = draw(&ctx, &runtime, &mut panel, size);
+        let more = compact
+            .iter()
+            .find(|text| text.value == t!("operation_ui.more"))
+            .unwrap();
+        click(&ctx, &runtime, &mut panel, size, more.rect.center());
         let mut draw_paths = |paths: &[PathBuf]| {
-            for _ in 0..8 {
-                let _ = ctx.run_ui(
+            let mut texts = Vec::new();
+            for frame in 0..8 {
+                let output = ctx.run_ui(
                     egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(1200.0, 1000.0),
-                        )),
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
                         ..Default::default()
                     },
                     |ui| {
@@ -31,39 +39,59 @@ fn file_transitions_keep_the_full_window_size_stable() {
                             ui.ctx(),
                             &runtime.jobs(),
                             &mut panel,
-                            |ui, operation, metrics| card_with_paths(ui, operation, metrics, paths),
+                            false,
+                            |ui, operation, metrics, reveal| {
+                                card_with_paths(ui, operation, metrics, paths, &[], reveal)
+                            },
                         );
                     },
                 );
+                if frame == 7 {
+                    for shape in output.shapes {
+                        collect(&shape.shape, shape.clip_rect, &mut texts);
+                    }
+                }
+            }
+            let find = |label: &str| texts.iter().find(|text| text.value == label);
+            let title = find(&t!("copy_engine.active_files"));
+            assert_eq!(title.is_some(), !paths.is_empty());
+            if let Some(title) = title {
+                let mut last = title.rect;
+                for path in paths.iter().take(3) {
+                    let name = path.file_name().unwrap().to_string_lossy();
+                    let row = find(&name).unwrap();
+                    assert!(row.rect.top() >= last.bottom());
+                    last = row.rect;
+                }
+                if paths.len() <= 3 {
+                    for key in ["copy_engine.elapsed", "operation_ui.data"] {
+                        let stat = find(&t!(key)).unwrap();
+                        let gap = stat.rect.top() - last.bottom();
+                        assert!((0.0..=14.0).contains(&gap), "{key}: gap={gap} at {scale}x");
+                    }
+                }
             }
             ctx.memory(|memory| memory.area_rect(egui::Id::new(WINDOW_ID)))
                 .unwrap()
                 .size()
         };
-        let initial = draw_paths(&[]);
+        let single = draw_paths(&["source/a.bin".into()]);
         let long = PathBuf::from(format!("source/{}.bin", "long-file-name-".repeat(30)));
-        for paths in [
-            vec![PathBuf::from("source/a.bin")],
-            vec![long.clone()],
-            vec![
-                long.clone(),
-                PathBuf::from("source/b.bin"),
-                PathBuf::from("source/c.bin"),
-            ],
-            vec![
-                long,
-                PathBuf::from("source/b.bin"),
-                PathBuf::from("source/c.bin"),
-                PathBuf::from("source/d.bin"),
-            ],
-            vec![],
-        ] {
-            let actual = draw_paths(&paths);
-            assert!(
-                (actual.x - initial.x).abs() <= 1.0 && (actual.y - initial.y).abs() <= 1.0,
-                "Window changed size at scale {scale}: {initial:?} -> {actual:?}"
-            );
+        let paths = [
+            long,
+            "source/b.bin".into(),
+            "source/c.bin".into(),
+            "source/d.bin".into(),
+        ];
+        let mut previous = single;
+        for count in 2..=4 {
+            let size = draw_paths(&paths[..count]);
+            assert!((size.x - single.x).abs() <= 1.0);
+            assert!(size.y > previous.y);
+            previous = size;
         }
+        assert!((draw_paths(&paths[..1]) - single).length() <= 1.0);
+        assert!(draw_paths(&[]).y < single.y);
     }
 }
 
@@ -76,7 +104,7 @@ fn changing_title_preserves_window_identity_and_user_width_without_duplicate_sta
         (2.0, egui::vec2(1200.0, 1000.0)),
         (2.0, egui::vec2(600.0, 1000.0)),
     ] {
-        let ctx = egui::Context::default();
+        let ctx = context_with_icon_font();
         crate::ui::interface_scale::apply(&ctx, scale);
         // Seed a width different from the default, as retained after resizing.
         let _ = ctx.run_ui(
@@ -121,10 +149,18 @@ fn changing_title_preserves_window_identity_and_user_width_without_duplicate_sta
         let texts = draw(&ctx, &runtime, &mut panel, size);
         let expected = Summary::from_jobs(&runtime.jobs(), &panel).unwrap().label();
         assert!(expected.starts_with("42%"));
-        let title = texts.iter().find(|text| text.value == expected).unwrap();
+        let title = texts
+            .iter()
+            .find(|text| text.value == t!("copy_engine.copying"))
+            .unwrap();
         assert!(title.clip.contains_rect(title.rect));
-        assert!(!texts.iter().any(|text| text.value == "185.0 MiB/s"));
-        assert!(!texts.iter().any(|text| text.value == "18 / 72"));
+        for value in [
+            "185.0 MiB/s",
+            "42%",
+            &t!("operation_ui.files", done = 18, total = 72),
+        ] {
+            assert_eq!(texts.iter().filter(|text| text.value == value).count(), 1);
+        }
         let updated = ctx
             .memory(|memory| memory.area_rect(egui::Id::new(WINDOW_ID)))
             .unwrap();

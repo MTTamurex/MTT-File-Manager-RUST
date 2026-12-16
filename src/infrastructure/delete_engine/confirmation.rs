@@ -1,8 +1,8 @@
 //! Worker/UI handshake. Only an explicit response to the current request permits
 //! deletion; cancellation and stale responses fail closed.
-use crate::infrastructure::copy_engine::CopyOperation;
+use crate::infrastructure::copy_engine::{selection_parent, CopyOperation};
 use std::path::PathBuf;
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,11 +14,11 @@ pub enum Kind {
     EmptyRecycleBin,
 }
 
-#[derive(Clone)]
 pub struct Request {
     pub id: u64,
     pub kind: Kind,
     pub paths: Vec<PathBuf>,
+    pub parent: Option<PathBuf>,
     pub total: usize,
 }
 
@@ -26,7 +26,7 @@ pub struct Request {
 struct State {
     waiting: bool,
     next: u64,
-    pending: Option<Request>,
+    pending: Option<Arc<Request>>,
     answer: Option<Answer>,
     allow_remaining_fallbacks: bool,
 }
@@ -43,7 +43,17 @@ pub struct Confirmation {
 }
 
 impl Confirmation {
-    pub fn pending(&self) -> Option<Request> {
+    /// Header and window visibility checks don't need to clone the selected paths.
+    pub(crate) fn pending_info(&self) -> Option<(u64, Kind)> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pending
+            .as_ref()
+            .map(|request| (request.id, request.kind))
+    }
+
+    pub fn pending(&self) -> Option<Arc<Request>> {
         self.state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -97,12 +107,18 @@ impl Confirmation {
         let id = state.next;
         state.next = state.next.wrapping_add(1);
         state.answer = None;
-        state.pending = Some(Request {
+        // Reserve the request, but don't block the UI while snapshotting a
+        // large batch. The cancellation check below still runs under the lock.
+        drop(state);
+        let request = Arc::new(Request {
             id,
             kind,
             paths: paths.to_vec(),
+            parent: selection_parent(paths),
             total,
         });
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.pending = Some(request);
         loop {
             if control.is_cancelled() {
                 state.pending = None;

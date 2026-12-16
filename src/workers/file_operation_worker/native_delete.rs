@@ -1,6 +1,6 @@
 //! Optional engine dispatch; the default Shell and virtual namespace paths remain intact.
 use super::{sanitize_operation_paths, FileOperationRequest, FileOperationResult};
-use crate::infrastructure::copy_engine::{CopyRuntime, Outcome, OutcomeKind};
+use crate::infrastructure::copy_engine::{CopyRuntime, OperationText, Outcome, OutcomeKind};
 use crate::infrastructure::delete_engine::{confirmation, permanent};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -84,7 +84,7 @@ fn handle_with_confirmation(
         Err(_) => {
             job.finish(Outcome {
                 kind: OutcomeKind::Failed,
-                message: Some(rust_i18n::t!("operations.selection_operation_blocked").to_string()),
+                message: Some(OperationText::Key("operations.selection_operation_blocked")),
             });
             return true;
         }
@@ -100,7 +100,7 @@ fn handle_with_confirmation(
         if (!skip && !confirm(operation, kind, &paths)) || operation.progress.is_cancelled() {
             job.finish(Outcome {
                 kind: OutcomeKind::Cancelled,
-                message: Some(rust_i18n::t!("delete_engine.cancelled").to_string()),
+                message: None,
             });
             return true;
         }
@@ -177,14 +177,10 @@ fn handle_with_confirmation(
     } else {
         OutcomeKind::Completed
     };
-    let message = match kind {
-        OutcomeKind::Completed => None,
-        OutcomeKind::Cancelled => Some(rust_i18n::t!("delete_engine.cancelled").to_string()),
-        OutcomeKind::Failed => {
-            Some(rust_i18n::t!("delete_engine.failed", count = failures).to_string())
-        }
-    };
-    job.finish(Outcome { kind, message });
+    job.finish(Outcome {
+        kind,
+        message: None,
+    });
     true
 }
 

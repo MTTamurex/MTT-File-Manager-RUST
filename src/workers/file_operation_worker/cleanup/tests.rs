@@ -35,7 +35,7 @@ fn day_cutoff() -> u64 {
 
 fn test_job(permanent: bool) -> (Arc<CopyRuntime>, CopyJob) {
     let runtime = Arc::new(CopyRuntime::default());
-    let job = runtime.start_delete_with_label(Vec::new(), permanent, Some("cleanup".to_string()));
+    let job = runtime.start_cleanup("cleanup".to_string(), permanent);
     (runtime, job)
 }
 

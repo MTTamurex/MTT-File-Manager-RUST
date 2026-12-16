@@ -1,6 +1,7 @@
 use super::*;
 use crate::app::copy_panel_state::CopyPanelState;
-use crate::infrastructure::copy_engine::{CopyRuntime, Outcome};
+use crate::infrastructure::copy_engine::{CopyRuntime, OperationText, Outcome};
+use crate::ui::components::settings_ui::context_with_icon_font;
 mod cancelled;
 mod counts;
 mod layout;
@@ -21,7 +22,7 @@ fn texts(shape: &egui::epaint::Shape, result: &mut Vec<String>) {
 #[test]
 fn deletion_uses_shared_window_without_copy_units_or_pause_controls() {
     for scale in [1.0, 2.0] {
-        let ctx = egui::Context::default();
+        let ctx = context_with_icon_font();
         crate::ui::interface_scale::apply(&ctx, scale);
         let runtime = CopyRuntime::default();
         let job = runtime.start_delete(vec![PathBuf::from("source/folder")], true);
@@ -63,18 +64,21 @@ fn deletion_uses_shared_window_without_copy_units_or_pause_controls() {
         assert!(!job.operation.progress.is_cancelled());
         job.finish(Outcome {
             kind: OutcomeKind::Cancelled,
-            message: Some(t!("delete_engine.cancelled").to_string()),
+            message: None,
         });
         let elapsed = job.operation.elapsed();
         let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            card(ui, &job.operation, &[]);
+            card(ui, &job.operation, &[], Default::default(), false);
         });
         labels.clear();
         for shape in output.shapes {
             texts(&shape.shape, &mut labels);
         }
         assert_eq!(
-            labels.iter().filter(|label| label.as_str() == "×").count(),
+            labels
+                .iter()
+                .filter(|label| **label == t!("operation_ui.close"))
+                .count(),
             1
         );
         assert_eq!(job.operation.elapsed(), elapsed);
@@ -131,7 +135,7 @@ fn confirmation_is_inline_and_enter_or_escape_cancels_by_default() {
         (1.0, egui::Key::Escape),
         (2.0, egui::Key::Escape),
     ] {
-        let ctx = egui::Context::default();
+        let ctx = context_with_icon_font();
         crate::ui::interface_scale::apply(&ctx, scale);
         let runtime = CopyRuntime::default();
         let job = runtime.start_delete(vec![PathBuf::from("source/file.txt")], true);
@@ -168,7 +172,8 @@ fn confirmation_is_inline_and_enter_or_escape_cancels_by_default() {
         }
         assert!(labels
             .iter()
-            .any(|text| text == &t!("delete_engine.awaiting_confirmation")));
+            .any(|text| text == &t!("delete_engine.permanent")));
+        assert!(labels.iter().any(|text| text == &t!("operation_ui.bypass")));
         assert!(labels
             .iter()
             .any(|text| text == &t!("delete_engine.confirm_permanent")));
@@ -218,7 +223,7 @@ fn explicit_click_confirms_the_inline_fallback_without_cancelling_the_job() {
         }
     }
     for scale in [1.0, 2.0] {
-        let ctx = egui::Context::default();
+        let ctx = context_with_icon_font();
         crate::ui::interface_scale::apply(&ctx, scale);
         let runtime = CopyRuntime::default();
         let job = runtime.start_delete(vec![PathBuf::from("source/folder")], false);

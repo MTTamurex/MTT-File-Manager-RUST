@@ -6,7 +6,7 @@ fn title_close_cancels_active_jobs_and_dismisses_only_when_all_are_finished() {
     for scale in [1.0, 2.0] {
         for kind in 0..3 {
             for completed in [false, true] {
-                let ctx = egui::Context::default();
+                let ctx = context_with_icon_font();
                 crate::ui::interface_scale::apply(&ctx, scale);
                 let size = egui::vec2(1200.0, 1000.0);
                 let runtime = CopyRuntime::default();
@@ -28,9 +28,8 @@ fn title_close_cancels_active_jobs_and_dismisses_only_when_all_are_finished() {
                     draw(&ctx, &runtime, &mut panel, size);
                 }
                 let texts = draw(&ctx, &runtime, &mut panel, size);
-                let close = ctx
-                    .read_response(egui::Id::new(controls::CLOSE_ID))
-                    .unwrap();
+                let close_id = controls::close_id(!completed, &runtime.jobs());
+                let close = ctx.read_response(close_id).unwrap();
                 let minimize = ctx
                     .read_response(egui::Id::new(controls::MINIMIZE_ID))
                     .unwrap();
@@ -89,7 +88,7 @@ fn title_close_cancels_active_jobs_and_dismisses_only_when_all_are_finished() {
 
 #[test]
 fn close_with_mixed_jobs_cancels_active_jobs_without_creating_minimized_entries() {
-    let ctx = egui::Context::default();
+    let ctx = context_with_icon_font();
     let runtime = CopyRuntime::default();
     let finished = runtime.start(
         vec![PathBuf::from("source/first.txt")],
@@ -116,7 +115,7 @@ fn close_with_mixed_jobs_cancels_active_jobs_without_creating_minimized_entries(
     }
     draw(&ctx, &runtime, &mut panel, size);
     let position = ctx
-        .read_response(egui::Id::new(controls::CLOSE_ID))
+        .read_response(controls::close_id(true, &runtime.jobs()))
         .unwrap()
         .rect
         .center();
@@ -158,8 +157,58 @@ fn close_with_mixed_jobs_cancels_active_jobs_without_creating_minimized_entries(
 }
 
 #[test]
+fn releasing_close_cannot_cancel_an_operation_started_during_the_click() {
+    for complete_first in [false, true] {
+        let ctx = context_with_icon_font();
+        let runtime = CopyRuntime::default();
+        let first = runtime.start(vec!["source/a.txt".into()], "target".into());
+        let mut panel = CopyPanelState::default();
+        let size = egui::vec2(1200., 900.);
+        for _ in 0..6 {
+            draw(&ctx, &runtime, &mut panel, size);
+        }
+        let close = controls::close_id(true, &runtime.jobs());
+        let pos = ctx.read_response(close).unwrap().rect.center();
+        let mut pointer = |pressed| {
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| assert!(show(ui.ctx(), &runtime.jobs(), &mut panel).is_empty()),
+            );
+        };
+        pointer(true);
+        assert!(ctx
+            .read_response(close)
+            .unwrap()
+            .is_pointer_button_down_on());
+        if complete_first {
+            first.finish(Outcome {
+                kind: OutcomeKind::Completed,
+                message: None,
+            });
+        }
+        let second = runtime.start(vec!["source/b.txt".into()], "target".into());
+        pointer(false);
+        assert!(!second.operation.progress.is_cancelled());
+        assert!(!first.operation.progress.is_cancelled());
+        assert_eq!(runtime.jobs().len(), 2);
+    }
+}
+
+#[test]
 fn completed_operations_can_be_dismissed_individually() {
-    let ctx = egui::Context::default();
+    let ctx = context_with_icon_font();
     let runtime = CopyRuntime::default();
     let completed_copy = runtime.start(
         vec![PathBuf::from("source/first.txt")],
@@ -191,7 +240,7 @@ fn completed_operations_can_be_dismissed_individually() {
 
     let mut dismiss_positions: Vec<_> = texts
         .iter()
-        .filter(|text| text.value == "×")
+        .filter(|text| text.value == t!("operation_ui.close"))
         .map(|text| text.rect.center())
         .collect();
     assert_eq!(dismiss_positions.len(), 2);

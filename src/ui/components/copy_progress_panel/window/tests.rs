@@ -1,12 +1,19 @@
 use super::*;
 use crate::infrastructure::copy_engine::CopyRuntime;
+use crate::ui::components::settings_ui::context_with_icon_font;
 use std::path::PathBuf;
 
 mod actions;
 mod closing;
+mod decision_layout;
+mod failures;
 mod geometry;
+mod handoff;
+mod keyboard;
+mod layers;
 mod placement;
 mod presentation;
+mod transitions;
 
 struct Text {
     value: String,
@@ -59,7 +66,7 @@ fn full_window_keeps_the_minimize_row_and_copy_controls_visible() {
         (egui::vec2(1200.0, 900.0), 2.0),
         (egui::vec2(600.0, 1000.0), 1.0),
     ] {
-        let ctx = egui::Context::default();
+        let ctx = context_with_icon_font();
         crate::ui::interface_scale::apply(&ctx, scale);
         let runtime = CopyRuntime::default();
         let _job = runtime.start(
@@ -84,8 +91,7 @@ fn full_window_keeps_the_minimize_row_and_copy_controls_visible() {
         );
         for key in [
             "copy_engine.preparing",
-            "copy_engine.elapsed",
-            "copy_engine.remaining",
+            "operation_ui.more",
             "copy_engine.pause",
             "copy_engine.cancel",
         ] {
@@ -108,9 +114,9 @@ fn full_window_keeps_the_minimize_row_and_copy_controls_visible() {
 }
 
 #[test]
-fn completed_window_shows_total_time_and_keeps_remaining_information() {
+fn completed_window_shows_total_time_without_live_metrics() {
     use crate::infrastructure::copy_engine::{Outcome, OutcomeKind};
-    let ctx = egui::Context::default();
+    let ctx = context_with_icon_font();
     let runtime = CopyRuntime::default();
     let job = runtime.start(
         vec![PathBuf::from("source/file.txt")],
@@ -127,14 +133,21 @@ fn completed_window_shows_total_time_and_keeps_remaining_information() {
         draw(&ctx, &runtime, &mut panel, size);
     }
     let texts = draw(&ctx, &runtime, &mut panel, size);
-    for key in ["copy_engine.total_time", "copy_engine.remaining"] {
+    for key in [
+        "copy_engine.total_time",
+        "operation_ui.close",
+        "copy_engine.completed",
+    ] {
         let label = t!(key);
         let text = texts.iter().find(|text| text.value == label).unwrap();
         assert!(text.clip.contains_rect(text.rect), "Clipped label: {label}");
     }
     assert!(!texts
         .iter()
-        .any(|text| text.value == t!("copy_engine.elapsed")));
+        .any(|text| text.value == t!("copy_engine.elapsed")
+            || text.value == t!("copy_engine.remaining")
+            || text.value.contains("MiB/s")
+            || text.value.contains('%')));
     assert!(texts
         .iter()
         .any(|text| text.value == super::super::format_duration(elapsed)));
@@ -143,7 +156,7 @@ fn completed_window_shows_total_time_and_keeps_remaining_information() {
 
 #[test]
 fn oversized_cached_geometry_does_not_hide_the_copy_controls() {
-    let ctx = egui::Context::default();
+    let ctx = context_with_icon_font();
     let size = egui::vec2(1200.0, 900.0);
     let _ = ctx.run_ui(
         egui::RawInput {
@@ -196,7 +209,7 @@ fn oversized_cached_geometry_does_not_hide_the_copy_controls() {
 
 #[test]
 fn full_window_minimize_button_still_works_after_bounding_the_header() {
-    let ctx = egui::Context::default();
+    let ctx = context_with_icon_font();
     let size = egui::vec2(1200.0, 900.0);
     let runtime = CopyRuntime::default();
     let job = runtime.start(
@@ -218,6 +231,23 @@ fn full_window_minimize_button_still_works_after_bounding_the_header() {
         .unwrap()
         .rect
         .center();
+    click(&ctx, &runtime, &mut panel, size, pos);
+    assert!(panel.minimized);
+    assert!(!job.operation.progress.is_cancelled());
+    assert!(job.operation.outcome().is_none());
+    assert!(runtime
+        .jobs()
+        .iter()
+        .all(|(_, job)| !job.progress.is_cancelled() && job.outcome().is_none()));
+}
+
+fn click(
+    ctx: &egui::Context,
+    runtime: &CopyRuntime,
+    panel: &mut CopyPanelState,
+    size: egui::Vec2,
+    pos: egui::Pos2,
+) {
     for pressed in [true, false] {
         let _ = ctx.run_ui(
             egui::RawInput {
@@ -234,15 +264,8 @@ fn full_window_minimize_button_still_works_after_bounding_the_header() {
                 ..Default::default()
             },
             |ui| {
-                show(ui.ctx(), &runtime.jobs(), &mut panel);
+                show(ui.ctx(), &runtime.jobs(), panel);
             },
         );
     }
-    assert!(panel.minimized);
-    assert!(!job.operation.progress.is_cancelled());
-    assert!(job.operation.outcome().is_none());
-    assert!(runtime
-        .jobs()
-        .iter()
-        .all(|(_, job)| !job.progress.is_cancelled() && job.outcome().is_none()));
 }
