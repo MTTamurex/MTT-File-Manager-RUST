@@ -1,312 +1,328 @@
-//! Cleanup review list: every category header plus every item of the
-//! expanded categories, each with its own checkbox.
-//!
-//! All rows share one fixed height, so the list is virtualized with
-//! `ScrollArea::show_rows` (only visible rows are built, even with thousands
-//! of items). Rows are allocated at an exact size and hover only paints a
-//! background, so nothing changes size on mouse-over and the card never
-//! shifts.
+//! The two review panes share selection data, but only category navigation
+//! changes which contiguous slice of candidates is shown in the file pane.
 
-use crate::app::cleanup_selection::{CategoryGroup, CategorySelection, CleanupSelection};
+mod files;
+
+use super::cleanup_modal_frame::SCROLLBAR_GUTTER;
+use super::settings_ui::{self, SettingsIcon};
+use crate::app::cleanup_selection::{CategoryGroup, CategorySelection};
+use crate::app::cleanup_state::CleanupState;
 use crate::domain::cleanup::CleanupCategoryId;
-use crate::infrastructure::windows::formatting::{format_date, format_size};
-use eframe::egui::{self, RichText, Vec2};
-use rust_i18n::t;
-use rustc_hash::FxHashSet;
-
-use crate::ui::components::cleanup_modal_frame::SCROLLBAR_GUTTER;
+use crate::infrastructure::windows::formatting::format_size;
 use crate::ui::theme;
+use eframe::egui::{self, pos2, vec2, Align, Layout, Rect, RichText, Sense, Ui, UiBuilder};
+use rust_i18n::t;
 
-const ROW_HEIGHT: f32 = 24.0;
-const MAX_LIST_HEIGHT: f32 = 360.0;
-/// Item rows are indented under their category header.
-const ITEM_INDENT: f32 = 26.0;
-const ROW_CORNER_RADIUS: f32 = 4.0;
-
-/// What the user did in the list this frame (applied after rendering).
 #[derive(Default)]
-pub(crate) struct ListActions {
-    pub toggle_expand: Option<CleanupCategoryId>,
-    pub set_category: Option<(CleanupCategoryId, bool)>,
-    pub set_item: Option<(usize, bool)>,
+pub(super) struct ListActions {
+    activate: Option<CleanupCategoryId>,
+    set_category: Option<(CleanupCategoryId, bool)>,
+    set_item: Option<(usize, bool)>,
 }
 
-/// One list row: a category header (group index) or an item (candidate index).
-#[derive(Debug, PartialEq, Eq)]
-enum Row {
-    Header(usize),
-    Item(usize),
-}
-
-fn row_count(groups: &[CategoryGroup], expanded: &FxHashSet<CleanupCategoryId>) -> usize {
-    groups
-        .iter()
-        .map(|group| {
-            1 + if expanded.contains(&group.category) {
-                group.item_count()
-            } else {
-                0
-            }
-        })
-        .sum()
-}
-
-/// Maps a list row to its header or item (at most six groups: linear walk).
-fn row_at(
-    groups: &[CategoryGroup],
-    expanded: &FxHashSet<CleanupCategoryId>,
-    mut row: usize,
-) -> Option<Row> {
-    for (group_index, group) in groups.iter().enumerate() {
-        if row == 0 {
-            return Some(Row::Header(group_index));
-        }
-        row -= 1;
-        if expanded.contains(&group.category) {
-            if row < group.item_count() {
-                return Some(Row::Item(group.range.start + row));
-            }
-            row -= group.item_count();
-        }
+impl ListActions {
+    pub fn changes_selection(&self) -> bool {
+        self.set_item.is_some() || self.set_category.is_some()
     }
-    None
-}
 
-pub(crate) fn category_label(category: CleanupCategoryId) -> String {
-    match category {
-        CleanupCategoryId::UserTemp => t!("cleanup.category.user_temp").to_string(),
-        CleanupCategoryId::SystemTemp => t!("cleanup.category.system_temp").to_string(),
-        CleanupCategoryId::DirectXShaderCache => {
-            t!("cleanup.category.directx_shader_cache").to_string()
+    pub fn apply(self, state: &mut CleanupState) {
+        if let Some(category) = self.activate {
+            state.active_category = Some(category);
         }
-        CleanupCategoryId::ErrorReports => t!("cleanup.category.error_reports").to_string(),
-        CleanupCategoryId::CrashDumps => t!("cleanup.category.crash_dumps").to_string(),
-        CleanupCategoryId::ExplorerThumbnailCache => {
-            t!("cleanup.category.explorer_thumbnail_cache").to_string()
+        if let Some((category, selected)) = self.set_category {
+            state.selection.set_category_selected(category, selected);
+        }
+        if let Some((index, selected)) = self.set_item {
+            state.selection.set_selected(index, selected);
         }
     }
 }
 
-pub(crate) fn render_list(
-    ui: &mut egui::Ui,
-    selection: &CleanupSelection,
-    expanded: &FxHashSet<CleanupCategoryId>,
-    actions: &mut ListActions,
-) {
-    let groups = selection.groups();
-    let total_rows = row_count(groups, expanded);
-    ui.scope(|ui| {
-        // No fade of a scrollbar computed from the previous (taller) list.
-        ui.style_mut().animation_time = 0.0;
-        ui.spacing_mut().item_spacing.y = 0.0;
-        egui::ScrollArea::vertical()
-            .max_height(MAX_LIST_HEIGHT)
-            .auto_shrink([false, true])
-            .id_salt("cleanup_review_scroll")
-            .show_rows(ui, ROW_HEIGHT, total_rows, |ui, range| {
-                for row in range {
-                    match row_at(groups, expanded, row) {
-                        Some(Row::Header(group_index)) => render_header(
-                            ui,
-                            &groups[group_index],
-                            expanded.contains(&groups[group_index].category),
-                            actions,
-                        ),
-                        Some(Row::Item(index)) => render_item(ui, selection, index, actions),
-                        None => {}
-                    }
-                }
-            });
-    });
-}
-
-/// Allocates one full-width row (minus the scrollbar gutter) and paints the
-/// hover background. Returns the row rect and its click response.
-fn allocate_row(ui: &mut egui::Ui) -> (egui::Rect, egui::Response) {
-    let width = (ui.available_width() - SCROLLBAR_GUTTER).max(0.0);
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), egui::Sense::click());
-    if response.hovered() {
-        ui.painter().rect_filled(
-            rect,
-            ROW_CORNER_RADIUS,
-            ui.visuals().widgets.hovered.weak_bg_fill,
-        );
-    }
-    (rect, response)
-}
-
-fn row_ui(ui: &mut egui::Ui, rect: egui::Rect) -> egui::Ui {
-    ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(rect)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-    )
-}
-
-fn render_header(
-    ui: &mut egui::Ui,
-    group: &CategoryGroup,
-    expanded: bool,
-    actions: &mut ListActions,
-) {
-    let (rect, response) = allocate_row(ui);
-    let state = group.selection();
-    let mut row = row_ui(ui, rect);
-    egui::Sides::new()
-        .height(ROW_HEIGHT)
-        .shrink_left()
-        .truncate()
-        .show(
-            &mut row,
-            |ui| {
-                let mut checked = state == CategorySelection::All;
-                let checkbox = egui::Checkbox::without_text(&mut checked)
-                    .indeterminate(state == CategorySelection::Partial);
-                if ui.add(checkbox).changed() {
-                    // Partial or none → select all; all → clear.
-                    actions.set_category = Some((group.category, state != CategorySelection::All));
-                }
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(category_label(group.category))
-                            .size(14.0)
-                            .strong()
-                            .color(theme::text_color(ui.ctx())),
-                    )
-                    .selectable(false),
-                );
-            },
-            |ui| {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(format!(
-                            "{}   {} / {} · {} / {}",
-                            if expanded { "▾" } else { "▸" },
-                            group.selected_count,
-                            group.item_count(),
-                            format_size(group.selected_bytes),
-                            format_size(group.total_bytes),
-                        ))
-                        .size(12.5)
-                        .color(theme::secondary_text_color(ui.ctx())),
-                    )
-                    .selectable(false),
-                );
-            },
-        );
-    if response.clicked() {
-        actions.toggle_expand = Some(group.category);
-    }
-}
-
-fn render_item(
-    ui: &mut egui::Ui,
-    selection: &CleanupSelection,
-    index: usize,
-    actions: &mut ListActions,
-) {
-    let Some(candidate) = selection.candidates().get(index) else {
-        return;
+fn category_info(category: CleanupCategoryId) -> (SettingsIcon, String) {
+    use CleanupCategoryId::*;
+    let (icon, label) = match category {
+        UserTemp => (SettingsIcon::Folder, t!("cleanup.category.user_temp")),
+        SystemTemp => (SettingsIcon::Display, t!("cleanup.category.system_temp")),
+        DirectXShaderCache => (
+            SettingsIcon::Layers,
+            t!("cleanup.category.directx_shader_cache"),
+        ),
+        ErrorReports => (SettingsIcon::Document, t!("cleanup.category.error_reports")),
+        CrashDumps => (SettingsIcon::Warning, t!("cleanup.category.crash_dumps")),
+        ExplorerThumbnailCache => (
+            SettingsIcon::Image,
+            t!("cleanup.category.explorer_thumbnail_cache"),
+        ),
     };
-    let (rect, response) = allocate_row(ui);
-    let selected = selection.is_selected(index);
-    let mut item_rect = rect;
-    item_rect.min.x += ITEM_INDENT;
-    let mut row = row_ui(ui, item_rect);
-    let name = candidate
-        .path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| candidate.path.to_string_lossy().into_owned());
+    (icon, label.into_owned())
+}
+
+/// The selection model contains only nonempty ranges. Empty rows are
+/// presentation-only and never add candidates to the selection.
+fn group_for(state: &CleanupState, category: CleanupCategoryId) -> CategoryGroup {
+    state
+        .selection
+        .groups()
+        .iter()
+        .find(|group| group.category == category)
+        .cloned()
+        .unwrap_or(CategoryGroup {
+            category,
+            range: 0..0,
+            total_bytes: 0,
+            selected_count: 0,
+            selected_bytes: 0,
+        })
+}
+
+pub(super) fn render_list(ui: &mut Ui, state: &CleanupState, gap: f32, actions: &mut ListActions) {
+    let area = ui.available_rect_before_wrap();
+    let split = area.left() + (area.width() - gap) * 0.38;
+    let left = area.with_max_x(split);
+    let right = area.with_min_x(split + gap);
+    let selected = state
+        .selection
+        .groups()
+        .iter()
+        .filter(|g| g.selected_count > 0)
+        .count();
+    let counter = format!("{selected} / {}", state.review_categories.len());
+    let mut categories = pane(ui, left, &t!("cleanup.categories"), Some(&counter));
+    let count = state.review_categories.len().max(1);
+    let height = ((categories.available_height() - 10.0) / count as f32)
+        .floor()
+        .clamp(50.0, 72.0);
+    let generation = state.current_scan_generation();
+    let reveal_id = categories.make_persistent_id("cleanup_revealed_category");
+    let size = categories.available_size();
+    let reveal = categories.data_mut(|data| {
+        let key = (generation, state.active_category, size);
+        if data.get_temp(reveal_id) == Some(key) {
+            return false;
+        }
+        data.insert_temp(reveal_id, key);
+        true
+    });
+    scroll_area(("categories", generation)).show(&mut categories, |ui| {
+        ui.add_space(5.0);
+        for &category in &state.review_categories {
+            let group = group_for(state, category);
+            let active = state.active_category == Some(category);
+            let row = category_row(ui, &group, active, height, actions);
+            if (reveal && active) || row.gained_focus() {
+                row.scroll_to_me(None);
+            }
+        }
+        ui.add_space(5.0);
+    });
+
+    if let Some(category) = state.active_category {
+        let group = group_for(state, category);
+        let mut files = pane(ui, right, &category_info(category).1, None);
+        files::show(&mut files, state, &group, actions);
+    } else {
+        ui.place(right, egui::Label::new(t!("cleanup.no_candidates")).wrap());
+    }
+}
+
+fn pane(ui: &mut Ui, rect: Rect, title: &str, counter: Option<&str>) -> Ui {
+    let colors = theme::settings_colors(ui.ctx());
+    ui.painter().rect(
+        rect,
+        9,
+        colors.content,
+        (1.0, colors.card_border),
+        egui::StrokeKind::Inside,
+    );
+    let rect = rect.shrink(1.0);
+    let height = if rect.height() < 260.0 { 32.0 } else { 40.0 };
+    let (heading, body) = rect.split_top_bottom_at_y(rect.top() + height);
+    let mut row = ui.new_child(UiBuilder::new().max_rect(heading.shrink2(vec2(12.0, 0.0))));
     egui::Sides::new()
-        .height(ROW_HEIGHT)
+        .height(height)
         .shrink_left()
         .truncate()
         .show(
             &mut row,
             |ui| {
-                let mut checked = selected;
-                if ui.add(egui::Checkbox::without_text(&mut checked)).changed() {
-                    actions.set_item = Some((index, checked));
-                }
                 ui.add(
-                    egui::Label::new(
-                        RichText::new(name)
-                            .size(12.5)
-                            .color(theme::text_color(ui.ctx())),
-                    )
-                    .selectable(false),
+                    egui::Label::new(RichText::new(title).size(14.5).strong().color(colors.text))
+                        .truncate(),
                 );
             },
             |ui| {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(format!(
-                            "{} · {}",
-                            format_size(candidate.size),
-                            format_date(candidate.modified_unix)
-                        ))
-                        .size(11.5)
-                        .color(theme::secondary_text_color(ui.ctx())),
-                    )
-                    .selectable(false),
-                );
+                if let Some(text) = counter {
+                    ui.label(RichText::new(text).size(12.5).color(colors.secondary));
+                }
             },
         );
-    // Clicking anywhere else on the row toggles it too.
-    let response = response.on_hover_text(candidate.path.to_string_lossy());
-    if response.clicked() {
-        actions.set_item = Some((index, !selected));
+    ui.painter()
+        .hline(rect.x_range(), heading.bottom(), (1.0, colors.card_border));
+    let mut pane = ui.new_child(UiBuilder::new().max_rect(body));
+    pane.shrink_clip_rect(body);
+    pane.spacing_mut().item_spacing.y = 0.0;
+    pane.spacing_mut().interact_size.y = 18.0;
+    pane.style_mut().animation_time = 0.0;
+    pane
+}
+
+fn scroll_area(id: impl std::hash::Hash + std::fmt::Debug) -> egui::ScrollArea {
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .animated(false)
+        .auto_shrink([false, false])
+        .min_scrolled_height(0.0)
+}
+
+fn group_checkbox(ui: &mut Ui, rect: Rect, group: &CategoryGroup, actions: &mut ListActions) {
+    let selection = group.selection();
+    let mut checked = selection == CategorySelection::All;
+    let mut cell = ui.new_child(
+        UiBuilder::new()
+            .id_salt(group.category)
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    super::cleanup_modal_frame::checkbox_style(&mut cell, selection != CategorySelection::None);
+    let checkbox = egui::Checkbox::without_text(&mut checked)
+        .indeterminate(selection == CategorySelection::Partial);
+    // Clipping alone does not prevent egui from activating a focused checkbox.
+    let visible = ui.clip_rect().intersect(rect).is_positive();
+    let response = cell.add_enabled(visible && group.item_count() != 0, checkbox);
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_label(format!(
+            "{}: {}",
+            t!("status_bar.select_all"),
+            category_info(group.category).1
+        ));
+    });
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+    if response.changed() {
+        // An indeterminate checkbox, like an unchecked one, selects all.
+        actions.set_category = Some((group.category, checked));
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::cleanup::CleanupCandidate;
-    use std::path::PathBuf;
-
-    fn selection() -> CleanupSelection {
-        let candidate = |path: &str, category, size| CleanupCandidate {
-            path: PathBuf::from(path),
-            category_id: category,
-            size,
-            is_dir: false,
-            modified_unix: 0,
+fn category_summary(group: &CategoryGroup) -> String {
+    let count = group.item_count();
+    let all = group.selected_count == count;
+    let items = if count == 1 {
+        let one = t!("status_bar.item_one");
+        if all {
+            one.into_owned()
+        } else {
+            format!("0 / {one}")
+        }
+    } else {
+        let count = if all {
+            count.to_string()
+        } else {
+            format!("{} / {count}", group.selected_count)
         };
-        CleanupSelection::new(vec![
-            candidate("a", CleanupCategoryId::UserTemp, 3),
-            candidate("b", CleanupCategoryId::UserTemp, 2),
-            candidate("c", CleanupCategoryId::CrashDumps, 1),
-        ])
+        t!("status_bar.item_many", count = count).into_owned()
+    };
+    let total = format_size(group.total_bytes);
+    if all {
+        return format!("{items} · {total}");
     }
+    let selected = format_size(group.selected_bytes);
+    // Suppress the first unit only when both sizes use the same one.
+    let first = match (selected.rsplit_once(' '), total.rsplit_once(' ')) {
+        (Some((number, a)), Some((_, b))) if a == b => number,
+        _ => &selected,
+    };
+    format!("{items} · {first} / {total}")
+}
 
-    #[test]
-    fn collapsed_list_has_only_headers() {
-        let selection = selection();
-        let expanded = FxHashSet::default();
-        assert_eq!(row_count(selection.groups(), &expanded), 2);
-        assert_eq!(
-            row_at(selection.groups(), &expanded, 1),
-            Some(Row::Header(1))
+fn category_row(
+    ui: &mut Ui,
+    group: &CategoryGroup,
+    active: bool,
+    min_height: f32,
+    actions: &mut ListActions,
+) -> egui::Response {
+    let colors = theme::settings_colors(ui.ctx());
+    let (icon, title) = category_info(group.category);
+    let summary = category_summary(group);
+    let width = (ui.available_width() - SCROLLBAR_GUTTER).max(1.0);
+    let text_width = (width - 84.0).max(1.0);
+    let name = egui::WidgetText::from(RichText::new(&title).size(13.5).strong().color(colors.text))
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Wrap),
+            text_width,
+            egui::TextStyle::Body,
         );
-        assert_eq!(row_at(selection.groups(), &expanded, 2), None);
-    }
-
-    #[test]
-    fn expanded_category_lists_every_item_under_its_header() {
-        let selection = selection();
-        let mut expanded = FxHashSet::default();
-        expanded.insert(CleanupCategoryId::UserTemp);
-        let groups = selection.groups();
-        assert_eq!(row_count(groups, &expanded), 4);
-        let rows: Vec<_> = (0..4)
-            .filter_map(|row| row_at(groups, &expanded, row))
-            .collect();
-        assert_eq!(
-            rows,
-            vec![Row::Header(0), Row::Item(0), Row::Item(1), Row::Header(1)]
+    let details = ui.painter().layout(
+        summary,
+        egui::FontId::proportional(12.0),
+        colors.secondary,
+        text_width,
+    );
+    let text_height = name.size().y + 3.0 + details.size().y;
+    let height = min_height.max(text_height + 14.0);
+    let (_, rect) = ui.allocate_space(vec2(width, height));
+    let rect = rect.shrink2(vec2(0.0, 2.0)).with_min_x(rect.left() + 6.0);
+    let (check, target) = rect.split_left_right_at_x(rect.left() + 32.0);
+    let response = ui
+        .interact(target, ui.id().with(group.category), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            ui.is_enabled(),
+            active,
+            &title,
+        )
+    });
+    if active {
+        ui.painter().rect(
+            rect,
+            6,
+            settings_ui::accent_tint(ui.ctx()),
+            (1.0, colors.accent.gamma_multiply(0.55)),
+            egui::StrokeKind::Inside,
         );
+        settings_ui::paint_icon(
+            ui.painter(),
+            SettingsIcon::ChevronRight,
+            rect.right_center() - vec2(12.0, 0.0),
+            14.0,
+            colors.accent,
+        );
+    } else if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, 6, settings_ui::hover_fill(ui.ctx()));
     }
+    if response.has_focus() {
+        settings_ui::paint_focus_outline(ui, rect, 6.0);
+    }
+    if response.clicked() && response.interact_rect.is_positive() {
+        actions.activate = Some(group.category);
+    }
+    let top = rect.center().y - text_height / 2.0;
+    let y = top + name.rows[0].height() / 2.0;
+    group_checkbox(
+        ui,
+        Rect::from_center_size(pos2(check.center().x, y), vec2(18.0, 20.0)),
+        group,
+        actions,
+    );
+    settings_ui::paint_icon(
+        ui.painter(),
+        icon,
+        pos2(target.left() + 9.0, y),
+        17.0,
+        colors.secondary,
+    );
+    let origin = pos2(target.left() + 24.0, top);
+    ui.painter().galley(
+        origin + vec2(0.0, name.size().y + 3.0),
+        details,
+        colors.secondary,
+    );
+    ui.painter().galley(origin, name, colors.text);
+    response
 }

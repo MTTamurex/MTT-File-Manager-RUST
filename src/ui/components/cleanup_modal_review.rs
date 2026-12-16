@@ -1,213 +1,293 @@
-//! Cleanup modal — review phase: age filter, the per-item review list,
-//! delete mode and the confirmation button (the single confirmation point of
-//! a cleanup run).
+//! Review controls. Only the middle panes scroll; the footer always refers
+//! to the entire selection, regardless of the category being inspected.
 
+use super::cleanup_review_list::{render_list, ListActions};
+use super::copy_progress_panel::presentation;
+use super::settings_ui::{self, SettingsIcon};
+use crate::app::cleanup_state::{CleanupState, CLEANUP_AGE_CHOICES_HOURS};
 use crate::app::state::ImageViewerApp;
 use crate::domain::cleanup::CleanupDeleteMode;
-use eframe::egui::{self, Color32, RichText, Vec2};
+use crate::infrastructure::windows::formatting::format_size;
+use crate::ui::fonts::layout::row_height;
+use crate::ui::theme;
+use eframe::egui::{self, vec2, Rect, RichText, Ui, UiBuilder};
 use rust_i18n::t;
 
-use crate::ui::components::cleanup_modal_frame::{
-    button_row, chip, drive_title, modal_frame, secondary_button, title_label,
-};
-use crate::ui::components::cleanup_review_list::{render_list, ListActions};
-use crate::ui::theme;
-
-const PERMANENT_BUTTON_FILL: Color32 = Color32::from_rgb(170, 60, 60);
-
-fn age_choice_label(hours: u64) -> String {
-    match hours {
-        24 => t!("cleanup.age_24h").to_string(),
-        168 => t!("cleanup.age_7d").to_string(),
-        other => format!("{other} h"),
-    }
-}
-
 #[derive(Default)]
-struct ReviewActions {
-    confirm: bool,
-    close: bool,
-    mode_changed: bool,
-    rescan_age: Option<u64>,
-    list: ListActions,
+pub(super) struct ReviewActions {
+    pub close: bool,
+    pub confirm: bool,
+    pub mode: Option<CleanupDeleteMode>,
+    pub rescan_age: Option<u64>,
+    pub list: ListActions,
 }
 
-pub(crate) fn render_review(
-    app: &mut ImageViewerApp,
-    ctx: &egui::Context,
-    screen_rect: egui::Rect,
-) {
-    if app.cleanup_state.selection.is_empty() {
-        render_review_empty(app, ctx, screen_rect);
-        return;
+impl ReviewActions {
+    pub fn apply(self, app: &mut ImageViewerApp) {
+        if let Some(hours) = self.rescan_age {
+            app.set_cleanup_age_hours(hours);
+        } else if let Some(mode) = self.mode {
+            app.set_cleanup_delete_mode(mode);
+        } else if self.confirm {
+            app.confirm_cleanup();
+        } else {
+            self.list.apply(&mut app.cleanup_state);
+        }
     }
+}
 
-    let title = drive_title(app);
-    let selected_count = app.cleanup_state.selection.selected_count();
-    let selected_bytes = app.cleanup_state.selection.selected_bytes();
-    let is_permanent = app.cleanup_state.delete_mode == CleanupDeleteMode::Permanent;
-    let truncated = app.cleanup_state.scan_truncated;
+pub(super) fn selected_items(count: usize) -> String {
+    if count == 1 {
+        t!("cleanup.selected_one").into_owned()
+    } else {
+        t!("preview.items_selected", count = count).into_owned()
+    }
+}
 
+pub(super) fn review_ui(ui: &mut Ui, state: &CleanupState, compact: bool) -> ReviewActions {
     let mut actions = ReviewActions::default();
-    modal_frame(ctx, screen_rect, 460.0, |ui| {
-        title_label(ui, title);
-
-        // Age filter row.
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(t!("cleanup.age_filter_label").to_string())
-                    .size(12.0)
-                    .color(theme::secondary_text_color(ui.ctx())),
-            );
-            for choice in crate::app::cleanup_state::CLEANUP_AGE_CHOICES_HOURS {
-                let selected = app.cleanup_state.age_hours == choice;
-                if chip(ui, &age_choice_label(choice), selected).clicked() {
-                    actions.rescan_age = Some(choice);
-                }
-            }
-        });
-        ui.add_space(6.0);
-
-        if truncated {
-            ui.label(
-                RichText::new(t!("cleanup.truncated_note").to_string())
-                    .size(12.0)
-                    .italics()
-                    .color(theme::secondary_text_color(ui.ctx())),
-            );
-            ui.add_space(4.0);
-        }
-
-        render_list(
-            ui,
-            &app.cleanup_state.selection,
-            &app.cleanup_state.expanded_categories,
-            &mut actions.list,
-        );
-
-        ui.add_space(10.0);
-
-        // Delete mode: permanent by default, Recycle Bin opt-in.
-        let mut recycle_checked = !is_permanent;
-        if ui
-            .checkbox(&mut recycle_checked, t!("cleanup.recycle_toggle"))
-            .changed()
-        {
-            actions.mode_changed = true;
-        }
-        let mode_note = if is_permanent {
-            t!("cleanup.permanent_note")
-        } else {
-            t!("cleanup.recycle_bin_note")
-        };
-        ui.label(
-            RichText::new(mode_note.to_string())
+    let area = ui.available_rect_before_wrap();
+    let padding = if compact { 8.0 } else { 16.0 };
+    let gap = if compact { 6.0 } else { 12.0 };
+    let footer_height = summary_height(ui) + if compact { 12.0 } else { 30.0 };
+    let (body, footer) = area.split_top_bottom_at_y(area.bottom() - footer_height);
+    let body = body.shrink2(vec2(padding, 0.0));
+    let mode_height = mode_text_height(ui) + if compact { 10.0 } else { 20.0 };
+    let (panes, mode) = body
+        .with_max_y(body.bottom() - gap)
+        .split_top_bottom_at_y(body.bottom() - gap - mode_height);
+    // Keep scroll positions when resizing moves the panes into the fitted area.
+    let mut main = ui.new_child(
+        UiBuilder::new()
+            .id(egui::Id::new("cleanup_review_panes"))
+            .max_rect(panes.with_max_y(panes.bottom() - gap)),
+    );
+    actions.rescan_age = age_filter(&mut main, state.age_hours, compact);
+    if state.scan_truncated {
+        main.add_space(4.0);
+        main.label(
+            RichText::new(t!("cleanup.truncated_note"))
                 .size(12.0)
-                .color(theme::secondary_text_color(ui.ctx())),
+                .color(theme::settings_colors(ui.ctx()).warning),
         );
+    }
+    main.add_space(gap);
+    render_list(&mut main, state, gap, &mut actions.list);
+    actions.mode = delete_mode(ui, mode, state.delete_mode);
+    render_footer(ui, footer, padding, state, &mut actions);
+    actions
+}
 
-        ui.add_space(12.0);
-
-        // Footer: selection summary + buttons.
-        let summary = t!(
-            "cleanup.selected_summary",
-            count = selected_count,
-            size = crate::infrastructure::windows::formatting::format_size(selected_bytes)
-        )
-        .to_string();
-        ui.label(
-            RichText::new(summary)
-                .size(13.0)
-                .strong()
-                .color(theme::text_color(ui.ctx())),
-        );
-        ui.add_space(10.0);
-        button_row(ui, |ui| {
-            let confirm_fill = if is_permanent {
-                PERMANENT_BUTTON_FILL
-            } else {
-                theme::accent_color(ui.ctx())
-            };
-            // Exact size: a hover stroke must not grow the button (and card).
-            let confirm = ui
-                .add_enabled_ui(selected_count > 0, |ui| {
-                    ui.add_sized(
-                        Vec2::new(190.0, 34.0),
-                        egui::Button::new(
-                            RichText::new(t!("cleanup.clean_button").to_string())
-                                .size(14.0)
-                                .strong()
-                                .color(Color32::WHITE),
+fn age_filter(ui: &mut Ui, hours: u64, compact: bool) -> Option<u64> {
+    let labels = CLEANUP_AGE_CHOICES_HOURS.map(|choice| match choice {
+        24 => t!("cleanup.age_24h").into_owned(),
+        168 => t!("cleanup.age_7d").into_owned(),
+        other => format!("{other} h"),
+    });
+    let selected = CLEANUP_AGE_CHOICES_HOURS.iter().position(|&h| h == hours);
+    let colors = theme::settings_colors(ui.ctx());
+    settings_ui::row_frame(ui.ctx())
+        .inner_margin(egui::Margin::symmetric(12, if compact { 5 } else { 9 }))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::Sides::new()
+                .height(settings_ui::SEGMENTED_CHOICE_HEIGHT)
+                .shrink_left()
+                .show(
+                    ui,
+                    |ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(t!("cleanup.age_filter_title"))
+                                        .size(14.0)
+                                        .strong()
+                                        .color(colors.text),
+                                )
+                                .truncate(),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(t!("cleanup.age_filter_label"))
+                                        .size(12.5)
+                                        .color(colors.secondary),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    },
+                    |ui| {
+                        settings_ui::segmented_choice(
+                            ui,
+                            &labels.each_ref().map(String::as_str),
+                            selected.unwrap_or(usize::MAX),
                         )
-                        .fill(confirm_fill),
-                    )
-                })
-                .inner;
-            if confirm.clicked() {
-                actions.confirm = true;
-            }
-            ui.add_space(12.0);
-            if secondary_button(ui, &t!("cleanup.cancel")) {
-                actions.close = true;
-            }
-        });
-    });
-
-    apply_review_actions(app, actions, is_permanent);
+                    },
+                )
+                .1
+        })
+        .inner
+        .map(|index| CLEANUP_AGE_CHOICES_HOURS[index])
 }
 
-fn render_review_empty(app: &mut ImageViewerApp, ctx: &egui::Context, screen_rect: egui::Rect) {
-    let mut close = false;
-    let title = drive_title(app);
-    modal_frame(ctx, screen_rect, 150.0, |ui| {
-        title_label(ui, title);
-        ui.label(
-            RichText::new(t!("cleanup.no_candidates").to_string())
+fn mode_text_height(ui: &Ui) -> f32 {
+    row_height(ui, 18.0, 14.0, 0.0) + 2.0 + row_height(ui, 18.0, 12.5, 0.0)
+}
+
+fn summary_height(ui: &Ui) -> f32 {
+    row_height(ui, 26.0, 21.0, 0.0) + row_height(ui, 16.0, 12.5, 0.0)
+}
+
+fn delete_mode(ui: &mut Ui, rect: Rect, mode: CleanupDeleteMode) -> Option<CleanupDeleteMode> {
+    let colors = theme::settings_colors(ui.ctx());
+    ui.painter().rect(
+        rect,
+        9,
+        colors.card,
+        (1.0, colors.card_border),
+        egui::StrokeKind::Inside,
+    );
+    let margin = vec2(12.0, (rect.height() - mode_text_height(ui)) / 2.0);
+    let mut row = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(margin)));
+    settings_ui::use_card_control_colors(&mut row, &colors);
+    row.spacing_mut().interact_size.y = 18.0;
+    row.spacing_mut().item_spacing.y = 2.0;
+    let mut recycle = mode == CleanupDeleteMode::RecycleBin;
+    super::cleanup_modal_frame::checkbox_style(&mut row, recycle);
+    let changed = row
+        .checkbox(
+            &mut recycle,
+            RichText::new(t!("cleanup.recycle_toggle"))
                 .size(14.0)
-                .color(theme::text_color(ui.ctx())),
-        );
-        ui.add_space(14.0);
-        button_row(ui, |ui| {
-            if secondary_button(ui, &t!("cleanup.close")) {
-                close = true;
-            }
-        });
+                .strong()
+                .color(colors.text),
+        )
+        .changed();
+    row.horizontal(|ui| {
+        let (icon, _) = ui.allocate_exact_size(egui::Vec2::splat(15.0), egui::Sense::hover());
+        let (note, color) = if recycle {
+            (t!("cleanup.recycle_bin_note"), colors.secondary)
+        } else {
+            settings_ui::paint_icon(
+                ui.painter(),
+                SettingsIcon::Warning,
+                icon.center(),
+                15.0,
+                colors.warning,
+            );
+            (t!("cleanup.permanent_note"), colors.warning)
+        };
+        ui.add(egui::Label::new(RichText::new(note).size(12.5).color(color)).truncate());
     });
-    if close {
-        app.close_cleanup_modal();
-    }
+    changed.then_some(if recycle {
+        CleanupDeleteMode::RecycleBin
+    } else {
+        CleanupDeleteMode::Permanent
+    })
 }
 
-fn apply_review_actions(app: &mut ImageViewerApp, actions: ReviewActions, was_permanent: bool) {
-    if actions.close {
-        app.close_cleanup_modal();
-        return;
-    }
-    if let Some(hours) = actions.rescan_age {
-        app.set_cleanup_age_hours(hours);
-        return;
-    }
-    if actions.mode_changed {
-        let new_mode = if was_permanent {
-            CleanupDeleteMode::RecycleBin
-        } else {
-            CleanupDeleteMode::Permanent
-        };
-        app.set_cleanup_delete_mode(new_mode);
-        return;
-    }
-    if let Some(category) = actions.list.toggle_expand {
-        app.cleanup_state.toggle_category_expanded(category);
-    }
-    if let Some((category, selected)) = actions.list.set_category {
-        app.cleanup_state
-            .selection
-            .set_category_selected(category, selected);
-    }
-    if let Some((index, selected)) = actions.list.set_item {
-        app.cleanup_state.selection.set_selected(index, selected);
-    }
-    if actions.confirm {
-        app.confirm_cleanup();
-    }
+fn render_footer(
+    ui: &mut Ui,
+    rect: Rect,
+    padding: f32,
+    state: &CleanupState,
+    actions: &mut ReviewActions,
+) {
+    let colors = theme::settings_colors(ui.ctx());
+    ui.painter().rect_filled(
+        rect,
+        egui::CornerRadius {
+            sw: 11,
+            se: 11,
+            ..Default::default()
+        },
+        colors.card,
+    );
+    ui.painter()
+        .hline(rect.x_range(), rect.top(), (1.0, colors.card_border));
+    let count = state.selection.selected_count();
+    let size = format_size(state.selection.selected_bytes());
+    let permanent = actions.mode.unwrap_or(state.delete_mode) == CleanupDeleteMode::Permanent;
+    let mut row = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect.shrink2(vec2(padding, 0.0)))
+            .id_salt("footer"),
+    );
+    settings_ui::use_card_control_colors(&mut row, &colors);
+    egui::Sides::new()
+        .height(rect.height())
+        .shrink_left()
+        .truncate()
+        .show(
+            &mut row,
+            |ui| {
+                ui.vertical(|ui| {
+                    ui.add_space((rect.height() - summary_height(ui)) * 0.5);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(size).size(21.0).strong().color(colors.text),
+                        )
+                        .truncate(),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(selected_items(count))
+                                .size(12.5)
+                                .color(colors.secondary),
+                        )
+                        .truncate(),
+                    );
+                });
+            },
+            |ui| {
+                ui.spacing_mut().button_padding.x = 14.0;
+                ui.spacing_mut().interact_size.y = 36.0;
+                actions.confirm =
+                    confirm_button(ui, state, permanent, actions.list.changes_selection());
+                actions.close = ui
+                    .add(egui::Button::new(t!("cleanup.cancel")).corner_radius(6))
+                    .clicked();
+            },
+        );
+}
+
+fn confirm_button(ui: &mut Ui, state: &CleanupState, permanent: bool, changing: bool) -> bool {
+    let label = if permanent {
+        t!("delete_engine.confirm_permanent")
+    } else {
+        t!("cleanup.clean_button")
+    };
+    let (fill, text) = presentation::action_colors(ui, permanent);
+    // egui delivers a release to the widget that received the press. Invalidate
+    // that press even if a selection edit leaves the same totals on screen.
+    let count = state.selection.selected_count();
+    let key = (state.current_scan_generation(), permanent, count, changing);
+    ui.push_id(key, |ui| {
+        if count == 0 {
+            ui.disable();
+        }
+        let id = ui.id().with("delete_icon");
+        let icon = egui::Atom::custom(id, egui::Vec2::splat(16.0));
+        let button = egui::Button::new((icon, RichText::new(label).strong().color(text)))
+            .gap(6.0)
+            .fill(fill)
+            .corner_radius(6)
+            .stroke(egui::Stroke::NONE)
+            .atom_ui(ui);
+        if let Some(rect) = button.rect(id) {
+            settings_ui::paint_icon(
+                ui.painter(),
+                SettingsIcon::Delete,
+                rect.center(),
+                16.0,
+                text,
+            );
+        }
+        if button.response.has_focus() || button.response.hovered() {
+            settings_ui::paint_focus_outline(ui, button.response.rect, 6.0);
+        }
+        !changing && presentation::decision_clicked(ui, &button.response)
+    })
+    .inner
 }

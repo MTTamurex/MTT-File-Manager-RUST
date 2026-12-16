@@ -18,7 +18,7 @@ fn reserve_until_release(ctx: &Context, key: Key) {
     }
 }
 
-fn reserve_activation_keys(ctx: &Context) {
+pub(in crate::ui::components) fn reserve_activation_keys(ctx: &Context) {
     for key in [Key::Enter, Key::Space] {
         reserve_until_release(ctx, key);
     }
@@ -107,19 +107,29 @@ pub(in crate::ui::components) fn consume_escape(ctx: &Context) -> bool {
 
 fn visible_control(ui: &Ui, button: &Response) -> bool {
     let center = button.rect.center();
+    let global = ui
+        .ctx()
+        .layer_transform_to_global(button.layer_id)
+        .unwrap_or_default()
+        * center;
     ui.is_rect_visible(button.rect)
         && ui.clip_rect().contains(center)
-        && ui.ctx().viewport_rect().contains(center)
+        && ui.ctx().viewport_rect().contains(global)
         && ui.memory(|m| m.allows_interaction(button.layer_id))
-        && ui.ctx().layer_id_at(center) == Some(button.layer_id)
+        && ui.ctx().layer_id_at(global) == Some(button.layer_id)
 }
 
 // egui synthesizes clicks after Tab traversal and on every key repeat. A key
 // pressed on the scope checkbox must never also activate the next button.
-pub(in super::super) fn decision_clicked(ui: &Ui, button: &Response) -> bool {
+pub(in crate::ui::components) fn decision_clicked(ui: &Ui, button: &Response) -> bool {
     if button.has_focus() && !ui.is_sizing_pass() {
         // Recheck after a resize, without undoing deliberate manual scrolling.
-        let clip = ui.clip_rect().intersect(ui.ctx().viewport_rect());
+        let viewport = ui
+            .ctx()
+            .layer_transform_from_global(button.layer_id)
+            .unwrap_or_default()
+            * ui.ctx().viewport_rect();
+        let clip = ui.clip_rect().intersect(viewport);
         let resized = ui.data_mut(|data| {
             let size = data.get_temp_mut_or_default::<egui::Vec2>(button.id.with("focus_clip"));
             std::mem::replace(size, clip.size()) != clip.size()

@@ -8,9 +8,8 @@
 
 use crate::app::cleanup_selection::CleanupSelection;
 use crate::domain::cleanup::{
-    CleanupCandidate, CleanupDeleteMode, CleanupPhase, CleanupRunSummary,
+    CleanupCandidate, CleanupCategoryId, CleanupDeleteMode, CleanupPhase, CleanupRunSummary,
 };
-use rustc_hash::FxHashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc::Receiver, Arc};
@@ -55,8 +54,10 @@ pub struct CleanupState {
     /// Age cutoff (unix seconds) captured when the scan started; reused by
     /// the delete worker so revalidation matches what the user reviewed.
     pub scan_cutoff_unix: u64,
-    /// Categories expanded in the review list.
-    pub expanded_categories: FxHashSet<crate::domain::cleanup::CleanupCategoryId>,
+    /// Categories included in this drive's scan, even those with no candidates.
+    pub review_categories: Vec<CleanupCategoryId>,
+    /// Drives only the file pane, independently of the deletion selection.
+    pub active_category: Option<CleanupCategoryId>,
     /// Summary shown by the details view (phase `Completed`).
     pub summary: Option<CleanupRunSummary>,
     /// Result of the last finished run, opened from its notification.
@@ -82,7 +83,8 @@ impl CleanupState {
             age_hours: DEFAULT_CLEANUP_AGE_HOURS,
             drive_root: None,
             scan_cutoff_unix: 0,
-            expanded_categories: FxHashSet::default(),
+            review_categories: Vec::new(),
+            active_category: None,
             summary: None,
             last_summary: None,
             history: Vec::new(),
@@ -128,7 +130,7 @@ impl CleanupState {
         self.phase == CleanupPhase::Scanning
     }
 
-    /// Modal and panel-job title, e.g. "Clean up files — C:".
+    /// Operations panel job title, e.g. "Clean up files — C:".
     pub fn title(&self) -> String {
         match self.drive_root.as_deref() {
             Some(root) => {
@@ -153,7 +155,8 @@ impl CleanupState {
         self.selection = CleanupSelection::default();
         self.scan_truncated = false;
         self.summary = None;
-        self.expanded_categories.clear();
+        self.review_categories.clear();
+        self.active_category = None;
         self.scan_cancel = Arc::new(AtomicBool::new(false));
         // Fresh counters: the scan adds to them, and a cancelled previous
         // scan thread may still write to the old ones.
@@ -162,28 +165,17 @@ impl CleanupState {
         ));
     }
 
-    /// Toggles the expanded state of a category section in the review list.
-    pub fn toggle_category_expanded(
-        &mut self,
-        category: crate::domain::cleanup::CleanupCategoryId,
-    ) {
-        if !self.expanded_categories.remove(&category) {
-            self.expanded_categories.insert(category);
-        }
-    }
-
-    pub fn is_category_expanded(
-        &self,
-        category: crate::domain::cleanup::CleanupCategoryId,
-    ) -> bool {
-        self.expanded_categories.contains(&category)
-    }
-
     /// Accepts a completed scan (already generation-checked): stores the
     /// candidates and pre-selects everything for review.
     pub fn accept_scan_result(&mut self, candidates: Vec<CleanupCandidate>, truncated: bool) {
         self.scan_truncated = truncated;
         self.selection = CleanupSelection::new(candidates);
+        self.active_category = self
+            .selection
+            .groups()
+            .first()
+            .map(|group| group.category)
+            .or_else(|| self.review_categories.first().copied());
         self.phase = CleanupPhase::Review;
         self.scan_receiver = None;
     }
@@ -195,7 +187,8 @@ impl CleanupState {
         self.selection = CleanupSelection::default();
         self.scan_truncated = false;
         self.summary = None;
-        self.expanded_categories.clear();
+        self.review_categories.clear();
+        self.active_category = None;
         self.drive_root = None;
     }
 }
@@ -209,7 +202,6 @@ impl Default for CleanupState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::cleanup::CleanupCategoryId;
 
     fn candidate(path: &str, category: CleanupCategoryId, size: u64) -> CleanupCandidate {
         CleanupCandidate {

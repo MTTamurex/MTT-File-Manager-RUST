@@ -9,9 +9,11 @@ use rust_i18n::t;
 pub(super) use settings_ui::SettingsIcon as Icon;
 mod interaction;
 mod selection;
-pub(in crate::ui::components) use interaction::consume_escape;
 pub(crate) use interaction::filter_held_keys;
-pub(super) use interaction::{decision_clicked, decision_scope, had_visible_focus};
+pub(in crate::ui::components) use interaction::{
+    consume_escape, decision_clicked, reserve_activation_keys,
+};
+pub(super) use interaction::{decision_scope, had_visible_focus};
 use selection::items;
 pub(in crate::ui::components) use selection::{visible_entries, Selection};
 use std::{
@@ -148,7 +150,7 @@ pub(super) fn button_row(ui: &mut Ui, actions: impl FnOnce(&mut Ui)) {
     });
 }
 
-pub(super) fn action(ui: &mut Ui, label: &str, destructive: bool, enabled: bool) -> egui::Response {
+pub(in crate::ui::components) fn action_colors(ui: &Ui, destructive: bool) -> (Color32, Color32) {
     let c = theme::settings_colors(ui.ctx());
     let fill = if destructive { c.error } else { c.accent };
     let text = if destructive {
@@ -160,6 +162,11 @@ pub(super) fn action(ui: &mut Ui, label: &str, destructive: bool, enabled: bool)
     } else {
         theme::accent_text_color(ui.ctx())
     };
+    (fill, text)
+}
+
+pub(super) fn action(ui: &mut Ui, label: &str, destructive: bool, enabled: bool) -> egui::Response {
+    let (fill, text) = action_colors(ui, destructive);
     let response = ui.add_enabled(
         enabled,
         egui::Button::new(RichText::new(label).strong().color(text))
@@ -229,7 +236,7 @@ fn path_text(ui: &mut Ui, label: &str, path: &Path) {
 }
 
 // These rows supply a full-path tooltip, even when the filename fits.
-pub(super) fn filename_label(name: impl Into<egui::WidgetText>) -> egui::Label {
+pub(in crate::ui::components) fn filename_label(name: impl Into<egui::WidgetText>) -> egui::Label {
     egui::Label::new(name)
         .truncate()
         .show_tooltip_when_elided(false)

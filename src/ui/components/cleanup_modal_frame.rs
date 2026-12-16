@@ -1,11 +1,39 @@
 //! Shared card frame and widgets of the cleanup modal phases.
 
-use crate::app::state::ImageViewerApp;
 use eframe::egui::{self, Color32, Margin, RichText, Vec2};
 
 use crate::ui::theme;
 
 const MODAL_WIDTH: f32 = 560.0;
+
+/// Keep egui's native checkbox interaction and tri-state mark, including
+/// keyboard focus, but distinguish it from the surrounding pane in every theme.
+pub(super) fn checkbox_style(ui: &mut egui::Ui, selected: bool) {
+    let colors = theme::settings_colors(ui.ctx());
+    let on_accent = theme::accent_text_color(ui.ctx());
+    let widgets = &mut ui.visuals_mut().widgets;
+    for style in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+    ] {
+        style.corner_radius = egui::CornerRadius::same(3);
+        style.bg_stroke = egui::Stroke::new(1.0, colors.accent);
+        if selected {
+            style.bg_fill = colors.accent;
+            style.fg_stroke = egui::Stroke::new(1.6, on_accent);
+        }
+    }
+    widgets.inactive.bg_stroke.color = if selected {
+        colors.accent
+    } else {
+        colors.secondary
+    };
+    if selected {
+        widgets.hovered.bg_stroke.color = colors.text;
+        widgets.active.bg_stroke.color = colors.text;
+    }
+}
 
 pub(crate) fn modal_frame<R>(
     ctx: &egui::Context,
@@ -61,11 +89,6 @@ pub(crate) fn modal_frame<R>(
                 .inner
         })
         .inner
-}
-
-/// Modal title including the scanned drive (e.g. "Clean up files — C:").
-pub(crate) fn drive_title(app: &ImageViewerApp) -> String {
-    app.cleanup_state.title()
 }
 
 pub(crate) fn title_label(ui: &mut egui::Ui, text: impl Into<String>) {

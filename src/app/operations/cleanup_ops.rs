@@ -68,6 +68,8 @@ impl ImageViewerApp {
         let cutoff_unix = now_unix().saturating_sub(self.cleanup_state.age_hours * 3600);
         let generation = self.cleanup_state.next_scan_generation();
         self.cleanup_state.begin_scan(cutoff_unix);
+        self.cleanup_state.review_categories =
+            categories.iter().map(|category| category.id).collect();
         let (sender, receiver) = mpsc::channel();
         self.cleanup_state.scan_receiver = Some(receiver);
 
