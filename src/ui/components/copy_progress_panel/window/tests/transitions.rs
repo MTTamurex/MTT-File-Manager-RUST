@@ -1,14 +1,7 @@
 use super::*;
-use crate::infrastructure::copy_engine::{OperationText, Outcome, OutcomeKind};
 use crate::infrastructure::delete_engine::confirmation::{ask, tests::wait_for_request, Kind};
 use crate::ui::components::copy_progress_panel::{indicator::CopyIndicator, summary::Summary};
 use std::sync::atomic::Ordering::Relaxed;
-
-fn visible(texts: &[Text], label: &str) -> bool {
-    texts
-        .iter()
-        .any(|text| text.value == label && text.clip.contains_rect(text.rect))
-}
 
 fn press_key(
     ctx: &egui::Context,
@@ -300,56 +293,4 @@ fn verification_only_counts_physical_readback_for_moves_in_all_views() {
             Some(percent as f32 / 100.)
         );
     }
-}
-
-#[test]
-fn cleanup_keeps_its_original_controls_alone_and_beside_mtt_operations() {
-    let ctx = context_with_icon_font();
-    let runtime = CopyRuntime::default();
-    let size = egui::vec2(1100., 1000.);
-    let mut panel = CopyPanelState::default();
-    let cleanup = runtime.start_cleanup("Cleanup".into(), false);
-    let progress = cleanup.operation.deletion.as_ref().unwrap();
-    progress.total.store(2, Relaxed);
-    progress.recycled();
-    let mut render = || {
-        for _ in 0..6 {
-            draw(&ctx, &runtime, &mut panel, size);
-        }
-        draw(&ctx, &runtime, &mut panel, size)
-    };
-    let alone = render();
-    assert!(visible(
-        &alone,
-        &t!("delete_engine.header_recycled", count = 1)
-    ));
-    assert!(visible(&alone, &t!("delete_engine.mode")));
-    assert!(visible(&alone, &t!("copy_engine.cancel")));
-    runtime.enabled.store(true, Relaxed);
-    let bin = runtime.start_delete_with_label(
-        Vec::new(),
-        true,
-        Some(OperationText::Key("delete_engine.recycle_bin")),
-    );
-    let mixed = render();
-    assert!(visible(&mixed, &t!("delete_engine.deleting")));
-    assert_eq!(
-        mixed
-            .iter()
-            .filter(|text| text.value == t!("delete_engine.mode"))
-            .count(),
-        1
-    );
-    assert!(visible(
-        &mixed,
-        &t!("delete_engine.progress_count", completed = 1, total = 2)
-    ));
-    bin.operation.close();
-    cleanup.finish(Outcome {
-        kind: OutcomeKind::Cancelled,
-        message: None,
-    });
-    let finished = render();
-    assert!(visible(&finished, "×"));
-    assert!(!visible(&finished, &t!("operation_ui.close")));
 }

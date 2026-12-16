@@ -4,6 +4,7 @@ use crate::ui::components::settings_ui::context_with_icon_font;
 use std::path::PathBuf;
 
 mod actions;
+mod cleanup;
 mod closing;
 mod decision_layout;
 mod failures;
@@ -19,6 +20,12 @@ struct Text {
     value: String,
     rect: egui::Rect,
     clip: egui::Rect,
+}
+
+fn visible(texts: &[Text], label: &str) -> bool {
+    texts
+        .iter()
+        .any(|text| text.value == label && text.clip.contains_rect(text.rect))
 }
 
 fn collect(shape: &egui::epaint::Shape, clip: egui::Rect, texts: &mut Vec<Text>) {
@@ -57,6 +64,18 @@ fn draw(
         collect(&shape.shape, shape.clip_rect, &mut texts);
     }
     texts
+}
+
+fn settle(
+    ctx: &egui::Context,
+    runtime: &CopyRuntime,
+    panel: &mut CopyPanelState,
+    size: egui::Vec2,
+) -> Vec<Text> {
+    for _ in 0..8 {
+        draw(ctx, runtime, panel, size);
+    }
+    draw(ctx, runtime, panel, size)
 }
 
 #[test]

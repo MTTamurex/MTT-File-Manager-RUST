@@ -2003,10 +2003,6 @@ delete_engine:
   recycling: "正在移至回收站"
   permanent: "永久删除"
   recycle_bin: "回收站"
-  mode: "模式："
-  recycled_count: "已移至回收站的项目"
-  permanent_count: "已永久删除的项目"
-  processing: "正在处理…"
   cancelled: "删除已取消。已移除的项目不会恢复。"
   failed: "删除错误：%{count}。部分项目可能仍然存在。"
   interrupted: "删除已中断。已移除的项目不会恢复。"
@@ -2018,7 +2014,6 @@ delete_engine:
   recycle_confirm: "将选中的 %{count} 个项目移至回收站？"
   empty_recycle_bin_confirm: "永久删除回收站中的全部 %{count} 个项目？此操作无法撤销。"
   confirm_empty_recycle_bin: "清空回收站"
-  progress_count: "%{completed} / %{total} 个项目"
 move_engine:
   preparing: "正在准备移动…"
   moving: "正在移动文件"
@@ -2142,6 +2137,7 @@ cleanup:
   notify_done: "清理完成：已释放 %{size} · 已跳过 %{skipped} 个项目"
   notify_done_recycled: "清理完成：已将 %{size} 移至回收站 · 已跳过 %{skipped} 个项目"
   notify_cancelled: "清理已取消：停止前已释放 %{size} · %{skipped} 个项目未清理"
+  notify_cancelled_recycled: "清理已取消：已将 %{size} 移至回收站 · %{skipped} 个项目未清理"
   details_button: "查看详情"
   category:
     user_temp: "用户临时文件"

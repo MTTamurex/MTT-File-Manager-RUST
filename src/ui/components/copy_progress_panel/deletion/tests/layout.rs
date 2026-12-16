@@ -131,10 +131,10 @@ fn confirmation_has_one_question_and_no_progress_or_redundant_summaries() {
         );
         for label in [
             t!("copy_engine.elapsed"),
-            t!("delete_engine.recycled_count"),
-            t!("delete_engine.permanent_count"),
+            t!("delete_engine.header_recycled", count = 0),
+            t!("delete_engine.header_permanent", count = 0),
             t!("delete_engine.awaiting_confirmation"),
-            t!("delete_engine.mode"),
+            t!("operation_ui.items", done = 0, total = 5),
         ] {
             assert!(!texts.iter().any(|text| text.value == label));
         }

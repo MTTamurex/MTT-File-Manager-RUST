@@ -14,6 +14,10 @@ impl DisplayNames {
     }
 
     pub fn snapshot(&mut self, paths: Vec<PathBuf>, now: Instant) -> Vec<PathBuf> {
+        // Preparation can span many frames. Start throttling at the first item.
+        if self.sampled.is_none() && paths.is_empty() {
+            return paths;
+        }
         if self
             .sampled
             .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_millis(300))

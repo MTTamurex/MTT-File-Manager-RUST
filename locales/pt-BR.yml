@@ -2012,10 +2012,6 @@ delete_engine:
   recycling: "Enviando para a Lixeira"
   permanent: "Exclusão permanente"
   recycle_bin: "Lixeira"
-  mode: "Modo:"
-  recycled_count: "Itens enviados à Lixeira"
-  permanent_count: "Itens excluídos definitivamente"
-  processing: "Processando…"
   cancelled: "Exclusão cancelada. Os itens já removidos não são restaurados."
   failed: "Erros de exclusão: %{count}. Alguns itens podem permanecer."
   interrupted: "Exclusão interrompida. Os itens já removidos não são restaurados."
@@ -2027,7 +2023,6 @@ delete_engine:
   recycle_confirm: "Enviar %{count} itens selecionados para a Lixeira?"
   empty_recycle_bin_confirm: "Excluir permanentemente os %{count} itens da Lixeira? Esta ação não pode ser desfeita."
   confirm_empty_recycle_bin: "Esvaziar Lixeira"
-  progress_count: "%{completed} de %{total} itens"
 move_engine:
   preparing: "Preparando movimentação…"
   moving: "Movendo arquivos"
@@ -2151,6 +2146,7 @@ cleanup:
   notify_done: "Limpeza concluída: %{size} liberados · %{skipped} itens ignorados"
   notify_done_recycled: "Limpeza concluída: %{size} movidos para a Lixeira · %{skipped} itens ignorados"
   notify_cancelled: "Limpeza cancelada: %{size} liberados antes de parar · %{skipped} itens não limpos"
+  notify_cancelled_recycled: "Limpeza cancelada: %{size} movidos para a Lixeira · %{skipped} itens não limpos"
   details_button: "Ver detalhes"
   category:
     user_temp: "Arquivos temporários do usuário"

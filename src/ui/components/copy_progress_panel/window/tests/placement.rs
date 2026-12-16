@@ -5,18 +5,6 @@ fn rect(ctx: &egui::Context) -> egui::Rect {
         .unwrap()
 }
 
-fn settle(
-    ctx: &egui::Context,
-    runtime: &CopyRuntime,
-    panel: &mut CopyPanelState,
-    size: egui::Vec2,
-) -> Vec<Text> {
-    for _ in 0..8 {
-        draw(ctx, runtime, panel, size);
-    }
-    draw(ctx, runtime, panel, size)
-}
-
 fn drag(
     ctx: &egui::Context,
     runtime: &CopyRuntime,

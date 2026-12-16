@@ -32,9 +32,13 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    /// Cancelling a transfer doesn't erase failures that already occurred.
-    pub(crate) fn has_error(&self) -> bool {
+    /// Cancelling an operation doesn't erase failures that already occurred.
+    pub(crate) fn has_error(&self, job: &CopyOperation) -> bool {
         self.kind == OutcomeKind::Failed
+            || job
+                .deletion
+                .as_ref()
+                .is_some_and(|d| d.failures.load(Ordering::Relaxed) > 0)
             || matches!(
                 self.message,
                 Some(OperationText::TransferFailures(_) | OperationText::TransferError(_))
@@ -114,15 +118,22 @@ impl CopyRuntime {
         self.start_delete_with_label(sources, permanently, None)
     }
 
-    pub(crate) fn start_cleanup(&self, label: String, permanently: bool) -> CopyJob {
+    pub(crate) fn start_cleanup(
+        &self,
+        label: OperationText,
+        permanently: bool,
+        total: usize,
+    ) -> CopyJob {
         let mut deletion = crate::infrastructure::delete_engine::DeleteProgress::new(permanently);
         deletion.is_cleanup = true;
+        // Publish the known total together with the job, before worker preparation.
+        deletion.total.store(total as u64, Ordering::Relaxed);
         self.start_operation(
             Vec::new(),
             PathBuf::new(),
             Some(deletion),
             false,
-            Some(OperationText::Plain(label)),
+            Some(label),
         )
     }
 

@@ -34,7 +34,7 @@ impl CopyIndicator {
         for (_, job) in jobs {
             if let Some(outcome) = job.outcome() {
                 result.finished += 1;
-                result.failed += usize::from(outcome.has_error());
+                result.failed += usize::from(outcome.has_error(&job));
                 continue;
             }
             result.active += 1;
@@ -76,7 +76,7 @@ impl CopyIndicator {
         if self.active > 0 {
             let progress = self
                 .fraction
-                .map(|fraction| format!("{:.0}%", fraction * 100.0))
+                .map(|fraction| super::format_percent(fraction.into()))
                 .unwrap_or_else(|| "…".into());
             t!(
                 "copy_engine.indicator_active",

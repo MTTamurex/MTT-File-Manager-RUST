@@ -13,7 +13,7 @@ pub(super) fn bar(ui: &mut Ui, value: Option<f32>, detail: &str) {
     ui.horizontal(|ui| {
         if let Some(value) = value {
             ui.label(
-                RichText::new(format!("{:.0}%", value * 100.))
+                RichText::new(super::format_percent(value.into()))
                     .size(size)
                     .strong(),
             );

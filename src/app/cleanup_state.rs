@@ -10,6 +10,7 @@ use crate::app::cleanup_selection::CleanupSelection;
 use crate::domain::cleanup::{
     CleanupCandidate, CleanupCategoryId, CleanupDeleteMode, CleanupPhase, CleanupRunSummary,
 };
+use crate::infrastructure::copy_engine::OperationText;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc::Receiver, Arc};
@@ -130,18 +131,20 @@ impl CleanupState {
         self.phase == CleanupPhase::Scanning
     }
 
-    /// Operations panel job title, e.g. "Clean up files — C:".
+    /// Operations panel title in the current language.
     pub fn title(&self) -> String {
+        self.operation_label().localized(&rust_i18n::locale())
+    }
+
+    /// Retained results can outlive the language selected when the run started.
+    pub(crate) fn operation_label(&self) -> OperationText {
         match self.drive_root.as_deref() {
-            Some(root) => {
-                let drive = root.to_string_lossy();
-                rust_i18n::t!(
-                    "cleanup.title_drive",
-                    drive = drive.trim_end_matches(['\\', '/'])
-                )
-                .to_string()
-            }
-            None => rust_i18n::t!("cleanup.title").to_string(),
+            Some(root) => OperationText::CleanupDrive(
+                root.to_string_lossy()
+                    .trim_end_matches(['\\', '/'])
+                    .to_owned(),
+            ),
+            None => OperationText::Key("cleanup.title"),
         }
     }
 
@@ -210,6 +213,22 @@ mod tests {
             size,
             is_dir: false,
             modified_unix: 0,
+        }
+    }
+
+    #[test]
+    fn retained_cleanup_label_keeps_the_drive_and_follows_the_display_language() {
+        let mut state = CleanupState::new();
+        state.drive_root = Some(r"C:\".into());
+        let label = state.operation_label();
+        assert_eq!(state.title(), label.localized(&rust_i18n::locale()));
+        state.reset();
+        assert_eq!(state.title(), rust_i18n::t!("cleanup.title"));
+        for locale in ["en", "pt-BR", "ru", "el", "zh-CN"] {
+            assert_eq!(
+                label.localized(locale),
+                rust_i18n::t!("cleanup.title_drive", locale = locale, drive = "C:")
+            );
         }
     }
 

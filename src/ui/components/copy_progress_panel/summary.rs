@@ -119,17 +119,13 @@ impl Summary {
         if self.files == 0 && self.total_files == 0 && self.folders_moved > 0 {
             return t!("move_engine.folders_moved", count = self.folders_moved).to_string();
         }
-        let progress = self
-            .fraction
-            .map(|fraction| format!("{:.0}%", fraction * 100.0))
-            .unwrap_or_else(|| {
-                if self.preparing {
-                    "…".into()
-                } else {
-                    "—".into()
-                }
-            });
-        let mut copy = progress;
+        let mut copy = self.fraction.map(super::format_percent).unwrap_or_else(|| {
+            if self.preparing {
+                "…".into()
+            } else {
+                "—".into()
+            }
+        });
         if self.total_files > 0 {
             copy.push_str(&format!(
                 " · {}",

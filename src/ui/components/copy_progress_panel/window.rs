@@ -33,7 +33,7 @@ fn decisions(
     panel.search_error_count = 0;
     for (id, job) in jobs {
         if let Some(outcome) = job.outcome() {
-            panel.search_error_count += usize::from(outcome.has_error());
+            panel.search_error_count += usize::from(outcome.has_error(job));
             continue;
         }
         if job.progress.is_cancelled() {
@@ -133,7 +133,7 @@ pub(super) fn show_with(
         }
         failed = jobs
             .iter()
-            .filter(|(_, job)| job.outcome().is_some_and(|o| o.has_error()))
+            .filter(|(_, job)| job.outcome().is_some_and(|o| o.has_error(job)))
             .cloned()
             .collect::<Vec<_>>();
         failed.as_slice()
@@ -141,7 +141,8 @@ pub(super) fn show_with(
         jobs
     };
     let screen = ctx.viewport_rect();
-    let compact_decision = waiting > 0 && screen.height() < 300.;
+    let prioritize_controls = waiting > 0 || (jobs.len() == 1 && jobs[0].1.deletion.is_some());
+    let compact = prioritize_controls && screen.height() < 300.;
     let width = 520.0f32.min((screen.width() - 24.0).max(180.0));
     let newest_operation = jobs.iter().map(|(id, _)| *id).max();
     let center_operation = panel.pending_initial_center
@@ -152,26 +153,29 @@ pub(super) fn show_with(
     let mut dismissed = Vec::new();
     let colors = theme::settings_colors(ctx);
     let multiple = jobs.len() > 1;
-    let cleanup_only = jobs.iter().all(|(_, job)| job.is_cleanup());
-    let heading = if cleanup_only {
-        None
-    } else if multiple && waiting > 0 {
-        Some(Heading {
+    let heading = if multiple && waiting > 0 {
+        Heading {
             title: format!("{} ({waiting})", t!("copy_engine.conflict_title")),
             icon: Icon::Warning,
             color: colors.warning,
-        })
+        }
     } else if multiple {
-        Some(Heading {
+        Heading {
             title: t!("operation_ui.panel", count = jobs.len()).into_owned(),
             icon: Icon::Layers,
             color: colors.icon,
-        })
+        }
     } else {
-        Some(Heading::operation(ctx, &jobs[0].1))
+        Heading::operation(ctx, &jobs[0].1)
     };
-    let mut window = egui::Window::new(heading.as_ref().map_or(WINDOW_ID, |h| h.title.as_str()))
+    let mut window = egui::Window::new(heading.title.as_str())
         .id(egui::Id::new(WINDOW_ID))
+        .frame(
+            egui::Frame::window(&ctx.global_style())
+                .fill(colors.sidebar)
+                .inner_margin(if compact { 6 } else { 12 })
+                .corner_radius(8.),
+        )
         .pivot(saved_pivot)
         .default_pos(screen.center())
         .default_width(width)
@@ -187,14 +191,6 @@ pub(super) fn show_with(
         // operation window participates in keyboard navigation above it.
         ctx.memory_mut(|memory| memory.set_modal_layer(search_layer));
         window = window.order(search_layer.order);
-    }
-    if !cleanup_only {
-        window = window.frame(
-            egui::Frame::window(&ctx.global_style())
-                .fill(colors.sidebar)
-                .inner_margin(if compact_decision { 6 } else { 12 })
-                .corner_radius(8.),
-        );
     }
     if center_operation {
         panel.last_centered_operation = newest_operation;
@@ -218,7 +214,7 @@ pub(super) fn show_with(
             .iter()
             .any(|(_, operation)| operation.outcome().is_none());
         let close_id = controls::close_id(active, jobs);
-        let (minimize, close) = controls::header(ui, heading.as_ref(), active, close_id, || {
+        let (minimize, close) = controls::header(ui, &heading, active, close_id, || {
             super::summary::Summary::from_jobs(jobs, panel).map(|s| s.label())
         });
         if close {
@@ -237,18 +233,16 @@ pub(super) fn show_with(
             panel.minimize();
             ctx.request_repaint();
         }
-        // Leave space for the warning and footer even if the cached window
-        // height came from a much smaller progress card.
-        let minimum = if compact_decision {
+        // Keep the decision or the single deletion's Cancel button in view
+        // even if a previous card left a much smaller cached window height.
+        let minimum = if compact {
             (screen.height() - 70.).clamp(64., 210.)
-        } else if waiting > 0 {
+        } else if prioritize_controls {
             (screen.height() - 88.).clamp(64., 210.)
         } else {
             64.
         };
-        if !cleanup_only {
-            super::presentation::reserve_scrollbar(ui);
-        }
+        super::presentation::reserve_scrollbar(ui);
         egui::ScrollArea::vertical()
             .min_scrolled_height(minimum)
             .max_height((screen.height() - 150.0).max(100.0).max(minimum))
@@ -258,12 +252,11 @@ pub(super) fn show_with(
                         ui.add_space(8.);
                     }
                     let reveal = reveal == Some(*id);
-                    let grouped = multiple && !operation.is_cleanup();
-                    let frame = if grouped {
+                    let frame = if multiple {
                         egui::Frame::new()
                             .fill(colors.card)
                             .corner_radius(7.)
-                            .inner_margin(if compact_decision {
+                            .inner_margin(if compact {
                                 egui::Margin::symmetric(6, 4)
                             } else {
                                 egui::Margin::same(12)
@@ -273,7 +266,7 @@ pub(super) fn show_with(
                         egui::Frame::NONE
                     };
                     let card = frame.show(ui, |ui| {
-                        if grouped {
+                        if multiple {
                             ui.set_min_width(ui.available_width());
                             ui.horizontal(|ui| Heading::operation(ctx, operation).show(ui, true));
                             ui.add_space(6.);

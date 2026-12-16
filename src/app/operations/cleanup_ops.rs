@@ -172,7 +172,7 @@ impl ImageViewerApp {
             items,
             permanent,
             cutoff_unix,
-            self.cleanup_state.title(),
+            self.cleanup_state.operation_label(),
             self.shell_op_hwnd(),
         );
         if self
@@ -272,16 +272,13 @@ impl ImageViewerApp {
 
         let size = crate::infrastructure::windows::formatting::format_size(summary.deleted_bytes);
         let skipped = summary.skipped.len();
-        let message = match (summary.aborted, summary.permanent) {
-            (true, _) => t!("cleanup.notify_cancelled", size = size, skipped = skipped),
-            (false, true) => t!("cleanup.notify_done", size = size, skipped = skipped),
-            (false, false) => t!(
-                "cleanup.notify_done_recycled",
-                size = size,
-                skipped = skipped
-            ),
-        }
-        .to_string();
+        let key = match (summary.aborted, summary.permanent) {
+            (true, true) => "cleanup.notify_cancelled",
+            (true, false) => "cleanup.notify_cancelled_recycled",
+            (false, true) => "cleanup.notify_done",
+            (false, false) => "cleanup.notify_done_recycled",
+        };
+        let message = t!(key, size = size, skipped = skipped).into_owned();
         let notification = if summary.aborted || skipped > 0 {
             AppNotification::warning(message)
         } else {
@@ -290,7 +287,7 @@ impl ImageViewerApp {
         self.notifications
             .push(notification.with_action(NotificationAction::ShowCleanupDetails));
         log::info!(
-            "[Cleanup] Run finished: deleted={} freed={size} skipped={skipped} aborted={} permanent={}",
+            "[Cleanup] Run finished: deleted={} size={size} skipped={skipped} aborted={} permanent={}",
             summary.deleted_count,
             summary.aborted,
             summary.permanent,

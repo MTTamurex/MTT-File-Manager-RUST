@@ -23,6 +23,7 @@ mod search_delete;
 mod shell_transfers;
 mod shortcuts;
 
+use crate::infrastructure::copy_engine::OperationText;
 use crate::infrastructure::diagnostic_logger::{diag_error, field_label};
 use crate::infrastructure::security::{
     classify_shell_namespace_path, sanitize_path_with_local_drive_fallback, sanitize_unc_path,
@@ -429,7 +430,7 @@ pub(crate) enum FileOperationRequest {
         /// Revalidation cutoff: items modified at/after this unix second are
         /// skipped as "changed since the scan".
         cutoff_unix: u64,
-        label: String,
+        label: OperationText,
         hwnd: SendHwnd,
     },
 }
@@ -541,7 +542,7 @@ impl FileOperationRequest {
         items: Vec<CleanupDeleteItem>,
         permanent: bool,
         cutoff_unix: u64,
-        label: String,
+        label: OperationText,
         hwnd: HWND,
     ) -> Self {
         Self::CleanupDelete {

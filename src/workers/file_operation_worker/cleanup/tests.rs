@@ -33,9 +33,9 @@ fn day_cutoff() -> u64 {
         .saturating_sub(24 * HOUR)
 }
 
-fn test_job(permanent: bool) -> (Arc<CopyRuntime>, CopyJob) {
+fn test_job(permanent: bool, total: usize) -> (Arc<CopyRuntime>, CopyJob) {
     let runtime = Arc::new(CopyRuntime::default());
-    let job = runtime.start_cleanup("cleanup".to_string(), permanent);
+    let job = runtime.start_cleanup(OperationText::Key("cleanup.title"), permanent, total);
     (runtime, job)
 }
 
@@ -101,7 +101,7 @@ fn backdate_folder(path: &Path, hours_ago: u64) {
 #[test]
 fn panicking_run_still_reports_completion() {
     let (sender, receiver) = std::sync::mpsc::channel();
-    let (_runtime, job) = test_job(true);
+    let (_runtime, job) = test_job(true, 1);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut outcome = RunOutcome::new(&sender, &job, true, HashMap::new());
         outcome.deleted(Path::new("file.txt"));
@@ -131,7 +131,7 @@ fn panicking_run_still_reports_completion() {
 fn failure_on_vanished_item_counts_as_deleted() {
     let (sender, receiver) = std::sync::mpsc::channel();
     let directory = tempfile::tempdir().expect("tempdir");
-    let (_runtime, job) = test_job(true);
+    let (_runtime, job) = test_job(true, 1);
     let mut outcome = RunOutcome::new(&sender, &job, true, HashMap::new());
     outcome.record_failure(
         &directory.path().join("ghost"),
@@ -141,7 +141,7 @@ fn failure_on_vanished_item_counts_as_deleted() {
     );
     assert_eq!(outcome.deleted_paths.len(), 1);
     assert!(outcome.failed.is_empty());
-    outcome.finish(false);
+    outcome.finish(&[]);
     drop(receiver);
 }
 
@@ -152,12 +152,13 @@ fn failure_on_folder_reports_remaining_bytes() {
     let folder = directory.path().join("folder");
     std::fs::create_dir(&folder).expect("create folder");
     std::fs::write(folder.join("left.bin"), vec![0_u8; 7]).expect("write");
-    let (_runtime, job) = test_job(true);
+    let (_runtime, job) = test_job(true, 1);
     let mut outcome = RunOutcome::new(&sender, &job, true, HashMap::new());
     outcome.record_failure(&folder, &folder, "in_use".to_string(), Some(100));
     assert_eq!(outcome.partial_remaining, vec![(folder.clone(), 7)]);
     assert_eq!(outcome.failed.len(), 1);
-    outcome.finish(false);
+    assert!(job_progress(&job).child_removed.load(Ordering::Relaxed));
+    outcome.finish(&[]);
 }
 
 #[test]
@@ -167,12 +168,12 @@ fn untouched_failed_folder_is_not_partial() {
     let folder = directory.path().join("folder");
     std::fs::create_dir(&folder).expect("create folder");
     std::fs::write(folder.join("left.bin"), vec![0_u8; 7]).expect("write");
-    let (_runtime, job) = test_job(false);
+    let (_runtime, job) = test_job(false, 1);
     let mut outcome = RunOutcome::new(&sender, &job, false, HashMap::new());
     outcome.record_failure(&folder, &folder, "not_recyclable".to_string(), Some(7));
     assert!(outcome.partial_remaining.is_empty());
     assert_eq!(outcome.failed.len(), 1);
-    outcome.finish(false);
+    outcome.finish(&[]);
 }
 
 #[test]
@@ -262,7 +263,7 @@ fn rejected_path_skips_only_that_item() {
         ],
         permanent: true,
         cutoff_unix: u64::MAX,
-        label: "cleanup".to_string(),
+        label: OperationText::Key("cleanup.title"),
         hwnd: SendHwnd(windows::Win32::Foundation::HWND::default()),
         result_sender: &sender,
         runtime: &runtime,
@@ -316,14 +317,46 @@ fn cancel_during_folder_revalidation_is_reported_as_cancelled() {
 
     assert!(matches!(
         evaluate_candidate(&folder, day_cutoff(), &|| true),
-        CandidateStatus::Stale("cancelled")
+        CandidateStatus::Cancelled
     ));
+    assert!(matches!(
+        evaluate_candidate(&old, day_cutoff(), &|| true),
+        CandidateStatus::Cancelled
+    ));
+}
+
+#[test]
+fn cancelling_the_last_item_keeps_it_pending_in_the_panel_and_in_the_report() {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let (_runtime, job) = test_job(false, 2);
+    let mut outcome = RunOutcome::new(&sender, &job, false, HashMap::new());
+    outcome.deleted(Path::new("first.tmp"));
+    outcome.finish(&[CleanupDeleteItem {
+        path: "last.tmp".into(),
+        size: 1,
+    }]);
+    assert_eq!(
+        job.operation.outcome().unwrap().kind,
+        OutcomeKind::Cancelled
+    );
+    let progress = job_progress(&job);
+    assert_eq!(progress.total.load(Ordering::Relaxed), 2);
+    assert_eq!(progress.recycled.load(Ordering::Relaxed), 1);
+    assert_eq!(progress.failures.load(Ordering::Relaxed), 0);
+    let Ok(FileOperationResult::CleanupDeleteCompleted {
+        failed, aborted, ..
+    }) = receiver.try_recv()
+    else {
+        panic!("expected cleanup completion");
+    };
+    assert!(aborted);
+    assert_eq!(failed, vec![("last.tmp".into(), "cancelled".into())]);
 }
 
 #[test]
 fn outcome_mirrors_counts_into_the_panel_job_and_totals_freed_bytes() {
     let (sender, receiver) = std::sync::mpsc::channel();
-    let (_runtime, job) = test_job(false);
+    let (_runtime, job) = test_job(false, 3);
     let sizes: HashMap<PathBuf, u64> = [
         (PathBuf::from("a.tmp"), 10),
         (PathBuf::from("b.tmp"), 5),
@@ -332,11 +365,10 @@ fn outcome_mirrors_counts_into_the_panel_job_and_totals_freed_bytes() {
     .into_iter()
     .collect();
     let mut outcome = RunOutcome::new(&sender, &job, false, sizes);
-    job_progress(&job).total.store(3, Ordering::Relaxed);
     outcome.deleted(Path::new("a.tmp"));
     outcome.skip(Path::new("b.tmp"), "in_use".to_string());
     outcome.gone(Path::new("c.tmp"));
-    outcome.finish(false);
+    outcome.finish(&[]);
 
     let progress = job_progress(&job);
     assert_eq!(progress.recycled.load(Ordering::Relaxed), 1);

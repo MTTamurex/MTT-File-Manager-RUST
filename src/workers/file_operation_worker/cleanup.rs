@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use super::{FileOperationResult, SendHwnd};
 use crate::domain::cleanup::CleanupRunSummary;
+use crate::infrastructure::cleanup_scan::{last_activity_unix, measure_directory};
 use crate::infrastructure::copy_engine::{
     CopyJob, CopyRuntime, OperationText, Outcome, OutcomeKind,
 };
@@ -43,13 +44,14 @@ pub(crate) struct CleanupDeleteContext<'a> {
     pub permanent: bool,
     pub cutoff_unix: u64,
     /// Title of the job in the operations panel (e.g. "Clean up files — C:").
-    pub label: String,
+    pub label: OperationText,
     pub hwnd: SendHwnd,
     pub result_sender: &'a std::sync::mpsc::Sender<FileOperationResult>,
     pub runtime: &'a Arc<CopyRuntime>,
 }
 
 enum CandidateStatus {
+    Cancelled,
     AlreadyGone,
     Stale(&'static str),
     /// Safe to delete. `folder_bytes` is the folder size measured during
@@ -62,29 +64,18 @@ enum CandidateStatus {
 pub(crate) fn handle_cleanup_delete(context: CleanupDeleteContext<'_>) {
     let job = context
         .runtime
-        .start_cleanup(context.label, context.permanent);
-    let operation = job.operation.clone();
-    let cancelled = || operation.progress.is_cancelled();
+        .start_cleanup(context.label, context.permanent, context.items.len());
+    let cancelled = || job.operation.progress.is_cancelled();
     let sizes: HashMap<PathBuf, u64> = context
         .items
         .iter()
         .map(|item| (item.path.clone(), item.size))
         .collect();
     let mut outcome = RunOutcome::new(context.result_sender, &job, context.permanent, sizes);
-    outcome
-        .progress()
-        .total
-        .store(context.items.len() as u64, Ordering::Relaxed);
-
-    for (index, item) in context.items.iter().enumerate() {
+    let mut pending = context.items.as_slice();
+    while let Some((item, rest)) = pending.split_first() {
         if cancelled() {
-            for remaining in &context.items[index..] {
-                outcome
-                    .failed
-                    .push((remaining.path.clone(), "cancelled".to_string()));
-            }
-            outcome.finish(true);
-            return;
+            break;
         }
         let path = &item.path;
         outcome.progress().set_current(Some(path));
@@ -98,6 +89,7 @@ pub(crate) fn handle_cleanup_delete(context: CleanupDeleteContext<'_>) {
             }
             Ok(safe_path) => {
                 match evaluate_candidate(&safe_path, context.cutoff_unix, &cancelled) {
+                    CandidateStatus::Cancelled => break,
                     CandidateStatus::AlreadyGone => outcome.gone(path),
                     CandidateStatus::Stale(reason) => outcome.skip(path, reason.to_string()),
                     CandidateStatus::Ready { folder_bytes } => {
@@ -111,9 +103,10 @@ pub(crate) fn handle_cleanup_delete(context: CleanupDeleteContext<'_>) {
                 }
             }
         }
+        pending = rest;
     }
 
-    outcome.finish(false);
+    outcome.finish(pending);
 }
 
 /// Deletes one revalidated item. Recycling never falls back to a silent
@@ -266,14 +259,22 @@ impl<'a> RunOutcome<'a> {
             if let Some(remaining) =
                 remaining_bytes(safe_path).filter(|remaining| *remaining < before)
             {
+                self.progress().child_removed.store(true, Ordering::Relaxed);
                 self.partial_remaining.push((path.to_path_buf(), remaining));
             }
         }
         self.skip(path, reason);
     }
 
-    fn finish(mut self, aborted: bool) {
-        self.send(aborted);
+    fn finish(mut self, pending: &[CleanupDeleteItem]) {
+        // The detailed report includes cancelled items, but the dashboard
+        // counts them as unprocessed, not as failed deletion attempts.
+        self.failed.extend(
+            pending
+                .iter()
+                .map(|item| (item.path.clone(), "cancelled".to_string())),
+        );
+        self.send(!pending.is_empty());
     }
 
     fn send(&mut self, aborted: bool) {
@@ -284,24 +285,17 @@ impl<'a> RunOutcome<'a> {
         self.progress().set_current(None);
         let freed_bytes = CleanupRunSummary::deleted_bytes_from(&self.deleted_paths, &self.sizes)
             + CleanupRunSummary::partial_bytes_from(&self.partial_remaining, &self.sizes);
-        let skipped = self.failed.len();
         let kind = if aborted {
             OutcomeKind::Cancelled
-        } else if skipped > 0 {
+        } else if !self.failed.is_empty() {
             OutcomeKind::Failed
         } else {
             OutcomeKind::Completed
         };
-        let message = match kind {
-            OutcomeKind::Completed => None,
-            OutcomeKind::Cancelled => Some(rust_i18n::t!("delete_engine.cancelled").to_string()),
-            OutcomeKind::Failed => {
-                Some(rust_i18n::t!("cleanup.panel_skipped", count = skipped).to_string())
-            }
-        };
+        // The shared result card localizes cancellation and skips from the counters.
         self.job.finish(Outcome {
             kind,
-            message: message.map(OperationText::Plain),
+            message: None,
         });
         let _ = self
             .sender
@@ -329,8 +323,7 @@ impl Drop for RunOutcome<'_> {
 /// Bytes still inside a folder after a failed delete; `None` when it cannot
 /// be fully measured (no partial credit is given then).
 fn remaining_bytes(dir: &Path) -> Option<u64> {
-    crate::infrastructure::cleanup_scan::measure_directory(dir, &|| false, u64::MAX)
-        .map(|(size, _)| size)
+    measure_directory(dir, &|| false, u64::MAX).map(|(size, _)| size)
 }
 
 /// Re-validates one scanned candidate at delete time.
@@ -339,36 +332,35 @@ fn evaluate_candidate(
     cutoff_unix: u64,
     cancelled: &dyn Fn() -> bool,
 ) -> CandidateStatus {
-    match std::fs::symlink_metadata(path) {
+    let status = match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => CandidateStatus::AlreadyGone,
         Err(error) => {
             log::debug!("[Cleanup] '{}' unavailable: {}", path.display(), error);
             CandidateStatus::Stale("unavailable")
         }
-        Ok(metadata) => {
+        Ok(metadata)
             if metadata.file_type().is_symlink()
-                || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-            {
-                return CandidateStatus::Stale("reparse_point");
-            }
-            if crate::infrastructure::cleanup_scan::last_activity_unix(&metadata) >= cutoff_unix {
-                return CandidateStatus::Stale("modified_since_scan");
-            }
-            if !metadata.is_dir() {
-                return CandidateStatus::Ready { folder_bytes: None };
-            }
-            match crate::infrastructure::cleanup_scan::measure_directory(
-                path,
-                cancelled,
-                cutoff_unix,
-            ) {
-                Some((size, _)) => CandidateStatus::Ready {
-                    folder_bytes: Some(size),
-                },
-                None if cancelled() => CandidateStatus::Stale("cancelled"),
-                None => CandidateStatus::Stale("content_unverified"),
-            }
+                || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 =>
+        {
+            CandidateStatus::Stale("reparse_point")
         }
+        Ok(metadata) if last_activity_unix(&metadata) >= cutoff_unix => {
+            CandidateStatus::Stale("modified_since_scan")
+        }
+        Ok(metadata) if !metadata.is_dir() => CandidateStatus::Ready { folder_bytes: None },
+        Ok(_) => match measure_directory(path, cancelled, cutoff_unix) {
+            Some((size, _)) => CandidateStatus::Ready {
+                folder_bytes: Some(size),
+            },
+            None => CandidateStatus::Stale("content_unverified"),
+        },
+    };
+    // Cancellation can arrive during metadata I/O or the last directory entry.
+    // Recheck before the caller hands the item to the shell.
+    if cancelled() {
+        CandidateStatus::Cancelled
+    } else {
+        status
     }
 }
 

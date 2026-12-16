@@ -50,11 +50,17 @@ pub(super) fn card(
         if total > 0 && counts.has_permanent && counts.has_recycle {
             ui.label(counts.label());
         }
+        if d.is_cleanup && failures > 0 {
+            let skipped = t!("operation_ui.skipped", count = failures);
+            ui.add(egui::Label::new(skipped).truncate());
+        }
     });
-    if failures > 0 {
+    if !d.is_cleanup && failures > 0 {
         ui.label(t!("delete_engine.failed", count = failures));
     }
-    ui.add_space(6.);
+    if ui.clip_rect().height() >= 210. {
+        ui.add_space(6.);
+    }
     paths(ui, job, selection);
     if let Some(path) = active.first() {
         item_row(
@@ -63,8 +69,17 @@ pub(super) fn card(
             path,
             selection.known_type(path),
         );
+    } else if d.is_cleanup {
+        // Reserve the current-item row while the first path is being prepared.
+        let height = ui.text_style_height(&egui::TextStyle::Body);
+        ui.allocate_space(egui::vec2(
+            0.,
+            height.max(ui.spacing().interact_size.y).max(16.),
+        ));
     }
-    footer(ui, |ui| progress::cancel(ui, job));
+    // Keep a pending click and keyboard focus across progress updates.
+    let controls = egui::UiBuilder::new().id(ui.make_persistent_id("deletion_progress_actions"));
+    ui.scope_builder(controls, |ui| footer(ui, |ui| progress::cancel(ui, job)));
     false
 }
 

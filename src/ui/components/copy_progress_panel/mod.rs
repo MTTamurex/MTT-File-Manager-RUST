@@ -1,6 +1,5 @@
 //! Non-modal MTT dashboard. Rendering never drives job execution or sampling.
 mod active_files;
-mod cleanup;
 mod conflicts;
 mod deletion;
 mod deletion_counts;
@@ -171,9 +170,6 @@ fn card_with_paths(
     visible: &[&crate::domain::file_entry::FileEntry],
     reveal: bool,
 ) -> bool {
-    if operation.is_cleanup() {
-        return cleanup::card(ui, operation, paths);
-    }
     let selection = presentation::Selection::new(metrics.selection.as_ref(), visible);
     if operation.deletion.is_some() {
         return deletion::card(ui, operation, paths, selection, reveal);
@@ -203,6 +199,16 @@ fn fraction(bytes: u64, total: u64, files: usize, total_files: usize, completed:
     } else {
         0.0
     }
+}
+
+fn format_percent(fraction: f64) -> String {
+    // Rounding must not show 100% while items are still pending.
+    let percent = if fraction < 1.0 {
+        (fraction * 100.).min(99.)
+    } else {
+        100.
+    };
+    format!("{percent:.0}%")
 }
 
 fn format_duration(duration: Duration) -> String {

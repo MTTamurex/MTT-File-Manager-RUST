@@ -6,6 +6,7 @@ use std::sync::Arc;
 pub enum OperationText {
     Plain(String),
     Key(&'static str),
+    CleanupDrive(String),
     TransferError(String),
     TransferFailures(Arc<[mtt_copy_engine::ItemFailure]>),
     RecycleBin {
@@ -23,6 +24,9 @@ impl OperationText {
         match self {
             Self::Plain(text) => text.clone(),
             Self::Key(key) => t!(*key, locale = locale).into_owned(),
+            Self::CleanupDrive(drive) => {
+                t!("cleanup.title_drive", locale = locale, drive = drive).into_owned()
+            }
             Self::TransferError(error) => {
                 let key = if moving {
                     "move_engine.failed_title"

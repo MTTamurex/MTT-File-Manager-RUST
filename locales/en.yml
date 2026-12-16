@@ -2012,10 +2012,6 @@ delete_engine:
   recycling: "Sending to Recycle Bin"
   permanent: "Permanent deletion"
   recycle_bin: "Recycle Bin"
-  mode: "Mode:"
-  recycled_count: "Items sent to Recycle Bin"
-  permanent_count: "Items permanently deleted"
-  processing: "Processing…"
   cancelled: "Deletion cancelled. Items already removed are not restored."
   failed: "Deletion errors: %{count}. Some items may remain."
   interrupted: "Deletion interrupted. Items already removed are not restored."
@@ -2027,7 +2023,6 @@ delete_engine:
   recycle_confirm: "Send %{count} selected items to the Recycle Bin?"
   empty_recycle_bin_confirm: "Permanently remove all %{count} items from the Recycle Bin? This cannot be undone."
   confirm_empty_recycle_bin: "Empty Recycle Bin"
-  progress_count: "%{completed} of %{total} items"
 move_engine:
   preparing: "Preparing move…"
   moving: "Moving files"
@@ -2151,6 +2146,7 @@ cleanup:
   notify_done: "Cleanup finished: %{size} freed · %{skipped} items skipped"
   notify_done_recycled: "Cleanup finished: %{size} moved to the Recycle Bin · %{skipped} items skipped"
   notify_cancelled: "Cleanup cancelled: %{size} freed before stopping · %{skipped} items not cleaned"
+  notify_cancelled_recycled: "Cleanup cancelled: %{size} moved to the Recycle Bin · %{skipped} items not cleaned"
   details_button: "View details"
   category:
     user_temp: "User temporary files"

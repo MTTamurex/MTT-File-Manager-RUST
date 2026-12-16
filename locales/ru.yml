@@ -2003,10 +2003,6 @@ delete_engine:
   recycling: "Перемещение в Корзину"
   permanent: "Безвозвратное удаление"
   recycle_bin: "Корзина"
-  mode: "Режим:"
-  recycled_count: "Объектов отправлено в корзину"
-  permanent_count: "Объектов удалено безвозвратно"
-  processing: "Обработка…"
   cancelled: "Удаление отменено. Уже удалённые объекты не восстанавливаются."
   failed: "Ошибок удаления: %{count}. Некоторые объекты могут остаться."
   interrupted: "Удаление прервано. Уже удалённые объекты не восстанавливаются."
@@ -2018,7 +2014,6 @@ delete_engine:
   recycle_confirm: "Отправить %{count} выбранных объектов в Корзину?"
   empty_recycle_bin_confirm: "Безвозвратно удалить все %{count} объектов из Корзины? Это действие нельзя отменить."
   confirm_empty_recycle_bin: "Очистить корзину"
-  progress_count: "%{completed} из %{total} объектов"
 move_engine:
   preparing: "Подготовка перемещения…"
   moving: "Перемещение файлов"
@@ -2142,6 +2137,7 @@ cleanup:
   notify_done: "Очистка завершена: освобождено %{size} · пропущено объектов: %{skipped}"
   notify_done_recycled: "Очистка завершена: в Корзину перемещено %{size} · пропущено объектов: %{skipped}"
   notify_cancelled: "Очистка отменена: до остановки освобождено %{size} · не очищено объектов: %{skipped}"
+  notify_cancelled_recycled: "Очистка отменена: в Корзину перемещено %{size} · не очищено объектов: %{skipped}"
   details_button: "Подробнее"
   category:
     user_temp: "Временные файлы пользователя"

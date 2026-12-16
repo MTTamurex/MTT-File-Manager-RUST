@@ -35,7 +35,12 @@ fn diagnostics(
         lines.push(t!(key, locale = locale).into_owned());
     }
     if failures > 0 {
-        lines.push(t!("delete_engine.failed", locale = locale, count = failures).into_owned());
+        let key = if job.is_cleanup() {
+            "cleanup.panel_skipped"
+        } else {
+            "delete_engine.failed"
+        };
+        lines.push(t!(key, locale = locale, count = failures).into_owned());
     }
     if retained > 0 {
         lines.push(t!("move_engine.retained", locale = locale, count = retained).into_owned());
@@ -169,9 +174,7 @@ pub(super) fn render(
     };
     let (id, tone) = match outcome.kind {
         OutcomeKind::Failed => (Icon::Close, colors.error),
-        OutcomeKind::Cancelled
-            if !processed && !outcome.has_error() && failures == 0 && skipped == 0 =>
-        {
+        OutcomeKind::Cancelled if !processed && !outcome.has_error(job) && skipped == 0 => {
             (Icon::Close, colors.secondary)
         }
         OutcomeKind::Cancelled => (Icon::Warning, colors.warning),
