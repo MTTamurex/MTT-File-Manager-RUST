@@ -149,7 +149,9 @@ fn classify_source(file: &str) -> &'static str {
         "ui/app/input.rs" => "ui_input",
         "ui/video_overlay.rs" => "video_overlay",
         "app/operations/message_handler/thumbnail_uploads.rs" => "thumbnail_uploads",
-        "infrastructure/onedrive/google_drive_status.rs" => "cloud_status",
+        "infrastructure/onedrive/google_drive_status.rs"
+        | "infrastructure/onedrive/status_cache.rs" => "cloud_status",
+        "infrastructure/organizer/watcher/supervisor.rs" => "organizer_watcher",
         "workers/global_search_worker.rs" => "global_search_worker",
         "app/update_state.rs" => "app_update",
         "workers/thumbnail/worker.rs" | "workers/thumbnail/worker/request_processing.rs" => {
@@ -223,6 +225,14 @@ mod tests {
             (
                 "src/infrastructure/onedrive/google_drive_status.rs",
                 "cloud_status",
+            ),
+            (
+                "src/infrastructure/onedrive/status_cache.rs",
+                "cloud_status",
+            ),
+            (
+                "src/infrastructure/organizer/watcher/supervisor.rs",
+                "organizer_watcher",
             ),
             (
                 "src/workers/global_search_worker.rs",

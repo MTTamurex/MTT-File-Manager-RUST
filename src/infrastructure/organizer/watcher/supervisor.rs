@@ -79,7 +79,6 @@ pub(super) fn reconcile_watcher(
             rules,
             runtime.event_sender.clone(),
             Arc::clone(&runtime.overflowed),
-            ui_ctx,
         );
         runtime.watcher = new_watcher;
         runtime.ready = ready;
@@ -95,14 +94,17 @@ pub(super) fn reconcile_watcher(
     }
 
     let mut recovered = Vec::new();
+    let mut status_changed = false;
     for rule in rules {
         let status = status_for_rule(rule, paused_rules, &runtime.registered_folders);
         let previous = reported_statuses.insert(rule.id, status);
         if previous != Some(status) {
-            let _ = event_sender.send(OrganizerEvent::Status {
-                rule_id: rule.id,
-                status,
-            });
+            status_changed |= event_sender
+                .send(OrganizerEvent::Status {
+                    rule_id: rule.id,
+                    status,
+                })
+                .is_ok();
         }
         if status == OrganizerRuleStatus::Active
             && previous.is_some_and(|previous| {
@@ -119,6 +121,10 @@ pub(super) fn reconcile_watcher(
         }
     }
     reported_statuses.retain(|rule_id, _| rules.iter().any(|rule| rule.id == *rule_id));
+    // Rule statuses are shown in the organizer settings.
+    if status_changed {
+        ui_ctx.request_repaint();
+    }
     recovered
 }
 
@@ -167,9 +173,9 @@ fn configure_watcher(
     rules: &[OrganizerRule],
     event_sender: SyncSender<notify::Result<notify::Event>>,
     watch_overflowed: Arc<AtomicBool>,
-    ui_ctx: &eframe::egui::Context,
 ) -> (Option<RemovalAwareWatcher>, bool, HashSet<String>) {
-    let ui_ctx = ui_ctx.clone();
+    // Events go to the organizer thread, which polls them on its own tick:
+    // nothing on screen changes until it acts on them, so the UI sleeps on.
     let Ok(mut watcher) = RemovalAwareWatcher::new(move |event| {
         if matches!(
             event_sender.try_send(event),
@@ -177,7 +183,6 @@ fn configure_watcher(
         ) {
             watch_overflowed.store(true, Ordering::Release);
         }
-        ui_ctx.request_repaint();
     }) else {
         log::error!("[ORGANIZER] Failed to create watcher");
         return (None, false, HashSet::new());
@@ -222,3 +227,6 @@ fn rule_watch_folders(rule: &OrganizerRule) -> impl Iterator<Item = &std::path::
     .into_iter()
     .flatten()
 }
+
+#[cfg(test)]
+mod tests;
