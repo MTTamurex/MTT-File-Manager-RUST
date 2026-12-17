@@ -333,7 +333,7 @@ pub struct IndexStatusInfo {
     pub service_executable_path: String,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct VolumeStatus {
     pub drive_letter: char,
     /// "scanning", "ready", "error"

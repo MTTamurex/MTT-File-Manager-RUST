@@ -18,6 +18,7 @@ const DEFAULT_TEXTURE_CACHE_ITEMS: usize = 64;
 mod folder_preview_rgba;
 #[cfg(test)]
 mod folder_preview_validity_tests;
+mod texture_byte_budget;
 const DEFAULT_FOLDER_PREVIEW_CACHE_ITEMS: usize = 192;
 const DEFAULT_RGBA_CACHE_ITEMS: usize = 32;
 const DEFAULT_MAX_CONCURRENT_LOADS: usize = 80;

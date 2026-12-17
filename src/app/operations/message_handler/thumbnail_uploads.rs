@@ -1132,7 +1132,7 @@ impl ImageViewerApp {
             );
         }
 
-        self.process_folder_preview_uploads(
+        let folder_previews_uploaded = self.process_folder_preview_uploads(
             ctx,
             is_performance_critical,
             is_video_playing,
@@ -1140,6 +1140,10 @@ impl ImageViewerApp {
             is_scrolling,
             eviction_visible.as_ref(),
         );
+        if received_any || folder_previews_uploaded {
+            self.cache_manager
+                .enforce_texture_byte_budgets(eviction_visible.as_ref());
+        }
         received_any
     }
 
@@ -1343,7 +1347,7 @@ impl ImageViewerApp {
         is_burst: bool,
         is_scrolling: bool,
         visible_paths: Option<&crate::ui::cache::FxHashSet<PathBuf>>,
-    ) {
+    ) -> bool {
         let use_conservative_policy = self.uses_conservative_folder_preview_policy();
 
         // When no file-thumbnail uploads are pending (cold folder navigation),
@@ -1426,6 +1430,7 @@ impl ImageViewerApp {
         {
             ctx.request_repaint();
         }
+        folder_uploads > 0
     }
 
     pub(super) fn is_folder_preview_result_relevant(&self, path: &PathBuf) -> bool {

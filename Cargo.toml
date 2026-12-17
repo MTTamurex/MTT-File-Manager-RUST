@@ -201,6 +201,7 @@ betteroffice-xlsx-raster = { path = "vendor/betteroffice-xlsx-raster" }
 betteroffice-docx-edit = { path = "vendor/betteroffice-docx-edit" }
 winit = { path = "vendor/winit" }
 egui-wgpu = { path = "vendor/egui-wgpu" }
+gpu-allocator = { path = "vendor/gpu-allocator" }
 
 [[bench]]
 name = "image_viewer_decode"

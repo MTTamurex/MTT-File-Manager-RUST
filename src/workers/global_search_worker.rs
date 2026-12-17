@@ -16,6 +16,7 @@ mod first_page_trace;
 mod page_fetch;
 mod routing;
 mod search_cancellation;
+mod status_delivery;
 mod total_count;
 pub use engine::SearchSource;
 pub(crate) use engine::{SearchEngine, ENGINE_PREFERENCE};
@@ -134,6 +135,8 @@ const STATUS_RETRY_COUNT: usize = 1;
 const MIN_QUERY_LEN_FOR_EXACT_TOTAL_COUNT: usize = 2;
 const ACTIVE_STATUS_POLL_MS: u64 = 250;
 const IDLE_STATUS_POLL_MS: u64 = 1_000;
+/// Matches the UI's own availability check while the service is offline.
+const OFFLINE_STATUS_POLL_MS: u64 = 5_000;
 
 fn is_transient_ipc_error(message: &str) -> bool {
     let m = message.to_ascii_lowercase();
@@ -174,6 +177,7 @@ fn volume_is_preparing_folder_sizes(volume: &VolumeStatus) -> bool {
 fn status_poll_interval(
     tracking_active: bool,
     service_available: bool,
+    consecutive_failures: u8,
     volumes: &[VolumeStatus],
 ) -> Option<std::time::Duration> {
     if !tracking_active {
@@ -181,7 +185,11 @@ fn status_poll_interval(
     }
 
     Some(
-        if !service_available
+        // Declared offline after repeated failures: polling fast would only
+        // repeat the failure. User actions still request a check at once.
+        if !service_available && consecutive_failures >= OFFLINE_FAILURE_THRESHOLD {
+            std::time::Duration::from_millis(OFFLINE_STATUS_POLL_MS)
+        } else if !service_available
             || (volumes.is_empty() && !crate::infrastructure::indexing_drives::indexes_nothing())
             || volumes.iter().any(|volume| {
                 volume_is_actively_scanning(volume) || volume_is_preparing_folder_sizes(volume)
@@ -242,15 +250,22 @@ fn refresh_indexing_drives() {
     }
 }
 
+/// What the worker last learned from the search service.
+#[derive(Default)]
+struct ServiceState {
+    available: bool,
+    total_indexed: u64,
+    volumes: Vec<VolumeStatus>,
+    executable_path: String,
+    consecutive_failures: u8,
+    last_sent: Option<status_delivery::StatusSnapshot>,
+}
+
 fn refresh_and_send_status(
     sender: &Sender<GlobalSearchResponse>,
     session_index: &mut crate::infrastructure::user_session_search::UserSessionSearchIndex,
-    last_known_available: &mut bool,
-    last_known_total_indexed: &mut u64,
-    last_known_status_volumes: &mut Vec<VolumeStatus>,
-    last_known_service_executable_path: &mut String,
-    consecutive_failures: &mut u8,
-) {
+    service: &mut ServiceState,
+) -> bool {
     let ping_ok = crate::infrastructure::global_search::ping();
     let mut status_ok: Option<IndexStatusInfo> = None;
     let mut last_error: Option<String> = None;
@@ -274,64 +289,90 @@ fn refresh_and_send_status(
         }
 
         if let Some(status) = status_ok {
-            if *last_known_service_executable_path != status.service_executable_path {
+            if service.executable_path != status.service_executable_path {
                 log::info!(
                     "[GLOBAL-SEARCH] Connected to service binary: {}",
                     status.service_executable_path
                 );
-                *last_known_service_executable_path = status.service_executable_path.clone();
+                service.executable_path = status.service_executable_path.clone();
             }
-            *last_known_available = true;
-            *last_known_total_indexed = status.total_files_indexed;
-            *last_known_status_volumes = status.volumes.clone();
-            *consecutive_failures = 0;
+            service.available = true;
+            service.total_indexed = status.total_files_indexed;
+            service.volumes = status.volumes.clone();
+            if service.consecutive_failures > 0 {
+                log::info!(
+                    "[GLOBAL-SEARCH] Service status available again after {} failed checks",
+                    service.consecutive_failures
+                );
+            }
+            service.consecutive_failures = 0;
             refresh_indexing_drives();
         } else {
-            *consecutive_failures = (*consecutive_failures).saturating_add(1);
+            service.consecutive_failures = service.consecutive_failures.saturating_add(1);
             let transient = last_error.as_deref().is_some_and(is_transient_ipc_error);
-            if !(transient && *last_known_available)
-                && *consecutive_failures >= OFFLINE_FAILURE_THRESHOLD
+            if !(transient && service.available)
+                && service.consecutive_failures >= OFFLINE_FAILURE_THRESHOLD
             {
-                *last_known_available = false;
+                service.available = false;
             }
             if let Some(error) = last_error.as_deref() {
-                log::warn!(
-                    "[GLOBAL-SEARCH] Service status refresh failed attempts={} consecutive_failures={} reason={}",
-                    STATUS_RETRY_COUNT,
-                    *consecutive_failures,
-                    error
-                );
+                if service.consecutive_failures == 1 {
+                    log::warn!(
+                        "[GLOBAL-SEARCH] Service status refresh failed attempts={} reason={}",
+                        STATUS_RETRY_COUNT,
+                        error
+                    );
+                } else {
+                    log::debug!(
+                        "[GLOBAL-SEARCH] Service status refresh failed consecutive_failures={} reason={}",
+                        service.consecutive_failures,
+                        error
+                    );
+                }
             }
         }
     } else {
-        *consecutive_failures = (*consecutive_failures).saturating_add(1);
-        if *consecutive_failures >= OFFLINE_FAILURE_THRESHOLD {
-            *last_known_available = false;
+        service.consecutive_failures = service.consecutive_failures.saturating_add(1);
+        if service.consecutive_failures >= OFFLINE_FAILURE_THRESHOLD {
+            service.available = false;
         }
-        log::warn!(
-            "[GLOBAL-SEARCH] Search service ping failed consecutive_failures={}",
-            *consecutive_failures
-        );
+        if service.consecutive_failures == 1 {
+            log::warn!("[GLOBAL-SEARCH] Search service ping failed");
+        } else {
+            log::debug!(
+                "[GLOBAL-SEARCH] Search service ping failed consecutive_failures={}",
+                service.consecutive_failures
+            );
+        }
     }
 
-    let service_volume_letters = service_volume_letters(last_known_status_volumes);
-    session_index.refresh(&service_volume_letters, *last_known_available, false);
+    let service_volume_letters = service_volume_letters(&service.volumes);
+    session_index.refresh(&service_volume_letters, service.available, false);
     let local_total = session_index.total_indexed();
-    let available = *last_known_available || session_index.has_indexed_items();
-    let total_indexed = *last_known_total_indexed;
-    let indexing_in_progress = last_known_status_volumes
-        .iter()
-        .any(volume_is_actively_scanning);
+    let available = service.available || session_index.has_indexed_items();
+    let total_indexed = service.total_indexed;
+    let indexing_in_progress = service.volumes.iter().any(volume_is_actively_scanning);
+    // While the service reports progress, every status is delivered: the
+    // indexing and folder-size notices also act on elapsed time.
+    let reporting_progress = service.available
+        && service.volumes.iter().any(|volume| {
+            volume_is_actively_scanning(volume) || volume_is_preparing_folder_sizes(volume)
+        });
 
-    let _ = sender.send(GlobalSearchResponse::Status {
-        available,
-        service_available: *last_known_available,
-        total_indexed,
-        session_total_indexed: local_total,
-        indexing_in_progress,
-        volumes: last_known_status_volumes.clone(),
-        session_volumes: session_index.volume_statuses(),
-    });
+    status_delivery::deliver(
+        sender,
+        &mut service.last_sent,
+        reporting_progress,
+        status_delivery::StatusSnapshot {
+            available,
+            service_available: service.available,
+            total_indexed,
+            session_total_indexed: local_total,
+            indexing_in_progress,
+            volumes: service.volumes.clone(),
+            session_volumes: session_index.volume_statuses(),
+        },
+    )
 }
 
 fn start_mtt_search_worker(
@@ -341,25 +382,13 @@ fn start_mtt_search_worker(
 ) {
     std::thread::spawn(move || {
         let total_count_sender = total_count::start_worker(sender.clone(), ctx.clone());
-        let mut last_known_available = false;
-        let mut last_known_total_indexed = 0u64;
-        let mut last_known_status_volumes = Vec::<VolumeStatus>::new();
-        let mut last_known_service_executable_path = String::new();
-        let mut consecutive_failures = 0u8;
+        let mut service = ServiceState::default();
         let mut status_tracking_active = false;
         let mut session_index =
             crate::infrastructure::user_session_search::UserSessionSearchIndex::new();
 
         // Prime status push at worker startup.
-        refresh_and_send_status(
-            &sender,
-            &mut session_index,
-            &mut last_known_available,
-            &mut last_known_total_indexed,
-            &mut last_known_status_volumes,
-            &mut last_known_service_executable_path,
-            &mut consecutive_failures,
-        );
+        refresh_and_send_status(&sender, &mut session_index, &mut service);
         ctx.request_repaint();
 
         // Next page of the current search, fetched unless the UI sends a
@@ -371,8 +400,9 @@ fn start_mtt_search_worker(
             } else {
                 match status_poll_interval(
                     status_tracking_active,
-                    last_known_available,
-                    &last_known_status_volumes,
+                    service.available,
+                    service.consecutive_failures,
+                    &service.volumes,
                 ) {
                     Some(timeout) => match receiver.recv_timeout(timeout) {
                         Ok(request) => Some(request),
@@ -402,6 +432,8 @@ fn start_mtt_search_worker(
             let mut latest_search = pending_prefetch.take();
             let mut pending_status_check = initial_request.is_none() && !prefetching;
             let mut next_tracking_state: Option<bool> = None;
+            // Whether the UI received something it needs a pass for.
+            let mut delivered = false;
 
             for request in initial_request.into_iter().chain(receiver.try_iter()) {
                 match request {
@@ -430,6 +462,7 @@ fn start_mtt_search_worker(
                             &request.cancelled,
                         );
                         let _ = request.reply.send(result);
+                        delivered = true;
                     }
                 }
             }
@@ -438,11 +471,15 @@ fn start_mtt_search_worker(
                 status_tracking_active = active;
                 if active {
                     pending_status_check = true;
+                    // A view that starts tracking may have reset its copy of
+                    // the status (e.g. the overlay clears its session count).
+                    service.last_sent = None;
                 }
             }
 
             // ── Search always takes priority over status checks ──────────
             if let Some(job) = latest_search.filter(|job| !job.cancellation.is_cancelled()) {
+                delivered = true;
                 let SearchJob {
                     query,
                     mode,
@@ -607,15 +644,7 @@ fn start_mtt_search_worker(
                         let transient = is_transient_ipc_error(&e);
                         if transient {
                             let _ = crate::infrastructure::global_search::warm_index();
-                            refresh_and_send_status(
-                                &sender,
-                                &mut session_index,
-                                &mut last_known_available,
-                                &mut last_known_total_indexed,
-                                &mut last_known_status_volumes,
-                                &mut last_known_service_executable_path,
-                                &mut consecutive_failures,
-                            );
+                            refresh_and_send_status(&sender, &mut session_index, &mut service);
                         }
                         if cancellation.is_cancelled() {
                             continue;
@@ -642,8 +671,8 @@ fn start_mtt_search_worker(
                                 continue;
                             }
                         };
-                        let can_use_local_only = !last_known_available
-                            && last_known_total_indexed == 0
+                        let can_use_local_only = !service.available
+                            && service.total_indexed == 0
                             && !local.items.is_empty();
 
                         if can_use_local_only {
@@ -699,18 +728,12 @@ fn start_mtt_search_worker(
                 // Don't cascade status check after search — keeps the worker responsive.
             } else if pending_status_check {
                 // Only process status check when no search is pending.
-                refresh_and_send_status(
-                    &sender,
-                    &mut session_index,
-                    &mut last_known_available,
-                    &mut last_known_total_indexed,
-                    &mut last_known_status_volumes,
-                    &mut last_known_service_executable_path,
-                    &mut consecutive_failures,
-                );
+                delivered = refresh_and_send_status(&sender, &mut session_index, &mut service);
             }
 
-            ctx.request_repaint();
+            if delivered {
+                ctx.request_repaint();
+            }
         }
     });
 }
@@ -718,6 +741,28 @@ fn start_mtt_search_worker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_service_is_polled_at_the_ui_cadence() {
+        assert_eq!(
+            status_poll_interval(false, false, OFFLINE_FAILURE_THRESHOLD, &[]),
+            None,
+            "no polling without tracking"
+        );
+        assert_eq!(
+            status_poll_interval(true, false, OFFLINE_FAILURE_THRESHOLD, &[]),
+            Some(std::time::Duration::from_millis(OFFLINE_STATUS_POLL_MS))
+        );
+    }
+
+    #[test]
+    fn unconfirmed_service_is_still_polled_fast() {
+        // Before the failure threshold the service may just be starting.
+        assert_eq!(
+            status_poll_interval(true, false, OFFLINE_FAILURE_THRESHOLD - 1, &[]),
+            Some(std::time::Duration::from_millis(ACTIVE_STATUS_POLL_MS))
+        );
+    }
 
     #[test]
     fn single_character_queries_use_global_service_without_exact_total_count() {

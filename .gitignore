@@ -109,6 +109,10 @@ coverage/
 !/vendor/egui-wgpu/**
 /vendor/egui-wgpu/Cargo.lock
 /vendor/egui-wgpu/target/
+!/vendor/gpu-allocator/
+!/vendor/gpu-allocator/**
+/vendor/gpu-allocator/Cargo.lock
+/vendor/gpu-allocator/target/
 
 # ============================================
 # Other Project-Specific Files
