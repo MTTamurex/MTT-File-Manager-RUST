@@ -1,4 +1,4 @@
-use crate::app::tab_preferences::{NewTabLocation, TabPreferences};
+use crate::app::tab_preferences::{ArchiveOpenMode, NewTabLocation, TabPreferences};
 use crate::ui::components::settings_ui::{self, SettingRow, SettingsIcon};
 use eframe::egui;
 use rust_i18n::t;
@@ -55,9 +55,37 @@ pub fn render_activate_row(ui: &mut egui::Ui, prefs: &mut TabPreferences) -> boo
 }
 
 pub fn render_archives_row(ui: &mut egui::Ui, prefs: &mut TabPreferences) -> bool {
-    SettingRow::new(&t!("settings.archives_in_new_tab"))
+    let choices = [
+        (
+            ArchiveOpenMode::CurrentTab,
+            t!("settings.archive_open_current_tab"),
+        ),
+        (ArchiveOpenMode::NewTab, t!("settings.archive_open_new_tab")),
+        (
+            ArchiveOpenMode::DefaultApp,
+            t!("settings.archive_open_default_app"),
+        ),
+    ];
+    SettingRow::new(&t!("settings.archive_open_mode"))
         .icon(SettingsIcon::Archive)
-        .toggle(ui, &mut prefs.archives_in_new_tab)
+        .description(&t!("settings.archive_open_mode_description"))
+        .show(ui, |ui| {
+            let mut changed = false;
+            let selected = choices
+                .iter()
+                .find(|(value, _)| *value == prefs.archive_open)
+                .unwrap();
+            egui::ComboBox::from_id_salt("archive_open_mode")
+                .selected_text(selected.1.as_ref())
+                .show_ui(ui, |ui| {
+                    for (value, label) in &choices {
+                        changed |= ui
+                            .selectable_value(&mut prefs.archive_open, *value, label.as_ref())
+                            .changed();
+                    }
+                });
+            changed
+        })
 }
 
 #[cfg(test)]

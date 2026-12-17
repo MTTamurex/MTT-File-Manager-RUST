@@ -62,6 +62,11 @@ impl ImageViewerApp {
                         "[RECYCLE] Failed to register Shell change notifications: {error:?}"
                     );
                 }
+                if let Err(error) =
+                    crate::infrastructure::windows::association_changes::register(hwnd)
+                {
+                    log::warn!("[ICONS] Failed to register association notifications: {error:?}");
+                }
 
                 // Create the invisible proxy window used as owner for Shell
                 // file-operation dialogs so the Shell cannot disable the app's

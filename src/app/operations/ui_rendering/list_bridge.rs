@@ -327,7 +327,7 @@ impl ImageViewerApp {
                         let selected_path = selected.path.clone();
                         if selected.is_dir {
                             let target = selected_path.to_string_lossy();
-                            self.activate_location(target.as_ref());
+                            self.open_location_explicitly(target.as_ref());
                             return; // Exit early after navigation
                         } else {
                             open_with_shell(self, &selected_path);
@@ -735,7 +735,7 @@ impl ImageViewerApp {
                                 true,
                             );
                         } else {
-                            self.activate_location(&path.to_string_lossy());
+                            self.open_location_explicitly(&path.to_string_lossy());
                         }
                     }
                 }

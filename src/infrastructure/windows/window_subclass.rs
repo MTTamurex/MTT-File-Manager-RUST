@@ -307,6 +307,7 @@ extern "system" fn borderless_subclass_proc(
 ) -> LRESULT {
     if msg == WM_NCDESTROY {
         crate::infrastructure::windows::recycle_bin::unregister_change_notifications();
+        super::association_changes::unregister();
         super::system_tray::coordinator::shutdown(hwnd);
         IS_IN_SIZE_MOVE.store(false, Ordering::SeqCst);
         SIZE_MOVE_STARTED.store(false, Ordering::SeqCst);
@@ -379,6 +380,11 @@ extern "system" fn borderless_subclass_proc(
 
     if msg == crate::infrastructure::windows::recycle_bin::CHANGE_MESSAGE {
         crate::infrastructure::windows::recycle_bin::handle_change_message(wparam, lparam);
+        return LRESULT(0);
+    }
+
+    if msg == super::association_changes::CHANGE_MESSAGE {
+        super::association_changes::handle_change_message(wparam, lparam);
         return LRESULT(0);
     }
 

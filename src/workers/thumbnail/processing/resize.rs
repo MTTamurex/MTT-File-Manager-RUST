@@ -26,6 +26,9 @@ pub fn resize_to_bucket(
     resized.unwrap_or((source, width, height))
 }
 
+/// RGBA pixels with their width and height.
+pub(crate) type SizedRgba = (Vec<u8>, u32, u32);
+
 /// Keep the original allocation for the disk writer even when the UI needs
 /// a smaller bucket. A missing second buffer means the source is reusable.
 pub(crate) fn resize_preserving_source(
@@ -33,7 +36,7 @@ pub(crate) fn resize_preserving_source(
     width: u32,
     height: u32,
     max_dim: u32,
-) -> (Vec<u8>, Option<(Vec<u8>, u32, u32)>) {
+) -> (Vec<u8>, Option<SizedRgba>) {
     // If already small enough, return as-is
     if width <= max_dim && height <= max_dim {
         return (rgba_data, None);

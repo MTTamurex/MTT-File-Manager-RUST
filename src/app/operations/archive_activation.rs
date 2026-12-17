@@ -3,6 +3,13 @@
 use crate::app::{dual_panel::ActivePanel, ImageViewerApp};
 use eframe::egui;
 
+/// What a resolved archive file does once the probe confirms it is a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArchiveIntent {
+    NewTab,
+    DefaultApp,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ActivationSource {
     outer_tab: usize,
@@ -35,14 +42,20 @@ mod tests {
         for panel in [ActivePanel::Left, ActivePanel::Right] {
             let origin = source(panel);
             let path = archive.to_string_lossy().into_owned();
-            resolve_in_background(ctx.clone(), origin.clone(), path.clone())
-                .join()
-                .unwrap();
+            resolve_in_background(
+                ctx.clone(),
+                origin.clone(),
+                path.clone(),
+                ArchiveIntent::DefaultApp,
+            )
+            .join()
+            .unwrap();
             let results = take_results(&ctx, false);
             assert_eq!(results.len(), 1);
             assert_eq!(results[0].source, origin);
             assert_eq!(results[0].path, path);
             assert!(results[0].is_file);
+            assert_eq!(results[0].intent, ArchiveIntent::DefaultApp);
             assert!(take_results(&ctx, false).is_empty());
         }
     }
@@ -57,6 +70,7 @@ mod tests {
                     source: origin.clone(),
                     path: r"D:\Documents\archive.zip".into(),
                     is_file: true,
+                    intent: ArchiveIntent::NewTab,
                 });
         });
         assert!(take_results(&ctx, true).is_empty());
@@ -84,6 +98,7 @@ mod tests {
                 ctx.clone(),
                 source(ActivePanel::Right),
                 path.to_string_lossy().into_owned(),
+                ArchiveIntent::NewTab,
             )
             .join()
             .unwrap();
@@ -99,6 +114,7 @@ struct ResolvedActivation {
     source: ActivationSource,
     path: String,
     is_file: bool,
+    intent: ArchiveIntent,
 }
 
 fn results_id() -> egui::Id {
@@ -122,6 +138,7 @@ fn resolve_in_background(
     ctx: egui::Context,
     source: ActivationSource,
     path: String,
+    intent: ArchiveIntent,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let is_file = std::path::Path::new(&path).is_file();
@@ -131,6 +148,7 @@ fn resolve_in_background(
                     source,
                     path,
                     is_file,
+                    intent,
                 });
         });
         ctx.request_repaint();
@@ -153,7 +171,28 @@ impl ImageViewerApp {
         }
     }
 
+    /// Opens a location the user explicitly asked to open (double-click,
+    /// Enter, "Open"). Archives honor the "open with the default app" mode;
+    /// navigation-only paths (Miller single click) use `activate_location`.
+    pub(crate) fn open_location_explicitly(&mut self, path: &str) {
+        let destination = self.resolve_network_location_path(std::path::Path::new(path));
+        let destination = destination.to_string_lossy();
+        if self
+            .tab_preferences
+            .opens_archives_externally(destination.as_ref())
+        {
+            self.queue_archive_resolution(destination.as_ref(), ArchiveIntent::DefaultApp);
+        } else {
+            // `activate_location` resolves network locations itself.
+            self.activate_location(path);
+        }
+    }
+
     pub(super) fn queue_archive_activation(&self, path: &str) {
+        self.queue_archive_resolution(path, ArchiveIntent::NewTab);
+    }
+
+    fn queue_archive_resolution(&self, path: &str, intent: ArchiveIntent) {
         let panel = if self.in_inactive_panel_context {
             self.dual_panel_active.other()
         } else {
@@ -161,7 +200,7 @@ impl ImageViewerApp {
         };
         let source =
             self.archive_activation_source(panel, self.navigation_state.current_path.clone());
-        let _ = resolve_in_background(self.ui_ctx.clone(), source, path.to_owned());
+        let _ = resolve_in_background(self.ui_ctx.clone(), source, path.to_owned(), intent);
     }
 
     /// Called after both panes finish rendering, outside temporary panel swaps.
@@ -182,7 +221,9 @@ impl ImageViewerApp {
             if result.source != self.archive_activation_source(panel, current_path) {
                 continue; // The user navigated or changed tabs while the probe was pending.
             }
-            if result.is_file {
+            if result.is_file && result.intent == ArchiveIntent::DefaultApp {
+                self.open_with_shell_guarded(std::path::Path::new(&result.path));
+            } else if result.is_file {
                 if self.panel_path_is_pinned(panel) {
                     self.open_pinned_destination(panel, &result.path);
                 } else {

@@ -347,6 +347,13 @@ impl IconLoader {
         self.sync_icon_budget_calls = 0;
     }
 
+    /// Drops file and file-type icons, which follow file associations. Drive,
+    /// computer and folder icons do not, so they stay.
+    pub fn clear_file_icons(&mut self) {
+        self.icon_cache.clear();
+        self.extension_cache.clear();
+    }
+
     /// Schedules drive icons for refresh without dropping the textures currently on screen.
     pub fn refresh_drive_icons(&mut self) {
         self.stale_drive_icons.clear();

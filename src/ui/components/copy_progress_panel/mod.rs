@@ -220,14 +220,14 @@ fn format_duration(duration: Duration) -> String {
     if seconds >= 3600 {
         parts.push(format!("{} {}", seconds / 3600, t!("operation_ui.hour")));
     }
-    if seconds / 60 % 60 != 0 {
+    if !(seconds / 60).is_multiple_of(60) {
         parts.push(format!(
             "{} {}",
             seconds / 60 % 60,
             t!("operation_ui.minute")
         ));
     }
-    if seconds % 60 != 0 || seconds == 0 {
+    if !seconds.is_multiple_of(60) || seconds == 0 {
         parts.push(format!("{} {}", seconds % 60, t!("operation_ui.second")));
     }
     parts.join(" ")

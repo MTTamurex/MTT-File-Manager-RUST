@@ -131,14 +131,14 @@ pub(super) fn apply_ancestor_interactions(
                                 false,
                             );
                         }
+                        let target = entry.path.to_string_lossy();
                         if ui.input(|input| input.modifiers.ctrl) {
-                            crate::ui::new_tab_request::queue(
-                                ui.ctx(),
-                                &entry.path.to_string_lossy(),
-                                true,
-                            );
+                            crate::ui::new_tab_request::queue(ui.ctx(), &target, true);
+                        } else if app.tab_preferences.opens_archives_externally(&target) {
+                            // Only queues a background probe: safe mid-render.
+                            app.open_location_explicitly(&target);
                         } else {
-                            *pending_nav = Some(entry.path.to_string_lossy().to_string());
+                            *pending_nav = Some(target.into_owned());
                         }
                     } else {
                         if rename_committed_on_click_away {

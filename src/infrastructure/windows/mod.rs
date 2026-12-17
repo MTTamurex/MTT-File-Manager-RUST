@@ -3,6 +3,7 @@
 
 pub mod app_instances;
 pub mod app_theme;
+pub mod association_changes;
 pub mod bitlocker;
 pub mod bitmap_conversion;
 pub mod codec_registry;
@@ -37,6 +38,7 @@ pub(crate) mod network_drive_dialog;
 pub(crate) mod network_location_wizard;
 pub mod network_locations;
 pub mod network_shares;
+pub mod open_with_default;
 pub mod open_with_icons;
 pub mod outbound_file_drag;
 pub mod owned_handle;

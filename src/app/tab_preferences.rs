@@ -44,11 +44,39 @@ impl NewTabLocation {
     }
 }
 
+/// What an explicit open (double-click, Enter, "Open") does with an archive file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ArchiveOpenMode {
+    #[default]
+    CurrentTab,
+    NewTab,
+    DefaultApp,
+}
+
+impl ArchiveOpenMode {
+    pub fn from_preference(value: &str) -> Option<Self> {
+        match value {
+            "current_tab" => Some(Self::CurrentTab),
+            "new_tab" => Some(Self::NewTab),
+            "default_app" => Some(Self::DefaultApp),
+            _ => None,
+        }
+    }
+
+    pub fn preference_value(self) -> &'static str {
+        match self {
+            Self::CurrentTab => "current_tab",
+            Self::NewTab => "new_tab",
+            Self::DefaultApp => "default_app",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct TabPreferences {
     pub location: NewTabLocation,
     pub custom_path: String,
-    pub archives_in_new_tab: bool,
+    pub archive_open: ArchiveOpenMode,
     pub activate_new_tabs: bool,
 }
 
@@ -57,7 +85,7 @@ impl Default for TabPreferences {
         Self {
             location: NewTabLocation::default(),
             custom_path: String::new(),
-            archives_in_new_tab: false,
+            archive_open: ArchiveOpenMode::default(),
             activate_new_tabs: true,
         }
     }
@@ -70,7 +98,32 @@ impl TabPreferences {
 
     /// A candidate only: physical file classification happens off the UI thread.
     pub fn archive_activation_candidate(&self, path: &str) -> bool {
-        self.archives_in_new_tab && crate::domain::file_entry::is_archive_extension(path)
+        self.archive_open == ArchiveOpenMode::NewTab
+            && crate::domain::file_entry::is_archive_extension(path)
+    }
+
+    /// A candidate only, like `archive_activation_candidate`.
+    pub fn opens_archives_externally(&self, path: &str) -> bool {
+        self.archive_open == ArchiveOpenMode::DefaultApp
+            && crate::domain::file_entry::is_archive_extension(path)
+    }
+
+    fn load_archive_open(prefs: &HashMap<String, String>) -> ArchiveOpenMode {
+        if let Some(mode) = prefs
+            .get("archive_open_mode")
+            .and_then(|value| ArchiveOpenMode::from_preference(value))
+        {
+            return mode;
+        }
+        // Profiles saved before the selector kept only the new-tab toggle.
+        if prefs
+            .get("archives_in_new_tab")
+            .is_some_and(|v| v == "true")
+        {
+            ArchiveOpenMode::NewTab
+        } else {
+            ArchiveOpenMode::CurrentTab
+        }
     }
 
     pub fn load(prefs: &HashMap<String, String>) -> Self {
@@ -85,9 +138,7 @@ impl TabPreferences {
                 .get("new_tab_custom_path")
                 .cloned()
                 .unwrap_or_default(),
-            archives_in_new_tab: prefs
-                .get("archives_in_new_tab")
-                .is_some_and(|v| v == "true"),
+            archive_open: Self::load_archive_open(prefs),
             activate_new_tabs: prefs.get("activate_new_tabs").is_none_or(|v| v != "false"),
         }
     }
@@ -134,9 +185,52 @@ mod tests {
     fn archive_candidates_do_not_require_filesystem_access() {
         let mut prefs = TabPreferences::default();
         assert!(!prefs.archive_activation_candidate(r"\\server\share\sample.ZIP"));
-        prefs.archives_in_new_tab = true;
+        assert!(!prefs.opens_archives_externally(r"\\server\share\sample.ZIP"));
+        prefs.archive_open = ArchiveOpenMode::NewTab;
         assert!(prefs.archive_activation_candidate(r"\\server\share\sample.ZIP"));
+        assert!(!prefs.opens_archives_externally(r"\\server\share\sample.ZIP"));
         assert!(!prefs.archive_activation_candidate(r"\\server\share\sample.zip\inner"));
         assert!(!prefs.archive_activation_candidate("file.txt"));
+        prefs.archive_open = ArchiveOpenMode::DefaultApp;
+        assert!(prefs.opens_archives_externally(r"\\server\share\sample.7Z"));
+        assert!(!prefs.archive_activation_candidate(r"\\server\share\sample.7Z"));
+        assert!(!prefs.opens_archives_externally("file.txt"));
+    }
+
+    #[test]
+    fn archive_mode_round_trips_and_migrates_the_legacy_toggle() {
+        for mode in [
+            ArchiveOpenMode::CurrentTab,
+            ArchiveOpenMode::NewTab,
+            ArchiveOpenMode::DefaultApp,
+        ] {
+            assert_eq!(
+                ArchiveOpenMode::from_preference(mode.preference_value()),
+                Some(mode)
+            );
+        }
+        let load = |entries: &[(&str, &str)]| {
+            let prefs = entries
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect();
+            TabPreferences::load(&prefs).archive_open
+        };
+        assert_eq!(load(&[]), ArchiveOpenMode::CurrentTab);
+        assert_eq!(
+            load(&[("archives_in_new_tab", "true")]),
+            ArchiveOpenMode::NewTab
+        );
+        assert_eq!(
+            load(&[
+                ("archives_in_new_tab", "true"),
+                ("archive_open_mode", "default_app")
+            ]),
+            ArchiveOpenMode::DefaultApp
+        );
+        assert_eq!(
+            load(&[("archive_open_mode", "invalid")]),
+            ArchiveOpenMode::CurrentTab
+        );
     }
 }

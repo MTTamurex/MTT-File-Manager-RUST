@@ -26,6 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::infrastructure::prioritized_receiver::{receive_prioritized, PrioritizedReceive};
+use crate::infrastructure::windows::open_with_default as default_file_open;
 
 pub const OPEN_WITH_PARENT_ID: i32 = -201;
 pub const OPEN_WITH_DIALOG_ID: i32 = -202;
@@ -417,11 +418,32 @@ fn enumerate_associations(extension: &str) -> Result<Vec<IAssocHandler>, String>
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
-    let mut handlers = enumerate_for_filter(&extension_wide, true)?;
+    let handlers = enumerate_for_filter(&extension_wide, true)?;
     if handlers.is_empty() {
-        handlers = enumerate_for_filter(&extension_wide, false)?;
+        return enumerate_for_filter(&extension_wide, false);
     }
-    Ok(handlers)
+    let Some(default) = default_file_open::default_executable(&extension_wide) else {
+        return Ok(handlers);
+    };
+    let is_default = |handler: &IAssocHandler| {
+        handler_executable(handler)
+            .is_some_and(|path| default_file_open::same_executable(&path, &default))
+    };
+    Ok(default_file_open::with_default_first(
+        handlers,
+        is_default,
+        || {
+            enumerate_for_filter(&extension_wide, false)
+                .ok()?
+                .into_iter()
+                .find(|handler| is_default(handler))
+        },
+    ))
+}
+
+fn handler_executable(handler: &IAssocHandler) -> Option<PathBuf> {
+    let value = unsafe { handler.GetName().ok()? };
+    take_com_string(value, MAX_HANDLER_PATH_UNITS).map(PathBuf::from)
 }
 
 fn enumerate_for_filter(
@@ -556,9 +578,7 @@ fn open_with_icon_loop(
                 free_com_string(path);
                 None
             };
-            let executable = unsafe { handler.GetName().ok() }
-                .and_then(|value| take_com_string(value, MAX_HANDLER_PATH_UNITS))
-                .map(PathBuf::from);
+            let executable = handler_executable(&handler);
             let icon = crate::infrastructure::windows::open_with_icons::extract_handler_icon(
                 resource.as_ref(),
                 executable.as_deref(),

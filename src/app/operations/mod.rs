@@ -23,6 +23,7 @@
 //! - `trait_impls`: Implementation of UI traits for App
 
 mod archive_activation;
+mod association_icons;
 mod batch_rename_selection;
 mod bulk_thumbnail_scan;
 pub mod cleanup_ops;

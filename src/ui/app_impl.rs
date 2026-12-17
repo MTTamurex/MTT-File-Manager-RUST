@@ -177,6 +177,7 @@ impl ImageViewerApp {
         }
 
         self.poll_recycle_bin_notifications(ctx);
+        self.poll_association_changes();
         self.poll_system_theme(ctx);
 
         // Cleanup scan results (worker → UI channel); runs in both branches.

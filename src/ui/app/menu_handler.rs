@@ -601,8 +601,15 @@ pub fn handle_context_menu(app: &mut ImageViewerApp, ctx: &egui::Context) {
                             let target = path.to_string_lossy();
                             let target = target.into_owned();
                             let origin_panel = context_menu.origin_panel_is_left;
+                            // "Open in MTT" always browses; plain "Open" honors
+                            // the archive opening preference.
+                            let explicit_open = id == -20;
                             run_in_context_panel(app, origin_panel, move |app| {
-                                app.activate_location(&target);
+                                if explicit_open {
+                                    app.open_location_explicitly(&target);
+                                } else {
+                                    app.activate_location(&target);
+                                }
                             });
                         } else {
                             app.open_with_shell_guarded(&path);

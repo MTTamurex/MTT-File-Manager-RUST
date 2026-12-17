@@ -141,7 +141,18 @@ pub(in crate::app) fn spawn_icon_worker(
                     crate::infrastructure::io_priority::IOPriority::Interactive,
                 );
 
+                let mut association_generation =
+                    crate::infrastructure::windows::association_changes::generation();
                 while let Ok((path, req_generation, icon_size, request_id)) = icon_req_rx.recv() {
+                    // A changed default app changes extension icons. Keys carry
+                    // the generation too: another worker may still store an icon
+                    // it extracted before the change, after this clear.
+                    let current_association =
+                        crate::infrastructure::windows::association_changes::generation();
+                    if current_association != association_generation {
+                        association_generation = current_association;
+                        ext_cache.clear();
+                    }
 
                     // Drop requests for panels that are no longer visible.
                     // usize::MAX = pre-warm requests (always process).
@@ -208,7 +219,7 @@ pub(in crate::app) fn spawn_icon_worker(
                         let sized_dot_ext = if ext_str.is_empty() {
                             String::new()
                         } else {
-                            format!(".{}_{}", ext_str, size_suffix)
+                            format!(".{}_{}@{}", ext_str, size_suffix, current_association)
                         };
                         if let Some(cached) = ext_cache
                             .get(&sized_dot_ext)

@@ -180,7 +180,11 @@ pub fn hicon_to_rgba(
             DI_NORMAL,
         );
 
-        let buffer = std::slice::from_raw_parts(dib_bits as *const u8, width * height * 4).to_vec();
+        let mut buffer =
+            std::slice::from_raw_parts(dib_bits as *const u8, width * height * 4).to_vec();
+        if draw_result.is_ok() && has_no_alpha(&buffer) {
+            apply_mask_alpha(screen_dc, icon_info.hbmMask, &mut buffer, width, height);
+        }
 
         let _ = SelectObject(mem_dc, previous_bitmap);
         let _ = DeleteObject(dib.into());
@@ -197,12 +201,71 @@ pub fn hicon_to_rgba(
         }
 
         // BGRA → RGBA conversion
-        let mut buffer = buffer;
         for pixel in buffer.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
 
         Ok((buffer, width as u32, height as u32))
+    }
+}
+
+fn has_no_alpha(buffer: &[u8]) -> bool {
+    buffer.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 0)
+}
+
+/// Legacy icons (4/8/24-bit, no alpha channel) draw with every alpha byte at
+/// zero, which egui shows as a fully transparent texture. Their transparency
+/// lives in the AND mask instead: a set bit is transparent, a clear bit opaque.
+/// For monochrome icons the mask is twice as tall; its top half is the AND mask.
+///
+/// # Safety
+/// `mask` must be a live bitmap; it is only read.
+unsafe fn apply_mask_alpha(dc: HDC, mask: HBITMAP, buffer: &mut [u8], width: usize, height: usize) {
+    let mut mask_info = BITMAP::default();
+    GetObjectW(
+        mask.into(),
+        std::mem::size_of::<BITMAP>() as i32,
+        Some(&mut mask_info as *mut _ as *mut _),
+    );
+    let mask_height = mask_info.bmHeight.unsigned_abs() as usize;
+    if mask_info.bmWidth as usize != width || mask_height < height {
+        return;
+    }
+
+    let mut mask_pixels = vec![0u8; width * mask_height * 4];
+    let mut bi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width as i32,
+            biHeight: -(mask_height as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let lines = GetDIBits(
+        dc,
+        mask,
+        0,
+        mask_height as u32,
+        Some(mask_pixels.as_mut_ptr() as *mut _),
+        &mut bi,
+        DIB_RGB_COLORS,
+    );
+    if lines as usize != mask_height {
+        return;
+    }
+
+    let and_mask = &mask_pixels[..width * height * 4];
+    for (pixel, mask_pixel) in buffer
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(and_mask.as_chunks::<4>().0)
+    {
+        pixel[3] = if mask_pixel[0] == 0 { 255 } else { 0 };
     }
 }
 
@@ -222,4 +285,70 @@ pub fn create_error_placeholder() -> (Vec<u8>, u32, u32) {
     }
 
     (buffer, 256, 256)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 16×16 icon with no alpha channel whose left half is masked out.
+    fn legacy_icon() -> HICON {
+        const SIZE: i32 = 16;
+        // 1 bpp rows are WORD-aligned: 2 bytes per 16-pixel row.
+        let mask_bits: Vec<u8> = (0..SIZE).flat_map(|_| [0xFF, 0x00]).collect();
+        unsafe {
+            let screen_dc = GetDC(None);
+            let color = CreateCompatibleBitmap(screen_dc, SIZE, SIZE);
+            let mem_dc = CreateCompatibleDC(Some(screen_dc));
+            let previous = SelectObject(mem_dc, color.into());
+            let brush = CreateSolidBrush(windows::Win32::Foundation::COLORREF(0x0000_80FF));
+            let rect = windows::Win32::Foundation::RECT {
+                left: 0,
+                top: 0,
+                right: SIZE,
+                bottom: SIZE,
+            };
+            FillRect(mem_dc, &rect, brush);
+            // Masked pixels must be black in the XOR image to stay transparent.
+            let black = CreateSolidBrush(windows::Win32::Foundation::COLORREF(0));
+            let left = windows::Win32::Foundation::RECT {
+                right: SIZE / 2,
+                ..rect
+            };
+            FillRect(mem_dc, &left, black);
+            SelectObject(mem_dc, previous);
+            let _ = DeleteDC(mem_dc);
+            ReleaseDC(None, screen_dc);
+            let _ = DeleteObject(brush.into());
+            let _ = DeleteObject(black.into());
+
+            let mask = CreateBitmap(SIZE, SIZE, 1, 1, Some(mask_bits.as_ptr() as *const _));
+            let info = ICONINFO {
+                fIcon: true.into(),
+                hbmMask: mask,
+                hbmColor: color,
+                ..Default::default()
+            };
+            let icon = CreateIconIndirect(&info).expect("legacy icon");
+            let _ = DeleteObject(color.into());
+            let _ = DeleteObject(mask.into());
+            icon
+        }
+    }
+
+    #[test]
+    fn legacy_icons_take_their_transparency_from_the_and_mask() {
+        let icon = legacy_icon();
+        let result = hicon_to_rgba(icon);
+        unsafe {
+            let _ = DestroyIcon(icon);
+        }
+        let (pixels, width, height) = result.expect("conversion");
+        assert_eq!((width, height), (16, 16));
+        for (index, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+            let x = index % 16;
+            let expected = if x < 8 { 0 } else { 255 };
+            assert_eq!(pixel[3], expected, "pixel {index}");
+        }
+    }
 }

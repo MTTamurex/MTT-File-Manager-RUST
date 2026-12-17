@@ -69,6 +69,13 @@ pub(crate) fn notify_volume_removed(letter: char) {
     }
 }
 
+/// Wakes the UI loop for a Shell event the window subclass received.
+pub(crate) fn request_ui_repaint() {
+    if let Some(ctx) = EGUI_CONTEXT.get() {
+        ctx.request_repaint();
+    }
+}
+
 /// Signals that a volume changed state without a device arrival/removal
 /// (e.g. a BitLocker unlock), so drive lists and Shell icons get refreshed.
 pub(crate) fn notify_volume_state_changed() {

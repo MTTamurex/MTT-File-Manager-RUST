@@ -168,8 +168,11 @@ impl ImageViewerApp {
             self.auto_expand_folder_tree.to_string(),
         ));
         prefs.push((
-            "archives_in_new_tab",
-            self.tab_preferences.archives_in_new_tab.to_string(),
+            "archive_open_mode",
+            self.tab_preferences
+                .archive_open
+                .preference_value()
+                .to_owned(),
         ));
         prefs.push((
             "activate_new_tabs",

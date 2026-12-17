@@ -78,9 +78,10 @@ fn move_scrollbars_follow_the_current_selection_and_viewport_and_clear_the_butto
             }
             let nodes = draw().platform_output.accesskit_update.unwrap().nodes;
             let bounds = |role| {
-                nodes.iter().filter_map(move |(_, node)| {
-                    (node.role() == role).then(|| node.bounds().unwrap())
-                })
+                nodes
+                    .iter()
+                    .filter(move |(_, node)| node.role() == role)
+                    .map(|(_, node)| node.bounds().unwrap())
             };
             assert_eq!(
                 bounds(Role::ScrollBar).count(),
