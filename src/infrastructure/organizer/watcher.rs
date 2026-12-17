@@ -117,9 +117,16 @@ pub(super) fn run_organizer(
                 Err(error) => {
                     watcher_runtime.ready = false;
                     watcher_runtime.next_retry = Instant::now();
-                    let _ = event_sender.send(OrganizerEvent::Error {
-                        message: error.to_string(),
-                    });
+                    // The error is shown to the user; raw watcher events no
+                    // longer wake the UI, so this send has to.
+                    if event_sender
+                        .send(OrganizerEvent::Error {
+                            message: error.to_string(),
+                        })
+                        .is_ok()
+                    {
+                        ui_ctx.request_repaint();
+                    }
                 }
             }
         }
