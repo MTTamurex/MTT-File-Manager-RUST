@@ -4,6 +4,8 @@ use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+const MAX_MARKDOWN_PREVIEW_HEIGHT: f32 = 480.0;
+
 #[derive(Clone)]
 struct MarkdownCacheState {
     path: std::path::PathBuf,
@@ -60,20 +62,17 @@ pub(super) fn render_markdown_preview(ui: &mut egui::Ui, file: &FileEntry) {
     super::text_preview::render_content_header(
         ui,
         file,
-        rust_i18n::t!("preview.markdown_content").to_string(),
+        crate::ui::components::settings_ui::SettingsIcon::Document,
+        &rust_i18n::t!("preview.markdown_content"),
     );
 
     let content = match super::text_preview::load_markdown(ui.ctx(), file, ui.visuals().dark_mode) {
         super::text_preview::PreviewContentStatus::Loading => {
-            ui.add(egui::Spinner::new());
-            ui.label(rust_i18n::t!("preview.content_loading").to_string());
+            super::text_preview::render_status(ui, true);
             return;
         }
         super::text_preview::PreviewContentStatus::Failed => {
-            ui.colored_label(
-                egui::Color32::from_rgb(232, 17, 35),
-                rust_i18n::t!("preview.content_unavailable").to_string(),
-            );
+            super::text_preview::render_status(ui, false);
             return;
         }
         super::text_preview::PreviewContentStatus::Ready(content) => content,
@@ -81,25 +80,22 @@ pub(super) fn render_markdown_preview(ui: &mut egui::Ui, file: &FileEntry) {
 
     let id = egui::Id::new("detail_markdown_scroll").with(&file.path);
     let cache = cache_for(ui, file, &content.text);
-    egui::ScrollArea::both()
-        .id_salt(id)
-        .max_height(480.0)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            let mut cache = cache
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let max_image_width = Some(ui.available_width().max(1.0) as usize);
-            show_markdown(ui, &mut cache, &content.text, max_image_width);
-        });
+    super::inspector::preview_frame::well(ui, |ui| {
+        egui::ScrollArea::both()
+            .id_salt(id)
+            .max_height(MAX_MARKDOWN_PREVIEW_HEIGHT.min(super::preview_height_limit(ui.ctx())))
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                let mut cache = cache
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let max_image_width = Some(ui.available_width().max(1.0) as usize);
+                show_markdown(ui, &mut cache, &content.text, max_image_width);
+            });
+    });
 
     if content.truncated {
-        ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new(rust_i18n::t!("preview.text_partial").to_string())
-                .small()
-                .color(egui::Color32::GRAY),
-        );
+        super::text_preview::render_partial_note(ui);
     }
 }
 

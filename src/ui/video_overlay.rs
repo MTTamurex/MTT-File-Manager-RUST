@@ -72,6 +72,21 @@ pub fn without_shadow_if_needed<R>(
     result
 }
 
+/// Hover tooltip with `text` that stays visible over the native video surface.
+pub(crate) fn hover_text(response: &egui::Response, text: &str) {
+    let ctx = &response.ctx;
+    let tooltip_id = egui::Tooltip::next_tooltip_id(ctx, response.id);
+    let tooltip = without_shadow_if_needed(ctx, tooltip_id, || {
+        egui::Tooltip::for_enabled(response).show(|ui| {
+            ui.set_max_width(ui.spacing().tooltip_width);
+            ui.label(text);
+        })
+    });
+    if let Some(tooltip) = tooltip {
+        register_rect(ctx, tooltip_id, tooltip.response.rect);
+    }
+}
+
 pub fn register_rect(ctx: &egui::Context, popup_id: egui::Id, rect: egui::Rect) {
     if !rect.is_positive() {
         return;

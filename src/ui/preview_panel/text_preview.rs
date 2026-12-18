@@ -1,5 +1,9 @@
+use super::inspector::link::link;
+use super::inspector::preview_frame;
+use super::inspector::section::title_row_with;
 use super::text_syntax::{build_highlight_job, plain_text_job, preview_extension};
 use crate::text_viewer::encoding::decode_text;
+use crate::ui::components::settings_ui::SettingsIcon;
 use crossbeam_channel::{bounded, Receiver, Sender};
 use eframe::egui;
 use std::fs::File;
@@ -8,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 pub(super) const MAX_TEXT_PREVIEW_BYTES: usize = 256 * 1024;
+const MAX_TEXT_PREVIEW_HEIGHT: f32 = 420.0;
 
 pub(super) struct TextContent {
     pub text: Arc<String>,
@@ -215,23 +220,46 @@ pub(super) fn render_text_preview(ui: &mut egui::Ui, file: &crate::domain::file_
     render(ui, file, true);
 }
 
+/// Title row of a text or Markdown preview, with the full text viewer link.
 pub(super) fn render_content_header(
     ui: &mut egui::Ui,
     file: &crate::domain::file_entry::FileEntry,
-    title: String,
+    icon: SettingsIcon,
+    title: &str,
 ) {
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(title).strong());
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if crate::text_viewer::is_text_path(&file.path)
-                && ui
-                    .small_button(rust_i18n::t!("preview.open_text_viewer").to_string())
-                    .clicked()
-            {
-                crate::text_viewer::open_text_viewer(file.path.clone());
-            }
-        });
+    title_row_with(ui, icon, title, |ui| {
+        if crate::text_viewer::is_text_path(&file.path)
+            && link(
+                ui,
+                &rust_i18n::t!("preview.open_text_viewer"),
+                Some(SettingsIcon::ExternalLink),
+            )
+            .clicked()
+        {
+            crate::text_viewer::open_text_viewer(file.path.clone());
+        }
     });
+}
+
+/// Loading and failure states inside the preview surface.
+pub(super) fn render_status(ui: &mut egui::Ui, loading: bool) {
+    let text = if loading {
+        rust_i18n::t!("preview.content_loading")
+    } else {
+        rust_i18n::t!("preview.content_unavailable")
+    };
+    preview_frame::well(ui, |ui| preview_frame::status(ui, &text, loading));
+}
+
+/// "Showing only the first 256 KiB." under a truncated preview.
+pub(super) fn render_partial_note(ui: &mut egui::Ui) {
+    ui.add_space(4.0);
+    let color = super::inspector::style::colors(ui.ctx()).secondary;
+    ui.label(
+        egui::RichText::new(rust_i18n::t!("preview.text_partial").to_string())
+            .small()
+            .color(color),
+    );
 }
 
 pub(super) fn load_markdown(
@@ -244,7 +272,12 @@ pub(super) fn load_markdown(
 
 fn render(ui: &mut egui::Ui, file: &crate::domain::file_entry::FileEntry, highlight: bool) {
     let dark_mode = ui.visuals().dark_mode;
-    render_content_header(ui, file, rust_i18n::t!("preview.text_content").to_string());
+    render_content_header(
+        ui,
+        file,
+        SettingsIcon::Code,
+        &rust_i18n::t!("preview.text_content"),
+    );
 
     match load_preview(
         ui.ctx(),
@@ -254,52 +287,30 @@ fn render(ui: &mut egui::Ui, file: &crate::domain::file_entry::FileEntry, highli
         dark_mode,
         highlight,
     ) {
-        PreviewContentStatus::Loading => {
-            ui.add(egui::Spinner::new());
-            ui.label(rust_i18n::t!("preview.content_loading").to_string());
-        }
-        PreviewContentStatus::Failed => {
-            ui.colored_label(
-                egui::Color32::from_rgb(232, 17, 35),
-                rust_i18n::t!("preview.content_unavailable").to_string(),
-            );
-        }
+        PreviewContentStatus::Loading => render_status(ui, true),
+        PreviewContentStatus::Failed => render_status(ui, false),
         PreviewContentStatus::Ready(content) => {
-            render_content(ui, &content, dark_mode, &file.path);
+            render_content(ui, &content, &file.path);
         }
     }
 }
 
-fn render_content(ui: &mut egui::Ui, content: &TextContent, dark_mode: bool, path: &Path) {
-    let background = if dark_mode {
-        egui::Color32::from_rgb(24, 24, 24)
-    } else {
-        egui::Color32::WHITE
-    };
-    egui::Frame::NONE
-        .fill(background)
-        .inner_margin(egui::Margin::same(8))
-        .corner_radius(4.0)
-        .show(ui, |ui| {
-            egui::ScrollArea::both()
-                .id_salt(("detail_text_content", path))
-                .max_height(420.0)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::Label::new(Arc::clone(&content.layout))
-                            .extend()
-                            .selectable(true),
-                    );
-                });
-        });
+fn render_content(ui: &mut egui::Ui, content: &TextContent, path: &Path) {
+    preview_frame::well(ui, |ui| {
+        egui::ScrollArea::both()
+            .id_salt(("detail_text_content", path))
+            .max_height(MAX_TEXT_PREVIEW_HEIGHT.min(super::preview_height_limit(ui.ctx())))
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.add(
+                    egui::Label::new(Arc::clone(&content.layout))
+                        .extend()
+                        .selectable(true),
+                );
+            });
+    });
     if content.truncated {
-        ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new(rust_i18n::t!("preview.text_partial").to_string())
-                .small()
-                .color(egui::Color32::GRAY),
-        );
+        render_partial_note(ui);
     }
 }
 

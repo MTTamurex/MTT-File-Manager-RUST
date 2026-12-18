@@ -49,6 +49,7 @@ settings_icons! {
     Clock => "clock", "\u{f20f}"; // time-line
     Clipboard => "paste", "\u{eb91}"; // clipboard-line
     Close => "close", "\u{eb99}"; // close-line
+    Code => "file_code", "\u{ecd1}"; // file-code-line
     Columns => "view_columns", "\u{ee8d}"; // layout-column-line
     Copy => "copy", "\u{ecd5}"; // file-copy-line
     Cpu => "cpu", "\u{ebf0}"; // cpu-line
@@ -115,6 +116,8 @@ settings_icons! {
     Transfer => "transfer", "\u{ea62}"; // arrow-left-right-line
     Up => "nav_up", "\u{ea78}"; // arrow-up-line
     Video => "videos", "\u{f282}"; // video-line
+    VolumeHigh => "vol_high", "\u{f2a2}"; // volume-up-line
+    VolumeMute => "vol_mute", "\u{f29e}"; // volume-mute-line
     Warning => "warning", "\u{ea21}"; // alert-line
     Zap => "zap", "\u{ed3d}"; // flashlight-line
     ZoomIn => "zoom_in", "\u{f2db}"; // zoom-in-line
@@ -206,16 +209,7 @@ pub fn icon_toggle_button(
     const SIZE: f32 = 26.0;
     let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(SIZE), egui::Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let tooltip_id = egui::Tooltip::next_tooltip_id(ui.ctx(), response.id);
-    let tooltip = video_overlay::without_shadow_if_needed(ui.ctx(), tooltip_id, || {
-        egui::Tooltip::for_enabled(&response).show(|ui| {
-            ui.set_max_width(ui.spacing().tooltip_width);
-            ui.label(label);
-        })
-    });
-    if let Some(tooltip) = tooltip {
-        video_overlay::register_rect(ui.ctx(), tooltip_id, tooltip.response.rect);
-    }
+    video_overlay::hover_text(&response, label);
     if ui.is_rect_visible(rect) {
         let colors = theme::settings_colors(ui.ctx());
         let active = response.hovered() || response.has_focus();

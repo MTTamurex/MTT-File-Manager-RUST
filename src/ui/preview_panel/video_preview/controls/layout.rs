@@ -1,5 +1,7 @@
-// Three 26-point buttons, explicit spaces (2 + 2 + 4), and six item gaps.
-const BASIC_FIXED_WIDTH: f32 = 3.0 * 26.0 + 8.0;
+use crate::ui::components::settings_ui::ToolButton;
+
+// Play, mute and "open in a window" buttons; item gaps are added by callers.
+const BASIC_FIXED_WIDTH: f32 = 3.0 * ToolButton::ICON_BUTTON_WIDTH;
 const VOLUME_SLIDER_WIDTH: f32 = 70.0;
 
 pub(super) fn docked_volume_slider_width(width: f32, spacing: f32) -> f32 {
@@ -39,13 +41,11 @@ mod tests {
     #[test]
     fn rendered_controls_do_not_expand_narrow_layout_at_different_scales() {
         use crate::ui::components::MediaPreview;
-        use crate::ui::svg_icons::SvgIconManager;
         use eframe::egui;
 
         for scale in [1.0, 1.25, 1.5, 2.0] {
-            let ctx = egui::Context::default();
+            let ctx = crate::ui::components::settings_ui::context_with_icon_font();
             ctx.set_pixels_per_point(scale);
-            let mut icons = SvgIconManager::new();
             let mut preview = MediaPreview::Error(String::new());
             for width in [190.0, 210.0, 226.0, 400.0, 210.0] {
                 let _ = ctx.run_ui(Default::default(), |ui| {
@@ -55,7 +55,6 @@ mod tests {
                             ui,
                             &mut preview,
                             width,
-                            &mut icons,
                             false,
                             3600.0,
                             36000.0,

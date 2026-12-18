@@ -67,7 +67,8 @@ pub(super) fn render_svg_preview(
     ui: &mut egui::Ui,
     file: &FileEntry,
     svg_manager: &mut SvgIconManager,
-) {
+    regenerate: bool,
+) -> Option<crate::ui::preview_panel::actions::PreviewPanelAction> {
     let id = egui::Id::new("detail_svg_preview_state");
     let ctx = ui.ctx().clone();
     let mut state = ctx.data_mut(|data| {
@@ -110,26 +111,37 @@ pub(super) fn render_svg_preview(
         }
     }
 
-    super::image_preview::render_centered_preview(ui, |ui| {
-        ui.label(egui::RichText::new(rust_i18n::t!("preview.svg_content").to_string()).strong());
-        if let Some(texture) = &state.texture {
-            let _ = render_texture_with_overlay(ui, file, texture, svg_manager);
-        } else if state.failed {
-            ui.colored_label(
-                egui::Color32::from_rgb(232, 17, 35),
-                rust_i18n::t!("preview.content_unavailable").to_string(),
-            );
-        } else {
-            ui.add(egui::Spinner::new());
-            ui.label(rust_i18n::t!("preview.content_loading").to_string());
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(50));
-        }
-    });
+    use crate::ui::preview_panel::inspector::preview_frame;
+    let (action, ()) = preview_frame::show(
+        ui,
+        crate::ui::components::settings_ui::SettingsIcon::Image,
+        &rust_i18n::t!("preview.svg_content"),
+        |ui| {
+            if regenerate {
+                preview_frame::regenerate_button(ui, &file.path)
+            } else {
+                None
+            }
+        },
+        |ui| {
+            super::image_preview::render_centered_preview(ui, |ui| {
+                if let Some(texture) = &state.texture {
+                    let _ = render_texture_with_overlay(ui, file, texture, svg_manager);
+                } else if state.failed {
+                    preview_frame::status(ui, &rust_i18n::t!("preview.content_unavailable"), false);
+                } else {
+                    preview_frame::status(ui, &rust_i18n::t!("preview.content_loading"), true);
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(50));
+                }
+            });
+        },
+    );
 
     ui.ctx().data_mut(|data| {
         data.insert_temp(id, state);
     });
+    action
 }
 
 fn rasterize(path: &std::path::Path) -> Result<egui::ColorImage, String> {
@@ -243,7 +255,7 @@ mod tests {
 
     #[test]
     fn completed_svg_upload_does_not_reenter_the_context_lock() {
-        let ctx = egui::Context::default();
+        let ctx = crate::ui::components::settings_ui::context_with_icon_font();
         let file = FileEntry::from_path(PathBuf::from("drawing.svg"), false);
         let (reply, receiver) = bounded(1);
         reply
@@ -264,7 +276,7 @@ mod tests {
         });
         let mut svg_manager = SvgIconManager::new();
         let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
-            render_svg_preview(ui, &file, &mut svg_manager);
+            let _ = render_svg_preview(ui, &file, &mut svg_manager, false);
         });
         assert!(ctx.data(|data| data
             .get_temp::<SvgPanelState>(id)

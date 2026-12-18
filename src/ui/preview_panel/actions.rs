@@ -1,8 +1,8 @@
+use eframe::egui;
 use std::path::PathBuf;
 
 pub enum PreviewPanelAction {
     RefreshThumbnail(PathBuf),
-    LoadFolderPreview(PathBuf),
     CalculateFolderSize(PathBuf),
     RequestPlay(PathBuf),
     VolumeChanged(f32),
@@ -22,3 +22,25 @@ pub enum PreviewPanelAction {
 }
 
 pub const PREVIEW_MAX_HEIGHT: f32 = 240.0;
+
+fn preview_height_limit_id() -> egui::Id {
+    egui::Id::new("details_preview_height_limit")
+}
+
+/// Height the panel gives its preview this frame (about half of what is
+/// visible); set by the panel before it draws the preview.
+pub(super) fn set_preview_height_limit(ctx: &egui::Context, limit: f32) {
+    ctx.data_mut(|data| data.insert_temp(preview_height_limit_id(), limit));
+}
+
+/// Tallest an image, poster, PDF page or player may be in the panel now.
+pub fn preview_max_height(ctx: &egui::Context) -> f32 {
+    PREVIEW_MAX_HEIGHT.min(preview_height_limit(ctx))
+}
+
+/// The panel's height limit for previews; previews with their own taller
+/// maximum (text, Markdown, the video player) also stay within it.
+pub fn preview_height_limit(ctx: &egui::Context) -> f32 {
+    ctx.data(|data| data.get_temp::<f32>(preview_height_limit_id()))
+        .unwrap_or(f32::INFINITY)
+}

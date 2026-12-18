@@ -17,7 +17,10 @@ impl MpvPreview {
             ui.available_size()
         } else {
             let available = ui.available_size();
-            let preview_height = (available.x * 0.6).min(300.0);
+            // The details panel keeps its preview to part of its height.
+            let preview_height = (available.x * 0.6)
+                .min(300.0)
+                .min(crate::ui::preview_panel::preview_height_limit(ui.ctx()));
             egui::vec2(available.x, preview_height)
         };
         let (rect, _response) = ui.allocate_exact_size(size, egui::Sense::hover());

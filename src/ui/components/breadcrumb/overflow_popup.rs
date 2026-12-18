@@ -48,7 +48,7 @@ pub(super) fn render_overflow_popup(
             ellipsis_resp.rect.bottom() + 2.0,
         ))
         .show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
+            crate::ui::video_overlay::popup_frame(ui, popup_id).show(ui, |ui| {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for &idx in hidden_indices {
@@ -59,6 +59,9 @@ pub(super) fn render_overflow_popup(
                 }
             });
         });
+
+    // The panel trail can open over the docked video player.
+    crate::ui::video_overlay::register_rect(ui.ctx(), popup_id, popup_response.response.rect);
 
     if let Some(path) = selected_path {
         ui.ctx()

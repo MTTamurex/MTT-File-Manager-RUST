@@ -3,11 +3,11 @@ use crate::ui::svg_icons::SvgIconManager;
 use eframe::egui;
 
 mod detached;
+mod docked_row;
 mod layout;
 mod pickers;
 mod seek_bar;
 
-use layout::{docked_controls_need_time_row, docked_volume_slider_width};
 use seek_bar::draw_seek_bar;
 
 /// Result from video control interactions.
@@ -60,8 +60,8 @@ pub(super) fn icon_color(dark_mode: bool) -> [u8; 4] {
     }
 }
 
-/// Draw basic controls: Play/Pause, Detach, Volume
-/// Returns a `ControlAction` if the user interacted with a control.
+/// Play/Pause, re-dock, mute and volume of the detached and fullscreen
+/// players. Returns a `ControlAction` if the user changed the volume.
 fn draw_basic_controls(
     ui: &mut egui::Ui,
     preview: &mut MediaPreview,
@@ -69,15 +69,10 @@ fn draw_basic_controls(
     is_playing: bool,
     volume: f32,
     is_muted: bool,
-    is_detached: bool,
 ) -> Option<ControlAction> {
     let icon_color_val = icon_color(ui.visuals().dark_mode);
     let btn_size = 18.0;
-    let slider_width = if is_detached {
-        70.0
-    } else {
-        docked_volume_slider_width(ui.available_width(), ui.spacing().item_spacing.x)
-    };
+    let slider_width = 70.0;
 
     // Play/Pause
     let play_icon = if is_playing { "pause" } else { "play" };
@@ -94,37 +89,22 @@ fn draw_basic_controls(
 
     ui.add_space(2.0);
 
-    // Detach Button
-    let detach_icon_name = if is_detached {
-        "minimize_2"
-    } else {
-        "external-link"
-    };
-    let detach_tooltip = if is_detached {
-        rust_i18n::t!("video.attach")
-    } else {
-        rust_i18n::t!("video.detach")
-    };
-    if let Some(tex) = svg_manager.get_icon(ui.ctx(), detach_icon_name, 48, icon_color_val) {
-        if add_icon_button(ui, &tex, btn_size, &detach_tooltip, ui.visuals().dark_mode) {
-            if !is_detached {
-                // In docked mode: signal a detach request (spawns standalone process)
-                return Some(ControlAction::DetachRequested);
-            } else {
-                // In detached mode (standalone controls): re-dock
-                if preview.is_maximized() {
-                    preview.set_fullscreen_applied(false);
-                    preview.set_forced_size(None);
-                    preview.reset_last_rect();
+    // Re-dock button
+    let attach_tooltip = rust_i18n::t!("video.attach");
+    if let Some(tex) = svg_manager.get_icon(ui.ctx(), "minimize_2", 48, icon_color_val) {
+        if add_icon_button(ui, &tex, btn_size, &attach_tooltip, ui.visuals().dark_mode) {
+            if preview.is_maximized() {
+                preview.set_fullscreen_applied(false);
+                preview.set_forced_size(None);
+                preview.reset_last_rect();
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                if preview.prev_app_maximized() {
                     ui.ctx()
-                        .send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
-                    if preview.prev_app_maximized() {
-                        ui.ctx()
-                            .send_viewport_cmd(egui::ViewportCommand::Maximized(true));
-                    }
+                        .send_viewport_cmd(egui::ViewportCommand::Maximized(true));
                 }
-                preview.toggle_detached();
             }
+            preview.toggle_detached();
         }
     }
 
@@ -192,7 +172,6 @@ pub fn draw_docked_controls(
     ui: &mut egui::Ui,
     preview: &mut MediaPreview,
     full_width: f32,
-    svg_manager: &mut SvgIconManager,
     is_playing: bool,
     current_time: f64,
     duration: f64,
@@ -207,42 +186,16 @@ pub fn draw_docked_controls(
 
     ui.add_space(6.0);
 
-    // Buttons row - only basic controls for docked mode
-    let time_text = format_time_display(current_time, duration);
-    let time_width = ui.fonts_mut(|fonts| {
-        fonts
-            .layout_no_wrap(
-                time_text.clone(),
-                egui::FontId::proportional(12.0),
-                egui::Color32::WHITE,
-            )
-            .size()
-            .x
-    });
-    let separate_time =
-        docked_controls_need_time_row(full_width, ui.spacing().item_spacing.x, time_width);
-    let mut result = None;
-    ui.horizontal(|ui| {
-        // Basic controls (play, detach, volume)
-        result = draw_basic_controls(
-            ui,
-            preview,
-            svg_manager,
-            is_playing,
-            volume,
-            is_muted,
-            false,
-        );
-
-        if !separate_time {
-            ui.add_space(10.0);
-            draw_time_display(ui, current_time, duration);
-        }
-    });
-    if separate_time {
-        draw_time_display(ui, current_time, duration);
-    }
-    result
+    docked_row::draw(
+        ui,
+        preview,
+        full_width,
+        is_playing,
+        current_time,
+        duration,
+        volume,
+        is_muted,
+    )
 }
 
 /// Draw full controls for detached mode (floating window)
@@ -271,7 +224,7 @@ pub fn draw_detached_controls(
     let mut result = None;
     ui.horizontal(|ui| {
         // Basic controls (play, detach, volume)
-        result = draw_basic_controls(ui, preview, svg_manager, is_playing, volume, is_muted, true);
+        result = draw_basic_controls(ui, preview, svg_manager, is_playing, volume, is_muted);
 
         ui.add_space(10.0);
 
@@ -327,7 +280,6 @@ pub fn draw_video_controls(
             ui,
             preview,
             full_width,
-            svg_manager,
             is_playing,
             current_time,
             duration,

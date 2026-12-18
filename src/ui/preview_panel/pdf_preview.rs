@@ -1,6 +1,8 @@
 use crate::domain::file_entry::FileEntry;
 use crate::pdf_viewer::{render_preview_page, PdfPreviewPage};
+use crate::ui::components::settings_ui::{SettingsIcon, ToolButton};
 use crate::ui::preview_panel::image_preview::render_texture_with_overlay;
+use crate::ui::preview_panel::inspector::{preview_frame, section::title_row};
 use crate::ui::svg_icons::SvgIconManager;
 use crossbeam_channel::{bounded, Receiver, Sender};
 use eframe::egui;
@@ -153,19 +155,30 @@ pub(super) fn render_pdf_preview(
         }
     }
 
-    super::image_preview::render_centered_preview(ui, |ui| {
-        let step = show_centered_pagination(ui, &state).inner;
-        if step != 0 {
-            state.page = state.page.saturating_add_signed(step);
-            state.failed = false;
-        }
-
-        if state.texture_page != Some(state.page) && state.in_flight.is_none() && !state.failed {
-            state.start_request();
-        }
-
-        show_page_content(ui, file, &state, svg_manager);
+    title_row(
+        ui,
+        SettingsIcon::Document,
+        &rust_i18n::t!("inspector.pdf_preview"),
+    );
+    if state.texture_page != Some(state.page) && state.in_flight.is_none() && !state.failed {
+        state.start_request();
+    }
+    preview_frame::well(ui, |ui| {
+        super::image_preview::render_centered_preview(ui, |ui| {
+            show_page_content(ui, file, &state, svg_manager);
+        });
     });
+    ui.add_space(6.0);
+    let mut step = 0;
+    super::image_preview::render_centered_preview(ui, |ui| {
+        step = show_centered_pagination(ui, &state).inner;
+    });
+    if step != 0 {
+        state.page = state.page.saturating_add_signed(step);
+        state.failed = false;
+        // The new page is requested on the next frame.
+        ui.ctx().request_repaint();
+    }
 
     ui.ctx().data_mut(|data| data.insert_temp(id, state));
 }
@@ -177,10 +190,7 @@ fn show_page_content(
     svg_manager: &mut SvgIconManager,
 ) {
     if state.failed {
-        ui.colored_label(
-            egui::Color32::from_rgb(232, 17, 35),
-            rust_i18n::t!("preview.content_unavailable").to_string(),
-        );
+        preview_frame::status(ui, &rust_i18n::t!("preview.content_unavailable"), false);
     } else if let Some(texture) = &state.texture {
         // Keep the last completed page visible until the requested page has
         // been rendered and its texture replaces this one.
@@ -211,35 +221,38 @@ fn show_centered_pagination(
 }
 
 fn pagination_buttons(ui: &mut egui::Ui, state: &PdfPanelState) -> isize {
-    let previous = ui
-        .add_enabled(
-            state.page > 0 && state.in_flight.is_none(),
-            egui::Button::new("◀").small(),
-        )
-        .on_hover_text(rust_i18n::t!("preview.pdf_previous").to_string())
-        .clicked();
-    if state.page_count > 0 {
-        ui.label(rust_i18n::t!(
+    ui.spacing_mut().item_spacing.x = 8.0;
+    let previous = ToolButton::new(
+        SettingsIcon::ChevronLeft,
+        &rust_i18n::t!("preview.pdf_previous"),
+    )
+    .enabled(state.page > 0 && state.in_flight.is_none())
+    .show(ui)
+    .clicked();
+    let secondary = crate::ui::preview_panel::inspector::style::colors(ui.ctx()).secondary;
+    let page_text = if state.page_count > 0 {
+        rust_i18n::t!(
             "preview.pdf_page",
             current = state.page + 1,
             total = state.page_count
-        ));
-    } else {
-        ui.label("…");
-    }
-    let next = ui
-        .add_enabled(
-            state.page + 1 < state.page_count && state.in_flight.is_none(),
-            egui::Button::new("▶").small(),
         )
-        .on_hover_text(rust_i18n::t!("preview.pdf_next").to_string())
-        .clicked();
+        .to_string()
+    } else {
+        "…".to_string()
+    };
+    ui.label(egui::RichText::new(page_text).color(secondary));
+    let next = ToolButton::new(
+        SettingsIcon::ChevronRight,
+        &rust_i18n::t!("preview.pdf_next"),
+    )
+    .enabled(state.page + 1 < state.page_count && state.in_flight.is_none())
+    .show(ui)
+    .clicked();
     isize::from(next) - isize::from(previous)
 }
 
 fn show_loading(ui: &mut egui::Ui) {
-    ui.add(egui::Spinner::new());
-    ui.label(rust_i18n::t!("preview.content_loading").to_string());
+    preview_frame::status(ui, &rust_i18n::t!("preview.content_loading"), true);
     ui.ctx()
         .request_repaint_after(std::time::Duration::from_millis(50));
 }
@@ -304,7 +317,7 @@ mod tests {
     #[test]
     fn pagination_is_centered_without_consuming_the_panel_height() {
         for width in [240.0, 600.0] {
-            let context = egui::Context::default();
+            let context = crate::ui::components::settings_ui::context_with_icon_font();
             let mut rect = egui::Rect::NOTHING;
             let mut center = 0.0;
             let _ = context.run_ui(

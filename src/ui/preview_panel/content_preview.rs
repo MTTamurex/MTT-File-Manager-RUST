@@ -1,11 +1,15 @@
+use super::actions::PreviewPanelAction;
+use super::inspector::preview_frame;
 use super::ts_preview::Status as TsStatus;
 use crate::domain::file_entry::FileEntry;
+use crate::ui::components::settings_ui::SettingsIcon;
 use crate::ui::svg_icons::SvgIconManager;
 use eframe::egui;
 #[cfg(test)]
 use std::path::Path;
 
-enum ContentKind {
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ContentKind {
     Markdown,
     Text,
     Pdf,
@@ -14,7 +18,7 @@ enum ContentKind {
     Unavailable,
 }
 
-fn content_kind(
+pub(super) fn content_kind(
     file: &FileEntry,
     ctx: &egui::Context,
     ts_status: Option<TsStatus>,
@@ -49,30 +53,46 @@ fn content_kind(
     }
 }
 
+/// Renders the content preview of `file` in the panel's preview frame.
+/// `regenerate`: the thumbnail refresh button belongs to this preview.
 pub(super) fn render(
     ui: &mut egui::Ui,
     file: &FileEntry,
+    kind: ContentKind,
     svg_manager: &mut SvgIconManager,
-    ts_status: Option<TsStatus>,
-) -> bool {
-    let Some(kind) = content_kind(file, ui.ctx(), ts_status) else {
-        return false;
-    };
-
+    regenerate: bool,
+) -> Option<PreviewPanelAction> {
     match kind {
         ContentKind::Markdown => super::markdown_preview::render_markdown_preview(ui, file),
         ContentKind::Text => super::text_preview::render_text_preview(ui, file),
         ContentKind::Pdf => super::pdf_preview::render_pdf_preview(ui, file, svg_manager),
-        ContentKind::Svg => super::svg_preview::render_svg_preview(ui, file, svg_manager),
-        ContentKind::Loading => {
-            ui.spinner();
-            ui.label(rust_i18n::t!("preview.content_loading").to_string());
+        ContentKind::Svg => {
+            return super::svg_preview::render_svg_preview(ui, file, svg_manager, regenerate);
         }
-        ContentKind::Unavailable => {
-            ui.label(rust_i18n::t!("preview.content_unavailable").to_string());
+        ContentKind::Loading | ContentKind::Unavailable => {
+            let loading = matches!(kind, ContentKind::Loading);
+            let text = if loading {
+                rust_i18n::t!("preview.content_loading")
+            } else {
+                rust_i18n::t!("preview.content_unavailable")
+            };
+            let (action, ()) = preview_frame::show(
+                ui,
+                SettingsIcon::Eye,
+                &rust_i18n::t!("inspector.preview"),
+                |ui| {
+                    if regenerate {
+                        preview_frame::regenerate_button(ui, &file.path)
+                    } else {
+                        None
+                    }
+                },
+                |ui| preview_frame::status(ui, &text, loading),
+            );
+            return action;
         }
     }
-    true
+    None
 }
 
 #[cfg(test)]

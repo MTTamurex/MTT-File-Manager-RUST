@@ -2041,13 +2041,7 @@ impl ImageViewerApp {
                 let mut texture_target = self.current_dynamic_texture_keep_count();
                 let mut folder_target = self.current_dynamic_folder_preview_keep_count();
                 let rgba_budget = self.current_thumbnail_rgba_budget_bytes();
-                let mut visible_paths = self.visible_grid_paths_snapshot();
-                if let Some(detail_panel_paths) = self.detail_panel_folder_preview_paths_for_trim()
-                {
-                    visible_paths
-                        .get_or_insert_with(FxHashSet::default)
-                        .extend(detail_panel_paths);
-                }
+                let visible_paths = self.visible_grid_paths_snapshot();
                 let visible_path_count = visible_paths.as_ref().map_or(0, FxHashSet::len);
                 texture_target = texture_target
                     .max(visible_path_count)
@@ -2103,14 +2097,7 @@ impl ImageViewerApp {
                     let target = texture_keep
                         .saturating_add(texture_keep / 4)
                         .max(MIN_DYNAMIC_TEXTURE_CACHE_ITEMS);
-                    let mut visible_for_proactive = self.visible_grid_paths_snapshot();
-                    if let Some(detail_panel_paths) =
-                        self.detail_panel_folder_preview_paths_for_trim()
-                    {
-                        visible_for_proactive
-                            .get_or_insert_with(FxHashSet::default)
-                            .extend(detail_panel_paths);
-                    }
+                    let visible_for_proactive = self.visible_grid_paths_snapshot();
                     self.cache_manager.trim_thumbnail_caches(
                         target,
                         self.current_thumbnail_rgba_budget_bytes(),
@@ -2142,16 +2129,9 @@ impl ImageViewerApp {
             visible_paths_for_pending.as_ref(),
         );
         let visible_grid_items = self.visible_grid_items_for_cache();
-        let mut visible_paths = self.visible_grid_paths_snapshot();
-        if let Some(detail_panel_paths) = self.detail_panel_folder_preview_paths_for_trim() {
-            visible_paths
-                .get_or_insert_with(FxHashSet::default)
-                .extend(detail_panel_paths);
-        }
+        let visible_paths = self.visible_grid_paths_snapshot();
         let texture_keep = self.current_dynamic_texture_keep_count();
-        let folder_preview_keep = self
-            .current_dynamic_folder_preview_keep_count()
-            .max(self.idle_folder_preview_keep_count());
+        let folder_preview_keep = self.current_dynamic_folder_preview_keep_count();
         let rgba_budget = self.current_thumbnail_rgba_budget_bytes();
         let max_pending = self.current_pending_thumbnail_upload_limit();
 

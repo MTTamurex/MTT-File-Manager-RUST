@@ -1,5 +1,5 @@
 use crate::domain::file_entry::FileEntry;
-use crate::ui::preview_panel::actions::{PreviewPanelAction, PREVIEW_MAX_HEIGHT};
+use crate::ui::preview_panel::actions::{preview_max_height, PreviewPanelAction};
 use crate::ui::svg_icons::SvgIconManager;
 use eframe::egui;
 
@@ -43,7 +43,7 @@ pub fn render_texture_with_overlay(
     svg_manager: &mut SvgIconManager,
 ) -> Option<PreviewPanelAction> {
     let max_preview_width = ui.available_width() - 16.0;
-    let max_preview_height = PREVIEW_MAX_HEIGHT;
+    let max_preview_height = preview_max_height(ui.ctx());
     let max_preview_size = egui::vec2(max_preview_width, max_preview_height);
 
     let image_resp = ui.add(
@@ -131,7 +131,7 @@ pub fn render_gif_preview(
     gif_player.update(ui.ctx());
     if let Some(texture) = gif_player.texture() {
         let max_preview_width = (ui.available_width() - 16.0).max(0.0);
-        let max_preview_height = PREVIEW_MAX_HEIGHT;
+        let max_preview_height = preview_max_height(ui.ctx());
         let max_preview_size = egui::vec2(max_preview_width, max_preview_height);
 
         let image_resp = ui.add(
@@ -161,7 +161,10 @@ pub fn render_gif_preview(
     } else if let Some(texture) = fallback_texture {
         let _ = render_texture_with_overlay(ui, file, texture, svg_manager);
     } else {
-        let reserve = egui::vec2((ui.available_width() - 16.0).max(0.0), PREVIEW_MAX_HEIGHT);
+        let reserve = egui::vec2(
+            (ui.available_width() - 16.0).max(0.0),
+            preview_max_height(ui.ctx()),
+        );
         ui.allocate_response(reserve, egui::Sense::hover());
     }
 }

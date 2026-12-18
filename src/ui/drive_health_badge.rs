@@ -19,14 +19,6 @@ pub(crate) fn paint_health_badge(painter: &Painter, icon_rect: Rect, drive_info:
     paint_health_triangle(painter, center_x, bottom, size, style);
 }
 
-pub(crate) fn paint_health_badge_in_rect(painter: &Painter, rect: Rect, state: &DriveHealthState) {
-    let Some(style) = badge_style(Some(state)) else {
-        return;
-    };
-    let size = rect.width().min(rect.height());
-    paint_health_triangle(painter, rect.center().x, rect.bottom(), size, style);
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct BadgeStyle {
     fill: Color32,

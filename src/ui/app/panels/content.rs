@@ -60,10 +60,6 @@ pub(super) fn render_preview_panel_layout(
             app.refresh_selected_metadata();
         }
 
-        if !defer_preview_work {
-            app.warm_detail_panel_folder_preview();
-        }
-
         // Clamp width to valid range BEFORE using it
         let target_width = app
             .layout
@@ -281,13 +277,6 @@ pub(super) fn render_preview_panel_layout(
                             app.media_preview.as_mut(), // Always pass mut if it exists, visibility is controlled by HWND
                             selected_metadata,
                             texture_cache_peek,
-                            app.cache_manager
-                                .folder_preview_cache
-                                .get(&file.path)
-                                .cloned(),
-                            app.cache_manager
-                                .folder_preview_loading
-                                .contains(&file.path),
                             app.metadata_loading.contains(&file.path),
                             folder_summary,
                             is_folder_size_loading,
@@ -420,9 +409,6 @@ pub(super) fn render_preview_panel_layout(
                                             ),
                                         );
                                     }
-                                }
-                                PreviewPanelAction::LoadFolderPreview(path) => {
-                                    app.request_folder_preview_load(path);
                                 }
                                 PreviewPanelAction::CalculateFolderSize(path) => {
                                     // Prevent CalculateFolderSize for virtual tag view paths (::tag::)

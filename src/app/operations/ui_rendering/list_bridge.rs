@@ -805,8 +805,6 @@ impl ImageViewerApp {
             }
         }
 
-        self.warm_detail_panel_folder_preview();
-
         if !file_panel_input_blocked && !is_renaming && self.rectangle_selection_state.is_none() {
             if let Some(start_idx) = drag_started_item {
                 self.begin_item_drag(start_idx);

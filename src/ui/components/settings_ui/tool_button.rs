@@ -108,7 +108,9 @@ impl<'a> ToolButton<'a> {
             Sense::hover()
         };
         let (rect, response) = ui.allocate_exact_size(egui::vec2(width, HEIGHT), sense);
-        let mut response = response.on_hover_text(self.tooltip);
+        // Toolbars can sit next to the docked video player.
+        crate::ui::video_overlay::hover_text(&response, self.tooltip);
+        let mut response = response;
         if self.enabled {
             response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
         }

@@ -1,10 +1,10 @@
 pub mod actions;
 mod background;
 mod content_preview;
-mod drive_details;
-pub mod fallback_renderer;
-pub mod file_info_table;
+mod details;
 pub mod image_preview;
+pub(crate) mod inspector;
+mod item_icon;
 pub(crate) mod markdown_preview;
 pub(crate) mod markdown_safety;
 mod pdf_preview;
@@ -14,19 +14,21 @@ pub(crate) mod text_syntax;
 pub(crate) mod ts_preview;
 pub mod utils;
 pub mod video_preview;
+mod visual;
 
 use crate::domain::file_entry::FileEntry;
 use crate::infrastructure::windows::MediaMetadata;
+use crate::ui::components::settings_ui::SettingsIcon;
 use crate::ui::components::MediaPreview;
 use crate::ui::icon_loader::IconLoader;
 use crate::ui::svg_icons::SvgIconManager;
 use eframe::egui;
+use inspector::folder::FolderSize;
+use inspector::header::{self, Button, Header};
+use inspector::section::Blocks;
+use inspector::LiveSize;
 
-pub use actions::{PreviewPanelAction, PREVIEW_MAX_HEIGHT};
-use fallback_renderer::render_fallback;
-use file_info_table::render_file_info_table;
-use image_preview::{render_gif_preview, render_texture_with_overlay};
-use video_preview::{render_media_launcher, render_video_preview};
+pub use actions::{preview_height_limit, PreviewPanelAction};
 
 #[allow(clippy::too_many_arguments)]
 pub fn render_preview_panel(
@@ -39,8 +41,6 @@ pub fn render_preview_panel(
     media_preview: Option<&mut MediaPreview>,
     metadata: Option<&MediaMetadata>,
     texture_cache_peek: Option<egui::TextureHandle>, // Output of cache.peek
-    folder_preview_peek: Option<egui::TextureHandle>, // Output of folder preview cache
-    is_folder_preview_loading: bool,
     is_metadata_loading: bool,
     folder_summary: Option<crate::app::folder_size_state::FolderContentSummary>,
     is_folder_size_loading: bool,
@@ -64,186 +64,204 @@ pub fn render_preview_panel(
     tag_file_count: Option<usize>,
     computer_storage: Option<(u64, u64)>,
 ) -> Option<PreviewPanelAction> {
-    // Metadata is processed asynchronously; when it arrives, metadata will be Some(...)
-    let mut action = None;
-
-    // === MULTI-SELECTION VIEW ===
+    let bar_reserve = floating_bar_reserve(&ui.spacing().scroll);
     if multi_selection_count > 1 {
-        ui.vertical_centered(|ui| {
-            ui.add_space(40.0);
-
-            // Multiple Items Icon (Stack)
-            if let Some(tex) = svg_manager.get_icon(ui.ctx(), "copy", 128, [180, 180, 180, 255]) {
-                ui.add(egui::Image::new(&tex).max_size(egui::vec2(128.0, 128.0)));
-            } else {
-                ui.label(egui::RichText::new("📚").size(64.0));
-            }
-
-            ui.add_space(20.0);
-            ui.label(
-                egui::RichText::new(
-                    rust_i18n::t!("preview.items_selected", count = multi_selection_count)
-                        .to_string(),
-                )
-                .strong()
-                .size(18.0),
-            );
-            ui.add_space(6.0);
-            let mut total_size_text =
-                crate::infrastructure::windows::format_size(multi_selection_size.total_size);
-            if multi_selection_size.pending_folders > 0 {
-                total_size_text = format!(
-                    "{total_size_text} ({})",
-                    rust_i18n::t!("file_info.calculating")
-                );
-                ui.spinner();
-            }
-            if multi_selection_size.unavailable_items > 0 {
-                total_size_text = format!(
-                    "{total_size_text} ({})",
-                    rust_i18n::t!("file_info.unavailable")
-                );
-            }
-            if multi_selection_size.suspended_folders > 0 {
-                total_size_text = format!(
-                    "{total_size_text} ({})",
-                    rust_i18n::t!("file_info.size_suspended_deletion")
-                );
-            }
-            ui.label(
-                egui::RichText::new(
-                    rust_i18n::t!("preview.total_size", size = total_size_text).to_string(),
-                )
-                .size(14.0),
-            );
-            ui.add_space(10.0);
-            ui.label(
-                egui::RichText::new(rust_i18n::t!("preview.select_item").to_string())
-                    .color(egui::Color32::GRAY),
-            );
-        });
+        reserve_scroll_bar(ui, bar_reserve);
+        inspector::multi::render(ui, multi_selection_count, multi_selection_size);
         return None;
     }
+    // Each later step's action replaces an earlier one, as it always did.
+    let mut action = None;
 
+    // 1. What the preview area shows.
     let ts_status = ts_preview::classify(ui.ctx(), file);
-    let has_content_preview = content_preview::render(ui, file, svg_manager, ts_status);
-    if !has_content_preview {
-        let is_ts_video = ts_status == Some(ts_preview::Status::Video);
-        let is_playable_media = is_ts_video
-            || file
-                .path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|extension| {
-                    crate::infrastructure::windows::is_video_extension(extension)
-                        || crate::infrastructure::windows::is_audio_extension(extension)
-                });
-        ui.vertical_centered(|ui| {
-            ui.add_space(20.0);
+    let is_ts_video = ts_status == Some(ts_preview::Status::Video);
+    let is_playable = is_ts_video
+        || file
+            .path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|extension| {
+                crate::infrastructure::windows::is_video_extension(extension)
+                    || crate::infrastructure::windows::is_audio_extension(extension)
+            });
+    // PERFORMANCE: Use is_media() method to avoid registry lookups
+    let is_media = is_ts_video || file.is_media();
+    // Switched-off thumbnails leave the type icon (video still plays).
+    let thumbnail =
+        if is_failed || !is_media || !crate::ui::media_previews::thumbnails_enabled(ui.ctx()) {
+            None
+        } else {
+            selected_thumbnail.cloned().or(texture_cache_peek)
+        };
+    let visual = visual::choose(visual::Inputs {
+        content: content_preview::content_kind(file, ui.ctx(), ts_status),
+        gif: selected_gif,
+        media_preview,
+        is_playable,
+        thumbnail,
+    });
+    let has_preview = visual.is_some();
+    // The header and the preview stay in place; only the sections below them
+    // scroll. A docked video's native window then never has to follow a
+    // scroll, which it can only do a frame or two late. The preview gets at
+    // most about half of the visible panel so the sections keep their room.
+    actions::set_preview_height_limit(
+        ui.ctx(),
+        (ui.clip_rect().height() * PREVIEW_SHARE).max(MIN_PREVIEW_HEIGHT),
+    );
 
-            // PERFORMANCE: Use is_media() method to avoid registry lookups
-            let is_media = is_ts_video || file.is_media();
+    // The thumbnail refresh button keeps its old condition; it sits on the
+    // preview when there is one, otherwise in the header.
+    let can_regenerate = !file.is_dir && file.drive_info.is_none() && file.is_media();
 
-            // Switched-off thumbnails leave the type icon (video still plays).
-            let texture = if is_failed
-                || !is_media
-                || !crate::ui::media_previews::thumbnails_enabled(ui.ctx())
-            {
-                None
-            } else if let Some(tex) = selected_thumbnail {
-                Some(tex.clone())
-            } else {
-                texture_cache_peek
-            };
-
-            if let Some(gif_player) = selected_gif {
-                // === NATIVE GIF AUTOPLAY (PRIORITY 1) ===
-                render_gif_preview(ui, file, gif_player, texture.as_ref(), svg_manager);
-            } else if let Some(preview) = media_preview {
-                if is_playable_media {
-                    // VIDEO PLAYER LOGIC (MPV)
-                    if let Some(act) = render_video_preview(
-                        ui,
-                        file,
-                        preview,
-                        svg_manager,
-                        frame,
-                        is_owner,
-                        texture.as_ref(),
-                    ) {
-                        action = Some(act);
-                    }
-                } else {
-                    // === CURRENT FILE IS NOT A VIDEO (but media_preview exists for another file) ===
-                    // Show the image thumbnail, NOT the video player
-                    if let Some(tex) = &texture {
-                        if let Some(act) = render_texture_with_overlay(ui, file, tex, svg_manager) {
-                            action = Some(act);
-                        }
-                    } else {
-                        // Fallback for non-video items when video is present elsewhere
-                        if let Some(act) = render_fallback(
-                            ui,
-                            file,
-                            is_recycle_bin_view,
-                            item_icon_loader,
-                            svg_manager,
-                            folder_preview_peek,
-                            is_folder_preview_loading,
-                            tag_color,
-                        ) {
-                            action = Some(act);
-                        }
-                    }
-                }
-            } else if is_playable_media {
-                // === NO ACTIVE MEDIA PREVIEW YET (Non-owner tab or first selection) ===
-                if let Some(act) = render_media_launcher(ui, file, svg_manager, texture.as_ref()) {
-                    action = Some(act);
-                }
-            } else if let Some(tex) = &texture {
-                // Fallback: Static Thumbnail (No MediaPreview state)
-                if let Some(act) = render_texture_with_overlay(ui, file, tex, svg_manager) {
-                    action = Some(act);
-                }
-            } else if let Some(act) = render_fallback(
-                ui,
-                file,
-                is_recycle_bin_view,
-                item_icon_loader,
-                svg_manager,
-                folder_preview_peek,
-                is_folder_preview_loading,
-                tag_color,
-            ) {
-                action = Some(act);
-            }
-            ui.add_space(20.0);
+    // 2. Header.
+    let icon = item_icon::resolve(
+        ui.ctx(),
+        file,
+        is_recycle_bin_view,
+        item_icon_loader,
+        has_preview,
+    );
+    let mut buttons: Vec<Button> = details::analyze_button(file).into_iter().collect();
+    if can_regenerate && !has_preview {
+        buttons.push(Button {
+            icon: SettingsIcon::Refresh,
+            tooltip: rust_i18n::t!("inspector.regenerate_thumbnail").to_string(),
+            action: PreviewPanelAction::RefreshThumbnail(file.path.clone()),
         });
     }
-
-    // Detail Table
-    if let Some(act) = render_file_info_table(
+    if let Some(act) = header::render(
         ui,
-        file,
-        metadata,
-        folder_summary,
-        is_folder_size_loading,
-        is_folder_size_failed,
-        is_folder_size_suspended,
-        is_metadata_loading,
-        live_file_size_cache,
-        live_file_size_loading,
-        live_file_size_req_sender,
-        svg_manager,
-        tag_folder_count,
-        tag_file_count,
-        file_hash_status,
-        is_file_hash_loading,
-        computer_storage,
+        Header {
+            path: file.path.clone(),
+            texture: icon.texture,
+            symbol: icon.symbol,
+            tag_color,
+            viewer: if has_preview {
+                None
+            } else {
+                item_icon::viewer_for(file)
+            },
+            title: details::title(file),
+            subtitle: details::subtitle(file),
+            buttons,
+        },
     ) {
         action = Some(act);
     }
 
+    // 3. Preview.
+    let mut blocks = Blocks::default();
+    if let Some(visual) = visual {
+        blocks.start(ui);
+        if let Some(act) = visual::render(
+            ui,
+            file,
+            visual,
+            svg_manager,
+            frame,
+            is_owner,
+            can_regenerate,
+        ) {
+            action = Some(act);
+        }
+    }
+
+    // 4. Summary and properties, then 5. SHA-256 (on demand, real on-disk
+    // files only).
+    let mut live = LiveSize {
+        cache: live_file_size_cache,
+        loading: live_file_size_loading,
+        sender: live_file_size_req_sender,
+    };
+    let body = details::Body {
+        file,
+        metadata,
+        is_metadata_loading,
+        folder_size: FolderSize {
+            summary: folder_summary,
+            is_loading: is_folder_size_loading,
+            is_failed: is_folder_size_failed,
+            is_suspended: is_folder_size_suspended,
+        },
+        listing_counts: tag_folder_count.zip(tag_file_count),
+        computer_storage,
+        follows_preview: has_preview,
+    };
+    // A media file's size, duration and resolution stay with the preview.
+    let summary_pinned = details::render_pinned_summary(ui, &mut blocks, &body, &mut live);
+    let mut render_rest = |ui: &mut egui::Ui| {
+        let mut action = details::render_body(ui, &mut blocks, &body, &mut live, summary_pinned);
+        if crate::app::file_hash::can_hash_file(file) {
+            blocks.start(ui);
+            if let Some(act) = inspector::hash::render(
+                ui,
+                &file.path,
+                file_hash_status.as_ref(),
+                is_file_hash_loading,
+            ) {
+                action = Some(act);
+            }
+        }
+        ui.add_space(inspector::style::BLOCK_GAP);
+        action
+    };
+    // The sections fill the rest of the visible panel; a window too short for
+    // even that lets the whole panel scroll as before.
+    let visible = ui.clip_rect().bottom() - ui.cursor().top();
+    let rest_action = egui::ScrollArea::vertical()
+        .id_salt(("preview_sections", &file.path))
+        .max_height(visible.max(MIN_SECTIONS_HEIGHT))
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            reserve_scroll_bar(ui, bar_reserve);
+            render_rest(ui)
+        })
+        .inner;
+    if let Some(act) = rest_action {
+        action = Some(act);
+    }
+
     action
+}
+
+/// Height kept for the sections under the preview, however short the window.
+const MIN_SECTIONS_HEIGHT: f32 = 120.0;
+/// Share of the visible panel a preview may take.
+const PREVIEW_SHARE: f32 = 0.45;
+/// A preview never shrinks below this, however short the window.
+const MIN_PREVIEW_HEIGHT: f32 = 120.0;
+
+fn reserve_scroll_bar(ui: &mut egui::Ui, reserve: f32) {
+    ui.set_max_width((ui.available_width() - reserve).max(0.0));
+}
+
+/// Width kept free on the right so the panel's floating scroll bar, at its
+/// widest while hovered, never covers values or tiles. A floating bar takes
+/// no layout space of its own, and its inner margin is the gap to the content.
+fn floating_bar_reserve(scroll: &egui::style::ScrollStyle) -> f32 {
+    if scroll.floating {
+        scroll.bar_inner_margin + scroll.bar_width + scroll.bar_outer_margin
+    } else {
+        0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::floating_bar_reserve;
+    use eframe::egui::style::ScrollStyle;
+
+    #[test]
+    fn floating_bars_keep_their_full_width_and_gap_free() {
+        let floating = ScrollStyle::floating();
+        assert_eq!(
+            floating_bar_reserve(&floating),
+            floating.bar_inner_margin + floating.bar_width + floating.bar_outer_margin
+        );
+        assert!(floating_bar_reserve(&floating) > floating.bar_width);
+        // Solid bars already take their own space in the layout.
+        assert_eq!(floating_bar_reserve(&ScrollStyle::solid()), 0.0);
+    }
 }

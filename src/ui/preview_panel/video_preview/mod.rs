@@ -5,12 +5,14 @@ pub mod fullscreen;
 
 use crate::domain::file_entry::FileEntry;
 use crate::ui::components::MediaPreview;
-use crate::ui::preview_panel::actions::{PreviewPanelAction, PREVIEW_MAX_HEIGHT};
+use crate::ui::preview_panel::actions::{preview_max_height, PreviewPanelAction};
 use crate::ui::preview_panel::video_preview::detached::render_detached_video;
 use crate::ui::preview_panel::video_preview::docked::render_docked_video;
 use crate::ui::preview_panel::video_preview::fullscreen::render_fullscreen_video;
 use crate::ui::svg_icons::SvgIconManager;
 use eframe::egui;
+
+const AUDIO_LAUNCHER_HEIGHT: f32 = 96.0;
 
 pub fn render_media_launcher(
     ui: &mut egui::Ui,
@@ -20,7 +22,7 @@ pub fn render_media_launcher(
 ) -> Option<PreviewPanelAction> {
     let preview_launch_allowed = !crate::domain::file_entry::is_path_inside_archive(&file.path);
     let max_preview_width = ui.available_width() - 16.0;
-    let max_preview_height = PREVIEW_MAX_HEIGHT;
+    let max_preview_height = preview_max_height(ui.ctx());
     let max_preview_size = egui::vec2(max_preview_width, max_preview_height);
 
     let media_rect = if let Some(tex) = texture {
@@ -31,34 +33,23 @@ pub fn render_media_launcher(
         )
         .rect
     } else {
-        let desired_size = egui::vec2(max_preview_width.max(120.0), max_preview_height);
-        let (rect, _) = ui.allocate_exact_size(desired_size, egui::Sense::hover());
-
-        let visuals = ui.visuals();
-        let fill = if visuals.dark_mode {
-            egui::Color32::from_rgb(28, 28, 32)
-        } else {
-            egui::Color32::from_rgb(243, 245, 248)
-        };
-        let stroke = if visuals.dark_mode {
-            egui::Color32::from_rgb(58, 58, 64)
-        } else {
-            egui::Color32::from_rgb(216, 220, 226)
-        };
-        ui.painter().rect(
-            rect,
-            16.0,
-            fill,
-            egui::Stroke::new(1.0, stroke),
-            egui::StrokeKind::Outside,
-        );
-
         let is_audio = file
             .path
             .extension()
             .and_then(|ext| ext.to_str())
             .map(crate::infrastructure::windows::is_audio_extension)
             .unwrap_or(false);
+        // The preview surface around the launcher is drawn by the panel; the
+        // placeholder only keeps a video's shape (an audio file needs less).
+        let width = max_preview_width.max(120.0);
+        let height = if is_audio {
+            AUDIO_LAUNCHER_HEIGHT
+        } else {
+            (width * 9.0 / 16.0).min(max_preview_height)
+        };
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+
+        let visuals = ui.visuals();
         let icon_name = if is_audio { "headphones" } else { "play" };
         let icon_color = if visuals.dark_mode {
             [214, 218, 224, 255]
@@ -66,7 +57,8 @@ pub fn render_media_launcher(
             [96, 102, 110, 255]
         };
         if let Some(icon) = svg_manager.get_icon(ui.ctx(), icon_name, 128, icon_color) {
-            let icon_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(72.0, 72.0));
+            let side = (height * 0.5).min(72.0);
+            let icon_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(side, side));
             ui.painter().image(
                 icon.id(),
                 icon_rect,

@@ -136,11 +136,13 @@ fn quick_access_bar_row_stays_inside_panel_margins() {
                         .show(panel_ui, |scroll_ui: &mut Ui| {
                             scroll_ui.horizontal_centered(|row_ui: &mut Ui| {
                                 row_ui.spacing_mut().item_spacing.x = 4.0;
-                                let (add_rect, _) =
-                                    row_ui.allocate_exact_size(vec2(26.0, CHIP_HEIGHT), Sense::click());
+                                let (add_rect, _) = row_ui
+                                    .allocate_exact_size(vec2(26.0, CHIP_HEIGHT), Sense::click());
                                 add_range.set((add_rect.top(), add_rect.bottom()));
-                                let (chip_rect, _) = row_ui
-                                    .allocate_exact_size(vec2(CHIP_WIDTH, CHIP_HEIGHT), Sense::hover());
+                                let (chip_rect, _) = row_ui.allocate_exact_size(
+                                    vec2(CHIP_WIDTH, CHIP_HEIGHT),
+                                    Sense::hover(),
+                                );
                                 assert_eq!(chip_rect.width(), CHIP_WIDTH);
                                 chip_range.set((chip_rect.top(), chip_rect.bottom()));
                             });
