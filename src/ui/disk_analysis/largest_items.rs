@@ -4,17 +4,21 @@
 
 use super::{
     analyzer_text_color, attach_row_menu, paint_cell, panel_secondary_text_color, sort_controls,
-    HEADER_ROW_H, ROW_HEIGHT, TABLE_FONT_SIZE,
+    style, HEADER_ROW_H, ROW_HEIGHT, TABLE_FONT_SIZE,
 };
 use crate::app::disk_analysis_model::DiskAnalysisModel;
 use crate::app::disk_analysis_query::SizeMetric;
 use crate::app::disk_analysis_state::{DiskAnalysisState, LargestColumn};
 use crate::infrastructure::windows::formatting::format_size;
+use crate::ui::components::settings_ui::{self, paint_icon, SettingsIcon};
 use eframe::egui;
 use rust_i18n::t;
 use std::sync::Arc;
 
 mod layout;
+
+/// Folder/file icon at the start of the Name column.
+const NAME_ICON: f32 = 15.0;
 
 pub fn render(state: &mut DiskAnalysisState, ui: &mut egui::Ui) {
     let Some(model) = state.model.clone() else {
@@ -67,9 +71,18 @@ pub fn render(state: &mut DiskAnalysisState, ui: &mut egui::Ui) {
                     let idx = rows[row];
                     let resp =
                         ui.allocate_response(egui::vec2(total_w, ROW_HEIGHT), egui::Sense::click());
-                    let bg = row_background(ui, state.selected == Some(idx), resp.hovered(), row);
+                    let selected = state.selected == Some(idx);
+                    let bg = row_background(ui, selected, resp.hovered(), row);
                     if bg != egui::Color32::TRANSPARENT {
-                        ui.painter().rect_filled(resp.rect, 3.0, bg);
+                        ui.painter().rect_filled(resp.rect, 4.0, bg);
+                    }
+                    if selected {
+                        let bar = egui::Rect::from_min_size(
+                            resp.rect.min + egui::vec2(0.0, 5.0),
+                            egui::vec2(2.5, resp.rect.height() - 10.0),
+                        );
+                        ui.painter()
+                            .rect_filled(bar, 1.25, style::colors(ui.ctx()).accent);
                     }
                     let truncated = paint_largest_row(
                         ui.painter(),
@@ -118,9 +131,9 @@ pub(crate) fn row_background(
     zebra_index: usize,
 ) -> egui::Color32 {
     if selected {
-        ui.visuals().selection.bg_fill.gamma_multiply(0.55)
+        settings_ui::accent_tint(ui.ctx())
     } else if hovered {
-        ui.visuals().widgets.hovered.bg_fill
+        settings_ui::hover_fill(ui.ctx())
     } else if zebra_index % 2 == 1 {
         ui.visuals().faint_bg_color
     } else {
@@ -141,11 +154,13 @@ fn paint_header(ui: &mut egui::Ui, total_w: f32, widths: [f32; 7], state: &mut D
             allocated_rect.max.y + ui.spacing().item_spacing.y,
         ),
     );
-    let (_, separator) = crate::ui::theme::viewer_bar_colors(ui.ctx());
+    let colors = style::colors(ui.ctx());
+    ui.painter()
+        .rect_filled(header_rect, egui::CornerRadius::same(4), colors.card);
     ui.painter().hline(
         header_rect.x_range(),
-        header_rect.bottom(),
-        egui::Stroke::new(1.0, separator),
+        header_rect.bottom() - 0.5,
+        egui::Stroke::new(1.0, colors.separator),
     );
     let columns = [
         (
@@ -188,33 +203,12 @@ fn paint_header(ui: &mut egui::Ui, total_w: f32, widths: [f32; 7], state: &mut D
     for (slot, (column, label, right)) in columns.into_iter().enumerate() {
         let hit = egui::Rect::from_min_size(
             egui::pos2(x, header_rect.top()),
-            egui::vec2(widths[slot], HEADER_ROW_H),
+            egui::vec2(widths[slot], header_rect.height()),
         );
         let sort_suffix = column
             .map(|column| sort_controls::header_suffix(state, column))
             .unwrap_or_default();
-        let color = if column.is_some() {
-            analyzer_text_color(ui)
-        } else {
-            panel_secondary_text_color(ui)
-        };
-        let align2 = if right {
-            egui::Align2::RIGHT_CENTER
-        } else {
-            egui::Align2::LEFT_CENTER
-        };
-        let pos = if right {
-            egui::pos2(hit.right() - 6.0, hit.center().y)
-        } else {
-            egui::pos2(hit.left() + 6.0, hit.center().y)
-        };
-        ui.painter().text(
-            pos,
-            align2,
-            format!("{label}{sort_suffix}"),
-            egui::FontId::proportional(TABLE_FONT_SIZE),
-            color,
-        );
+        paint_header_label(ui, hit, &label, sort_suffix, right, &colors);
 
         if let Some(column) = column {
             let hint = if column == LargestColumn::Type {
@@ -237,6 +231,38 @@ fn paint_header(ui: &mut egui::Ui, total_w: f32, widths: [f32; 7], state: &mut D
     }
 }
 
+/// Column title in the secondary colour; the sorted column is in the text
+/// colour with its direction arrow in the accent colour.
+fn paint_header_label(
+    ui: &egui::Ui,
+    cell: egui::Rect,
+    label: &str,
+    arrow: &str,
+    right: bool,
+    colors: &crate::ui::theme::SettingsColors,
+) {
+    let font = egui::FontId::proportional(TABLE_FONT_SIZE - 0.5);
+    let sorted = !arrow.is_empty();
+    let label_color = if sorted {
+        colors.text
+    } else {
+        colors.secondary
+    };
+    let painter = ui.painter();
+    let label = painter.layout_no_wrap(label.to_owned(), font.clone(), label_color);
+    let arrow = painter.layout_no_wrap(arrow.to_owned(), font, colors.accent);
+    let total = label.size().x + arrow.size().x;
+    let left = if right {
+        cell.right() - 6.0 - total
+    } else {
+        cell.left() + 6.0
+    };
+    let y = cell.center().y - label.size().y / 2.0;
+    let label_w = label.size().x;
+    painter.galley(egui::pos2(left, y), label, label_color);
+    painter.galley(egui::pos2(left + label_w, y), arrow, colors.accent);
+}
+
 fn paint_largest_row(
     painter: &egui::Painter,
     rect: egui::Rect,
@@ -251,9 +277,29 @@ fn paint_largest_row(
     let values = layout::values(model, idx, filtered);
     let mut x = rect.left();
 
-    let name_truncated = paint_cell(
-        painter, rect, &mut x, widths[0], &node.name, false, text_color,
+    let icon = if node.is_dir {
+        SettingsIcon::Folder
+    } else {
+        SettingsIcon::File
+    };
+    paint_icon(
+        painter,
+        icon,
+        egui::pos2(x + 6.0 + NAME_ICON / 2.0, rect.center().y),
+        NAME_ICON,
+        weak,
     );
+    let mut name_x = x + NAME_ICON + 6.0;
+    let name_truncated = paint_cell(
+        painter,
+        rect,
+        &mut name_x,
+        widths[0] - NAME_ICON - 6.0,
+        &node.name,
+        false,
+        text_color,
+    );
+    x += widths[0];
     // Full paths are built only for painted rows (plan section 4).
     let path_truncated = paint_cell(
         painter,

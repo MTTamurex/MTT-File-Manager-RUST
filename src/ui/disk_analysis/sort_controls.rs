@@ -1,5 +1,6 @@
 //! Visible, synchronized grouping and ordering controls for Largest items.
 
+use super::style;
 use crate::app::disk_analysis_sorting::{LargestColumn, LargestGrouping};
 use crate::app::disk_analysis_state::DiskAnalysisState;
 use eframe::egui;
@@ -26,26 +27,46 @@ fn column_label(column: LargestColumn) -> String {
     .to_string()
 }
 
-const COMBO_WIDTH: f32 = 170.0;
+/// Room for the combo's padding and drop-down arrow beside the longest option.
+const COMBO_CHROME_W: f32 = 36.0;
+const LABEL_GAP: f32 = 6.0;
 
-/// Reserve the whole label/control pair before wrapping, not just the space
-/// remaining on the current row (which can let a nested horizontal overflow).
-fn control_group(ui: &mut egui::Ui, label: String, contents: impl FnOnce(&mut egui::Ui)) {
-    let label_width = ui
-        .painter()
+fn text_width(ui: &egui::Ui, text: &str) -> f32 {
+    ui.painter()
         .layout_no_wrap(
-            label.clone(),
+            text.to_owned(),
             egui::TextStyle::Body.resolve(ui.style()),
             ui.visuals().text_color(),
         )
         .size()
-        .x;
-    let width = label_width + ui.spacing().item_spacing.x + COMBO_WIDTH;
+        .x
+}
+
+/// Width that fits the longest of `options` (the selected text changes, the
+/// control does not).
+fn combo_width(ui: &egui::Ui, options: &[String]) -> f32 {
+    options
+        .iter()
+        .map(|option| text_width(ui, option))
+        .fold(0.0, f32::max)
+        + COMBO_CHROME_W
+}
+
+/// Reserve the whole label/control pair before wrapping, not just the space
+/// remaining on the current row (which can let a nested horizontal overflow).
+fn control_group(
+    ui: &mut egui::Ui,
+    label: String,
+    combo_width: f32,
+    contents: impl FnOnce(&mut egui::Ui),
+) {
+    let width = text_width(ui, &label) + LABEL_GAP + combo_width;
     ui.allocate_ui_with_layout(
         egui::vec2(width, ui.spacing().interact_size.y),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
-            ui.label(label);
+            ui.spacing_mut().item_spacing.x = LABEL_GAP;
+            ui.label(egui::RichText::new(label).color(style::colors(ui.ctx()).secondary));
             contents(ui);
         },
     );
@@ -53,17 +74,31 @@ fn control_group(ui: &mut egui::Ui, label: String, contents: impl FnOnce(&mut eg
 
 pub(super) fn render(state: &mut DiskAnalysisState, ui: &mut egui::Ui) {
     let before = state.largest_sort;
+    ui.scope(|ui| {
+        style::use_compact_controls(ui);
+        controls(state, ui);
+    });
+    if state.largest_sort != before {
+        state.sync_query_jobs();
+    }
+    ui.add_space(6.0);
+}
+
+fn controls(state: &mut DiskAnalysisState, ui: &mut egui::Ui) {
     ui.horizontal_wrapped(|ui| {
-        control_group(ui, t!("disk_analysis.sort_show").to_string(), |ui| {
+        ui.spacing_mut().item_spacing.x = 16.0;
+        const GROUPINGS: [LargestGrouping; 3] = [
+            LargestGrouping::Mixed,
+            LargestGrouping::FoldersFirst,
+            LargestGrouping::FilesFirst,
+        ];
+        let width = combo_width(ui, &GROUPINGS.map(grouping_label));
+        control_group(ui, t!("disk_analysis.sort_show").to_string(), width, |ui| {
             egui::ComboBox::from_id_salt("largest_grouping")
-                .width(COMBO_WIDTH)
+                .width(width)
                 .selected_text(grouping_label(state.largest_sort.grouping))
                 .show_ui(ui, |ui| {
-                    for grouping in [
-                        LargestGrouping::Mixed,
-                        LargestGrouping::FoldersFirst,
-                        LargestGrouping::FilesFirst,
-                    ] {
+                    for grouping in GROUPINGS {
                         ui.selectable_value(
                             &mut state.largest_sort.grouping,
                             grouping,
@@ -72,9 +107,10 @@ pub(super) fn render(state: &mut DiskAnalysisState, ui: &mut egui::Ui) {
                     }
                 });
         });
-        control_group(ui, t!("disk_analysis.sort_by").to_string(), |ui| {
+        let width = combo_width(ui, &LargestColumn::SORTABLE.map(column_label));
+        control_group(ui, t!("disk_analysis.sort_by").to_string(), width, |ui| {
             egui::ComboBox::from_id_salt("largest_sort_column")
-                .width(COMBO_WIDTH)
+                .width(width)
                 .selected_text(column_label(state.largest_sort.column))
                 .show_ui(ui, |ui| {
                     for column in LargestColumn::SORTABLE {
@@ -91,46 +127,56 @@ pub(super) fn render(state: &mut DiskAnalysisState, ui: &mut egui::Ui) {
                     }
                 });
         });
-        control_group(ui, t!("disk_analysis.sort_order").to_string(), |ui| {
-            let alphabetical = matches!(
-                state.largest_sort.column,
-                LargestColumn::Name | LargestColumn::Path
-            );
-            let ascending = if alphabetical {
-                t!("disk_analysis.sort_a_z")
-            } else {
-                t!("disk_analysis.sort_smallest_first")
-            };
-            let descending = if alphabetical {
-                t!("disk_analysis.sort_z_a")
-            } else {
-                t!("disk_analysis.sort_largest_first")
-            };
-            egui::ComboBox::from_id_salt("largest_sort_direction")
-                .width(COMBO_WIDTH)
-                .selected_text(if state.largest_sort.ascending {
-                    ascending.to_string()
-                } else {
-                    descending.to_string()
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut state.largest_sort.ascending,
-                        true,
-                        ascending.to_string(),
-                    );
-                    ui.selectable_value(
-                        &mut state.largest_sort.ascending,
-                        false,
-                        descending.to_string(),
-                    );
-                });
-        });
+        let alphabetical = matches!(
+            state.largest_sort.column,
+            LargestColumn::Name | LargestColumn::Path
+        );
+        let ascending = if alphabetical {
+            t!("disk_analysis.sort_a_z")
+        } else {
+            t!("disk_analysis.sort_smallest_first")
+        };
+        let descending = if alphabetical {
+            t!("disk_analysis.sort_z_a")
+        } else {
+            t!("disk_analysis.sort_largest_first")
+        };
+        let width = combo_width(
+            ui,
+            &[
+                t!("disk_analysis.sort_a_z").to_string(),
+                t!("disk_analysis.sort_z_a").to_string(),
+                t!("disk_analysis.sort_smallest_first").to_string(),
+                t!("disk_analysis.sort_largest_first").to_string(),
+            ],
+        );
+        control_group(
+            ui,
+            t!("disk_analysis.sort_order").to_string(),
+            width,
+            |ui| {
+                egui::ComboBox::from_id_salt("largest_sort_direction")
+                    .width(width)
+                    .selected_text(if state.largest_sort.ascending {
+                        ascending.to_string()
+                    } else {
+                        descending.to_string()
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut state.largest_sort.ascending,
+                            true,
+                            ascending.to_string(),
+                        );
+                        ui.selectable_value(
+                            &mut state.largest_sort.ascending,
+                            false,
+                            descending.to_string(),
+                        );
+                    });
+            },
+        );
     });
-    if state.largest_sort != before {
-        state.sync_query_jobs();
-    }
-    ui.add_space(4.0);
 }
 
 pub(super) fn header_suffix(state: &DiskAnalysisState, column: LargestColumn) -> &'static str {
@@ -190,7 +236,10 @@ mod tests {
             height
         };
         let wide = height(1100.0);
-        assert!(wide < 40.0, "Wide controls should occupy one row: {wide}");
+        assert!(
+            wide < 2.0 * style::COMPACT_HEIGHT,
+            "Wide controls should occupy one row: {wide}"
+        );
         assert!(height(360.0) > wide);
     }
 }

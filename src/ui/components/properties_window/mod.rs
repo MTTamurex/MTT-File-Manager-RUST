@@ -10,7 +10,7 @@ mod security;
 mod signatures;
 mod stars;
 mod title_bar;
-mod widgets;
+pub(crate) mod widgets;
 mod window;
 
 use crate::app::properties::loader::{self, Waker};

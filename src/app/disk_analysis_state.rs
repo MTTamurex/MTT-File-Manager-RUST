@@ -27,6 +27,8 @@ pub const QUERY_DEBOUNCE: Duration = Duration::from_millis(250);
 #[derive(Clone)]
 pub struct AnalyzerDriveSummary {
     pub letter: char,
+    /// Volume label alone ("SYSTEM"), without the drive letter; the UI adds
+    /// the letter itself.
     pub label: String,
     pub file_system: String,
     pub total_space: u64,
@@ -193,8 +195,6 @@ pub struct DiskAnalysisState {
     pub duplicates: crate::app::disk_analysis_duplicates::DuplicateSession,
 
     pub(crate) treemap_cache: crate::ui::disk_analysis::treemap::LayoutCache,
-    /// Icon cache for the analyzer window's own chrome (refresh button).
-    pub svg_icons: crate::ui::svg_icons::SvgIconManager,
     /// Native HWND of the analyzer window (title-bar theming),
     /// stored as the raw pointer value to keep the state `Send`.
     #[cfg(target_os = "windows")]
@@ -280,7 +280,6 @@ impl DiskAnalysisState {
             search_open: false,
             duplicates: crate::app::disk_analysis_duplicates::DuplicateSession::new(),
             treemap_cache: Default::default(),
-            svg_icons: crate::ui::svg_icons::SvgIconManager::new(),
             #[cfg(target_os = "windows")]
             viewport_hwnd: None,
             #[cfg(target_os = "windows")]
@@ -940,10 +939,9 @@ const LARGEST_LIMIT_PER_KIND: usize = 100;
 const SEARCH_LIMIT: usize = 200;
 
 pub fn collect_drive_summaries() -> Vec<AnalyzerDriveSummary> {
-    let (disks, _unavailable_label_roots) =
-        crate::infrastructure::windows::get_all_drives_with_label_status();
+    // Roots only: labels are read below for the local volumes alone.
     let mut drives = Vec::new();
-    for (path, label) in disks {
+    for (path, _) in crate::infrastructure::windows::get_all_drives_fast() {
         if !crate::application::disk_analysis_policy::is_local_volume(
             crate::infrastructure::windows::detect_drive_type(&path),
         ) {
@@ -955,7 +953,7 @@ pub fn collect_drive_summaries() -> Vec<AnalyzerDriveSummary> {
         let vol = crate::infrastructure::windows::get_volume_info(&path);
         drives.push(AnalyzerDriveSummary {
             letter: letter.to_ascii_uppercase(),
-            label,
+            label: crate::infrastructure::windows::get_volume_label(&path),
             file_system: vol.file_system,
             total_space: vol.total_space,
             free_space: vol.free_space,

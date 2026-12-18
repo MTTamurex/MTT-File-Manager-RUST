@@ -4,14 +4,15 @@
 //! report render from [`DuplicateSession`]. Explicit deletion is available only
 //! in the comparison view, with validation and native Windows confirmations.
 
+use super::style::{self, ActionButton};
 use super::{
-    analyzer_text_color, attach_row_menu, largest_items::weak_text, paint_cell,
-    panel_secondary_text_color, ROW_HEIGHT,
+    analyzer_text_color, attach_row_menu, largest_items::weak_text, paint_cell, ROW_HEIGHT,
 };
-use crate::app::disk_analysis_duplicates::{DuplicateReadMode, DuplicateReport};
+use crate::app::disk_analysis_duplicates::{DuplicatePhase, DuplicateReadMode, DuplicateReport};
 use crate::app::disk_analysis_model::DiskAnalysisModel;
 use crate::app::disk_analysis_state::DiskAnalysisState;
 use crate::infrastructure::windows::formatting::format_size;
+use crate::ui::components::settings_ui::{self, SettingsIcon};
 use eframe::egui;
 use rust_i18n::t;
 use std::sync::Arc;
@@ -32,7 +33,7 @@ pub fn render(state: &mut DiskAnalysisState, ui: &mut egui::Ui) {
     render_controls(state, ui, &model);
 
     if state.duplicates.is_running() {
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         render_progress(state, ui, &model);
         return;
     }
@@ -40,18 +41,35 @@ pub fn render(state: &mut DiskAnalysisState, ui: &mut egui::Ui) {
     match state.duplicates.report.clone() {
         Some(report) => {
             state.duplicates.review.bind_report(&report);
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             render_report(state, ui, &model, &report);
             review::render(state, ui, &model, &report);
         }
-        None => {
-            ui.add_space(8.0);
-            ui.label(
-                egui::RichText::new(t!("disk_analysis.dup_idle_hint").to_string())
-                    .color(panel_secondary_text_color(ui)),
-            );
-        }
+        None => render_no_report(state, ui),
     }
+}
+
+/// Compact state below the controls when there is no report: not started
+/// yet, or the last scan ended without one (cancelled, failed).
+fn render_no_report(state: &DiskAnalysisState, ui: &mut egui::Ui) {
+    let colors = style::colors(ui.ctx());
+    ui.add_space(10.0);
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    style::hline(ui.painter(), rect.x_range(), rect.center().y, ui.ctx());
+    ui.add_space(16.0);
+    ui.vertical_centered(|ui| {
+        style::inline_icon(ui, SettingsIcon::Copy, 20.0, colors.secondary);
+        ui.add_space(4.0);
+        if state.duplicates.phase == DuplicatePhase::Idle {
+            ui.label(
+                egui::RichText::new(t!("disk_analysis.dup_not_started").to_string())
+                    .color(colors.secondary),
+            );
+        } else {
+            phase_label(ui, state.duplicates.phase);
+        }
+    });
 }
 
 fn render_controls(
@@ -59,11 +77,14 @@ fn render_controls(
     ui: &mut egui::Ui,
     model: &Arc<DiskAnalysisModel>,
 ) {
-    let running = state.duplicates.is_running();
-    if running {
+    let colors = style::colors(ui.ctx());
+    if state.duplicates.is_running() {
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .button(t!("disk_analysis.dup_cancel").to_string())
+            ui.spacing_mut().item_spacing.x = 10.0;
+            if ActionButton::new(&t!("disk_analysis.dup_cancel"))
+                .icon(SettingsIcon::Close)
+                .compact()
+                .show(ui)
                 .clicked()
             {
                 state.duplicates.cancel();
@@ -73,66 +94,110 @@ fn render_controls(
         });
         return;
     }
-    ui.horizontal_wrapped(|ui| {
-        ui.label(t!("disk_analysis.dup_read_mode").to_string());
-        ui.add_enabled_ui(!running, |ui| {
-            egui::ComboBox::from_id_salt("duplicate_read_mode")
-                .selected_text(
-                    match state.duplicates.read_mode {
-                        DuplicateReadMode::Conservative => {
-                            t!("disk_analysis.dup_read_conservative")
-                        }
-                        DuplicateReadMode::Parallel => t!("disk_analysis.dup_read_parallel"),
-                    }
-                    .to_string(),
-                )
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut state.duplicates.read_mode,
-                        DuplicateReadMode::Conservative,
-                        t!("disk_analysis.dup_read_conservative").to_string(),
-                    );
-                    ui.selectable_value(
-                        &mut state.duplicates.read_mode,
-                        DuplicateReadMode::Parallel,
-                        t!("disk_analysis.dup_read_parallel").to_string(),
-                    );
-                })
-                .response
-                .on_hover_text(t!("disk_analysis.dup_read_hint").to_string());
+    ui.scope(|ui| {
+        style::use_compact_controls(ui);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(16.0, 8.0);
+            read_mode_control(state, ui);
+            min_size_control(state, ui);
+
+            // Capture drive/model/subtree at start time (plan section 7).
+            let valid_min_size = state.duplicates.min_size().is_some();
+            let root = state.current_root().unwrap_or(model.root);
+            if ActionButton::new(&t!("disk_analysis.dup_start"))
+                .icon(SettingsIcon::Search)
+                .primary()
+                .compact()
+                .enabled(valid_min_size)
+                .show(ui)
+                .clicked()
+            {
+                state.duplicates.start(model.clone(), root);
+                ui.ctx().request_repaint();
+            }
         });
     });
-    ui.horizontal_wrapped(|ui| {
-        ui.label(t!("disk_analysis.dup_min_size").to_string());
-        ui.add_enabled(
-            !running,
-            egui::TextEdit::singleline(&mut state.duplicates.min_size_text).desired_width(90.0),
+    if state.duplicates.min_size().is_none() {
+        ui.label(
+            egui::RichText::new(t!("disk_analysis.dup_invalid_min_size").to_string())
+                .color(colors.error),
         );
-        ui.label(t!("disk_analysis.unit_bytes").to_string());
-        let valid_min_size = state.duplicates.min_size().is_some();
-        if !running && !valid_min_size {
-            ui.label(
-                egui::RichText::new(t!("disk_analysis.dup_invalid_min_size").to_string())
-                    .color(ui.visuals().error_fg_color),
-            );
-        }
+    }
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        style::inline_icon(ui, SettingsIcon::Info, 14.0, colors.secondary);
+        ui.label(
+            egui::RichText::new(t!("disk_analysis.dup_idle_hint").to_string())
+                .size(style::CAPTION_SIZE + 0.5)
+                .color(colors.secondary),
+        );
+    });
+}
 
-        // Capture drive/model/subtree at start time (plan section 7).
-        let root = state.current_root().unwrap_or(model.root);
-        if ui
-            .add_enabled(
-                valid_min_size,
-                egui::Button::new(t!("disk_analysis.dup_start").to_string()),
-            )
-            .clicked()
-        {
-            state.duplicates.start(model.clone(), root);
-            ui.ctx().request_repaint();
-        }
+fn control_label(ui: &mut egui::Ui, text: &str) {
+    ui.label(egui::RichText::new(text).color(style::colors(ui.ctx()).secondary));
+}
 
-        if state.duplicates.report.is_none() {
-            phase_label(ui, state.duplicates.phase);
-        }
+fn read_mode_label(mode: DuplicateReadMode) -> String {
+    match mode {
+        DuplicateReadMode::Conservative => t!("disk_analysis.dup_read_conservative"),
+        DuplicateReadMode::Parallel => t!("disk_analysis.dup_read_parallel"),
+    }
+    .to_string()
+}
+
+fn read_mode_control(state: &mut DiskAnalysisState, ui: &mut egui::Ui) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        control_label(ui, &t!("disk_analysis.dup_read_mode"));
+        egui::ComboBox::from_id_salt("duplicate_read_mode")
+            .selected_text(read_mode_label(state.duplicates.read_mode))
+            .show_ui(ui, |ui| {
+                for mode in [DuplicateReadMode::Conservative, DuplicateReadMode::Parallel] {
+                    ui.selectable_value(
+                        &mut state.duplicates.read_mode,
+                        mode,
+                        read_mode_label(mode),
+                    );
+                }
+            })
+            .response
+            .on_hover_text(t!("disk_analysis.dup_read_hint").to_string());
+    });
+}
+
+/// Byte count field with its unit inside the frame; the value is
+/// interpreted exactly as before (bytes).
+fn min_size_control(state: &mut DiskAnalysisState, ui: &mut egui::Ui) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        control_label(ui, &t!("disk_analysis.dup_min_size"));
+        let colors = style::colors(ui.ctx());
+        let unit = t!("disk_analysis.unit_bytes");
+        let unit_galley = ui.painter().layout_no_wrap(
+            unit.to_string(),
+            egui::FontId::proportional(style::CAPTION_SIZE + 0.5),
+            colors.secondary,
+        );
+        let response = settings_ui::text_field(
+            ui,
+            110.0 + unit_galley.size().x,
+            egui::TextEdit::singleline(&mut state.duplicates.min_size_text)
+                .margin(egui::Margin {
+                    left: 8,
+                    // Saturating: margins are i8 and a long unit must not overflow.
+                    right: (unit_galley.size().x + 14.0).min(f32::from(i8::MAX)) as i8,
+                    top: 2,
+                    bottom: 2,
+                })
+                .vertical_align(egui::Align::Center),
+        );
+        let pos = egui::pos2(
+            response.rect.right() - 8.0 - unit_galley.size().x,
+            response.rect.center().y - unit_galley.size().y / 2.0,
+        );
+        ui.painter().galley(pos, unit_galley, colors.secondary);
     });
 }
 
@@ -191,8 +256,9 @@ fn render_report(
                     .id_salt(header_id)
                     .icon(crate::ui::disclosure::collapsing_icon)
                     .show(ui, |ui| {
-                        if ui
-                            .button(t!("disk_analysis.dup_compare").to_string())
+                        if ActionButton::new(&t!("disk_analysis.dup_compare"))
+                            .compact()
+                            .show(ui)
                             .clicked()
                             && state.duplicates.review.open_group(report, group_idx)
                         {
@@ -207,8 +273,8 @@ fn render_report(
                             if resp.hovered() {
                                 ui.painter().rect_filled(
                                     resp.rect,
-                                    3.0,
-                                    ui.visuals().widgets.hovered.bg_fill,
+                                    4.0,
+                                    settings_ui::hover_fill(ui.ctx()),
                                 );
                             }
                             paint_member_row(

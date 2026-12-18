@@ -9,7 +9,7 @@ use eframe::egui::{
 
 const SEGMENT_HEIGHT: f32 = 30.0;
 const SEGMENT_PADDING: f32 = 3.0;
-pub(super) const SEGMENTED_CHOICE_HEIGHT: f32 = SEGMENT_HEIGHT + 2.0 * SEGMENT_PADDING;
+pub(crate) const SEGMENTED_CHOICE_HEIGHT: f32 = SEGMENT_HEIGHT + 2.0 * SEGMENT_PADDING;
 const OPTION_ROW_HEIGHT: f32 = 36.0;
 
 mod badge;
@@ -103,6 +103,16 @@ fn radio_arrow_target(
 /// Horizontal segmented control (Windows 11 style).
 /// Returns the index of the clicked segment, if any.
 pub fn segmented_choice(ui: &mut egui::Ui, labels: &[&str], selected: usize) -> Option<usize> {
+    segmented_choice_with_tooltips(ui, labels, &[], selected)
+}
+
+/// [`segmented_choice`] whose segments show `tooltips[i]` while hovered.
+pub fn segmented_choice_with_tooltips(
+    ui: &mut egui::Ui,
+    labels: &[&str],
+    tooltips: &[&str],
+    selected: usize,
+) -> Option<usize> {
     let dark_mode = ui.visuals().dark_mode;
     let font_id = egui::FontId::proportional(13.0);
     let text_color = theme::text_color(ui.ctx());
@@ -141,9 +151,12 @@ pub fn segmented_choice(ui: &mut egui::Ui, labels: &[&str], selected: usize) -> 
             ),
             Vec2::new(seg_w, SEGMENT_HEIGHT),
         );
-        let segment_response = ui
+        let mut segment_response = ui
             .interact(seg_rect, response.id.with(i), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if let Some(tooltip) = tooltips.get(i) {
+            segment_response = segment_response.on_hover_text(*tooltip);
+        }
         let is_selected = i == selected;
         segment_response.widget_info(|| {
             WidgetInfo::selected(

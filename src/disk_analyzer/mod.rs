@@ -4,6 +4,7 @@
 //! viewers — so the analyzer window gets an independent taskbar button and
 //! minimize/restore lifecycle instead of being tied to the main window.
 
+mod escape;
 pub mod open_in_main;
 
 use crate::app::disk_analysis_state::DiskAnalysisState;
@@ -65,7 +66,14 @@ pub fn run_standalone(drive_letter: char) -> eframe::Result<()> {
     let result = viewer_runtime::run_viewer_native(
         &rust_i18n::t!("disk_analysis.title"),
         native_options,
-        Box::new(move |_cc| Ok(Box::new(DiskAnalyzerApp::new(drive_letter, dark_mode)))),
+        Box::new(move |cc| {
+            // Icons draw from the "icons" family before the system fonts
+            // finish loading in the background, in the user's icon pack.
+            cc.egui_ctx
+                .set_fonts(crate::app::init_workers::font_definitions_with_embedded_icons());
+            crate::viewer_runtime::apply_saved_icon_style(&cc.egui_ctx);
+            Ok(Box::new(DiskAnalyzerApp::new(drive_letter, dark_mode)))
+        }),
     );
 
     // Force-exit to avoid hangs from detached background threads
@@ -215,6 +223,7 @@ impl eframe::App for DiskAnalyzerApp {
             crate::ui::theme::apply_popup_style(&ctx);
         }
         crate::viewer_runtime::schedule_saved_theme_poll(&ctx, self.last_theme_poll);
+        crate::viewer_runtime::poll_saved_icon_style(&ctx);
 
         if self.state.duplicates.deletion.is_running()
             && ctx.input(|i| i.viewport().close_requested())
@@ -224,27 +233,7 @@ impl eframe::App for DiskAnalyzerApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
 
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape))
-            && self.state.duplicates.deletion.is_open()
-        {
-            self.state.duplicates.deletion.cancel();
-        } else if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            // Escape closes the context menu first, then clears the search,
-            // then the window (plan section 5).
-            if self.state.context_menu.is_some() {
-                self.state.context_menu = None;
-                egui::Popup::close_all(&ctx);
-            } else if self.state.search_open || !self.state.search_text.is_empty() {
-                self.state.search_text.clear();
-                self.state.mark_search_changed();
-                self.state.search_results = std::sync::Arc::new(Vec::new());
-                self.state.search_selected = 0;
-                self.state.search_open = false;
-            } else {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-            return;
-        }
+        escape::handle(&mut self.state, &ctx);
 
         crate::ui::disk_analysis::render_analyzer_body(&mut self.state, ui);
         self.run_idle_working_set_trim(&ctx);
