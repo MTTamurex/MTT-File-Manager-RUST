@@ -16,7 +16,7 @@ use windows::Win32::Storage::FileSystem::{
     OPEN_EXISTING,
 };
 
-const FRN_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
+use crate::file_index::FRN_MASK;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Listing {
@@ -29,6 +29,7 @@ pub(super) enum Listing {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct LiveDirectory {
     pub(super) frn: u64,
+    pub(super) serial: u32,
     pub(super) is_reparse: bool,
     pub(super) listing: Listing,
 }
@@ -68,7 +69,7 @@ fn win32_error(context: &str, error: windows::core::Error) -> LiveCheckError {
     }
 }
 
-fn live_directory_frn(path: &str) -> Result<(u64, bool), LiveCheckError> {
+fn live_directory_identity(path: &str) -> Result<(u64, u32, bool), LiveCheckError> {
     struct HandleGuard(HANDLE);
 
     impl Drop for HandleGuard {
@@ -118,6 +119,7 @@ fn live_directory_frn(path: &str) -> Result<(u64, bool), LiveCheckError> {
 
     Ok((
         file_index_to_frn(info.nFileIndexHigh, info.nFileIndexLow),
+        info.dwVolumeSerialNumber,
         info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0,
     ))
 }
@@ -142,10 +144,11 @@ fn live_directory_listing(path: &str) -> Result<Listing, LiveCheckError> {
 }
 
 pub(super) fn inspect(path: &str) -> Result<LiveDirectory, LiveCheckError> {
-    let (frn, is_reparse) = live_directory_frn(path)?;
+    let (frn, serial, is_reparse) = live_directory_identity(path)?;
     let listing = live_directory_listing(path)?;
     Ok(LiveDirectory {
         frn,
+        serial,
         is_reparse,
         listing,
     })
@@ -190,7 +193,7 @@ pub(super) enum LiveLookup {
     /// The live directory is empty. `replaced` is the stale indexed FRN.
     Empty { frn: u64, replaced: Option<u64> },
     /// The path is not resolvable in the index: look up the live FRN.
-    LiveFrn { frn: u64, is_reparse: bool },
+    LiveFrn(LiveDirectory),
     Rejected {
         reason: &'static str,
         detail: Option<String>,
@@ -208,6 +211,7 @@ fn rejected(reason: &'static str) -> LiveLookup {
 
 pub(super) fn plan_lookup(
     indexed_frn: Option<u64>,
+    serial: u32,
     live: Result<LiveDirectory, LiveCheckError>,
 ) -> LiveLookup {
     match (indexed_frn, live) {
@@ -215,6 +219,10 @@ pub(super) fn plan_lookup(
         // target, and the denial is permanent.
         (_, Ok(live)) if live.is_reparse && live.listing == Listing::Denied => {
             rejected(ACCESS_DENIED)
+        }
+        // FRNs are volume-local, even for empty and missing index records.
+        (_, Ok(live)) if live.serial != serial => {
+            rejected("Directory identity changed; index refresh pending")
         }
         (Some(indexed), Ok(live)) if indexed != live.frn => match live.listing {
             Listing::Empty => LiveLookup::Empty {
@@ -232,10 +240,7 @@ pub(super) fn plan_lookup(
             },
             Listing::NonEmpty | Listing::Denied => LiveLookup::Indexed(indexed),
         },
-        (None, Ok(live)) => LiveLookup::LiveFrn {
-            frn: live.frn,
-            is_reparse: live.is_reparse,
-        },
+        (None, Ok(live)) => LiveLookup::LiveFrn(live),
         (indexed, Err(error)) => LiveLookup::Rejected {
             reason: match (error.access_denied, indexed) {
                 (true, _) => ACCESS_DENIED,

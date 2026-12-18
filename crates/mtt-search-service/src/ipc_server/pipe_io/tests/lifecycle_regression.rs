@@ -35,6 +35,32 @@ fn non_reader_cannot_hold_a_write_larger_than_the_pipe_buffer_indefinitely() {
 }
 
 #[test]
+fn interrupted_response_disallows_the_next_queued_request() {
+    use std::io::Write;
+    use windows::Win32::System::IO::CancelIoEx;
+
+    let mut connection = Connection::new();
+    connection
+        .client
+        .write_all(&encode_message(&mtt_search_protocol::SearchRequest::Ping).unwrap())
+        .unwrap();
+    let task = LifecycleWorker::start(
+        connection.clone_server(),
+        Duration::from_secs(2),
+        |pipe, _| {
+            let large = SearchResponse::Error("x".repeat(PIPE_BUFFER_SIZE as usize * 4));
+            assert!(send_response(pipe, &large).is_err());
+            assert!(super::super::read_message(pipe).is_none());
+        },
+    );
+    // The reply has started, but the rest cannot fit in the pipe buffer.
+    // Cancel just this write without disconnecting from the client side.
+    connection.client.read_exact(&mut [0; 1]).unwrap();
+    unsafe { CancelIoEx(connection.server(), None) }.unwrap();
+    assert_eq!(task.wait(), ConnectionOutcome::Finished);
+}
+
+#[test]
 fn immediate_reader_receives_a_complete_reply_before_disconnect() {
     let mut connection = Connection::new();
     let expected = encode_message(&SearchResponse::Pong).unwrap();

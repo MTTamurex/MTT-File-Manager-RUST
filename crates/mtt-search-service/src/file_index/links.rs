@@ -4,6 +4,58 @@ use super::{FileRecord, VolumeIndex};
 use crate::mft_reader::FileLink;
 
 impl VolumeIndex {
+    /// Called after name allocation succeeds, while the old record and its
+    /// complete set of names can still be subtracted from the totals.
+    pub(super) fn begin_replacement(
+        &mut self,
+        frn: u64,
+        old: Option<FileRecord>,
+        is_dir: bool,
+    ) -> Option<FileRecord> {
+        let record = old?;
+        self.detach_totals(frn);
+        if record.is_dir() == is_dir {
+            return Some(record);
+        }
+        // A file cannot become a directory. The MFT slot was reused, so
+        // neither the old metrics nor any old names belong to this record.
+        self.retire_record(frn, record);
+        None
+    }
+
+    pub(super) fn retire_record(&mut self, frn: u64, record: FileRecord) {
+        self.remove_child_edge(record.parent_ref, frn);
+        if let Some(extras) = self.hardlink_parents.remove(&frn) {
+            for parent in extras {
+                self.remove_child_edge(parent, frn);
+            }
+        }
+        self.pending_size_refresh.remove(&frn);
+        self.pending_link_refresh.remove(&frn);
+        self.dir_security_ids.remove(&frn);
+        self.pending_security_ids.remove(&frn);
+    }
+
+    /// Both bulk and journal inserts can see multiple names. Only files
+    /// retain their previous parent when another name is discovered.
+    pub(super) fn insert_name(&mut self, frn: u64, parent: u64, old: Option<FileRecord>) {
+        if let Some(record) = old {
+            if record.parent_ref == parent {
+                return;
+            }
+            if record.is_dir() {
+                self.remove_child_edge(record.parent_ref, frn);
+            } else {
+                let extras = self.hardlink_parents.entry(frn).or_default();
+                // The previous name already has a child edge in this bucket.
+                // Preserve it even when the old root reference was zero or self.
+                extras.push(Self::normalized_parent_bucket(frn, record.parent_ref));
+                self.sanitize_hardlink_entry(frn);
+            }
+        }
+        self.add_child_edge(parent, frn);
+    }
+
     /// Replace the names of file `frn` with `links` read from the MFT.
     ///
     /// Keeps the current primary parent when it still holds a name, so a
@@ -21,10 +73,11 @@ impl VolumeIndex {
             .iter()
             .find(|link| link.parent_frn == record.parent_ref)
             .unwrap_or(&links[0]);
+        let primary_bucket = Self::normalized_parent_bucket(frn, primary.parent_frn);
         let mut extras: Vec<u64> = links
             .iter()
             .map(|link| link.parent_frn)
-            .filter(|&parent| parent != primary.parent_frn && parent != 0 && parent != frn)
+            .filter(|&parent| parent != primary_bucket && parent != 0 && parent != frn)
             .collect();
         extras.sort_unstable();
         extras.dedup();
@@ -45,7 +98,7 @@ impl VolumeIndex {
             }
         };
 
-        self.invalidate_totals(frn);
+        self.detach_totals(frn);
         let bucket = |parent: u64| Self::normalized_parent_bucket(frn, parent);
         let old_buckets: Vec<u64> = std::iter::once(record.parent_ref)
             .chain(old_extras.iter().copied())
@@ -80,7 +133,7 @@ impl VolumeIndex {
             self.hardlink_parents.insert(frn, extras);
         }
 
-        self.invalidate_totals(frn);
+        self.attach_totals(frn);
         self.pending_removals.remove(&frn);
         self.pending_additions.insert(frn);
         self.binary_dirty = true;

@@ -1,6 +1,37 @@
 //! Walking the directory tree through primary names only.
 
 use super::{FileRecord, VolumeIndex};
+use crate::record_store::RecordStore;
+
+/// The directory itself, then its primary parents. A missing record ends the
+/// walk; the root FRN is yielded even when it has no record. Brent's cycle
+/// detection needs no allocations or arbitrary cutoff for deep valid paths.
+pub(crate) fn directory_chain(records: &RecordStore, start: u64) -> impl Iterator<Item = u64> + '_ {
+    let mut current = start;
+    let mut anchor = start;
+    let mut span = 0usize;
+    let mut window = 1usize;
+    std::iter::once(start).chain(std::iter::from_fn(move || {
+        if current == VolumeIndex::ROOT_FRN {
+            return None;
+        }
+        let record = records.get(&current)?;
+        if !record.is_dir() {
+            return None;
+        }
+        current = VolumeIndex::primary_parent(current, record)?;
+        if current == anchor {
+            return None;
+        }
+        span += 1;
+        if span == window {
+            anchor = current;
+            window = window.saturating_mul(2);
+            span = 0;
+        }
+        Some(current)
+    }))
+}
 
 impl VolumeIndex {
     /// Children whose primary name is in `dir_frn`. A hardlinked file is

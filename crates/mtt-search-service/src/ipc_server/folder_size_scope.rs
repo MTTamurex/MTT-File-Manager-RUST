@@ -1,14 +1,18 @@
 //! Limits a folder-size answer to what the pipe client may list.
 
+use std::fs::File;
+
 use windows::Win32::Foundation::HANDLE;
 
-use crate::access_scope::{self, ClientScope, ClientToken, DirAccess, RestrictedDirs};
+use crate::access_scope::{
+    self, ClientScope, ClientToken, DirAccess, DirectoryUse, RestrictedDirs,
+};
 use crate::volume_indices::VolumeIndexHandle;
 
-use super::live_directory::ACCESS_DENIED;
+use super::live_directory::{Listing, LiveDirectory, ACCESS_DENIED};
 
 pub(super) struct FolderSizeScope<'a> {
-    client: ClientToken,
+    pub(super) client: ClientToken,
     scope: ClientScope,
     handle: &'a VolumeIndexHandle,
     path: &'a str,
@@ -37,8 +41,53 @@ impl<'a> FolderSizeScope<'a> {
     /// Directories whose contents must not be counted under `frn`, or
     /// `Access denied` when the client cannot list `frn` itself.
     pub(super) fn excluded_for(&self, frn: u64) -> Result<Option<RestrictedDirs>, &'static str> {
-        match access_scope::dir_access(&self.client, &self.scope, self.handle, frn, self.path)? {
-            DirAccess::Visible(excluded) => Ok(excluded),
+        self.single(frn, DirectoryUse::Single)
+    }
+
+    pub(super) fn excluded_for_live_frn(
+        &self,
+        live: LiveDirectory,
+    ) -> Result<Option<RestrictedDirs>, &'static str> {
+        if live.listing == Listing::Empty {
+            // Only the root needs authorization when no totals will be read.
+            return self.excluded_for(live.frn);
+        }
+        self.single(live.frn, DirectoryUse::UnresolvedPath)
+    }
+
+    fn single(
+        &self,
+        frn: u64,
+        usage: DirectoryUse,
+    ) -> Result<Option<RestrictedDirs>, &'static str> {
+        // The individual handler already verified the live path for elevated clients.
+        if matches!(self.scope, ClientScope::Full) {
+            return Ok(None);
+        }
+        self.open(frn, usage).map(|(_, excluded)| excluded)
+    }
+
+    pub(super) fn open_batch_parent(
+        &self,
+        frn: u64,
+    ) -> Result<(File, Option<RestrictedDirs>), &'static str> {
+        self.open(frn, DirectoryUse::BatchParent)
+    }
+
+    fn open(
+        &self,
+        frn: u64,
+        usage: DirectoryUse,
+    ) -> Result<(File, Option<RestrictedDirs>), &'static str> {
+        match access_scope::dir_access(
+            &self.client,
+            &self.scope,
+            self.handle,
+            frn,
+            self.path,
+            usage,
+        )? {
+            DirAccess::Visible(file, excluded) => Ok((file, excluded)),
             DirAccess::Denied => Err(ACCESS_DENIED),
         }
     }

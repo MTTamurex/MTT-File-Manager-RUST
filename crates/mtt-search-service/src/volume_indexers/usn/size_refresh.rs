@@ -12,8 +12,8 @@ fn apply_sizes(
 ) -> Option<u64> {
     let mut applied = 0;
     let now = std::time::Instant::now();
-    // Every size changes: dropping all cached totals once is cheaper than
-    // invalidating each file's ancestors.
+    // Rebuild once after the bulk pass instead of propagating every new
+    // measurement up the tree individually.
     index.clear_totals();
     for (position, (frn, metrics)) in updates.iter().enumerate() {
         if position.is_multiple_of(1024) && should_stop() {

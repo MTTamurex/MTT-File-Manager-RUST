@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::hint::black_box;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -20,21 +20,17 @@ use mtt_search_protocol::*;
 
 use super::client_access::{require_index_client, require_trusted_metadata_client};
 use super::folder_size_scope::FolderSizeScope;
-use super::folder_size_snapshot::summary as indexed_folder_summary;
+use super::folder_size_snapshot::LookupStart;
 use super::live_directory::{self, LiveCheckError, LiveLookup};
-use super::pipe_io::{read_message, send_response};
+use super::pipe_io::send_response;
 
 /// Minimum seconds between WarmIndex operations to prevent DoS via repeated warm requests.
 const WARM_COOLDOWN_SECS: u64 = 60;
-const ZERO_SIZE_FOLDER_REPAIR_LIMIT: usize = 4_096;
-
-type FolderSizeSummary = (u64, u64, u64, u64);
-type RepairedDirectorySummary = (u64, FolderSizeSummary);
 
 /// Sizes still loading are worth waiting for; a failed load is not: it is
 /// retried on a schedule of minutes, so clients back off instead of
 /// retrying every request until their query deadline.
-fn sizes_not_loaded_error(vol: &crate::file_index::VolumeIndex) -> &'static str {
+pub(super) fn sizes_not_loaded_error(vol: &crate::file_index::VolumeIndex) -> &'static str {
     if vol.size_load_failed {
         "Sizes unavailable"
     } else {
@@ -42,7 +38,7 @@ fn sizes_not_loaded_error(vol: &crate::file_index::VolumeIndex) -> &'static str 
     }
 }
 
-fn folder_size_needs_repair(
+pub(super) fn folder_size_needs_repair(
     total_size: u64,
     file_count: u64,
     zero_size_count: u64,
@@ -56,8 +52,8 @@ fn repair_missing_live_directory_record(
     path: &str,
     frn: u64,
     is_reparse: bool,
-    excluded: Option<&HashSet<u64>>,
-) -> Result<RepairedDirectorySummary, &'static str> {
+    start: &LookupStart,
+) -> Result<(), &'static str> {
     let path = Path::new(path);
     let name = path
         .file_name()
@@ -70,18 +66,13 @@ fn repair_missing_live_directory_record(
         .ok_or("Path parent is not valid UTF-8")?;
 
     let mut vol = handle.write();
-    if !matches!(vol.state, IndexState::Ready) {
-        return Err("Volume not ready");
-    }
-    if !vol.sizes_loaded {
-        return Err(sizes_not_loaded_error(&vol));
-    }
+    start.check_scope(&vol)?;
 
     if let Some(record) = vol.records.get(&frn) {
         if !record.is_dir() {
             return Err("Path resolved to non-directory record");
         }
-        return indexed_folder_summary(&vol, frn, excluded).map(|summary| (frn, summary));
+        return Ok(());
     }
 
     let parent_frn = vol
@@ -91,159 +82,16 @@ fn repair_missing_live_directory_record(
         return Err("Name arena full");
     }
 
-    indexed_folder_summary(&vol, frn, excluded).map(|summary| (frn, summary))
+    // The repair may attach an entire subtree that the volume scope never
+    // visited. Every session must check it before using the repaired index.
+    vol.dir_security_ids.remove(&frn);
+    vol.pending_security_ids.insert(frn);
+    vol.note_scope_change(frn);
+    vol.mark_modified(frn, std::time::Instant::now());
+    Ok(())
 }
 
-fn repair_suspicious_zero_folder_size(
-    handle: &VolumeIndexHandle,
-    drive_letter: char,
-    path: &str,
-    dir_frn: u64,
-    summary: (u64, u64, u64, u64),
-    has_pending_refreshes: bool,
-    excluded: Option<&HashSet<u64>>,
-) -> (u64, u64, u64) {
-    let (total_size, file_count, folder_count, zero_size_count) = summary;
-
-    // Repair only when the indexed summary is demonstrably suspicious:
-    //   (a) total=0 with files present: all sizes are missing from the index.
-    //   (b) has_pending_refreshes=true and one or more files have zero size:
-    //       post-restart race condition where USN catch-up inserted new file FRNs
-    //       (size=0) before the background pending_size_refresh task ran, causing
-    //       folder totals to be severely underreported (e.g. 185 KB vs 1.30 GB).
-    let needs_repair = folder_size_needs_repair(
-        total_size,
-        file_count,
-        zero_size_count,
-        has_pending_refreshes,
-    );
-
-    if !needs_repair {
-        return (total_size, file_count, folder_count);
-    }
-
-    let volume = match crate::usn_journal::open_volume(drive_letter) {
-        Ok(handle) => handle,
-        Err(error) => {
-            eprintln!(
-                "[FOLDER-SIZE] live size refresh open-volume failed path={} reason={}",
-                crate::redact_paths(path),
-                crate::redact_paths(&error),
-            );
-            return (total_size, file_count, folder_count);
-        }
-    };
-
-    let record_size = match crate::mft_reader::query_mft_geometry_pub(volume) {
-        Ok(record_size) => record_size,
-        Err(error) => {
-            crate::usn_journal::close_volume(volume);
-            eprintln!(
-                "[FOLDER-SIZE] live size refresh geometry failed path={} reason={}",
-                crate::redact_paths(path),
-                crate::redact_paths(&error),
-            );
-            return (total_size, file_count, folder_count);
-        }
-    };
-
-    let candidates: Vec<(u64, Option<String>)> = {
-        let vol = handle.read();
-        let candidates =
-            vol.collect_zero_size_file_frns_in_subtree(dir_frn, ZERO_SIZE_FOLDER_REPAIR_LIMIT);
-
-        let mut dir_cache = HashMap::new();
-        candidates
-            .into_iter()
-            .map(|frn| {
-                let path = crate::path_resolver::resolve_path_cached(frn, &vol, &mut dir_cache);
-                (frn, path)
-            })
-            .collect()
-    };
-
-    let candidate_count = candidates.len();
-    let (changed_count, refreshed_summary) = if candidates.is_empty() {
-        (0usize, (total_size, file_count, folder_count))
-    } else {
-        let mut size_updates: Vec<(u64, u64)> = Vec::with_capacity(candidates.len());
-        for (frn, resolved_path) in &candidates {
-            let size =
-                crate::mft_reader::read_single_file_size(volume, *frn, record_size).or_else(|| {
-                    resolved_path.as_ref().and_then(|path| {
-                        let path = if path.starts_with("\\\\?\\") {
-                            path.clone()
-                        } else {
-                            format!(r"\\?\{}", path)
-                        };
-                        std::fs::metadata(path)
-                            .ok()
-                            .filter(|metadata| metadata.is_file())
-                            .map(|metadata| metadata.len())
-                    })
-                });
-
-            if let Some(size) = size {
-                size_updates.push((*frn, size));
-            }
-        }
-
-        if size_updates.is_empty() {
-            (0usize, (total_size, file_count, folder_count))
-        } else {
-            let mut vol = handle.write();
-            let mut changed = 0usize;
-            let mut binary_dirty = false;
-            for (frn, size) in size_updates {
-                if let Some(record) = vol.records.get_mut(&frn) {
-                    if !record.is_dir() && record.size != size {
-                        record.size = size;
-                        changed += 1;
-                        binary_dirty = true;
-                        vol.invalidate_totals(frn);
-                    }
-                }
-            }
-            if binary_dirty {
-                vol.binary_dirty = true;
-            }
-            let (rt, rfc, rfoldc, _) = match excluded {
-                Some(excluded) => vol.folder_tree_summary_excluding(dir_frn, excluded),
-                None => crate::mft_reader::folder_size_for_service(&vol, dir_frn),
-            };
-            (changed, (rt, rfc, rfoldc))
-        }
-    };
-
-    crate::usn_journal::close_volume(volume);
-
-    if changed_count > 0 {
-        eprintln!(
-            "[FOLDER-SIZE] refreshed-file-sizes path={} candidates={} changed={} total_gb={:.2} files={} folders={}",
-            crate::redact_paths(path),
-            candidate_count,
-            changed_count,
-            refreshed_summary.0 as f64 / 1_073_741_824.0,
-            refreshed_summary.1,
-            refreshed_summary.2,
-        );
-        return refreshed_summary;
-    }
-
-    if candidate_count > 0 {
-        eprintln!(
-            "[FOLDER-SIZE] live size refresh no-change path={} candidates={} total_gb={:.2} files={} folders={}",
-            crate::redact_paths(path),
-            candidate_count,
-            total_size as f64 / 1_073_741_824.0,
-            file_count,
-            folder_count,
-        );
-    }
-
-    (total_size, file_count, folder_count)
-}
-
+#[derive(Clone, Copy)]
 pub(super) struct WarmIndexState<'a> {
     pub is_warming: &'a Arc<AtomicBool>,
     pub last_warm_epoch_secs: &'a Arc<AtomicU64>,
@@ -281,33 +129,39 @@ pub(super) fn handle_client_with_verifier(
     security_policy: &IpcSecurityPolicy,
     volume_lifecycle: &VolumeLifecycle,
     watchdog: &std::sync::mpsc::Sender<super::WatchdogEvent>,
-    verify: impl FnOnce(HANDLE) -> Result<(), ClientIdentityError>,
+    verify: impl FnMut(HANDLE) -> Result<(), ClientIdentityError>,
+) {
+    super::folder_size_session::serve(pipe, volume_lifecycle, verify, |request, verify| {
+        dispatch(
+            pipe,
+            indices,
+            indexing_progress,
+            warming,
+            security_policy,
+            volume_lifecycle,
+            watchdog,
+            verify,
+            request,
+        );
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch(
+    pipe: HANDLE,
+    indices: &SharedVolumeIndices,
+    indexing_progress: &Arc<IndexingProgress>,
+    warming: WarmIndexState<'_>,
+    security_policy: &IpcSecurityPolicy,
+    volume_lifecycle: &VolumeLifecycle,
+    watchdog: &std::sync::mpsc::Sender<super::WatchdogEvent>,
+    verify: &mut dyn FnMut(HANDLE) -> Result<(), ClientIdentityError>,
+    request: SearchRequest,
 ) {
     let WarmIndexState {
         is_warming,
         last_warm_epoch_secs,
     } = warming;
-    let request_data = match read_message(pipe) {
-        Some(data) => data,
-        None => return,
-    };
-
-    let request: SearchRequest = match decode_message(&request_data) {
-        Ok(r) => r,
-        Err(e) => {
-            // Log the real error internally, send generic message to client
-            eprintln!("[IPC] Failed to decode request: {}", e);
-            let _ = send_response(pipe, &SearchResponse::Error("Invalid request".to_string()));
-            return;
-        }
-    };
-
-    if let Err(e) = request.validate() {
-        eprintln!("[IPC] Request validation failed: {}", e);
-        let _ = send_response(pipe, &SearchResponse::Error("Invalid request".to_string()));
-        return;
-    }
-
     use mtt_search_protocol::search_pattern::{SearchMode, SearchPattern};
     let mode = if matches!(
         request,
@@ -319,6 +173,9 @@ pub(super) fn handle_client_with_verifier(
     };
 
     match request {
+        SearchRequest::OpenFolderSizeSession => {
+            unreachable!("opening frame handled before dispatch")
+        }
         SearchRequest::Ping => {
             let _ = send_response(pipe, &SearchResponse::Pong);
         }
@@ -528,9 +385,8 @@ pub(super) fn handle_client_with_verifier(
                         }
                         let frn = vol.resolve_path_to_frn(path_str)?;
                         let &modified_at = vol.dir_modified_at.get(&frn)?;
-                        let age = now
-                            .checked_duration_since(modified_at)
-                            .unwrap_or(std::time::Duration::MAX);
+                        // A change recorded after the request started is recent too.
+                        let age = now.saturating_duration_since(modified_at);
                         Some((path_str.clone(), age <= threshold_dur))
                     })
                     .collect()
@@ -548,6 +404,16 @@ pub(super) fn handle_client_with_verifier(
                 .collect();
 
             let _ = send_response(pipe, &SearchResponse::PathsModified { modified });
+        }
+        SearchRequest::FolderSizeBatch { parent, names } => {
+            // A failed image check must never authorize a whole batch via
+            // the legacy ACL check of just the parent. The client can retry
+            // each path using the existing single-folder policy.
+            if verify(pipe).is_err() {
+                let _ = send_response(pipe, &SearchResponse::Error("Authorization failed".into()));
+                return;
+            }
+            super::folder_size_batch::handle(pipe, indices, volume_lifecycle, &parent, &names);
         }
         SearchRequest::FolderSize { path } => {
             let drive_letter = match path.chars().next() {
@@ -593,7 +459,7 @@ pub(super) fn handle_client_with_verifier(
                 }
             };
 
-            let (indexed_frn, has_pending_refreshes) = {
+            let (indexed_frn, start) = {
                 let vol = handle.read();
                 if !matches!(vol.state, IndexState::Ready) {
                     crate::startup_trace::query_state(
@@ -630,11 +496,7 @@ pub(super) fn handle_client_with_verifier(
                     );
                     return;
                 }
-                // Capture whether there are pending size refreshes while we hold the
-                // read lock. This is passed to repair_suspicious_zero_folder_size to
-                // decide whether to repair partial-zero subtrees (post-restart race).
-                let has_pending = vol.has_pending_size_refreshes();
-                (vol.resolve_path_to_frn(&path), has_pending)
+                (vol.resolve_path_to_frn(&path), LookupStart::capture(&vol))
             };
 
             // SEC: answer only for what this client may list. The index is
@@ -664,7 +526,19 @@ pub(super) fn handle_client_with_verifier(
                     live_directory::inspect(&path)
                 },
             );
-            let result = match live_directory::plan_lookup(indexed_frn, live_directory) {
+            // A junction can list entries at its target but have none in this index.
+            let expects_entries = live_directory.as_ref().is_ok_and(|live| {
+                !live.is_reparse && live.listing == live_directory::Listing::NonEmpty
+            });
+            let measure = |frn, excluded: Option<&HashSet<u64>>| {
+                super::folder_size_repair::measure(&handle, &start, frn, excluded)
+                    .map(|summary| (frn, summary))
+            };
+            let result = match live_directory::plan_lookup(
+                indexed_frn,
+                start.serial,
+                live_directory,
+            ) {
                 LiveLookup::Empty { frn, replaced } => {
                     if let Some(indexed_frn) = replaced {
                         eprintln!(
@@ -674,56 +548,42 @@ pub(super) fn handle_client_with_verifier(
                             frn,
                         );
                     }
-                    size_scope
-                        .excluded_for(frn)
-                        .map(|excluded| (frn, (0, 0, 0, 0), excluded))
+                    size_scope.excluded_for(frn).map(|_| (frn, (0, 0, 0, 0)))
                 }
-                LiveLookup::Indexed(frn) => size_scope.excluded_for(frn).and_then(|excluded| {
-                    let vol = handle.read();
-                    indexed_folder_summary(&vol, frn, excluded.as_deref())
-                        .map(|summary| (frn, summary, excluded))
-                }),
-                LiveLookup::LiveFrn { frn, is_reparse } => size_scope.excluded_for(frn).and_then(|excluded| {
-                    let vol = handle.read();
-                    if !matches!(vol.state, IndexState::Ready) {
-                        Err("Volume not ready")
-                    } else if !vol.sizes_loaded {
-                        Err(sizes_not_loaded_error(&vol))
-                    } else {
+                LiveLookup::Indexed(frn) => size_scope
+                    .excluded_for(frn)
+                    .and_then(|excluded| measure(frn, excluded.as_deref())),
+                LiveLookup::LiveFrn(live) => {
+                    let frn = live.frn;
+                    size_scope.excluded_for_live_frn(live).and_then(|excluded| {
+                        let vol = handle.read();
+                        start.check_scope(&vol)?;
                         match vol.records.get(&frn) {
-                            Some(record) if record.is_dir() => {
-                                eprintln!(
-                                    "[FOLDER-SIZE] resolved via live FRN fallback path={} frn={}",
-                                    crate::redact_paths(&path),
-                                    frn,
-                                );
-                                indexed_folder_summary(&vol, frn, excluded.as_deref())
-                                    .map(|summary| (frn, summary, excluded))
+                            Some(record) if !record.is_dir() => {
+                                Err("Path resolved to non-directory record")
                             }
-                            Some(_) => Err("Path resolved to non-directory record"),
+                            Some(_) if live.listing == live_directory::Listing::Empty => {
+                                Ok((frn, (0, 0, 0, 0)))
+                            }
+                            Some(_) => {
+                                drop(vol);
+                                measure(frn, excluded.as_deref())
+                            }
                             None => {
                                 drop(vol);
-                                match repair_missing_live_directory_record(
+                                repair_missing_live_directory_record(
                                     &handle,
                                     &path,
                                     frn,
-                                    is_reparse,
-                                    excluded.as_deref(),
-                                ) {
-                                    Ok((frn, summary)) => {
-                                        eprintln!(
-                                                "[FOLDER-SIZE] repaired missing live directory record path={} frn={}",
-                                                crate::redact_paths(&path),
-                                                frn,
-                                            );
-                                        Ok((frn, summary, excluded))
-                                    }
-                                    Err(error) => Err(error),
-                                }
+                                    live.is_reparse,
+                                    &start,
+                                )?;
+                                // Retry with a scope that covers the newly attached subtree.
+                                Err(ACCESS_SCOPE_PREPARING)
                             }
                         }
-                    }
-                }),
+                    })
+                }
                 LiveLookup::Rejected { reason, detail } => {
                     if let Some(detail) = detail {
                         eprintln!(
@@ -737,17 +597,27 @@ pub(super) fn handle_client_with_verifier(
             };
 
             match result {
-                Ok((dir_frn, summary, excluded)) => {
+                Ok((dir_frn, (total_size, file_count, folder_count, _))) => {
+                    // Repairs can also release the lock for live I/O. Check
+                    // the final snapshot before publishing it to either UI.
+                    let current = {
+                        let vol = handle.read();
+                        start.check_scope(&vol).and_then(|()| {
+                            if file_count != 0 || folder_count != 0 {
+                                Ok(())
+                            } else if expects_entries {
+                                // Retry this folder while its first entry reaches the index.
+                                Err("Live path validation failed")
+                            } else {
+                                start.check_empty(&vol, dir_frn)
+                            }
+                        })
+                    };
+                    if let Err(error) = current {
+                        let _ = send_response(pipe, &SearchResponse::Error(error.into()));
+                        return;
+                    }
                     crate::startup_trace::query_state(drive_letter, 4, "folder_query_succeeded");
-                    let (total_size, file_count, folder_count) = repair_suspicious_zero_folder_size(
-                        &handle,
-                        drive_letter,
-                        &path,
-                        dir_frn,
-                        summary,
-                        has_pending_refreshes,
-                        excluded.as_deref(),
-                    );
                     eprintln!(
                         "[FOLDER-SIZE] responding path={} total_gb={:.2} files={} folders={}",
                         crate::redact_paths(&path),
@@ -876,9 +746,9 @@ pub(super) fn handle_client_with_verifier(
                     return;
                 }
             };
-            let excluded = match &scope {
+            let excluded: Option<&HashSet<u64>> = match &scope {
                 ClientScope::Full => None,
-                ClientScope::Restricted(restricted) => Some(restricted.as_ref()),
+                ClientScope::Restricted(restricted) => Some(restricted),
             };
             match crate::disk_analysis::build_snapshot(&handle, excluded) {
                 Ok(snapshot) => {
@@ -1053,22 +923,25 @@ mod tests {
         assert!(index.insert_record(13, "Documents", 12, true, false));
         assert!(index.insert_record(101, "Config", 200, false, false));
 
+        let start = super::LookupStart::capture(&index);
+        let before = index.scope_seq();
         let handle = handle_from(index);
-        let repaired = super::repair_missing_live_directory_record(
+        super::repair_missing_live_directory_record(
             &handle,
             r"C:\Users\user\OneDrive\Documents\Project",
             200,
             true,
-            None,
+            &start,
         )
         .expect("repair should insert the missing directory");
 
-        let (repaired_frn, (total_size, file_count, folder_count, _zero_size_count)) = repaired;
-        assert_eq!(repaired_frn, 200);
+        let vol = handle.read();
+        assert_eq!(vol.scope_changes_since(before), Some(vec![200]));
+        assert!(vol.dir_modified_at.contains_key(&13));
+        let (total_size, file_count, folder_count, _) = vol.folder_tree_summary(200);
         assert_eq!(total_size, 0);
         assert_eq!(file_count, 1);
         assert_eq!(folder_count, 0);
-        let vol = handle.read();
         let record = vol.records.get(&200).expect("directory record inserted");
         assert!(record.is_dir());
         assert_eq!(

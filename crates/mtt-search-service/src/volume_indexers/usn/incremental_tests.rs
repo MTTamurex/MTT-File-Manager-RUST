@@ -4,11 +4,12 @@ use super::{
 use crate::volume_indexers::test_support::{index, usn_record};
 
 #[test]
-fn measured_live_metrics_fix_new_files_and_invalidate_folder_totals() {
+fn measured_live_metrics_fix_new_files_and_update_folder_totals() {
     use crate::file_index::FileMetrics;
     let mut index = index();
     assert!(index.insert_record(5, "", 5, true, false));
     assert!(index.insert_record(10, "folder", 5, true, false));
+    index.warm_totals();
     assert!(index.insert_record(20, "file.bin", 10, false, false));
     index.size_refresh_in_progress = true;
     super::apply_metrics(
@@ -66,6 +67,7 @@ fn multi_buffer_deletion_updates_every_ancestor_after_the_last_buffer() {
         assert!(index.insert_record(frn, "file.bin", 11, false, false));
         index.records.get_mut(&frn).unwrap().size = 10;
     }
+    index.warm_totals();
     let mut cursor = index.last_usn;
     apply_incremental_records(
         &mut index,
@@ -99,6 +101,7 @@ fn multi_buffer_deletion_updates_every_ancestor_after_the_last_buffer() {
 #[test]
 fn create_rename_and_delete_advance_both_cursors_and_track_deltas() {
     let mut index = index();
+    index.warm_totals();
     let mut cursor = index.last_usn;
     apply_incremental_records(
         &mut index,
@@ -108,6 +111,7 @@ fn create_rename_and_delete_advance_both_cursors_and_track_deltas() {
     )
     .unwrap();
     assert_eq!((index.last_usn, cursor), (50, 50));
+    assert_eq!(index.folder_tree_summary(5), (0, 1, 0, 1));
     assert!(index.pending_additions.contains(&20));
     assert!(index.pending_size_refresh.contains(&20));
     index.clear_pending();
@@ -120,6 +124,8 @@ fn create_rename_and_delete_advance_both_cursors_and_track_deltas() {
     .unwrap();
     let record = index.records.get(&20).unwrap();
     assert_eq!(record.parent_ref, 10);
+    assert_eq!(index.folder_tree_summary(5), (0, 0, 0, 0));
+    assert_eq!(index.folder_tree_summary(10), (0, 1, 0, 1));
     assert_eq!(index.names.get(record.name_ref()), "renamed.txt");
     assert!(index.dir_modified_at.contains_key(&5));
     assert!(index.dir_modified_at.contains_key(&10));
@@ -133,6 +139,7 @@ fn create_rename_and_delete_advance_both_cursors_and_track_deltas() {
     )
     .unwrap();
     assert!(index.records.get(&20).is_none());
+    assert_eq!(index.folder_tree_summary(10), (0, 0, 0, 0));
     assert!(index.pending_removals.contains(&20));
     assert_eq!((index.last_usn, cursor), (70, 70));
 }
@@ -190,6 +197,23 @@ fn unchanged_metrics_still_persist_the_resolution_of_a_saved_retry() {
     assert!(index.binary_dirty);
     assert!(!index.size_refresh_in_progress);
     assert!(index.pending_size_refresh.is_empty());
+}
+
+#[test]
+fn a_confirmed_zero_invalidates_older_repairs_and_directories_are_not_retried() {
+    let mut index = index();
+    assert!(index.insert_record(10, "first", 5, true, false));
+    assert!(index.insert_record(11, "second", 5, true, false));
+    assert!(index.insert_record(20, "file.bin", 10, false, false));
+    assert!(index.insert_record(20, "link.bin", 11, false, false));
+    index.warm_totals();
+    index.size_refresh_in_progress = true;
+    super::apply_metrics(&mut index, &[(20, Default::default())], vec![10]);
+    assert!(index.pending_size_refresh.is_empty());
+    for dir in [5, 10, 11] {
+        assert!(index.dir_modified_at.contains_key(&dir));
+    }
+    assert_eq!(index.folder_tree_summary(5), (0, 2, 2, 2));
 }
 
 #[test]

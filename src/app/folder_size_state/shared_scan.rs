@@ -15,6 +15,12 @@ impl BatchJob {
     pub(crate) fn try_claim(&self) -> bool {
         !self.claimed.swap(true, Ordering::AcqRel)
     }
+
+    /// The group lookup ended without an answer. Until the individual retry
+    /// starts, the panel can take this job just like any other queued row.
+    pub(crate) fn release_for_retry(&self) {
+        self.claimed.store(false, Ordering::Release);
+    }
 }
 
 #[derive(Default)]

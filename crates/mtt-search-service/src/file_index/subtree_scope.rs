@@ -2,10 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::VolumeIndex;
-
-/// Deep enough for any real path; stops a corrupt parent cycle.
-const MAX_ANCESTOR_DEPTH: usize = 256;
+use super::{directory_chain, VolumeIndex};
 
 /// The folder a search is limited to, resolved on one volume.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,14 +39,16 @@ impl SubtreeScope {
         if self.covers_whole_volume() {
             return true;
         }
-        let mut current = if parent_ref == 0 {
+        let start = if parent_ref == 0 {
             VolumeIndex::ROOT_FRN
         } else {
             parent_ref
         };
         let mut walked = Vec::new();
         let mut inside = false;
-        for _ in 0..MAX_ANCESTOR_DEPTH {
+        // No depth cutoff: a valid path of any length reaches the root, and
+        // the chain itself ends on a corrupt parent cycle.
+        for current in directory_chain(&index.records, start) {
             if current == self.root_frn {
                 inside = true;
                 break;
@@ -59,14 +58,6 @@ impl SubtreeScope {
                 break;
             }
             walked.push(current);
-            let Some(record) = index.records.get(&current) else {
-                break;
-            };
-            let parent = record.parent_ref;
-            if parent == current || parent == 0 {
-                break;
-            }
-            current = parent;
         }
         for frn in walked {
             cache.insert(frn, inside);
@@ -112,6 +103,36 @@ mod tests {
         assert!(!scope.contains_parent(&index, VolumeIndex::ROOT_FRN, &mut cache));
         assert_eq!(cache.get(&12), Some(&true));
         assert_eq!(cache.get(&20), Some(&false));
+    }
+
+    #[test]
+    fn folders_deeper_than_any_fixed_limit_stay_inside_the_scope() {
+        let mut index = tree();
+        let mut parent = 12;
+        for frn in 100..500 {
+            assert!(index.insert_record(frn, "d", parent, true, false));
+            parent = frn;
+        }
+        let scope = SubtreeScope::resolve(&index, r"C:\Projects").unwrap();
+        assert!(scope.contains_parent(&index, parent, &mut HashMap::new()));
+        let other = SubtreeScope::resolve(&index, r"C:\Other").unwrap();
+        assert!(!other.contains_parent(&index, parent, &mut HashMap::new()));
+    }
+
+    #[test]
+    fn a_parent_cycle_ends_the_walk_outside_the_scope() {
+        let mut index = tree();
+        let scope = SubtreeScope::resolve(&index, r"C:\Projects\Alpha").unwrap();
+        // Corrupt snapshot: Projects now claims to live below Deep.
+        index.records.get_mut(&10).unwrap().parent_ref = 12;
+        let mut cache = HashMap::new();
+        assert!(!scope.contains_parent(&index, 20, &mut cache));
+        assert!(scope.contains_parent(&index, 12, &mut cache));
+        let deep = SubtreeScope {
+            drive: 'C',
+            root_frn: 20,
+        };
+        assert!(!deep.contains_parent(&index, 12, &mut HashMap::new()));
     }
 
     #[test]

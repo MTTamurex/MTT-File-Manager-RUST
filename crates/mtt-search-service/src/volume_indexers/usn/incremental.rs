@@ -81,9 +81,17 @@ fn apply_metrics(
     // Resolving a saved retry changes snapshot state even if its size is unchanged.
     index.binary_dirty |= !updates.is_empty();
     for (frn, metrics) in updates {
-        index.update_file_metrics(*frn, *metrics, now);
+        if !index.update_file_metrics(*frn, *metrics, now) && metrics.logical_size == 0 {
+            // Confirming a genuine zero replaces a provisional zero. An
+            // older in-flight repair must not write its measurement over it.
+            if let Some(record) = index.records.get(frn).filter(|r| !r.is_dir()) {
+                index.mark_record_parents(*frn, record.parent_ref, now);
+            }
+        }
     }
-    unresolved.retain(|frn| index.records.get(frn).is_some());
+    let retries = unresolved.len();
+    unresolved.retain(|frn| index.records.get(frn).is_some_and(|r| !r.is_dir()));
+    index.binary_dirty |= retries != unresolved.len();
     index.pending_size_refresh.extend(unresolved);
     index.size_refresh_in_progress = false;
 }

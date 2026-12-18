@@ -16,6 +16,7 @@ fn cached() -> VolumeIndex {
 #[test]
 fn legacy_size_repair_restores_zero_and_shrunk_values_for_every_consumer() {
     let mut index = cached();
+    index.warm_totals();
     let metrics = FileMetrics {
         logical_size: 100,
         allocated_size: 4096,

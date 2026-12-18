@@ -18,10 +18,14 @@ const CONTROL_PIPE_IO_TIMEOUT_MS: u64 = 5_000;
 const DRIVE_HEALTH_PIPE_IO_TIMEOUT_MS: u64 = 22_000;
 const PIPE_POLL_INTERVAL_MS: u64 = 15;
 
+mod folder_sizes;
 mod indexing_drives;
 mod overlapped_pipe;
+mod pipe_budget;
 mod search_queries;
 mod server_verification;
+pub use folder_sizes::folder_size;
+pub(crate) use folder_sizes::FolderSizeClient;
 pub use indexing_drives::{get_indexing_drives, set_indexing_drives};
 pub use search_queries::{count_matches, search, subtree_search, SearchPage};
 
@@ -125,11 +129,6 @@ pub fn get_status() -> Result<IndexStatusInfo, String> {
 /// Timeout for the lightweight CheckPathsModified request.
 const CHECK_PATHS_TIMEOUT_MS: u64 = 2_000;
 
-/// Timeout for the FolderSize request. NTFS folder sizes come from the
-/// service's indexed subtree totals, but startup can still race with size
-/// loading on the service side.
-const FOLDER_SIZE_TIMEOUT_MS: u64 = 8_000;
-
 /// Timeout for the DiskAnalysis snapshot transfer. The service-side watchdog
 /// kills idle connections at 30 s, so this only needs to outlive a healthy
 /// large transfer.
@@ -169,38 +168,6 @@ pub fn check_paths_modified(paths: &[String], threshold_secs: u32) -> Result<Vec
     }
 
     result
-}
-
-/// Request the total size of a folder from the search service's in-memory
-/// MFT-based index. Only works for NTFS volumes with sizes loaded.
-/// Returns `(total_size, file_count, folder_count)` on success, or the error
-/// `"cancelled"` as soon as `is_cancelled` returns true while waiting.
-pub fn folder_size(
-    path: &std::path::Path,
-    is_cancelled: impl Fn() -> bool,
-) -> Result<(u64, u64, u64), String> {
-    let path_str = path.to_string_lossy().to_string();
-    let timeout = std::time::Duration::from_millis(FOLDER_SIZE_TIMEOUT_MS);
-    // Folder sizes are asked for one after another: a response is read as
-    // soon as it arrives, not at the next poll tick.
-    let pipe = overlapped_pipe::OverlappedPipe::open()?;
-    let request = SearchRequest::FolderSize { path: path_str };
-    pipe.write_all(&encode_message(&request)?, timeout, &is_cancelled)?;
-    let response: SearchResponse = pipe
-        .read_message(timeout, DEFAULT_MAX_RESPONSE_PAYLOAD, &is_cancelled)?
-        .ok_or_else(|| "cancelled".to_string())?;
-    response.validate()?;
-
-    match response {
-        SearchResponse::FolderSize {
-            total_size,
-            file_count,
-            folder_count,
-            ..
-        } => Ok((total_size, file_count, folder_count)),
-        SearchResponse::Error(e) => Err(e),
-        _ => Err("Unexpected response type".into()),
-    }
 }
 
 /// Request a full-volume snapshot for disk usage analysis from the search
@@ -303,12 +270,15 @@ pub fn drive_health(drive_letter: char, background: bool) -> Result<DriveHealthS
 }
 
 fn open_pipe() -> Result<HANDLE, String> {
-    open_pipe_with(0)
+    open_pipe_with(0, None)
 }
 
 /// `open_pipe` with `extra_flags` (such as `FILE_FLAG_OVERLAPPED`) added to
 /// the connection's file flags.
-fn open_pipe_with(extra_flags: u32) -> Result<HANDLE, String> {
+fn open_pipe_with(
+    extra_flags: u32,
+    budget: Option<&pipe_budget::PipeBudget<'_>>,
+) -> Result<HANDLE, String> {
     let pipe_name_wide: Vec<u16> = PIPE_NAME.encode_utf16().chain(std::iter::once(0)).collect();
 
     // Only retry on PIPE_BUSY (service alive but all instances occupied).
@@ -329,6 +299,9 @@ fn open_pipe_with(extra_flags: u32) -> Result<HANDLE, String> {
     // we wrote, so granting it impersonation rights is intentional.
     const FILE_FLAGS: u32 = FILE_ATTRIBUTE_NORMAL.0 | 0x00100000 | 0x00020000;
     for _ in 0..BUSY_RETRY_COUNT {
+        if let Some(budget) = budget {
+            budget.check()?;
+        }
         unsafe {
             match CreateFileW(
                 PCWSTR(pipe_name_wide.as_ptr()),
@@ -359,7 +332,12 @@ fn open_pipe_with(extra_flags: u32) -> Result<HANDLE, String> {
                         // a connection to its handler, so wake as soon as an
                         // instance is free instead of sleeping the full interval.
                         last_error = "All pipe instances are busy".to_string();
-                        let _ = WaitNamedPipeW(PCWSTR(pipe_name_wide.as_ptr()), BUSY_WAIT_MS);
+                        let name = PCWSTR(pipe_name_wide.as_ptr());
+                        if let Some(budget) = budget {
+                            budget.wait_busy(BUSY_WAIT_MS, |ms| WaitNamedPipeW(name, ms).ok())?;
+                        } else {
+                            let _ = WaitNamedPipeW(name, BUSY_WAIT_MS);
+                        }
                         continue;
                     }
                     // FILE_NOT_FOUND or any other error — service not running, fail fast.

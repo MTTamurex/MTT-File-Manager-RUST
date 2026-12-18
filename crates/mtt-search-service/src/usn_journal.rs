@@ -438,18 +438,28 @@ pub fn parse_usn_records(
             if apply_changes {
                 // Incremental update: process reason flags
                 let is_dir = (file_attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-                if reason & USN_REASON_FILE_DELETE != 0 {
-                    let existed = index.records.get(&frn).is_some();
-                    index.remove_record(frn);
-                    index.dir_security_ids.remove(&frn);
-                    index.pending_security_ids.remove(&frn);
-                    if existed {
-                        index.mark_modified(parent_frn, now);
+                let previous = index.records.get(&frn).copied();
+                let replaced = previous.is_some_and(|record| record.is_dir() != is_dir);
+                let discovered = previous.is_none() || replaced;
+                let bucket = |parent| VolumeIndex::normalized_parent_bucket(frn, parent);
+                // Subtraction affects every previous name. Save the change
+                // before a deletion or type change retires those links.
+                if replaced || reason & USN_REASON_FILE_DELETE != 0 {
+                    if let Some(record) = previous {
+                        index.mark_record_parents(frn, record.parent_ref, now);
                     }
+                }
+                let mut directory_discovered = is_dir && discovered;
+                let mut refresh_links = reason & USN_REASON_HARD_LINK_CHANGE != 0;
+                if reason & USN_REASON_FILE_DELETE != 0 {
+                    if previous.is_some_and(|record| record.parent_ref != parent_frn) {
+                        index.mark_modified(bucket(parent_frn), now);
+                    }
+                    index.remove_record(frn);
                 } else if reason & USN_REASON_RENAME_NEW_NAME != 0 {
                     // Rename/move: remove from old parent, add to new parent.
                     let is_reparse = (file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
-                    let old_location = index.records.get(&frn).map(|record| {
+                    let old_location = previous.filter(|_| !replaced).map(|record| {
                         (
                             record.parent_ref,
                             index.names.try_get(record.name_ref()) == Some(name.as_str()),
@@ -457,9 +467,7 @@ pub fn parse_usn_records(
                     });
                     // `move_record` assumes one name; renaming one of several
                     // hardlink names must be confirmed from the MFT.
-                    if !is_dir && index.hardlink_parents.contains_key(&frn) {
-                        index.pending_link_refresh.insert(frn);
-                    }
+                    refresh_links |= !is_dir && index.hardlink_parents.contains_key(&frn);
                     if !index.move_record(frn, &name, parent_frn, is_dir, is_reparse) {
                         return Err(format!("name arena full while moving FRN {frn}"));
                     }
@@ -470,73 +478,77 @@ pub fn parse_usn_records(
                         })
                         .unwrap_or(true);
                     if location_changed {
-                        index.mark_modified(parent_frn, now);
+                        index.mark_modified(bucket(parent_frn), now);
                         if let Some((old_parent, _)) = old_location {
-                            index.mark_modified(old_parent, now);
+                            index.mark_modified(bucket(old_parent), now);
                         }
                     }
                 } else {
                     // Create or update (preserves hardlink children entries).
                     let is_reparse = (file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
-                    let parent_changed = index
-                        .records
-                        .get(&frn)
-                        .is_some_and(|record| record.parent_ref != parent_frn);
-                    let structure_changed = index
-                        .records
-                        .get(&frn)
-                        .map(|record| {
-                            parent_changed
-                                || index.names.try_get(record.name_ref()) != Some(name.as_str())
-                                || record.is_dir() != is_dir
-                                || index.reparse_points.contains(&frn) != is_reparse
-                        })
-                        .unwrap_or(true);
+                    let previous = previous.filter(|_| !replaced);
+                    let moved_from = previous
+                        .map(|record| record.parent_ref)
+                        .filter(|&old| old != parent_frn);
+                    let structure_changed = previous.is_none_or(|record| {
+                        moved_from.is_some()
+                            || index.names.try_get(record.name_ref()) != Some(name.as_str())
+                            || index.reparse_points.contains(&frn) != is_reparse
+                    });
                     // A different parent outside a rename is either a new or a
                     // removed hardlink name; `insert_record` assumes "new", so
                     // the real set is confirmed from the MFT afterwards.
-                    if !is_dir && (parent_changed || reason & USN_REASON_HARD_LINK_CHANGE != 0) {
-                        index.pending_link_refresh.insert(frn);
-                    }
-                    if !index.insert_record(frn, &name, parent_frn, is_dir, is_reparse) {
+                    refresh_links |= moved_from.is_some();
+                    // Even a metadata-only event can fill a gap in a loaded
+                    // snapshot. Treat an unexpected directory move as a move,
+                    // so its old parent does not retain a stale edge.
+                    directory_discovered = is_dir && structure_changed;
+                    if let Some(old_parent) = moved_from.filter(|_| is_dir) {
+                        if !index.move_record(frn, &name, parent_frn, true, is_reparse) {
+                            return Err(format!("name arena full while moving FRN {frn}"));
+                        }
+                        index.mark_modified(bucket(old_parent), now);
+                    } else if !index.insert_record(frn, &name, parent_frn, is_dir, is_reparse) {
                         return Err(format!("name arena full while inserting FRN {frn}"));
                     }
-                    if reason & USN_REASON_FILE_CREATE != 0 && structure_changed {
-                        index.mark_modified(parent_frn, now);
+                    if structure_changed {
+                        index.mark_modified(bucket(parent_frn), now);
                     }
                 }
 
                 // Refresh both logical and allocated sizes. This is outside
                 // the rename branch because USN can combine rename and stream
-                // changes in one record.
-                if reason & USN_REASON_FILE_DELETE == 0
-                    && !is_dir
-                    && reason & (USN_REASON_SIZE_CHANGED | USN_REASON_FILE_CREATE) != 0
-                {
-                    index.pending_size_refresh.insert(frn);
-                }
-                if is_dir
-                    && reason & USN_REASON_FILE_DELETE == 0
-                    && reason & (USN_REASON_SECURITY_CHANGE | USN_REASON_FILE_CREATE) != 0
-                {
-                    // A new directory, or a reused FRN, has an unknown id.
-                    index.dir_security_ids.remove(&frn);
-                    index.pending_security_ids.insert(frn);
-                    if reason & USN_REASON_SECURITY_CHANGE != 0 {
-                        index.acl_epoch = crate::file_index::next_acl_epoch();
+                // changes in one record. A newly discovered file has no
+                // measurement even if its first event was only a rename.
+                if !is_dir && reason & USN_REASON_FILE_DELETE == 0 {
+                    if discovered
+                        || reason & (USN_REASON_SIZE_CHANGED | USN_REASON_FILE_CREATE) != 0
+                    {
+                        index.pending_size_refresh.insert(frn);
+                    }
+                    // Queue only after a successful insert: a reused slot
+                    // retires all reads belonging to its previous record.
+                    if refresh_links {
+                        index.pending_link_refresh.insert(frn);
                     }
                 }
-                // New, moved or re-secured directories are checked again for
-                // each client scope (a moved one may leave a hidden subtree).
-                if is_dir
-                    && reason & USN_REASON_FILE_DELETE == 0
-                    && reason
-                        & (USN_REASON_SECURITY_CHANGE
-                            | USN_REASON_FILE_CREATE
-                            | USN_REASON_RENAME_NEW_NAME)
-                        != 0
-                {
-                    index.note_scope_change(frn);
+                if is_dir && reason & USN_REASON_FILE_DELETE == 0 {
+                    let refresh_security = directory_discovered
+                        || reason & (USN_REASON_SECURITY_CHANGE | USN_REASON_FILE_CREATE) != 0;
+                    if refresh_security {
+                        // A new directory, or a reused FRN, has an unknown id.
+                        index.dir_security_ids.remove(&frn);
+                        index.pending_security_ids.insert(frn);
+                        if reason & USN_REASON_SECURITY_CHANGE != 0 {
+                            index.acl_epoch = crate::file_index::next_acl_epoch();
+                            // The visible totals can change without any file changing.
+                            index.mark_modified(frn, now);
+                        }
+                    }
+                    // A move can bring a previously hidden subtree into view.
+                    if refresh_security || reason & USN_REASON_RENAME_NEW_NAME != 0 {
+                        index.note_scope_change(frn);
+                    }
                 }
             } else {
                 // Initial enumeration: just insert
@@ -557,6 +569,9 @@ pub fn parse_usn_records(
 
 #[cfg(test)]
 mod tests {
+    mod directories;
+    mod totals;
+
     use super::{
         parse_usn_records, FILE_ATTRIBUTE_DIRECTORY, USN_REASON_BASIC_INFO_CHANGE,
         USN_REASON_CLOSE, USN_REASON_DATA_EXTEND, USN_REASON_FILE_CREATE, USN_REASON_FILE_DELETE,

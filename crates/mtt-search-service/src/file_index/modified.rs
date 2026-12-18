@@ -2,37 +2,33 @@
 //! `CheckPathsModified`: a client listing a folder learns that a subfolder's
 //! recursive size changed without asking for every size again.
 
-use super::VolumeIndex;
+use super::{directory_chain, VolumeIndex};
 use std::time::Instant;
 
 #[cfg(test)]
 mod tests;
 
-/// Bounds walks up malformed (cyclic) parent chains.
-const MAX_DEPTH: usize = 4096;
-
 impl VolumeIndex {
+    /// A size change or deletion affects all names, even when the journal
+    /// reports just one of the file's parents.
+    pub(crate) fn mark_record_parents(&mut self, frn: u64, parent: u64, now: Instant) {
+        self.mark_modified(Self::normalized_parent_bucket(frn, parent), now);
+        if let Some(extras) = self.hardlink_parents.get(&frn).cloned() {
+            for extra in extras {
+                self.mark_modified(extra, now);
+            }
+        }
+    }
+
     /// Record that something below `dir` changed at `now`: `dir` and all its
     /// ancestors. Changes applied together share one `now`, so a walk stops
     /// at the first ancestor already marked by the same batch and many
     /// changes in one folder cost little more than one.
     pub(crate) fn mark_modified(&mut self, dir: u64, now: Instant) {
-        let mut current = dir;
-        for _ in 0..MAX_DEPTH {
+        for current in directory_chain(&self.records, dir) {
             if self.dir_modified_at.insert(current, now) == Some(now) {
                 break;
             }
-            let Some(directory) = self.records.get(&current) else {
-                break;
-            };
-            if !directory.is_dir() {
-                break;
-            }
-            let parent = Self::normalized_parent_bucket(current, directory.parent_ref);
-            if parent == current {
-                break;
-            }
-            current = parent;
         }
     }
 }

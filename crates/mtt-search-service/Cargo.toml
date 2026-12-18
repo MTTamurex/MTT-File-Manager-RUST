@@ -27,6 +27,8 @@ zstd = "0.13"
 [dependencies.windows]
 version = "0.62.0"
 features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Properties",
     "Win32_Foundation",

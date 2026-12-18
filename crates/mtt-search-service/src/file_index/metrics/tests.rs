@@ -20,6 +20,30 @@ fn changed_orphan_metrics_invalidate_the_normalized_volume_root() {
 }
 
 #[test]
+fn zero_repair_updates_totals_without_overwriting_a_newer_measurement() {
+    let mut index = VolumeIndex::empty('R');
+    assert!(index.insert_record(10, "folder", 5, true, false));
+    assert!(index.insert_record(20, "file.bin", 10, false, false));
+    index.warm_totals();
+    let now = Instant::now();
+    assert!(index.update_file_metrics(
+        20,
+        FileMetrics {
+            logical_size: 0,
+            allocated_size: 4096
+        },
+        now
+    ));
+    assert_eq!(index.folder_tree_summary(5), (0, 1, 1, 1));
+    assert!(index.repair_zero_size(20, 50, now));
+    assert!(!index.repair_zero_size(20, 90, now));
+    assert!(!index.repair_zero_size(10, 90, now));
+    assert_eq!(index.folder_tree_summary(10), (50, 1, 0, 0));
+    assert_eq!(index.folder_tree_summary(5), (50, 1, 1, 0));
+    assert_eq!(index.records.get(&20).unwrap().allocated_size, 4096);
+}
+
+#[test]
 fn ancestor_invalidation_terminates_on_malformed_directory_cycles() {
     let mut index = VolumeIndex::empty('R');
     assert!(index.insert_record(10, "folder", 11, true, false));

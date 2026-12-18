@@ -1,6 +1,7 @@
 use crate::app::folder_size_state::{FolderContentSummary, FolderSizeMessage, FolderSizeRequest};
 use crate::infrastructure::app_state_db::AppStateDb;
 use crate::infrastructure::disk_cache::ThumbnailDiskCache;
+use crate::infrastructure::global_search::FolderSizeClient;
 use eframe::egui;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -313,7 +314,8 @@ pub(in crate::app) fn spawn_folder_size_worker(
     let latest_request_id_worker = latest_request_id.clone();
 
     std::thread::spawn(move || {
-        while let Ok(request) = folder_size_req_rx.recv() {
+        let client = FolderSizeClient::default();
+        while let Some(request) = folder_size_service::next_job(&client, &folder_size_req_rx) {
             let mut latest_request = request;
             while let Ok(newer_request) = folder_size_req_rx.try_recv() {
                 let _ = folder_size_res_tx.send(FolderSizeMessage::Cancelled {
@@ -366,6 +368,7 @@ pub(in crate::app) fn spawn_folder_size_worker(
             if let Some(deadline) = preview_deadline {
                 let result = indexed.then(|| {
                     folder_size_service::query_until_cancelled(
+                        &client,
                         &folder_path,
                         || {
                             Instant::now() >= deadline
@@ -400,6 +403,7 @@ pub(in crate::app) fn spawn_folder_size_worker(
                     &folder_size_cancel_worker,
                     |path, cancel| {
                         folder_size_service::query_with_retry(
+                            &client,
                             path,
                             cancel,
                             folder_size_service::RETRY_BUDGET,
@@ -612,19 +616,15 @@ pub(in crate::app) fn spawn_folder_size_batch_worker(
     if let Err(e) = std::thread::Builder::new()
         .name("folder-size-batch".into())
         .spawn(move || {
-            while let Ok((path, req_gen, req_epoch, job)) = batch_rx.recv() {
-                // Skip stale requests from a previous generation (previous folder).
-                if req_gen != generation_worker.load(Ordering::Acquire) {
-                    continue;
-                }
-                // The panel took this queue entry and owns its completion.
-                if !job.try_claim() {
-                    continue;
-                }
+            let client = FolderSizeClient::default();
+            let queue = super::folder_size_batch::Queue::new(
+                batch_rx, &res_tx, &generation_worker, &delete_activity, &ctx, &client,
+            );
+            // The queue publishes confirmed siblings together. Isolated jobs,
+            // local scans and unresolved slots keep their individual policy.
+            for ((path, req_gen, req_epoch, job), indexed) in queue {
                 let cancel_worker = job.cancel;
-
-                // Skip empty sentinel paths (sent during cancel drain).
-                if path.as_os_str().is_empty() {
+                if req_gen != generation_worker.load(Ordering::Acquire) {
                     continue;
                 }
                 let Some(_scan) = delete_activity.scan(&path, &cancel_worker) else {
@@ -651,9 +651,15 @@ pub(in crate::app) fn spawn_folder_size_batch_worker(
                     request_epoch: req_epoch,
                     ctx: &ctx,
                 };
+                if !crate::infrastructure::folder_size_policy::sizes_available(&path) {
+                    cancel_worker.store(true, Ordering::Release);
+                }
+                if cancel_worker.load(Ordering::Acquire) {
+                    continue;
+                }
 
                 // NTFS fast path: use the service index instead of local recursion.
-                if is_indexed_ntfs_volume(&path) {
+                if indexed && !crate::infrastructure::indexing_drives::is_disabled_for_path(&path) {
                     // While the service cannot answer for this volume, its
                     // folders fail at once instead of each waiting out the
                     // retry budget; one folder per pause asks again.
@@ -664,7 +670,7 @@ pub(in crate::app) fn spawn_folder_size_batch_worker(
                                 &path,
                                 &cancel_worker,
                                 |path, cancel| {
-                                    folder_size_service::query_with_retry(path, cancel, budget, 0)
+                                    folder_size_service::query_with_retry(&client, path, cancel, budget, 0)
                                 },
                             );
                             folder_size_service::volume_pauses().record(
@@ -851,7 +857,7 @@ pub(in crate::app) fn spawn_folder_size_batch_worker(
 
 /// NTFS volumes whose indexing is on get folder sizes from the service; the
 /// others use the local recursive scan.
-fn is_indexed_ntfs_volume(path: &std::path::Path) -> bool {
+pub(super) fn is_indexed_ntfs_volume(path: &std::path::Path) -> bool {
     !crate::infrastructure::indexing_drives::is_disabled_for_path(path) && is_ntfs_volume(path)
 }
 

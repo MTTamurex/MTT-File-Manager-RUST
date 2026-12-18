@@ -95,6 +95,12 @@ impl ChildIndex {
         Some(&self.children[start..end])
     }
 
+    /// After a bulk load the base contains exactly the nonempty parents.
+    /// Overlays can shadow base entries, so this is only a reservation hint.
+    pub(crate) fn parent_count_hint(&self) -> usize {
+        self.dir_frns.len().max(self.overlay.len())
+    }
+
     /// Ensure `parent` has an overlay entry, seeding it from the base slice on
     /// first write (copy on write). Returns the mutable overlay list.
     fn overlay_entry(&mut self, parent: u64) -> &mut Vec<u64> {

@@ -1,7 +1,10 @@
 mod client_access;
 mod connection_lifecycle;
 mod connection_rejection;
+mod folder_size_batch;
+mod folder_size_repair;
 mod folder_size_scope;
+mod folder_size_session;
 mod folder_size_snapshot;
 mod handler;
 mod indexing_drives;
@@ -17,11 +20,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
-use windows::Win32::System::Pipes::ConnectNamedPipe;
+use pipe_io::wait_for_client;
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Pipes::GetNamedPipeClientProcessId;
-use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
-use windows::Win32::System::IO::OVERLAPPED;
 
 use crate::indexing_progress::IndexingProgress;
 use crate::security_policy::IpcSecurityPolicy;
@@ -296,66 +297,6 @@ fn lock_pid_counts(
     active_clients_by_pid
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// Wait for a client connection using overlapped I/O with 1-second timeout polling.
-/// Returns true if a client connected, false if shutdown or error.
-fn wait_for_client(pipe: HANDLE, shutdown: &Arc<AtomicBool>) -> bool {
-    unsafe {
-        let event = match CreateEventW(None, true, false, None) {
-            Ok(e) => e,
-            Err(_) => return false,
-        };
-
-        let mut overlapped = OVERLAPPED {
-            hEvent: event,
-            ..Default::default()
-        };
-
-        let result = ConnectNamedPipe(pipe, Some(&mut overlapped));
-
-        if result.is_ok() {
-            // Client already connected
-            let _ = CloseHandle(event);
-            return true;
-        }
-
-        let err = windows::Win32::Foundation::GetLastError();
-        if err.0 == 535 {
-            // ERROR_PIPE_CONNECTED: client connected before we called ConnectNamedPipe
-            let _ = CloseHandle(event);
-            return true;
-        }
-        if err.0 != 997 {
-            // Not ERROR_IO_PENDING — real error
-            eprintln!("[IPC] ConnectNamedPipe failed: error {}", err.0);
-            let _ = CloseHandle(event);
-            return false;
-        }
-
-        // ERROR_IO_PENDING: wait with timeout, checking shutdown flag
-        loop {
-            if shutdown.load(Ordering::Relaxed) {
-                let _ = windows::Win32::System::IO::CancelIo(pipe);
-                let _ = CloseHandle(event);
-                return false;
-            }
-
-            let wait = WaitForSingleObject(event, 1000); // 1 second timeout
-            if wait == WAIT_OBJECT_0 {
-                let _ = CloseHandle(event);
-                return true;
-            }
-            if wait == WAIT_TIMEOUT {
-                // Timeout — loop back and check shutdown
-                continue;
-            }
-            // WAIT_FAILED or other — error
-            let _ = windows::Win32::System::IO::CancelIo(pipe);
-            let _ = CloseHandle(event);
-            return false;
-        }
-    }
 }
 
 #[cfg(test)]

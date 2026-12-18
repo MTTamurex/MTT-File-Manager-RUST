@@ -62,7 +62,7 @@ fn local_scan_or_off(path: &Path) -> String {
 /// The service refused the folder because its drive has indexing off, which
 /// the app's copy of the setting did not know yet. Records it so the next
 /// requests skip the service.
-fn note_disabled(path: &Path, error: &str) -> bool {
+pub(super) fn note_disabled(path: &Path, error: &str) -> bool {
     if error != mtt_search_protocol::DRIVE_INDEXING_DISABLED {
         return false;
     }

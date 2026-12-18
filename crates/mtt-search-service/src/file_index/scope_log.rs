@@ -13,6 +13,9 @@ pub(crate) struct ScopeLog {
     id: u64,
     /// Sequence of the latest change (or of the log's creation).
     seq: u64,
+    /// Parent chains can also change outside the scope log, e.g. when a
+    /// missing directory is repaired before the journal catches up.
+    tree_revision: u64,
     /// Every change after this sequence is still in `changes`.
     floor: u64,
     changes: VecDeque<(u64, u64)>,
@@ -26,6 +29,7 @@ impl ScopeLog {
         Self {
             id: seq,
             seq,
+            tree_revision: 0,
             floor: seq,
             changes: VecDeque::new(),
         }
@@ -33,6 +37,16 @@ impl ScopeLog {
 }
 
 impl VolumeIndex {
+    /// The scope sequence is unique across indexes. Track directory edits
+    /// separately so file size updates need not invalidate grouped exclusions.
+    pub(crate) fn exclusion_version(&self) -> (u64, u64) {
+        (self.scope_seq(), self.scope_log.tree_revision)
+    }
+
+    pub(super) fn note_directory_edit(&mut self) {
+        self.scope_log.tree_revision = self.scope_log.tree_revision.wrapping_add(1);
+    }
+
     /// Directory `frn` was created, moved or had its security changed.
     pub(crate) fn note_scope_change(&mut self, frn: u64) {
         let log = &mut self.scope_log;

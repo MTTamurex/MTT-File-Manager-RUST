@@ -13,6 +13,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::infrastructure::global_search::FolderSizeClient;
+
+/// Keep the worker's pipe only while more work is arriving. After a short
+/// idle interval release both ends and return to the normal blocking receive.
+pub(super) fn next_job<T>(
+    client: &FolderSizeClient,
+    input: &std::sync::mpsc::Receiver<T>,
+) -> Option<T> {
+    if let Some(wait) = client.idle_time_left() {
+        if let Ok(job) = input.recv_timeout(wait) {
+            return Some(job);
+        }
+        client.disconnect();
+    }
+    input.recv().ok()
+}
+
 /// How long one folder keeps asking while the service cannot answer it.
 pub(super) const RETRY_BUDGET: Duration = Duration::from_secs(2);
 const INITIAL_RETRY_DELAY: Duration = Duration::from_millis(50);
@@ -52,10 +69,11 @@ pub(super) enum ErrorKind {
     Other,
 }
 
-const TRANSPORT_ERRORS: [&str; 6] = [
+const TRANSPORT_ERRORS: [&str; 7] = [
     "all pipe instances are busy",
     "no process is on the other end of the pipe",
     "pipe closed during read",
+    "pipe closed during write",
     "peeknamedpipe failed",
     "readfile failed",
     "writefile failed",
@@ -169,12 +187,14 @@ impl ErrorKind {
 /// worth retrying, for at most `budget` (zero: a single attempt).
 /// Panel request IDs start at one; zero denotes a list query.
 pub(super) fn query_with_retry(
+    client: &FolderSizeClient,
     folder_path: &Path,
     cancel: &Arc<AtomicBool>,
     budget: Duration,
     panel_request_id: u64,
 ) -> Result<Sizes, String> {
     query_until_cancelled(
+        client,
         folder_path,
         || cancel.load(Ordering::Acquire),
         budget,
@@ -184,12 +204,26 @@ pub(super) fn query_with_retry(
 
 /// Previews must also stop an in-flight IPC read when the final refresh is due.
 pub(super) fn query_until_cancelled(
+    client: &FolderSizeClient,
     folder_path: &Path,
     cancelled: impl Fn() -> bool,
     budget: Duration,
     panel_request_id: u64,
 ) -> Result<Sizes, String> {
-    let mut diagnostic = super::folder_size_diagnostics::Query::new(folder_path, panel_request_id);
+    with_retries(folder_path, panel_request_id, budget, &cancelled, || {
+        client.folder_size(folder_path, &cancelled)
+    })
+}
+
+/// Both the list and the panel share one retry deadline per IPC request.
+pub(super) fn with_retries<T>(
+    path: &Path,
+    panel_request_id: u64,
+    budget: Duration,
+    cancelled: impl Fn() -> bool,
+    mut query: impl FnMut() -> Result<T, String>,
+) -> Result<T, String> {
+    let mut diagnostic = super::folder_size_diagnostics::Query::new(path, panel_request_id);
     let deadline = Instant::now() + budget;
     let mut retry_delay = INITIAL_RETRY_DELAY;
 
@@ -200,8 +234,7 @@ pub(super) fn query_until_cancelled(
         }
 
         diagnostic.attempt();
-        let error = match crate::infrastructure::global_search::folder_size(folder_path, &cancelled)
-        {
+        let error = match query() {
             Ok(sizes) => {
                 diagnostic.outcome("completed");
                 return Ok(sizes);
@@ -271,7 +304,7 @@ impl VolumePauses {
         }
     }
 
-    pub(super) fn record(&mut self, path: &Path, result: &Result<Sizes, String>, now: Instant) {
+    pub(super) fn record<T>(&mut self, path: &Path, result: &Result<T, String>, now: Instant) {
         let Some(volume) = crate::app::folder_size_state::volume_root(path) else {
             return;
         };
@@ -367,7 +400,7 @@ mod tests {
         let now = Instant::now();
         assert_eq!(pauses.budget(folder, now), Some(RETRY_BUDGET));
 
-        pauses.record(folder, &Err("Index refresh pending".into()), now);
+        pauses.record(folder, &Err::<(), _>("Index refresh pending".into()), now);
         assert_eq!(pauses.budget(sibling, now), None);
         assert_eq!(pauses.budget(elsewhere, now), Some(RETRY_BUDGET));
         assert_eq!(
@@ -388,12 +421,12 @@ mod tests {
         let now = Instant::now();
         pauses.record(
             Path::new(r"C:\Data\Protected"),
-            &Err("Access denied".into()),
+            &Err::<(), _>("Access denied".into()),
             now,
         );
         pauses.record(
             Path::new(r"C:\Data\Moved"),
-            &Err("Directory identity changed; index refresh pending".into()),
+            &Err::<(), _>("Directory identity changed; index refresh pending".into()),
             now,
         );
         assert_eq!(

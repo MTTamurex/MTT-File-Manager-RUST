@@ -212,6 +212,10 @@ impl VolumeLifecycle {
             .is_some_and(|runtime| runtime.usage.is_removing())
     }
 
+    pub(crate) fn is_shutting_down(&self) -> bool {
+        self.global_shutdown.load(Ordering::Acquire)
+    }
+
     pub(crate) fn is_drive_suspended(&self, letter: char) -> bool {
         self.runtimes
             .lock()

@@ -1,6 +1,9 @@
 use eframe::egui::{self, Color32, Pos2, Rect};
 
 pub(super) const CHIP_WIDTH: f32 = 124.0;
+/// Height of every chip and of the "+" slot: leaves an even gap above and
+/// below inside the bar's content area.
+pub(super) const CHIP_HEIGHT: f32 = 22.0;
 
 pub(super) fn chip_label(ui: &egui::Ui, label: &str) -> String {
     crate::ui::preview_panel::utils::truncate_text_to_fit(

@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 mod disk_analysis;
 mod drive_health;
+mod folder_size_batch;
 mod indexing_drives;
 pub mod name_query;
 mod pipe_access;
@@ -9,6 +10,7 @@ mod regex_name_query;
 pub mod search_pattern;
 pub use disk_analysis::*;
 pub use drive_health::*;
+pub use folder_size_batch::{fits_folder_size_batch, FolderMeasurement, MAX_FOLDER_SIZE_BATCH};
 pub use indexing_drives::*;
 pub use pipe_access::PIPE_CLIENT_ACCESS;
 
@@ -35,6 +37,13 @@ pub const PATH_MODIFICATION_RETENTION_SECS: u32 = 600;
 /// access scope of the drive is being built or brought up to date in the
 /// background. The folder was not refused: clients retry shortly.
 pub const ACCESS_SCOPE_PREPARING: &str = "Access scope preparing";
+
+/// Bounds the lifetime of a worker's verified connection. Both sides count
+/// completed queries, including error replies, but not the opening exchange.
+pub const MAX_FOLDER_SIZE_REQUESTS: usize = 64;
+/// A client whose image cannot be inspected can still use the individual
+/// path authorization policy on a fresh, single-request connection.
+pub const FOLDER_SIZE_SESSION_UNAVAILABLE: &str = "Folder size session unavailable";
 
 /// Requests sent from the app to the search service.
 #[derive(Serialize, Deserialize, Debug)]
@@ -110,6 +119,15 @@ pub enum SearchRequest {
     SetIndexingDrives {
         selection: IndexingDriveSelection,
     },
+    /// Immediate children requested by the list, in display order. Append only:
+    /// existing clients and services use the numeric bincode discriminants.
+    FolderSizeBatch {
+        parent: String,
+        names: Vec<String>,
+    },
+    /// Opt in to sequential FolderSize and FolderSizeBatch exchanges.
+    /// Older services reject this before receiving any paths.
+    OpenFolderSizeSession,
 }
 
 pub const MAX_FILTER_EXTENSIONS: usize = 512;
@@ -251,6 +269,9 @@ impl SearchRequest {
         if let SearchRequest::SetIndexingDrives { selection } = self {
             selection.validate()?;
         }
+        if let SearchRequest::FolderSizeBatch { parent, names } = self {
+            folder_size_batch::validate(parent, names)?;
+        }
         Ok(())
     }
 }
@@ -291,6 +312,10 @@ pub enum SearchResponse {
     MatchCount { total: u32, complete: bool },
     /// Which drives are indexed.
     IndexingDrives(IndexingDrivesState),
+    /// One slot per requested name. None requires the individual lookup.
+    FolderSizeBatch(Vec<Option<FolderMeasurement>>),
+    /// One reply per request, in order. No concurrent requests on one pipe.
+    FolderSizeSessionReady,
 }
 
 impl SearchResponse {
@@ -313,6 +338,11 @@ impl SearchResponse {
         }
         if let SearchResponse::IndexingDrives(state) = self {
             state.validate()?;
+        }
+        if let SearchResponse::FolderSizeBatch(slots) = self {
+            if !(1..=MAX_FOLDER_SIZE_BATCH).contains(&slots.len()) {
+                return Err("Invalid folder measurement count".into());
+            }
         }
         Ok(())
     }

@@ -3,6 +3,11 @@ use std::collections::HashSet;
 use super::super::{FileMetrics, VolumeIndex};
 use crate::mft_reader::FileLink;
 
+#[path = "totals_tests/benchmark.rs"]
+mod benchmark;
+#[path = "totals_tests/incremental.rs"]
+mod incremental;
+
 const ROOT: u64 = 5;
 
 type Change = Box<dyn Fn(&mut VolumeIndex)>;
@@ -24,7 +29,8 @@ fn walk(index: &VolumeIndex, dir_frn: u64, skip: &HashSet<u64>) -> (u64, u64, u6
             let Some(record) = index.records.get(&child) else {
                 continue;
             };
-            let primary = VolumeIndex::normalized_parent_bucket(child, record.parent_ref) == frn;
+            let primary = child != frn
+                && VolumeIndex::normalized_parent_bucket(child, record.parent_ref) == frn;
             if record.is_dir() {
                 if primary {
                     folders += 1;
@@ -101,7 +107,7 @@ fn cached_totals_follow_every_kind_of_change() {
     let mut index = sample();
     index.warm_totals();
     assert_matches_walk(&index, "warm");
-    assert!(!index.subtree_totals.lock().is_empty());
+    assert!(index.subtree_totals.get().is_some());
 
     let mut steps: Vec<(&str, Change)> = vec![
         ("size change", Box::new(|i| set_size(i, 103, 100))),
@@ -170,6 +176,29 @@ fn excluded_directories_subtract_their_contents_only() {
             );
         }
     }
+}
+
+#[test]
+fn long_parent_chains_keep_denials_and_update_ancestors() {
+    let mut index = VolumeIndex::empty('C');
+    let mut parent = ROOT;
+    for frn in 10..=4110 {
+        assert!(index.insert_record(frn, "d", parent, true, false));
+        parent = frn;
+    }
+    assert!(index.insert_record(5000, "file.bin", parent, false, false));
+    set_size(&mut index, 5000, 91);
+    index.warm_totals();
+    let hidden = HashSet::from([parent]);
+    let branches = index.exclusions_by_child(ROOT, &hidden);
+    let expected = walk(&index, 10, &hidden);
+    assert_eq!(index.child_summary(10, &branches), expected);
+    assert_eq!(index.folder_tree_summary_excluding(10, &hidden), expected);
+    index.dir_modified_at.clear();
+    set_size(&mut index, 5000, 37);
+    assert_eq!(index.folder_tree_summary(10).0, 37);
+    assert!(index.dir_modified_at.contains_key(&10));
+    assert_eq!(index.child_summary(10, &branches), expected);
 }
 
 #[test]

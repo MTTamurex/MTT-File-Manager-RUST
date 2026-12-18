@@ -3,6 +3,7 @@ use super::*;
 fn live(frn: u64, is_reparse: bool, listing: Listing) -> LiveDirectory {
     LiveDirectory {
         frn,
+        serial: 1,
         is_reparse,
         listing,
     }
@@ -137,7 +138,7 @@ fn live_listing_observes_current_contents() {
 #[test]
 fn denied_listing_with_matching_frn_serves_index() {
     assert_eq!(
-        plan_lookup(Some(50), Ok(live(50, false, Listing::Denied))),
+        plan_lookup(Some(50), 1, Ok(live(50, false, Listing::Denied))),
         LiveLookup::Indexed(50)
     );
 }
@@ -146,7 +147,7 @@ fn denied_listing_with_matching_frn_serves_index() {
 fn denied_reparse_listing_is_rejected_as_access_denied() {
     for indexed in [Some(60), None] {
         assert_eq!(
-            plan_lookup(indexed, Ok(live(60, true, Listing::Denied))),
+            plan_lookup(indexed, 1, Ok(live(60, true, Listing::Denied))),
             LiveLookup::Rejected {
                 reason: ACCESS_DENIED,
                 detail: None,
@@ -158,33 +159,30 @@ fn denied_reparse_listing_is_rejected_as_access_denied() {
 #[test]
 fn listable_reparse_point_keeps_existing_lookup() {
     assert_eq!(
-        plan_lookup(Some(70), Ok(live(70, true, Listing::NonEmpty))),
+        plan_lookup(Some(70), 1, Ok(live(70, true, Listing::NonEmpty))),
         LiveLookup::Indexed(70)
     );
     assert_eq!(
-        plan_lookup(None, Ok(live(70, true, Listing::Empty))),
-        LiveLookup::LiveFrn {
-            frn: 70,
-            is_reparse: true,
-        }
+        plan_lookup(None, 1, Ok(live(70, true, Listing::Empty))),
+        LiveLookup::LiveFrn(live(70, true, Listing::Empty))
     );
 }
 
 #[test]
 fn identity_and_emptiness_rules_are_unchanged() {
     assert_eq!(
-        plan_lookup(Some(80), Ok(live(81, false, Listing::Empty))),
+        plan_lookup(Some(80), 1, Ok(live(81, false, Listing::Empty))),
         LiveLookup::Empty {
             frn: 81,
             replaced: Some(80),
         }
     );
     assert!(matches!(
-        plan_lookup(Some(80), Ok(live(81, false, Listing::Denied))),
+        plan_lookup(Some(80), 1, Ok(live(81, false, Listing::Denied))),
         LiveLookup::Rejected { reason, .. } if reason.contains("index refresh pending")
     ));
     assert_eq!(
-        plan_lookup(Some(80), Ok(live(80, false, Listing::Empty))),
+        plan_lookup(Some(80), 1, Ok(live(80, false, Listing::Empty))),
         LiveLookup::Empty {
             frn: 80,
             replaced: None,
@@ -194,7 +192,7 @@ fn identity_and_emptiness_rules_are_unchanged() {
 
 #[test]
 fn validation_errors_map_to_permanent_or_retryable_reasons() {
-    let reason = |indexed, error| match plan_lookup(indexed, Err(error)) {
+    let reason = |indexed, error| match plan_lookup(indexed, 1, Err(error)) {
         LiveLookup::Rejected { reason, .. } => reason,
         other => panic!("unexpected lookup {other:?}"),
     };

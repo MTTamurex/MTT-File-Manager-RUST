@@ -13,7 +13,9 @@
 mod build;
 mod descriptors;
 mod incremental;
+mod live;
 mod prefetch;
+mod restrictions;
 mod security_ids;
 mod token;
 mod walk;
@@ -23,11 +25,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::file_index::{IndexState, VolumeIndex};
+use crate::file_index::{directory_chain, IndexState, VolumeIndex};
 use crate::volume_indices::VolumeIndexHandle;
 
 pub(crate) use descriptors::cached_read_access;
+pub(crate) use live::DirectoryIdentity;
 pub(crate) use prefetch::prefetch;
+pub(crate) use restrictions::RestrictedDirs;
 pub(crate) use security_ids::{
     fill_in_background as fill_security_ids_in_background, fill_pending as fill_security_ids,
     progress as security_id_progress,
@@ -40,7 +44,6 @@ const ROOT_FRN: u64 = 5;
 /// guards against a change the journal did not report.
 const SCOPE_TTL: Duration = Duration::from_secs(10 * 60);
 const MAX_CACHED_SCOPES: usize = 8;
-const MAX_ANCESTOR_DEPTH: usize = 256;
 /// How long a folder-size request waits for the client's scope while a build
 /// or another request's update holds it.
 const REQUEST_SCOPE_WAIT: Duration = Duration::from_millis(500);
@@ -48,20 +51,21 @@ const REQUEST_SCOPE_WAIT: Duration = Duration::from_millis(500);
 /// a background update.
 const REQUEST_MAX_CHANGED_ROOTS: usize = 64;
 
-/// Top-most directories the client cannot list. Their contents are hidden.
-pub(crate) type RestrictedDirs = Arc<HashSet<u64>>;
-
 #[derive(Clone)]
 pub(crate) enum ClientScope {
     Full,
     Restricted(RestrictedDirs),
 }
 
-/// Where a directory stands for a client.
-#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DirectoryUse {
+    Single,
+    UnresolvedPath,
+    BatchParent,
+}
+
+/// Keep the handle that proved live list access for relative child opens.
 pub(crate) enum DirAccess {
-    /// Listable; its subtree minus these directories may be shown.
-    Visible(Option<RestrictedDirs>),
+    Visible(std::fs::File, Option<RestrictedDirs>),
     /// The client cannot list it.
     Denied,
 }
@@ -100,8 +104,26 @@ impl Stamp {
 
 /// A timed lock: a folder-size request must not queue behind a build.
 type Slot = Arc<parking_lot::Mutex<Option<Entry>>>;
-/// (drive, logon session, sandbox class)
-type SlotKey = (char, u64, u8);
+/// An old index can still be warming when its drive letter is reused.
+/// Separate the builds by index identity, not by the changing USN sequence.
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+struct SlotKey {
+    drive: char,
+    logon_id: u64,
+    sandbox: u8,
+    log_id: u64,
+}
+
+impl SlotKey {
+    fn new(client: &ClientToken, drive: char, log_id: u64) -> Self {
+        Self {
+            drive,
+            logon_id: client.logon_id,
+            sandbox: client.sandbox,
+            log_id,
+        }
+    }
+}
 
 fn cache() -> &'static Mutex<HashMap<SlotKey, Slot>> {
     static CACHE: OnceLock<Mutex<HashMap<SlotKey, Slot>>> = OnceLock::new();
@@ -159,7 +181,7 @@ fn build(
         started.elapsed().as_millis()
     );
     Ok(Entry {
-        restricted: Arc::new(restricted),
+        restricted: RestrictedDirs::new(restricted),
         decisions,
         journal_id,
         volume_serial,
@@ -179,7 +201,7 @@ pub(crate) fn scope_for(
         return Ok(ClientScope::Full);
     }
     let stamp = Stamp::of(handle);
-    let slot = slot_for((drive, client.logon_id, client.sandbox));
+    let slot = slot_for(SlotKey::new(client, drive, stamp.log_id));
     // Concurrent requests of one session wait for a single build.
     let mut entry = slot.lock();
     let current = entry.as_mut().is_some_and(|entry| {
@@ -244,7 +266,7 @@ pub(crate) fn scope_for_request(
         return Ok(ClientScope::Full);
     }
     let stamp = Stamp::of(handle);
-    let key = (drive, client.logon_id, client.sandbox);
+    let key = SlotKey::new(client, drive, stamp.log_id);
     let slot = slot_for(key);
     {
         // Held by a background build or another request's update.
@@ -268,20 +290,18 @@ pub(crate) fn scope_for_request(
     Err(mtt_search_protocol::ACCESS_SCOPE_PREPARING)
 }
 
-/// The nearest of `frn` and its ancestors that is in `restricted`.
-fn restricted_ancestor(vol: &VolumeIndex, frn: u64, restricted: &HashSet<u64>) -> Option<u64> {
-    let mut current = frn;
-    for _ in 0..MAX_ANCESTOR_DEPTH {
+/// The volume walk stops at denials and never visits orphaned subtrees.
+/// Only reuse its decisions if we can trace the path back to the root.
+fn covered_by_scope(vol: &VolumeIndex, frn: u64, restricted: &HashSet<u64>) -> bool {
+    for current in directory_chain(&vol.records, frn) {
         if restricted.contains(&current) {
-            return Some(current);
+            return false;
         }
-        let parent = vol.records.get(&current)?.parent_ref;
-        if parent == current || parent == 0 {
-            return None;
+        if current == ROOT_FRN {
+            return true;
         }
-        current = parent;
     }
-    None
+    false
 }
 
 /// Decide what the client may see of directory `frn` at `path`.
@@ -291,43 +311,74 @@ pub(crate) fn dir_access(
     handle: &VolumeIndexHandle,
     frn: u64,
     path: &str,
+    usage: DirectoryUse,
 ) -> Result<DirAccess, &'static str> {
-    let ClientScope::Restricted(restricted) = scope else {
-        return Ok(DirAccess::Visible(None));
-    };
-    let ancestor = {
-        let vol = handle.read();
-        vol.records
-            .get(&frn)
-            .is_some()
-            .then(|| restricted_ancestor(&vol, frn, restricted))
-    };
-    match ancestor {
-        // Not indexed yet (just created): its ancestors are unknown, so ask
-        // the file system directly.
-        None => match client.run_as(|| build::can_list_live(path)) {
-            Ok(true) => Ok(DirAccess::Visible(Some(restricted.clone()))),
-            _ => Ok(DirAccess::Denied),
-        },
-        Some(None) => Ok(DirAccess::Visible(Some(restricted.clone()))),
-        Some(Some(hidden)) if hidden == frn => Ok(DirAccess::Denied),
-        // Reachable below a denied ancestor (traverse checking is bypassed by
-        // default on Windows): scope this subtree on its own.
-        Some(_) => {
-            let drive = handle.read().drive_letter;
-            let local = build::walk_as(
-                client,
-                handle,
-                drive,
-                frn,
-                path,
-                &mut build::Decisions::new(),
-            );
-            if local.contains(&frn) {
-                Ok(DirAccess::Denied)
-            } else {
-                Ok(DirAccess::Visible(Some(Arc::new(local))))
+    if matches!(scope, ClientScope::Restricted(hidden) if hidden.contains(&frn)) {
+        return Ok(DirAccess::Denied);
+    }
+
+    // A cached allow can predate an ACL revocation. In particular, a list
+    // probe denied as the user may be retried by the individual handler,
+    // whose identity check can succeed as LocalSystem. Require live list
+    // access to the requested directory, including when it is new to the index.
+    let opened = client
+        .run_as(|| {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows::Win32::Storage::FileSystem::{
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
+                FILE_READ_ATTRIBUTES,
+            };
+            let mut access = FILE_LIST_DIRECTORY.0;
+            let mut flags = FILE_FLAG_BACKUP_SEMANTICS.0;
+            if matches!(usage, DirectoryUse::BatchParent) {
+                access |= FILE_READ_ATTRIBUTES.0;
+                flags |= FILE_FLAG_OPEN_REPARSE_POINT.0;
             }
+            std::fs::OpenOptions::new()
+                .access_mode(access)
+                .custom_flags(flags)
+                .open(path)
+        })
+        .map_err(|_| "Authorization failed")?;
+    let directory = match opened {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            return Ok(DirAccess::Denied);
         }
+        Err(_) => return Err("Live path validation failed"),
+    };
+    let ClientScope::Restricted(restricted) = scope else {
+        return Ok(DirAccess::Visible(directory, None));
+    };
+    let local = if matches!(usage, DirectoryUse::UnresolvedPath) && frn != ROOT_FRN {
+        // The ID still exists, but the scope walk may have checked its old
+        // location. Keep this decision local until the journal catches up.
+        live::exclusions(client, handle, frn, path)
+    } else {
+        let drive = {
+            let vol = handle.read();
+            if covered_by_scope(&vol, frn, restricted) {
+                return Ok(DirAccess::Visible(directory, Some(restricted.clone())));
+            }
+            vol.drive_letter
+        };
+        // A user can reach a known path below a denied ancestor on Windows.
+        // Check that subtree independently, just as for an incomplete index path.
+        build::walk_as(
+            client,
+            handle,
+            drive,
+            frn,
+            path,
+            &mut build::Decisions::new(),
+        )
+    };
+    if local.contains(&frn) {
+        Ok(DirAccess::Denied)
+    } else {
+        Ok(DirAccess::Visible(
+            directory,
+            Some(RestrictedDirs::new(local)),
+        ))
     }
 }

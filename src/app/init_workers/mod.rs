@@ -4,6 +4,7 @@ pub(crate) mod consistency_probe_worker;
 mod cover_worker;
 mod filesystem_workers;
 pub(crate) mod folder_load_pool;
+mod folder_size_batch;
 mod folder_size_diagnostics;
 mod folder_size_indexing;
 mod folder_size_service;

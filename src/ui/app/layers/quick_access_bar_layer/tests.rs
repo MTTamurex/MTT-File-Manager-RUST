@@ -1,4 +1,4 @@
-use super::{chip_label, horizontal_drop_gap, paint_group_chip, CHIP_WIDTH};
+use super::{chip_label, horizontal_drop_gap, paint_group_chip, CHIP_HEIGHT, CHIP_WIDTH};
 use crate::domain::quick_access_item::destination_for_quick_access_gap;
 
 #[test]
@@ -90,7 +90,7 @@ fn saved_group_chip_paints_its_group_icon() {
     }));
 }
 
-/// Chips and the "+" slot must stay strictly inside the panel's top and bottom margins.
+/// Chips and the "+" slot must stay inside the panel's margins, vertically centered.
 #[test]
 fn quick_access_bar_row_stays_inside_panel_margins() {
     use eframe::egui;
@@ -134,13 +134,13 @@ fn quick_access_bar_row_stays_inside_panel_margins() {
                         .auto_shrink([false, false])
                         .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
                         .show(panel_ui, |scroll_ui: &mut Ui| {
-                            scroll_ui.horizontal(|row_ui: &mut Ui| {
+                            scroll_ui.horizontal_centered(|row_ui: &mut Ui| {
                                 row_ui.spacing_mut().item_spacing.x = 4.0;
                                 let (add_rect, _) =
-                                    row_ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                                    row_ui.allocate_exact_size(vec2(26.0, CHIP_HEIGHT), Sense::click());
                                 add_range.set((add_rect.top(), add_rect.bottom()));
                                 let (chip_rect, _) = row_ui
-                                    .allocate_exact_size(vec2(CHIP_WIDTH, 26.0), Sense::hover());
+                                    .allocate_exact_size(vec2(CHIP_WIDTH, CHIP_HEIGHT), Sense::hover());
                                 assert_eq!(chip_rect.width(), CHIP_WIDTH);
                                 chip_range.set((chip_rect.top(), chip_rect.bottom()));
                             });
@@ -157,4 +157,12 @@ fn quick_access_bar_row_stays_inside_panel_margins() {
     assert!(chip_bottom <= bar_bottom, "chip overflows bottom margin");
     assert!(add_top >= bar_top, "+ slot overlaps top margin");
     assert!(add_bottom <= bar_bottom, "+ slot overflows bottom margin");
+    assert!(
+        ((chip_top - bar_top) - (bar_bottom - chip_bottom)).abs() < 0.5,
+        "chip is not vertically centered in the bar"
+    );
+    assert!(
+        ((add_top - bar_top) - (bar_bottom - add_bottom)).abs() < 0.5,
+        "+ slot is not vertically centered in the bar"
+    );
 }

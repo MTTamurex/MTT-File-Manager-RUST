@@ -36,10 +36,15 @@ use super::fixture::{unique_name, Connection};
 use super::lifecycle_worker::LifecycleWorker;
 use super::restricted_token::{assert_no_thread_token, without_admin_rights};
 
+// Only the cache-residency test needs to prevent unrelated synthetic indices
+// from evicting its two scopes between requests. Other fixtures run in parallel.
+pub(super) static SCOPE_CACHE: parking_lot::RwLock<()> = parking_lot::RwLock::new(());
+
 pub(super) struct EndpointFixture {
     pub root: tempfile::TempDir,
     pub index: VolumeIndexHandle,
     pub hidden_frn: u64,
+    handler_ns: Arc<AtomicU64>,
     indices: SharedVolumeIndices,
     progress: Arc<IndexingProgress>,
     lifecycle: Arc<VolumeLifecycle>,
@@ -47,6 +52,10 @@ pub(super) struct EndpointFixture {
 
 impl EndpointFixture {
     pub fn new() -> Self {
+        Self::with_children(&[])
+    }
+
+    pub fn with_children(names: &[String]) -> Self {
         let root = tempfile::Builder::new()
             .prefix("mtt-endpoint-")
             .tempdir()
@@ -70,12 +79,24 @@ impl EndpointFixture {
 
         // Only the fixture's directories need real identities for FolderSize's
         // live validation. Ancestors are names in memory, never scanned or edited.
-        let root_frn = directory_frn(root.path());
-        let restricted_frn = directory_frn(&root.path().join("restricted"));
-        let first_file_frn = root_frn.max(restricted_frn).max(5) + 1;
+        let (root_frn, serial) = directory_identity(root.path());
+        index.volume_serial = serial;
+        let (restricted_frn, _) = directory_identity(&root.path().join("restricted"));
+        let mut children = Vec::new();
+        let mut max_frn = root_frn.max(restricted_frn).max(5);
+        for name in names {
+            let path = root.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            std::fs::write(path.join("file.bin"), [0; 17]).unwrap();
+            let (frn, _) = directory_identity(&path);
+            max_frn = max_frn.max(frn);
+            children.push((frn, name));
+        }
+        let first_file_frn = max_frn + 1;
         let hidden_frn = first_file_frn + 2;
         let mut parent = 5;
-        for (next, name) in (first_file_frn + 3..).zip(root_path[3..].split('\\')) {
+        let first_ancestor = first_file_frn + 3 + children.len() as u64;
+        for (next, name) in (first_ancestor..).zip(root_path[3..].split('\\')) {
             assert!(index.insert_record(next, name, parent, true, false));
             parent = next;
         }
@@ -83,6 +104,11 @@ impl EndpointFixture {
         index.records.remove(&parent);
         index.records.insert(root_frn, root_record);
         assert!(index.insert_record(restricted_frn, "restricted", root_frn, true, false));
+        for (file, (frn, name)) in (first_file_frn + 3..).zip(children) {
+            assert!(index.insert_record(frn, name, root_frn, true, false));
+            assert!(index.insert_record(file, "file.bin", frn, false, false));
+            index.records.get_mut(&file).unwrap().size = 17;
+        }
         for (frn, name, parent, size) in [
             (first_file_frn, "public.bin", root_frn, 11),
             (first_file_frn + 1, "blocked.bin", root_frn, 37),
@@ -119,6 +145,7 @@ impl EndpointFixture {
             root,
             index,
             hidden_frn,
+            handler_ns: Arc::new(AtomicU64::new(0)),
             indices,
             progress,
             lifecycle,
@@ -127,6 +154,11 @@ impl EndpointFixture {
 
     pub fn path(&self, relative: &str) -> String {
         self.root.path().join(relative).to_str().unwrap().to_owned()
+    }
+
+    /// Exclude the fixture's pipe creation, test token and worker setup.
+    pub fn handler_time(&self) -> Duration {
+        Duration::from_nanos(self.handler_ns.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     pub fn request(&self, request: SearchRequest) -> SearchResponse {
@@ -151,12 +183,31 @@ impl EndpointFixture {
         relative: &str,
         identity: Result<(), ClientIdentityError>,
     ) -> SearchResponse {
+        self.when_ready(
+            || SearchRequest::FolderSize {
+                path: self.path(relative),
+            },
+            identity,
+        )
+    }
+
+    pub fn when_ready(
+        &self,
+        request: impl Fn() -> SearchRequest,
+        identity: Result<(), ClientIdentityError>,
+    ) -> SearchResponse {
+        let _shared = SCOPE_CACHE.read();
+        self.wait_for_scope(request, identity)
+    }
+
+    pub(super) fn wait_for_scope(
+        &self,
+        request: impl Fn() -> SearchRequest,
+        identity: Result<(), ClientIdentityError>,
+    ) -> SearchResponse {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         loop {
-            let request = SearchRequest::FolderSize {
-                path: self.path(relative),
-            };
-            match self.request_with_identity(request, identity.clone()) {
+            match self.request_with_identity(request(), identity.clone()) {
                 SearchResponse::Error(error)
                     if error == mtt_search_protocol::ACCESS_SCOPE_PREPARING
                         && std::time::Instant::now() < deadline =>
@@ -189,6 +240,24 @@ impl EndpointFixture {
         simulated_identity: Option<Result<(), ClientIdentityError>>,
         restricted_contexts: bool,
     ) -> SearchResponse {
+        let (mut connection, task) = self.start(
+            request,
+            simulated_identity.map(|result| move || result.clone()),
+            restricted_contexts,
+        );
+        let response = receive(&mut connection);
+        assert_eq!(task.wait(), ConnectionOutcome::Finished);
+        response
+    }
+
+    pub(super) fn start(
+        &self,
+        request: SearchRequest,
+        simulated_identity: Option<
+            impl FnMut() -> Result<(), ClientIdentityError> + Send + 'static,
+        >,
+        restricted_contexts: bool,
+    ) -> (Connection, LifecycleWorker) {
         assert!(!restricted_contexts || simulated_identity.is_none());
         let mut connection = if restricted_contexts {
             super::unavailable_client::connection()
@@ -223,6 +292,7 @@ impl EndpointFixture {
         let indices = Arc::clone(&self.indices);
         let progress = Arc::clone(&self.progress);
         let lifecycle = Arc::clone(&self.lifecycle);
+        let handler_ns = Arc::clone(&self.handler_ns);
         let task = LifecycleWorker::start(
             connection.clone_server(),
             Duration::from_secs(2),
@@ -245,6 +315,7 @@ impl EndpointFixture {
                 let policy = IpcSecurityPolicy {
                     redact_status_metrics: false,
                 };
+                let start = std::time::Instant::now();
                 match simulated_identity {
                     None => {
                         let handle = || {
@@ -258,7 +329,7 @@ impl EndpointFixture {
                             handle();
                         }
                     }
-                    Some(identity) => handler::handle_client_with_verifier(
+                    Some(mut identity) => handler::handle_client_with_verifier(
                         pipe,
                         &indices,
                         &progress,
@@ -266,24 +337,34 @@ impl EndpointFixture {
                         &policy,
                         &lifecycle,
                         events,
-                        |_| identity,
+                        |_| {
+                            assert_no_thread_token();
+                            identity()
+                        },
                     ),
                 }
+                handler_ns.fetch_add(
+                    start.elapsed().as_nanos() as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
                 assert_no_thread_token();
             },
         );
-        let mut prefix = [0; 4];
-        connection.client.read_exact(&mut prefix).unwrap();
-        let length = u32::from_le_bytes(prefix) as usize;
-        assert!((1..=65536).contains(&length));
-        let mut payload = vec![0; length];
-        connection.client.read_exact(&mut payload).unwrap();
-        assert_eq!(task.wait(), ConnectionOutcome::Finished);
-        decode_message(&payload).unwrap()
+        (connection, task)
     }
 }
 
-fn directory_frn(path: &Path) -> u64 {
+pub(super) fn receive(connection: &mut Connection) -> SearchResponse {
+    let mut prefix = [0; 4];
+    connection.client.read_exact(&mut prefix).unwrap();
+    let length = u32::from_le_bytes(prefix) as usize;
+    assert!((1..=65536).contains(&length));
+    let mut payload = vec![0; length];
+    connection.client.read_exact(&mut payload).unwrap();
+    decode_message(&payload).unwrap()
+}
+
+fn directory_identity(path: &Path) -> (u64, u32) {
     let wide: Vec<u16> = path
         .to_str()
         .unwrap()
@@ -308,5 +389,7 @@ fn directory_frn(path: &Path) -> u64 {
         let _ = CloseHandle(handle);
     }
     result.unwrap();
-    (((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64) & 0x0000_FFFF_FFFF_FFFF
+    let frn =
+        (((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64) & 0x0000_FFFF_FFFF_FFFF;
+    (frn, info.dwVolumeSerialNumber)
 }

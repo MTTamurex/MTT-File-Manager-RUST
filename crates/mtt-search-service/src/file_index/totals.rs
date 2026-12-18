@@ -1,32 +1,49 @@
-//! Folder totals cached per directory, so a folder size does not walk the
-//! whole subtree on every request.
-//!
-//! A cached directory's totals are combined from its children's; any change
-//! to a record drops the cached totals of every directory that counts it and
-//! of all their ancestors, so the next request recomputes only that path.
+//! Per-volume recursive totals. Every directory with contents has an entry;
+//! absent entries are exactly zero. Access restrictions are applied at read
+//! time and never become part of the shared totals.
+
+mod rollup;
+mod update;
 
 use std::collections::{HashMap, HashSet};
 
-use super::VolumeIndex;
+use super::{directory_chain, VolumeIndex};
 
-/// Smaller subtrees are cheap to walk and are not kept. Tests use a tiny
-/// limit so a small tree mixes kept and recomputed directories.
-const MIN_CACHED_ENTRIES: u64 = if cfg!(test) { 3 } else { 256 };
-/// Bounds walks up malformed (cyclic) parent chains.
-const MAX_DEPTH: usize = 4096;
+pub(super) struct DirectoryTotals {
+    values: HashMap<u64, Totals>,
+    /// Malformed cycles have no bottom-up order; only these use a guarded walk.
+    cyclic: HashSet<u64>,
+}
+
+impl DirectoryTotals {
+    fn get(&self, dir: u64) -> Totals {
+        self.values.get(&dir).copied().unwrap_or_default()
+    }
+}
 
 /// `folder_tree_summary` totals: size, files, folders, zero-size files.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Totals {
-    pub size: u64,
-    pub files: u64,
-    pub folders: u64,
-    pub zero_size: u64,
+struct Totals {
+    // Clamp only the public result: after an overflow a shrink or exclusion
+    // must be able to recover the exact remaining size.
+    size: u128,
+    files: u64,
+    folders: u64,
+    zero_size: u64,
 }
 
 impl Totals {
+    fn file(size: u64) -> Self {
+        Self {
+            size: size.into(),
+            files: 1,
+            folders: 0,
+            zero_size: u64::from(size == 0),
+        }
+    }
+
     fn add(&mut self, other: Totals) {
-        self.size = self.size.saturating_add(other.size);
+        self.size += other.size;
         self.files += other.files;
         self.folders += other.folders;
         self.zero_size += other.zero_size;
@@ -40,13 +57,23 @@ impl Totals {
     }
 
     fn tuple(self) -> (u64, u64, u64, u64) {
-        (self.size, self.files, self.folders, self.zero_size)
+        (
+            self.size.min(u64::MAX.into()) as u64,
+            self.files,
+            self.folders,
+            self.zero_size,
+        )
     }
 }
 
-enum Step {
-    Enter(u64),
-    Exit(u64),
+/// Disjoint hidden subtrees below each listable child of a single parent.
+#[derive(Default)]
+pub(crate) struct ChildExclusions(HashMap<u64, Vec<u64>>);
+
+impl ChildExclusions {
+    pub(crate) fn for_child(&self, child: u64) -> &[u64] {
+        self.0.get(&child).map(Vec::as_slice).unwrap_or_default()
+    }
 }
 
 impl VolumeIndex {
@@ -61,7 +88,7 @@ impl VolumeIndex {
     /// nothing, while cloud folders (OneDrive) hold real children that count,
     /// as in Explorer.
     pub fn folder_tree_summary(&self, dir_frn: u64) -> (u64, u64, u64, u64) {
-        self.subtree_totals(dir_frn).tuple()
+        self.summary_without_roots(dir_frn, std::iter::empty())
     }
 
     /// Like [`folder_tree_summary`](Self::folder_tree_summary), but the
@@ -72,185 +99,137 @@ impl VolumeIndex {
         dir_frn: u64,
         excluded: &HashSet<u64>,
     ) -> (u64, u64, u64, u64) {
-        let mut totals = self.subtree_totals(dir_frn);
-        for &hidden in excluded {
-            if hidden != dir_frn && self.is_outermost_excluded_below(hidden, dir_frn, excluded) {
-                totals.subtract(self.subtree_totals(hidden));
-            }
+        let roots = excluded
+            .iter()
+            .copied()
+            .filter(|&hidden| self.excluded_branch(hidden, dir_frn, excluded).is_some());
+        self.summary_without_roots(dir_frn, roots)
+    }
+
+    /// Grouping already verified ancestry and discarded nested exclusions.
+    pub(crate) fn child_summary(
+        &self,
+        child: u64,
+        groups: &ChildExclusions,
+    ) -> (u64, u64, u64, u64) {
+        self.summary_without_roots(child, groups.for_child(child).iter().copied())
+    }
+
+    fn summary_without_roots(
+        &self,
+        dir_frn: u64,
+        roots: impl Iterator<Item = u64>,
+    ) -> (u64, u64, u64, u64) {
+        let table = self.directory_totals();
+        if table.cyclic.contains(&dir_frn) {
+            return self.walk_cycle(dir_frn, roots.collect()).tuple();
+        }
+        let mut totals = table.get(dir_frn);
+        for hidden in roots {
+            totals.subtract(table.get(hidden));
         }
         totals.tuple()
     }
 
-    /// `hidden` is inside `dir_frn` with no other excluded directory between.
-    fn is_outermost_excluded_below(
+    /// Partition a user's restrictions in a single pass for sibling queries.
+    /// Only the requested branches will need their hidden totals subtracted.
+    pub(crate) fn exclusions_by_child(
         &self,
-        hidden: u64,
-        dir_frn: u64,
+        parent: u64,
         excluded: &HashSet<u64>,
-    ) -> bool {
-        let mut current = hidden;
-        for _ in 0..MAX_DEPTH {
-            let Some(record) = self.records.get(&current) else {
-                return false;
-            };
-            let parent = Self::normalized_parent_bucket(current, record.parent_ref);
-            if parent == current {
-                return false;
+    ) -> ChildExclusions {
+        let mut groups = ChildExclusions::default();
+        for &hidden in excluded {
+            if let Some(child) = self.excluded_branch(hidden, parent, excluded) {
+                // Directly denied children are rejected before measurement.
+                if child != hidden {
+                    groups.0.entry(child).or_default().push(hidden);
+                }
             }
+        }
+        groups
+    }
+
+    /// Direct child below `dir_frn` containing `hidden`, unless another
+    /// exclusion already hides it. The directory itself is checked by the caller.
+    fn excluded_branch(&self, hidden: u64, dir_frn: u64, excluded: &HashSet<u64>) -> Option<u64> {
+        if hidden == dir_frn {
+            return None;
+        }
+        let mut current = hidden;
+        for parent in directory_chain(&self.records, hidden).skip(1) {
             if parent == dir_frn {
-                return true;
+                return Some(current);
             }
             if excluded.contains(&parent) {
-                return false;
+                return None;
             }
             current = parent;
         }
-        false
+        None
     }
 
-    fn cached_totals(&self, dir_frn: u64) -> Option<Totals> {
-        self.subtree_totals.lock().get(&dir_frn).copied()
+    fn directory_totals(&self) -> &DirectoryTotals {
+        self.subtree_totals
+            .get_or_init(|| DirectoryTotals::build(self))
     }
 
-    fn subtree_totals(&self, root: u64) -> Totals {
-        if let Some(totals) = self.cached_totals(root) {
-            return totals;
-        }
-        // Totals of entered directories not yet added to their parent, and
-        // whether a cycle cut them short (then they depend on where this walk
-        // started and are not kept).
-        let mut done: HashMap<u64, (Totals, bool)> = HashMap::new();
-        let mut entered: HashSet<u64> = HashSet::new();
-        let mut stack = vec![Step::Enter(root)];
-        while let Some(step) = stack.pop() {
-            match step {
-                Step::Enter(dir) => {
-                    if !entered.insert(dir) {
-                        continue;
-                    }
-                    stack.push(Step::Exit(dir));
-                    for (child, record) in self.primary_children(dir) {
-                        if record.is_dir()
-                            && !entered.contains(&child)
-                            && self.cached_totals(child).is_none()
-                        {
-                            stack.push(Step::Enter(child));
-                        }
-                    }
-                }
-                Step::Exit(dir) => {
-                    let (totals, partial) = self.combine_children(dir, &mut done);
-                    if !partial && totals.files + totals.folders >= MIN_CACHED_ENTRIES {
-                        self.subtree_totals.lock().insert(dir, totals);
-                    }
-                    done.insert(dir, (totals, partial));
-                }
-            }
-        }
-        done.remove(&root)
-            .map(|(totals, _)| totals)
-            .unwrap_or_default()
-    }
-
-    /// Totals of `dir` from its direct entries and its child directories'
-    /// totals (cached, or computed in this walk and consumed here), and
-    /// whether a cycle left a child directory without its contents.
-    fn combine_children(
+    /// Visit the same names as the summary. Hidden entries must not consume
+    /// the repair budget; a visible hardlink may still supply the same file.
+    pub(crate) fn zero_size_candidates(
         &self,
         dir: u64,
-        done: &mut HashMap<u64, (Totals, bool)>,
-    ) -> (Totals, bool) {
-        let mut totals = Totals::default();
-        let mut partial = false;
-        let Some(children) = self.children.get(dir) else {
-            return (totals, partial);
-        };
-        for &child in children {
-            let Some(record) = self.records.get(&child) else {
+        excluded: Option<&HashSet<u64>>,
+        limit: usize,
+    ) -> Vec<u64> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let totals = self.directory_totals();
+        let mut candidates = Vec::new();
+        let mut stack = vec![dir];
+        let mut visited = HashSet::new();
+        let mut files = HashSet::new();
+        while let Some(parent) = stack.pop() {
+            if !visited.insert(parent) {
                 continue;
-            };
-            let is_primary_name = Self::normalized_parent_bucket(child, record.parent_ref) == dir;
-            if record.is_dir() {
-                if is_primary_name {
-                    totals.folders += 1;
-                    if child != dir {
-                        match done.remove(&child) {
-                            Some((below, cut)) => {
-                                totals.add(below);
-                                partial |= cut;
-                            }
-                            None => match self.cached_totals(child) {
-                                Some(below) => totals.add(below),
-                                // Still being walked: a cycle back to it.
-                                None => partial = true,
-                            },
-                        }
+            }
+            for &child in self.children.get(parent).unwrap_or_default() {
+                let Some(record) = self.records.get(&child) else {
+                    continue;
+                };
+                let primary = Self::primary_parent(child, record) == Some(parent);
+                if record.is_dir() {
+                    if primary
+                        && !excluded.is_some_and(|hidden| hidden.contains(&child))
+                        && (totals.get(child).zero_size != 0 || totals.cyclic.contains(&child))
+                    {
+                        stack.push(child);
+                    }
+                } else if record.size == 0
+                    && (primary || self.has_extra_hardlink_name(child, parent))
+                    && files.insert(child)
+                {
+                    candidates.push(child);
+                    if candidates.len() == limit {
+                        return candidates;
                     }
                 }
-            } else if is_primary_name || self.has_extra_hardlink_name(child, dir) {
-                totals.add(Totals {
-                    size: record.size,
-                    files: 1,
-                    folders: 0,
-                    zero_size: u64::from(record.size == 0),
-                });
             }
         }
-        (totals, partial)
+        candidates
     }
 
-    /// Drop the cached totals that count record `frn`: its own, and those of
-    /// every directory holding one of its names, up to the root. Call before
-    /// and after changing the record, its names or its size.
-    pub(crate) fn invalidate_totals(&mut self, frn: u64) {
-        if self.subtree_totals.get_mut().is_empty() {
-            return;
-        }
-        self.subtree_totals.get_mut().remove(&frn);
-        let mut parents = Vec::new();
-        if let Some(record) = self.records.get(&frn) {
-            parents.push(Self::normalized_parent_bucket(frn, record.parent_ref));
-        }
-        if let Some(extras) = self.hardlink_parents.get(&frn) {
-            parents.extend(
-                extras
-                    .iter()
-                    .map(|&parent| Self::normalized_parent_bucket(frn, parent)),
-            );
-        }
-        for parent in parents {
-            self.invalidate_totals_from(parent);
-        }
-    }
-
-    /// Drop the cached totals of `dir` and all its ancestors.
-    pub(super) fn invalidate_totals_from(&mut self, dir: u64) {
-        let memo = self.subtree_totals.get_mut();
-        if memo.is_empty() {
-            return;
-        }
-        let mut current = dir;
-        for _ in 0..MAX_DEPTH {
-            memo.remove(&current);
-            let Some(record) = self.records.get(&current) else {
-                break;
-            };
-            let parent = Self::normalized_parent_bucket(current, record.parent_ref);
-            if parent == current {
-                break;
-            }
-            current = parent;
-        }
-    }
-
+    /// Bulk loads can replace every record. Defer the single build until
+    /// warming or the first read, whichever arrives first.
     pub(crate) fn clear_totals(&mut self) {
-        self.subtree_totals.get_mut().clear();
+        self.subtree_totals.take();
     }
 
     /// Compute and keep the totals of the whole volume, so the first folder
     /// sizes after a start need no full walk.
     pub fn warm_totals(&self) {
-        self.subtree_totals(Self::ROOT_FRN);
+        self.directory_totals();
     }
 }
 

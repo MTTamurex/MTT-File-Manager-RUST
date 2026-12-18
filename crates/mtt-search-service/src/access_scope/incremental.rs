@@ -2,34 +2,22 @@
 //! re-secured since it was built, re-deciding only their subtrees.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use std::time::Instant;
 
-use super::{build, ClientToken, Entry, MAX_ANCESTOR_DEPTH, ROOT_FRN};
-use crate::file_index::VolumeIndex;
+use super::{build, ClientToken, Entry, RestrictedDirs, ROOT_FRN};
+use crate::file_index::{directory_chain, VolumeIndex};
 use crate::volume_indices::VolumeIndexHandle;
 
 /// Past this many changed subtrees a full rebuild is as cheap.
 pub(super) const MAX_CHANGED_ROOTS: usize = 4_096;
 
 fn parent_of(vol: &VolumeIndex, frn: u64) -> Option<u64> {
-    let parent = vol.records.get(&frn)?.parent_ref;
-    (parent != frn && parent != 0).then_some(parent)
+    VolumeIndex::primary_parent(frn, vol.records.get(&frn)?)
 }
 
 /// `frn` or one of its ancestors is in `set`.
 fn within(vol: &VolumeIndex, frn: u64, set: &HashSet<u64>) -> bool {
-    let mut current = Some(frn);
-    for _ in 0..MAX_ANCESTOR_DEPTH {
-        let Some(dir) = current else {
-            return false;
-        };
-        if set.contains(&dir) {
-            return true;
-        }
-        current = parent_of(vol, dir);
-    }
-    false
+    directory_chain(&vol.records, frn).any(|dir| set.contains(&dir))
 }
 
 /// Restricted directories to keep, and changed subtrees (FRN, path) to
@@ -113,7 +101,7 @@ pub(super) fn update(
             &mut entry.decisions,
         ));
     }
-    entry.restricted = Arc::new(restricted);
+    entry.restricted = RestrictedDirs::new(restricted);
     entry.seq = seq;
     eprintln!(
         "[SCOPE] {drive}:\\ access scope updated changed_roots={changed_roots} ms={}",
@@ -171,6 +159,50 @@ mod tests {
         let index = sample();
         assert!(plan(&index, &HashSet::new(), vec![10, 13], 1).is_none());
         assert!(plan(&index, &HashSet::new(), vec![10, 13], 2).is_some());
+    }
+
+    #[test]
+    fn deep_scope_updates_never_check_a_truncated_path() {
+        let mut index = sample();
+        let mut parent = 12;
+        let mut expected = String::from(r"C:\d10\d11\d12");
+        for frn in 100..400 {
+            assert!(index.insert_record(frn, "d", parent, true, false));
+            expected.push_str(r"\d");
+            parent = frn;
+        }
+        let (_, roots) = plan(&index, &HashSet::new(), vec![parent], 1).unwrap();
+        assert_eq!(roots, [(parent, expected)]);
+        assert!(within(&index, parent, &HashSet::from([10])));
+        assert!(!crate::access_scope::covered_by_scope(
+            &index,
+            parent,
+            &HashSet::from([10])
+        ));
+        assert!(crate::access_scope::covered_by_scope(
+            &index,
+            parent,
+            &HashSet::new()
+        ));
+    }
+
+    #[test]
+    fn incomplete_or_cyclic_parent_chains_cannot_authorize_a_subtree() {
+        let mut index = sample();
+        index.remove_record(10);
+        assert!(!crate::access_scope::covered_by_scope(
+            &index,
+            12,
+            &HashSet::new()
+        ));
+        assert!(plan(&index, &HashSet::new(), vec![12], 1).is_none());
+        assert!(index.insert_record(10, "d10", 11, true, false));
+        assert!(!crate::access_scope::covered_by_scope(
+            &index,
+            12,
+            &HashSet::new()
+        ));
+        assert!(plan(&index, &HashSet::new(), vec![12], 1).is_none());
     }
 
     #[test]

@@ -9,8 +9,9 @@ use windows::Win32::Security::{
     ACL, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR,
     SID_IDENTIFIER_AUTHORITY,
 };
-use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile};
-use windows::Win32::System::Pipes::{CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_WAIT};
+use windows::Win32::System::Pipes::{
+    CreateNamedPipeW, DisconnectNamedPipe, PIPE_REJECT_REMOTE_CLIENTS, PIPE_WAIT,
+};
 
 use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
 
@@ -20,6 +21,7 @@ use super::{MAX_REQUEST_PAYLOAD, PIPE_BUFFER_SIZE, PIPE_MAX_INSTANCES, PIPE_OPEN
 
 #[cfg(test)]
 mod tests;
+mod transfer;
 
 /// FILE_FLAG_FIRST_PIPE_INSTANCE (0x00080000): causes CreateNamedPipeW to fail
 /// if a pipe with this name already exists. Prevents pre-emptive pipe squatting
@@ -232,72 +234,41 @@ fn create_pipe_with_entries(
     }
 }
 
+pub(super) fn wait_for_client(pipe: HANDLE, shutdown: &std::sync::atomic::AtomicBool) -> bool {
+    transfer::Transfer::new(pipe).is_ok_and(|io| io.connect(shutdown))
+}
+
 pub(super) fn read_message(pipe: HANDLE) -> Option<Vec<u8>> {
+    read_message_until(pipe, None)
+}
+
+pub(super) fn read_message_until(
+    pipe: HANDLE,
+    deadline: Option<std::time::Instant>,
+) -> Option<Vec<u8>> {
+    let reader = transfer::Transfer::new(pipe).ok()?;
     let mut len_buf = [0u8; 4];
-    let mut bytes_read: u32 = 0;
-
-    let ok = unsafe { ReadFile(pipe, Some(&mut len_buf), Some(&mut bytes_read), None) };
-
-    if ok.is_err() || bytes_read != 4 {
-        return None;
-    }
-
+    reader.read_exact(&mut len_buf, deadline)?;
     let payload_len = u32::from_le_bytes(len_buf) as usize;
     if payload_len == 0 || payload_len > MAX_REQUEST_PAYLOAD {
         return None;
     }
 
     let mut payload = vec![0u8; payload_len];
-    let mut total_read = 0usize;
-
-    while total_read < payload_len {
-        let mut chunk_read: u32 = 0;
-        let ok = unsafe {
-            ReadFile(
-                pipe,
-                Some(&mut payload[total_read..]),
-                Some(&mut chunk_read),
-                None,
-            )
-        };
-
-        if ok.is_err() || chunk_read == 0 {
-            return None;
-        }
-
-        total_read += chunk_read as usize;
-    }
-
+    reader.read_exact(&mut payload, deadline)?;
     Some(payload)
 }
 
 pub(super) fn send_response(pipe: HANDLE, response: &SearchResponse) -> Result<(), String> {
-    let encoded =
-        encode_message(response).map_err(|e| format!("Failed to encode response: {}", e))?;
-    write_all(pipe, &encoded)
-}
-
-fn write_all(pipe: HANDLE, data: &[u8]) -> Result<(), String> {
-    let mut offset = 0usize;
-
-    while offset < data.len() {
-        let mut bytes_written: u32 = 0;
+    let result = encode_message(response)
+        .map_err(|e| format!("Failed to encode response: {e}"))
+        .and_then(|encoded| transfer::Transfer::new(pipe)?.write_all(&encoded));
+    if result.is_err() {
+        // Handlers may ignore delivery errors. Never read the next request
+        // from a stream whose previous response could be incomplete.
         unsafe {
-            WriteFile(pipe, Some(&data[offset..]), Some(&mut bytes_written), None)
-                .map_err(|e| format!("WriteFile failed: {}", e))?;
+            let _ = DisconnectNamedPipe(pipe);
         }
-
-        if bytes_written == 0 {
-            return Err("Pipe closed during write".to_string());
-        }
-
-        let written = bytes_written as usize;
-        if written > data.len().saturating_sub(offset) {
-            return Err("WriteFile wrote beyond buffer bounds".to_string());
-        }
-
-        offset += written;
     }
-
-    Ok(())
+    result
 }

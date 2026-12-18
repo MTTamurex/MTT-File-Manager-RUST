@@ -47,15 +47,24 @@ pub(crate) fn collect_dirs(vol: &VolumeIndex, root_frn: u64) -> Vec<ScopeDir> {
 
 /// Full path of `dirs[i]`, where `dirs[0]` is at `root_path`.
 pub(crate) fn path_of(vol: &VolumeIndex, dirs: &[ScopeDir], root_path: &str, i: usize) -> String {
+    path_from_names(dirs, root_path, i, |index| {
+        vol.records
+            .get(&dirs[index].frn)
+            .and_then(|record| vol.names.try_get(record.name_ref()))
+            .unwrap_or_default()
+    })
+}
+
+pub(super) fn path_from_names<'a>(
+    dirs: &[ScopeDir],
+    root_path: &str,
+    i: usize,
+    name: impl Fn(usize) -> &'a str,
+) -> String {
     let mut names = Vec::new();
     let mut current = i;
     while let Some(parent) = dirs[current].parent {
-        let name = vol
-            .records
-            .get(&dirs[current].frn)
-            .and_then(|record| vol.names.try_get(record.name_ref()))
-            .unwrap_or_default();
-        names.push(name);
+        names.push(name(current));
         current = parent;
     }
     let mut path = root_path.to_string();

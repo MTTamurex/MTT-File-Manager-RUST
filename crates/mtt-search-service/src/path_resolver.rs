@@ -1,12 +1,13 @@
 use std::collections::HashMap;
 
-use crate::file_index::VolumeIndex;
+use crate::file_index::{directory_chain, VolumeIndex};
 
 /// The NTFS root directory's File Reference Number.
 const NTFS_ROOT_FRN: u64 = 5;
 
-/// Maximum depth for path resolution (safety limit).
-const MAX_DEPTH: usize = 256;
+/// Bound the number of intermediate strings retained per lookup, without
+/// cutting off any components of the path used for permission checks.
+const MAX_CACHED_PREFIXES: usize = 256;
 
 /// Reconstruct full path with directory path caching.
 ///
@@ -63,55 +64,35 @@ pub fn resolve_parent_dir_cached(
 }
 
 /// Resolve the full path of a directory by walking its parent chain.
-/// Caches all intermediate directory paths for future lookups.
+/// Caches intermediate directory paths for future lookups.
 fn resolve_dir_path(
     dir_frn: u64,
     index: &VolumeIndex,
     cache: &mut HashMap<u64, String>,
 ) -> Option<String> {
-    if let Some(cached) = cache.get(&dir_frn) {
-        return Some(cached.clone());
-    }
-
-    if dir_frn == NTFS_ROOT_FRN || dir_frn == 0 {
-        return Some(format!("{}:", index.drive_letter));
-    }
-
-    // Collect uncached ancestors walking toward root
-    let mut chain: Vec<(u64, &str)> = Vec::with_capacity(16);
-    let mut current = dir_frn;
-
-    for _ in 0..MAX_DEPTH {
+    let mut chain = Vec::new();
+    let mut prefix = None;
+    for current in directory_chain(&index.records, dir_frn) {
         if current == NTFS_ROOT_FRN || current == 0 {
+            prefix = Some(format!("{}:", index.drive_letter));
             break;
         }
-
-        if cache.contains_key(&current) {
+        if let Some(cached) = cache.get(&current) {
+            prefix = Some(cached.clone());
             break;
         }
-
         let rec = index.records.get(&current)?;
-        chain.push((current, index.names.get(rec.name_ref())));
-
-        let parent = rec.parent_ref;
-        if parent == current {
-            break;
-        }
-        current = parent;
+        chain.push((current, index.names.try_get(rec.name_ref())?));
     }
 
-    // Start from the deepest cached ancestor or volume root
-    let mut path = if let Some(cached) = cache.get(&current) {
-        cached.clone()
-    } else {
-        format!("{}:", index.drive_letter)
-    };
-
-    // Build and cache paths from root downward
-    chain.reverse();
-    for (ancestor_frn, ancestor_name) in chain {
-        path = format!("{}\\{}", path, ancestor_name);
-        cache.insert(ancestor_frn, path.clone());
+    // A broken or cyclic chain has no trusted prefix.
+    let mut path = prefix?;
+    for (i, (frn, name)) in chain.into_iter().rev().enumerate() {
+        path.push('\\');
+        path.push_str(name);
+        if i < MAX_CACHED_PREFIXES || frn == dir_frn {
+            cache.insert(frn, path.clone());
+        }
     }
 
     Some(path)

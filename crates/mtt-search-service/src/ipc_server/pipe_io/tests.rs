@@ -2,12 +2,15 @@
 //! Uses the current test process as both peers, without spawning executables.
 
 mod candidate_acl;
+mod connection_accept;
 mod endpoint_acl;
 mod endpoint_fixture;
 mod endpoint_policy;
 mod fixture;
 mod flush_behavior;
 mod flush_worker;
+mod folder_size_batch;
+mod folder_size_session;
 mod lifecycle_regression;
 mod lifecycle_worker;
 mod rejection_regression;

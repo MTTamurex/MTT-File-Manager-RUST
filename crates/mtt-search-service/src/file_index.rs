@@ -12,6 +12,12 @@ mod scope_log;
 mod totals;
 mod tree;
 
+pub(crate) use totals::ChildExclusions;
+pub(crate) use tree::directory_chain;
+
+/// The index uses the low 48 bits of an NTFS file reference.
+pub(crate) const FRN_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
+
 /// Globally unique ACL generation: a fresh index or any directory ACL change
 /// gets a value no other index has used, so access scopes cached for one
 /// index state are never reused for another.
@@ -176,8 +182,8 @@ pub struct VolumeIndex {
     pub hardlink_data_complete: bool,
     /// Whether reparse-point data was captured and loaded completely.
     pub reparse_data_complete: bool,
-    /// Cached folder totals of large subtrees (see `totals`).
-    subtree_totals: parking_lot::Mutex<HashMap<u64, totals::Totals>>,
+    /// Built once per bulk snapshot, updated under the volume's write lock.
+    subtree_totals: std::sync::OnceLock<totals::DirectoryTotals>,
     /// Directories whose client visibility may have changed (see `scope_log`).
     scope_log: scope_log::ScopeLog,
 }
@@ -320,7 +326,7 @@ impl VolumeIndex {
     const ROOT_FRN: u64 = 5;
 
     #[inline]
-    fn normalized_parent_bucket(frn: u64, parent_ref: u64) -> u64 {
+    pub(crate) fn normalized_parent_bucket(frn: u64, parent_ref: u64) -> u64 {
         if parent_ref == 0 || parent_ref == frn {
             Self::ROOT_FRN
         } else {
@@ -332,14 +338,12 @@ impl VolumeIndex {
     fn add_child_edge(&mut self, parent_ref: u64, child_frn: u64) {
         let bucket = Self::normalized_parent_bucket(child_frn, parent_ref);
         self.children.add_child(bucket, child_frn);
-        self.invalidate_totals_from(bucket);
     }
 
     #[inline]
     fn remove_child_edge(&mut self, parent_ref: u64, child_frn: u64) {
         let bucket = Self::normalized_parent_bucket(child_frn, parent_ref);
         self.children.remove_child(bucket, child_frn);
-        self.invalidate_totals_from(bucket);
     }
 
     fn sanitize_hardlink_entry(&mut self, frn: u64) {
@@ -353,8 +357,10 @@ impl VolumeIndex {
             if record.is_dir() {
                 remove_entry = true;
             } else {
-                parents
-                    .retain(|&parent| parent != 0 && parent != frn && parent != record.parent_ref);
+                // A zero or self parent and the root name the same child
+                // bucket. Retaining both would revive an old edge on move.
+                let primary = Self::normalized_parent_bucket(frn, record.parent_ref);
+                parents.retain(|&parent| parent != 0 && parent != frn && parent != primary);
                 parents.sort_unstable();
                 parents.dedup();
                 remove_entry = parents.is_empty();
@@ -433,8 +439,8 @@ impl VolumeIndex {
                 None => return false,
             }
         };
-        self.invalidate_totals(frn);
-
+        let directory_edit = is_dir || old.is_some_and(|record| record.is_dir());
+        let old = self.begin_replacement(frn, old, is_dir);
         let preserved_size = old.map_or(0, |record| record.size);
         let preserved_allocated_size = old.map_or(0, |record| record.allocated_size);
 
@@ -452,35 +458,12 @@ impl VolumeIndex {
         );
         self.set_reparse_state(frn, is_reparse);
 
-        match old {
-            Some(record) if record.parent_ref == parent_ref => {
-                // Same parent re-insert (e.g. long name + 8.3 short name).
-                // FRN is already in this parent's children — skip to avoid duplicates.
-            }
-            Some(record) => {
-                // Different parent — this is a hardlink.  Save the OLD parent
-                // as an extra so `rebuild_children` can restore both entries.
-                let extras = self.hardlink_parents.entry(frn).or_default();
-                if !extras.contains(&record.parent_ref) {
-                    extras.push(record.parent_ref);
-                }
-                // Invariant: extras must never contain the current primary
-                // parent_ref, otherwise rebuild_children would duplicate the
-                // child under that parent.  This can happen when interleaved
-                // MFT filename attributes (long + 8.3) ping-pong between
-                // two hardlink targets.
-                extras.retain(|&p| p != parent_ref);
-                self.sanitize_hardlink_entry(frn);
-                self.add_child_edge(parent_ref, frn);
-            }
-            None => {
-                // Brand-new record.
-                self.add_child_edge(parent_ref, frn);
-            }
-        }
-
-        self.invalidate_totals(frn);
+        self.insert_name(frn, parent_ref, old);
+        self.attach_totals(frn);
         if track_pending {
+            if directory_edit {
+                self.note_directory_edit();
+            }
             // Track for incremental SQLite persistence.
             self.pending_removals.remove(&frn);
             self.pending_additions.insert(frn);
@@ -544,38 +527,23 @@ impl VolumeIndex {
             Ok(()) => {
                 self.set_reparse_state(frn, is_reparse);
                 self.add_child_edge(parent_ref, frn);
+                self.attach_totals(frn);
                 true
             }
             Err(record) => {
-                let old = self
-                    .records
-                    .get(&frn)
-                    .map(|r| (r.parent_ref, r.size, r.allocated_size));
-                self.invalidate_totals(frn);
+                let old = self.begin_replacement(frn, self.records.get(&frn).copied(), is_dir);
                 let mut record = record;
                 if record.size == 0 {
-                    record.size = old.map_or(0, |(_, old_size, _)| old_size);
+                    record.size = old.map_or(0, |r| r.size);
                 }
                 if record.allocated_size == 0 {
-                    record.allocated_size = old.map_or(0, |(_, _, allocated)| allocated);
+                    record.allocated_size = old.map_or(0, |r| r.allocated_size);
                 }
                 self.records.insert(frn, record);
                 self.set_reparse_state(frn, is_reparse);
 
-                match old {
-                    Some((old_parent, _, _)) if old_parent == parent_ref => {}
-                    Some((old_parent, _, _)) => {
-                        let extras = self.hardlink_parents.entry(frn).or_default();
-                        if !extras.contains(&old_parent) {
-                            extras.push(old_parent);
-                        }
-                        extras.retain(|&p| p != parent_ref);
-                        self.sanitize_hardlink_entry(frn);
-                        self.add_child_edge(parent_ref, frn);
-                    }
-                    None => self.add_child_edge(parent_ref, frn),
-                }
-                self.invalidate_totals(frn);
+                self.insert_name(frn, parent_ref, old);
+                self.attach_totals(frn);
                 true
             }
         }
@@ -584,20 +552,16 @@ impl VolumeIndex {
     /// Remove a file record from the index.
     /// The name bytes remain in the arena as dead space (reclaimed on persist+reload).
     pub fn remove_record(&mut self, frn: u64) {
-        self.invalidate_totals(frn);
+        self.detach_totals(frn);
         let Some(record) = self.records.remove(&frn) else {
             return;
         };
-
-        // Remove from primary parent's children list.
-        self.remove_child_edge(record.parent_ref, frn);
-        self.reparse_points.remove(&frn);
-        // Remove from all hardlink extra parents' children lists.
-        if let Some(extra_parents) = self.hardlink_parents.remove(&frn) {
-            for parent in extra_parents {
-                self.remove_child_edge(parent, frn);
-            }
+        if record.is_dir() {
+            self.note_directory_edit();
         }
+
+        self.retire_record(frn, record);
+        self.reparse_points.remove(&frn);
 
         // Pending additions include updates to persisted records, not just
         // new files. SQLite may also be ahead of a replayed binary snapshot.
@@ -645,10 +609,12 @@ impl VolumeIndex {
             }
         };
 
+        if is_dir || old.is_some_and(|record| record.is_dir()) {
+            self.note_directory_edit();
+        }
+        let old = self.begin_replacement(frn, old, is_dir);
         let (preserved_size, preserved_allocated_size) =
             old.map_or((0, 0), |record| (record.size, record.allocated_size));
-        self.invalidate_totals(frn);
-
         // Remove from old primary parent's children (true move, not hardlink).
         if let Some(old_record) = old {
             let old_parent = old_record.parent_ref;
@@ -674,7 +640,7 @@ impl VolumeIndex {
         // Add to new parent's children if not already there.
         self.sanitize_hardlink_entry(frn);
         self.add_child_edge(new_parent, frn);
-        self.invalidate_totals(frn);
+        self.attach_totals(frn);
 
         self.pending_removals.remove(&frn);
         self.pending_additions.insert(frn);
@@ -750,6 +716,7 @@ impl VolumeIndex {
     /// Call after bulk operations (load from DB, compaction) to ensure consistency.
     /// Produces a compact CSR base (see [`ChildIndex`]) with an empty overlay.
     pub fn rebuild_children(&mut self) {
+        self.note_directory_edit();
         self.clear_totals();
         self.sanitize_hardlink_parents();
 
@@ -781,48 +748,6 @@ impl VolumeIndex {
         // `from_edges` sorts + de-duplicates, so each parent's children end up
         // sorted and unique (matching the previous per-`Vec` sort/dedup).
         self.children = ChildIndex::from_edges(edges);
-    }
-
-    /// Collect up to `limit` unique file FRNs under `dir_frn` whose recorded
-    /// size is still zero. This is used to target on-demand repair of stale
-    /// cache entries without rescanning the entire volume.
-    pub fn collect_zero_size_file_frns_in_subtree(&self, dir_frn: u64, limit: usize) -> Vec<u64> {
-        if limit == 0 {
-            return Vec::new();
-        }
-
-        let mut zero_size_frns = Vec::with_capacity(limit.min(256));
-        let mut stack = vec![dir_frn];
-        let mut visited_dirs = HashSet::with_capacity(256);
-        let mut seen_files = HashSet::with_capacity(limit.min(1024));
-
-        while let Some(frn) = stack.pop() {
-            if !visited_dirs.insert(frn) {
-                continue;
-            }
-
-            if let Some(child_frns) = self.children.get(frn) {
-                for &child_frn in child_frns {
-                    let Some(record) = self.records.get(&child_frn) else {
-                        continue;
-                    };
-
-                    if record.is_dir() {
-                        stack.push(child_frn);
-                        continue;
-                    }
-
-                    if record.size == 0 && seen_files.insert(child_frn) {
-                        zero_size_frns.push(child_frn);
-                        if zero_size_frns.len() >= limit {
-                            return zero_size_frns;
-                        }
-                    }
-                }
-            }
-        }
-
-        zero_size_frns
     }
 
     /// Report estimated memory usage: (arena_used, arena_capacity, records_estimate).
@@ -1148,7 +1073,7 @@ mod tests {
     }
 
     #[test]
-    fn collect_zero_size_file_frns_in_subtree_is_unique_and_respects_limit() {
+    fn zero_size_candidates_are_unique_and_respect_the_limit() {
         let mut index = VolumeIndex::empty('C');
         let root = 5u64;
 
@@ -1161,11 +1086,11 @@ mod tests {
 
         index.records.get_mut(&21).unwrap().size = 7;
 
-        let mut collected = index.collect_zero_size_file_frns_in_subtree(root, 10);
+        let mut collected = index.zero_size_candidates(root, None, 10);
         collected.sort_unstable();
         assert_eq!(collected, vec![20, 22]);
 
-        let limited = index.collect_zero_size_file_frns_in_subtree(root, 1);
+        let limited = index.zero_size_candidates(root, None, 1);
         assert_eq!(limited.len(), 1);
     }
 

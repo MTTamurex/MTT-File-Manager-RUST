@@ -11,7 +11,7 @@ mod chips;
 #[cfg(test)]
 mod tests;
 
-use chips::{chip_label, paint_chip, paint_group_chip, CHIP_WIDTH};
+use chips::{chip_label, paint_chip, paint_group_chip, CHIP_HEIGHT, CHIP_WIDTH};
 
 pub(crate) const QUICK_ACCESS_BAR_HEIGHT: f32 = 34.0;
 pub(crate) fn quick_access_bar_visible(app: &ImageViewerApp) -> bool {
@@ -79,7 +79,7 @@ pub(crate) fn render_quick_access_bar_layer(app: &mut ImageViewerApp, root_ui: &
                 .auto_shrink([false, false])
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_centered(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         let pointer = ui.input(|input| input.pointer.hover_pos());
                         let viewport = ui.clip_rect();
@@ -98,7 +98,7 @@ pub(crate) fn render_quick_access_bar_layer(app: &mut ImageViewerApp, root_ui: &
                             Sense::hover()
                         };
                         let (add_rect, mut add_response) =
-                            ui.allocate_exact_size(egui::vec2(26.0, 26.0), add_sense);
+                            ui.allocate_exact_size(egui::vec2(26.0, CHIP_HEIGHT), add_sense);
                         if add_response.hovered() && can_pin_current_path {
                             ui.painter().rect_filled(
                                 add_rect,
@@ -141,7 +141,7 @@ pub(crate) fn render_quick_access_bar_layer(app: &mut ImageViewerApp, root_ui: &
                             let label = t!("nav.recycle_bin").to_string();
                             let visible_label = chip_label(ui, &label);
                             let (rect, response) = ui
-                                .allocate_exact_size(egui::vec2(CHIP_WIDTH, 26.0), Sense::click());
+                                .allocate_exact_size(egui::vec2(CHIP_WIDTH, CHIP_HEIGHT), Sense::click());
                             let response = response.on_hover_text(&label);
                             recycle_bin_rect = Some(rect);
                             let pointer_over_recycle_bin =
@@ -209,7 +209,7 @@ pub(crate) fn render_quick_access_bar_layer(app: &mut ImageViewerApp, root_ui: &
                                         .unwrap_or_else(|| display_name.clone());
                                     let visible_label = chip_label(ui, &label);
                                     let (rect, response) = ui.allocate_exact_size(
-                                        egui::vec2(CHIP_WIDTH, 26.0),
+                                        egui::vec2(CHIP_WIDTH, CHIP_HEIGHT),
                                         Sense::hover(),
                                     );
                                     let pin_size = 22.0;
@@ -322,7 +322,7 @@ pub(crate) fn render_quick_access_bar_layer(app: &mut ImageViewerApp, root_ui: &
                                     };
                                     let label = chip_label(ui, name);
                                     let (rect, response) = ui.allocate_exact_size(
-                                        egui::vec2(CHIP_WIDTH, 26.0),
+                                        egui::vec2(CHIP_WIDTH, CHIP_HEIGHT),
                                         Sense::click_and_drag(),
                                     );
                                     let response = response.on_hover_ui(|ui| {

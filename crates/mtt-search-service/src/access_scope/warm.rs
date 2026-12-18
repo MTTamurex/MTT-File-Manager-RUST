@@ -18,14 +18,13 @@ fn warming() -> &'static Mutex<HashSet<SlotKey>> {
 /// building it in the background the first time it is asked for. Elevated
 /// clients and volumes whose sizes the index does not serve never wait.
 pub(crate) fn preparing(client: &ClientToken, handle: &VolumeIndexHandle) -> bool {
-    let drive = {
+    let key = {
         let vol = handle.read();
         if client.is_admin || vol.journal_id == 0 || !matches!(vol.state, IndexState::Ready) {
             return false;
         }
-        vol.drive_letter
+        SlotKey::new(client, vol.drive_letter, vol.scope_log_id())
     };
-    let key = (drive, client.logon_id, client.sandbox);
     if warming()
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
@@ -55,7 +54,7 @@ pub(super) fn start(client: &ClientToken, handle: &VolumeIndexHandle, key: SlotK
     }
     let client = client.clone();
     let handle = handle.clone();
-    let drive = key.0;
+    let drive = key.drive;
     let spawned = std::thread::Builder::new()
         .name("scope-warm".into())
         .spawn(move || {
