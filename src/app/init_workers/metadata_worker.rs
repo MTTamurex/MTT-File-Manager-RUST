@@ -86,11 +86,20 @@ impl MetadataLoading {
 type MetadataChannels = (MetadataLoading, mpsc::Receiver<MetadataResponse>);
 
 pub(in crate::app) fn spawn_metadata_worker(ctx: &egui::Context) -> MetadataChannels {
-    spawn_worker(ctx, extract_media_metadata_cancellable)
+    spawn_worker(
+        ctx,
+        IOPriority::Background,
+        extract_media_metadata_cancellable,
+    )
 }
 
+/// `priority` is the worker thread's scheduling class. The app runs it in
+/// background mode so metadata reads never compete with the UI; tests pass a
+/// normal class, because a background-mode thread on a machine saturated by
+/// normal-priority work can wait seconds for its first time slice.
 fn spawn_worker(
     ctx: &egui::Context,
+    priority: IOPriority,
     extract: impl Fn(&Path, &dyn Fn() -> bool, bool, &dyn Fn(bool)) -> MediaMetadata + Send + 'static,
 ) -> MetadataChannels {
     let (wake, ready) = mpsc::sync_channel(1);
@@ -107,7 +116,7 @@ fn spawn_worker(
     let _ = std::thread::Builder::new()
         .name("metadata-worker".to_owned())
         .spawn(move || {
-            set_thread_priority(IOPriority::Background);
+            set_thread_priority(priority);
             while ready.recv().is_ok() {
                 let Some(read) = pending.lock().clone() else {
                     continue;
@@ -148,24 +157,32 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
+    /// Normal thread priority. With the app's background mode, the worker in
+    /// these tests was starved for longer than their timeouts whenever the
+    /// full suite kept every core busy with normal-priority test threads.
+    const TEST_PRIORITY: IOPriority = IOPriority::Prefetch;
+
     #[test]
     fn next_selection_interrupts_ts_even_when_it_needs_no_read() {
         let wait = Duration::from_secs(3);
         let (events, observed) = mpsc::channel();
-        let (mut active, replies) =
-            spawn_worker(&egui::Context::default(), move |path, cancelled, _, _| {
+        let (mut active, replies) = spawn_worker(
+            &egui::Context::default(),
+            TEST_PRIORITY,
+            move |path, cancelled, _, _| {
                 if path == Path::new("clip.ts") {
                     events.send("started").unwrap();
                     let deadline = Instant::now() + wait;
                     while !cancelled() && Instant::now() < deadline {
-                        std::thread::yield_now();
+                        std::thread::sleep(Duration::from_millis(1));
                     }
                     if cancelled() {
                         events.send("cancelled").unwrap();
                     }
                 }
                 MediaMetadata::default()
-            });
+            },
+        );
         for classify_only in [true, false] {
             assert!(active.start("clip.ts".into(), 1, classify_only));
             assert_eq!(observed.recv_timeout(wait).unwrap(), "started");
@@ -186,9 +203,10 @@ mod tests {
 
     #[test]
     fn delayed_reply_cannot_finish_a_second_visit_to_the_same_file() {
-        let (mut active, replies) = spawn_worker(&egui::Context::default(), |_, _, _, _| {
-            MediaMetadata::default()
-        });
+        let (mut active, replies) =
+            spawn_worker(&egui::Context::default(), TEST_PRIORITY, |_, _, _, _| {
+                MediaMetadata::default()
+            });
         assert!(active.start("clip.ts".into(), 1, false));
         let first = active.current().unwrap().id;
         let old = replies.recv_timeout(Duration::from_secs(3)).unwrap();
@@ -207,6 +225,7 @@ mod tests {
         let wait = Duration::from_secs(3);
         let (mut active, replies) = spawn_worker(
             &egui::Context::default(),
+            TEST_PRIORITY,
             move |_, cancelled, _, classified| {
                 classified(true);
                 started.send(()).unwrap();
