@@ -20,6 +20,7 @@ mod drive_selection_tests;
 
 mod cold_start;
 mod drive_selection;
+mod seven_zip;
 pub(crate) use cold_start::extract as extract_background_context_menu;
 
 /// Represents a single item in the shell context menu
@@ -437,6 +438,10 @@ unsafe fn extract_item_info(
                 None
             }
         }
+    } else if !info.hSubMenu.0.is_null()
+        && seven_zip::is_main_menu(command_string.as_deref(), &text)
+    {
+        seven_zip::icon()
     } else {
         if !is_separator {
             log::debug!(
