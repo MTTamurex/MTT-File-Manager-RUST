@@ -42,7 +42,6 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
         crate::ui::clipboard_feedback::icon_opacity(ui.ctx(), &item.path),
     );
     let item_path_text = item.path.to_string_lossy();
-    let is_network_location = ctx.is_computer_view;
     // Switched-off previews draw like folders that skip media reads.
     let skip_media = ctx.skip_folder_media_reads
         || !crate::ui::media_previews::folder_previews_enabled(ui.ctx());
@@ -60,16 +59,8 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
 
     // Saved locations use the drive icon scale in This PC; folders use preview geometry.
     let available_h = rect.height();
-    let folder_w = if is_network_location {
-        (ctx.thumbnail_size * 0.4).min(rect.width() * 0.5)
-    } else {
-        ctx.thumbnail_size * 0.85
-    };
-    let folder_h = if is_network_location {
-        folder_w
-    } else {
-        folder_w * 0.85
-    };
+    let folder_w = ctx.thumbnail_size * 0.85;
+    let folder_h = folder_w * 0.85;
     let ppp = ui.ctx().pixels_per_point().max(1.0);
     let display_effective_px = (folder_w.max(1.0) * ppp).ceil() as u32;
     let display_preview_bucket =
@@ -116,8 +107,7 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
             )
         })
         .flatten();
-    let is_special = is_network_location
-        || has_registered_folder_icon
+    let is_special = has_registered_folder_icon
         || crate::infrastructure::onedrive::is_special_icon_folder(&item.path);
 
     if is_special {
@@ -129,25 +119,15 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
         );
         let special_rect = scaled_visual_rect(special_rect, ctx.hover_scale);
 
-        // Network icons are loaded asynchronously and shared with the sidebar.
-        let icon = if is_network_location {
+        let icon = registered_folder_icon.or_else(|| {
             ctx.icon_loader
-                .get_or_load_network_location_icon(
+                .get_or_load_folder_path_icon(
                     ui.ctx(),
-                    crate::domain::icon_area::IconArea::ListPlaces,
+                    crate::domain::icon_area::IconArea::Folders,
+                    &item_path_text,
                 )
                 .or_else(|| ctx.icon_loader.folder_icon().cloned())
-        } else {
-            registered_folder_icon.or_else(|| {
-                ctx.icon_loader
-                    .get_or_load_folder_path_icon(
-                        ui.ctx(),
-                        crate::domain::icon_area::IconArea::Folders,
-                        &item_path_text,
-                    )
-                    .or_else(|| ctx.icon_loader.folder_icon().cloned())
-            })
-        };
+        });
         if let Some(icon) = &icon {
             paint_texture_centered(ui, icon.id(), icon.size_vec2(), special_rect, icon_tint);
         }

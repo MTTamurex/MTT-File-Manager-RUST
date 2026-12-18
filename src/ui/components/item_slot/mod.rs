@@ -15,7 +15,8 @@ mod drive_slot;
 mod file_slot;
 mod folder_slot;
 
-use drive_slot::render_drive_slot;
+pub(crate) use drive_slot::{drive_card_size, CARD_RADIUS as DRIVE_CARD_RADIUS};
+use drive_slot::{render_drive_slot, render_location_card};
 use file_slot::render_file_slot;
 use folder_slot::render_directory_slot;
 
@@ -150,7 +151,9 @@ pub fn render_item_slot<O: ItemSlotOperations>(
 ) {
     if let Some(drive_info) = &ctx.item.drive_info {
         render_drive_slot(ui, rect, ctx, ops, drive_info);
-    } else if ctx.item.is_dir && (ctx.is_computer_view || !ctx.item.is_archive()) {
+    } else if ctx.is_computer_view {
+        render_location_card(ui, rect, ctx, ops);
+    } else if ctx.item.is_dir && !ctx.item.is_archive() {
         render_directory_slot(ui, rect, ctx, ops);
     } else {
         render_file_slot(ui, rect, ctx, ops);

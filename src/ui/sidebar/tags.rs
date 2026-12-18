@@ -10,6 +10,13 @@ const AUTO_SCROLL_MARGIN: f32 = 30.0;
 const AUTO_SCROLL_SPEED: f32 = 8.0;
 /// Horizontal indentation applied per hierarchy level.
 const TAG_LEVEL_INDENT: f32 = 14.0;
+// Positions from the row's left edge, the same as the drive rows above
+// (see `render_sidebar_drives`) so arrows, icons and names line up.
+const ARROW_CENTER_X: f32 = 10.0;
+const ARROW_ZONE_WIDTH: f32 = 20.0;
+const ICON_CENTER_X: f32 = 28.0;
+const ICON_SIZE: f32 = 16.0;
+const TEXT_X: f32 = 44.0;
 
 /// Shared state threaded through the recursive tree walk.
 struct TagTreeState<'a> {
@@ -236,10 +243,11 @@ fn render_tag_level(
             }
         }
 
-        let text_left = rect.min.x + 30.0 + depth as f32 * TAG_LEVEL_INDENT;
+        let indent = depth as f32 * TAG_LEVEL_INDENT;
+        let text_left = rect.min.x + TEXT_X + indent;
         let chevron_rect = Rect::from_center_size(
-            Pos2::new(text_left - 24.0, rect.center().y),
-            egui::vec2(14.0, TAG_ROW_H),
+            Pos2::new(rect.min.x + ARROW_CENTER_X + indent, rect.center().y),
+            egui::vec2(ARROW_ZONE_WIDTH, TAG_ROW_H),
         );
 
         if ui.is_rect_visible(rect) {
@@ -283,11 +291,11 @@ fn render_tag_level(
                 );
             }
 
-            let tag_icon_center = Pos2::new(text_left - 12.0, rect.center().y);
+            let tag_icon_center = Pos2::new(rect.min.x + ICON_CENTER_X + indent, rect.center().y);
             crate::ui::tag_icon::paint_filled(
                 ui.painter(),
                 tag_icon_center,
-                10.0,
+                ICON_SIZE,
                 tag.color.to_color32(),
             );
             ui.painter().text(

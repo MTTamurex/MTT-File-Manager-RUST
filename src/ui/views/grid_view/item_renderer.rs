@@ -140,7 +140,12 @@ pub(super) fn render_grid_item(
     let is_hovered_visual = allow_hover && response.hovered() && !is_selected;
     let is_focused = ctx.selected_item == Some(index);
 
-    let rounding = 4.0;
+    // This PC cards sit 3 points inside the cell: keep the ring concentric.
+    let rounding = if ctx.is_computer_view {
+        crate::ui::components::item_slot::DRIVE_CARD_RADIUS + 3.0
+    } else {
+        4.0
+    };
     let accent_color = crate::ui::theme::accent_color(ui.ctx());
 
     if is_selected {

@@ -190,7 +190,9 @@ pub fn render_sidebar_this_pc(
             );
         }
 
-        let mut cursor_x = header_rect_full.min.x + 8.0;
+        // Icon and name share the columns of the drive and tag rows below,
+        // which leave room for an expand arrow first.
+        let mut cursor_x = header_rect_full.min.x + 20.0;
 
         // Icon
         let computer_icon = crate::ui::icon_pack::id_texture(
@@ -203,7 +205,7 @@ pub fn render_sidebar_this_pc(
         if let Some(icon) = &computer_icon {
             let icon_rect = Rect::from_center_size(
                 Pos2::new(cursor_x + 8.0, header_rect_full.center().y),
-                egui::vec2(18.0, 18.0),
+                egui::vec2(16.0, 16.0),
             );
             ui.painter().image(
                 icon.id(),

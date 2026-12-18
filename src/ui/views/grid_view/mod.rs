@@ -284,8 +284,16 @@ pub fn render_grid_view(
     ctx.thumbnail_size = ctx.thumbnail_size.max(MIN_THUMBNAIL_SIZE);
 
     let padding = 8.0;
-    let item_w = ctx.thumbnail_size;
-    let item_h = ctx.thumbnail_size + crate::ui::fonts::layout::row_height(ui, 20.0, 11.0, 4.0);
+    // This PC shows wide cards whose width follows the zoom.
+    let (item_w, item_h) = if ctx.is_computer_view {
+        let card = crate::ui::components::item_slot::drive_card_size(ui, ctx.thumbnail_size);
+        (card.x, card.y)
+    } else {
+        (
+            ctx.thumbnail_size,
+            ctx.thumbnail_size + crate::ui::fonts::layout::row_height(ui, 20.0, 11.0, 4.0),
+        )
+    };
     let available_w = ui.available_width();
     let cols = ((available_w - padding) / (item_w + padding))
         .floor()
