@@ -201,6 +201,46 @@ impl<'a> Session<'a> {
         )
     }
 
+    /// Read a confirmed transport stream without selecting tracks or decoding a frame.
+    /// The probe limits apply to stream analysis; lavf can still seek to the end for duration.
+    pub fn transport_stream_info(
+        &mut self,
+        path: &Path,
+        deadline: Instant,
+    ) -> Result<(Option<f64>, Json)> {
+        const OPTIONS: &str = "demuxer=lavf,demuxer-lavf-format=mpegts,\
+            demuxer-lavf-probesize=2097152,demuxer-lavf-analyzeduration=3,\
+            vid=no,track-auto-selection=no";
+        self.load_file(path, OPTIONS, deadline)?;
+        // mpv exposes TS programs as editions. Only the current edition's tracks
+        // are visible, and the default program can be a radio service.
+        let has_video = |tracks: &Json| {
+            tracks.as_array().is_some_and(|tracks| {
+                tracks.iter().any(|track| {
+                    track["type"] == "video"
+                        && track["external"] != true
+                        && track["albumart"] != true
+                })
+            })
+        };
+        let mut tracks = self.property("track-list")?;
+        if !has_video(&tracks) {
+            let count = self.property("edition-list/count")?.as_u64().unwrap_or(0);
+            let initial = self.property("current-edition")?.as_u64();
+            for edition in (0..count).filter(|&id| Some(id) != initial) {
+                self.stop(deadline)?;
+                self.load_file(path, &format!("{OPTIONS},edition={edition}"), deadline)?;
+                tracks = self.property("track-list")?;
+                if has_video(&tracks) {
+                    break;
+                }
+            }
+        }
+        let duration = self.property("duration").ok().and_then(|v| v.as_f64());
+        self.stop(deadline)?;
+        Ok((duration, tracks))
+    }
+
     pub(crate) fn load_video(
         &mut self,
         path: &Path,

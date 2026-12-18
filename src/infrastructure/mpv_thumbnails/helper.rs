@@ -1,9 +1,12 @@
-use super::protocol::{self, Failure, Frame, Request, Response};
+use super::metadata::StreamMetadata;
+use super::protocol::{self, Failure, Frame, Operation, Output, Request, Response};
 use crate::infrastructure::{
     io_priority::{IOPriority, ThreadPriorityGuard},
+    onedrive,
     windows::{
         file_flags::{classify_file_read_safety, FileReadSafety},
         file_type::is_video_extension,
+        mpeg_ts,
     },
 };
 use mtt_mpv_thumbnail::{Api, Session};
@@ -34,6 +37,25 @@ fn serve(input: &mut impl io::Read, output: &mut impl io::Write) -> io::Result<(
     let Some(mut request) = protocol::read_request(input)? else {
         return Ok(());
     };
+    // Classify in the supervised child before loading any native media code.
+    // A toolbar-only query, a text file or a failed read ends here.
+    if request.operation == Operation::TsClassify {
+        let path = Path::new(&request.path);
+        let response = classify_ts(path);
+        protocol::write_response(output, request.id, &response)?;
+        if !matches!(response, Ok(Output::Classification(true))) {
+            return Ok(());
+        }
+        let Some(next) = protocol::read_request(input)? else {
+            return Ok(());
+        };
+        if next.operation != Operation::TsMetadata || next.path != request.path {
+            return Err(io::Error::other("Unexpected transport stream request"));
+        }
+        request = next;
+    } else if request.operation == Operation::TsMetadata {
+        return Err(io::Error::other("Missing transport stream classification"));
+    }
     let mut request_start = Instant::now();
     let dll = std::env::current_exe()?
         .parent()
@@ -52,19 +74,58 @@ fn serve(input: &mut impl io::Read, output: &mut impl io::Write) -> io::Result<(
         let failed = response.is_err();
         protocol::write_response(output, request.id, &response)?;
         // A failed native session is not reused. Parent restarts on next request.
-        if failed {
+        if failed || request.operation == Operation::TsMetadata {
             return Ok(());
         }
         let Some(next) = protocol::read_request(input)? else {
             return Ok(());
         };
+        if !matches!(next.operation, Operation::Thumbnail(_)) {
+            return Err(io::Error::other("Unexpected thumbnail request"));
+        }
         request = next;
         request_start = Instant::now();
     }
 }
 
+fn classify_ts(path: &Path) -> Response {
+    // The helper has no copy of the parent's registered cloud roots.
+    if !onedrive::is_locally_available(path) {
+        return Err(Failure::Unavailable);
+    }
+    check_read_safety(path)?;
+    mpeg_ts::probe(path)
+        .map(Output::Classification)
+        .map_err(|_| Failure::Unavailable)
+}
+
+fn check_read_safety(path: &Path) -> Result<(), Failure> {
+    match classify_file_read_safety(path) {
+        FileReadSafety::Safe => Ok(()),
+        FileReadSafety::IncompleteDownload => Err(Failure::IncompleteDownload),
+        FileReadSafety::WriteLocked => Err(Failure::WriteLocked),
+        FileReadSafety::RecentlyChanging => Err(Failure::RecentlyChanging),
+    }
+}
+
 fn extract(session: &mut Session<'_>, request: &Request, start: Instant) -> Response {
     let path = Path::new(&request.path);
+    if request.operation == Operation::TsMetadata {
+        let deadline = start + Duration::from_millis(request.budget_ms as u64);
+        let (duration, tracks) = session.transport_stream_info(path, deadline).map_err(|_| {
+            if Instant::now() >= deadline {
+                Failure::Timeout
+            } else {
+                Failure::Decode
+            }
+        })?;
+        return StreamMetadata::from_tracks(duration, &tracks)
+            .map(Output::Metadata)
+            .ok_or(Failure::Decode);
+    }
+    let Operation::Thumbnail(max_side) = request.operation else {
+        return Err(Failure::Decode);
+    };
     if !path
         .extension()
         .and_then(|ext| ext.to_str())
@@ -72,13 +133,7 @@ fn extract(session: &mut Session<'_>, request: &Request, start: Instant) -> Resp
     {
         return Err(Failure::Decode);
     }
-    // Re-check in the child: the source may have become unsafe while queued.
-    match classify_file_read_safety(path) {
-        FileReadSafety::Safe => {}
-        FileReadSafety::IncompleteDownload => return Err(Failure::IncompleteDownload),
-        FileReadSafety::WriteLocked => return Err(Failure::WriteLocked),
-        FileReadSafety::RecentlyChanging => return Err(Failure::RecentlyChanging),
-    }
+    check_read_safety(path)?;
     // Account for initialization/safety probes as well as the parent's queue
     // wait. Optional quality retries may only spend the remaining request budget.
     let budget = Duration::from_millis(request.budget_ms as u64);
@@ -87,7 +142,7 @@ fn extract(session: &mut Session<'_>, request: &Request, start: Instant) -> Resp
         .filter(|left| !left.is_zero())
         .ok_or(Failure::Timeout)?;
     let capture = session
-        .capture(path, None, request.max_side, remaining)
+        .capture(path, None, max_side, remaining)
         .map_err(|_| {
             if start.elapsed() + Duration::from_millis(200) >= budget {
                 Failure::Timeout
@@ -95,9 +150,52 @@ fn extract(session: &mut Session<'_>, request: &Request, start: Instant) -> Resp
                 Failure::Decode
             }
         })?;
-    Ok(Frame {
+    Ok(Output::Frame(Frame {
         width: capture.image.width(),
         height: capture.image.height(),
         rgba: capture.image.into_raw(),
-    })
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classification_distinguishes_video_text_and_unavailable_without_loading_mpv() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("file.ts");
+        let clip = dir.path().join("clip.ts");
+        std::fs::write(&script, b"const value: number = 1;").unwrap();
+        let mut packets = [0xff; 188 * 3];
+        for packet in packets.as_chunks_mut::<188>().0 {
+            packet[..4].copy_from_slice(&[0x47, 0x1f, 0xff, 0x10]);
+        }
+        std::fs::write(&clip, packets).unwrap();
+
+        for (path, expected) in [
+            (script, Some(false)),
+            (clip, Some(true)),
+            (dir.path().join("missing.ts"), None),
+        ] {
+            let request = Request {
+                id: 1,
+                operation: Operation::TsClassify,
+                budget_ms: 3000,
+                path: path.to_str().unwrap().to_owned(),
+            };
+            let mut bytes = Vec::new();
+            protocol::write_request(&mut bytes, &request).unwrap();
+            let mut reply = Vec::new();
+            serve(&mut bytes.as_slice(), &mut reply).unwrap();
+            let response =
+                protocol::read_response(&mut reply.as_slice(), 1, request.operation).unwrap();
+            let actual = match response {
+                Ok(Output::Classification(video)) => Some(video),
+                Err(Failure::Unavailable) => None,
+                _ => panic!("unexpected classification"),
+            };
+            assert_eq!(actual, expected);
+        }
+    }
 }

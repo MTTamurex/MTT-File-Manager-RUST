@@ -2,15 +2,26 @@
 use std::io::{self, Read, Write};
 use std::path::Path;
 
+use super::metadata::StreamMetadata;
 use crate::domain::thumbnail::{is_valid_rgba_buffer, MAX_THUMBNAIL_SIDE};
+use crate::infrastructure::windows::mpeg_ts::has_ts_extension;
 
-const MAGIC: &[u8; 8] = b"MTTMPV02";
+const MAGIC: &[u8; 8] = b"MTTMPV04";
+const TS_CLASSIFY: u32 = u32::MAX;
 const MAX_PATH_BYTES: usize = 128 * 1024;
+const MAX_METADATA_BYTES: usize = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Operation {
+    Thumbnail(u32),
+    TsClassify,
+    TsMetadata,
+}
 
 #[derive(Debug)]
 pub struct Request {
     pub id: u64,
-    pub max_side: u32,
+    pub operation: Operation,
     pub budget_ms: u32,
     pub path: String,
 }
@@ -33,7 +44,14 @@ pub struct Frame {
     pub height: u32,
 }
 
-pub type Response = Result<Frame, Failure>;
+#[derive(Debug)]
+pub enum Output {
+    Frame(Frame),
+    Classification(bool),
+    Metadata(StreamMetadata),
+}
+
+pub type Response = Result<Output, Failure>;
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "Invalid thumbnail IPC frame")
@@ -42,7 +60,6 @@ fn invalid() -> io::Error {
 impl Request {
     fn validate(&self) -> io::Result<()> {
         if self.id == 0
-            || !(1..=MAX_THUMBNAIL_SIDE).contains(&self.max_side)
             || !(1..=15_000).contains(&self.budget_ms)
             || self.path.is_empty()
             || self.path.len() > MAX_PATH_BYTES
@@ -51,7 +68,15 @@ impl Request {
         {
             return Err(invalid());
         }
-        Ok(())
+        match self.operation {
+            Operation::Thumbnail(side) if (1..=MAX_THUMBNAIL_SIDE).contains(&side) => Ok(()),
+            Operation::TsClassify | Operation::TsMetadata
+                if has_ts_extension(Path::new(&self.path)) =>
+            {
+                Ok(())
+            }
+            _ => Err(invalid()),
+        }
     }
 }
 
@@ -59,7 +84,13 @@ pub fn write_request(writer: &mut impl Write, request: &Request) -> io::Result<(
     request.validate()?;
     writer.write_all(MAGIC)?;
     writer.write_all(&request.id.to_le_bytes())?;
-    writer.write_all(&request.max_side.to_le_bytes())?;
+    // The two TS operations use reserved values outside the thumbnail size range.
+    let side = match request.operation {
+        Operation::Thumbnail(side) => side,
+        Operation::TsClassify => TS_CLASSIFY,
+        Operation::TsMetadata => 0,
+    };
+    writer.write_all(&side.to_le_bytes())?;
     writer.write_all(&request.budget_ms.to_le_bytes())?;
     writer.write_all(&(request.path.len() as u32).to_le_bytes())?;
     writer.write_all(request.path.as_bytes())?;
@@ -84,7 +115,11 @@ pub fn read_request(reader: &mut impl Read) -> io::Result<Option<Request>> {
     reader.read_exact(&mut bytes)?;
     let request = Request {
         id: u64::from_le_bytes(header[8..16].try_into().unwrap()),
-        max_side: u32::from_le_bytes(header[16..20].try_into().unwrap()),
+        operation: match u32::from_le_bytes(header[16..20].try_into().unwrap()) {
+            TS_CLASSIFY => Operation::TsClassify,
+            0 => Operation::TsMetadata,
+            side => Operation::Thumbnail(side),
+        },
         budget_ms: u32::from_le_bytes(header[20..24].try_into().unwrap()),
         path: String::from_utf8(bytes).map_err(|_| invalid())?,
     };
@@ -93,8 +128,9 @@ pub fn read_request(reader: &mut impl Read) -> io::Result<Option<Request>> {
 }
 
 pub fn write_response(writer: &mut impl Write, id: u64, response: &Response) -> io::Result<()> {
+    let metadata;
     let (status, width, height, data) = match response {
-        Ok(frame) => {
+        Ok(Output::Frame(frame)) => {
             if !is_valid_rgba_buffer(
                 frame.width,
                 frame.height,
@@ -104,6 +140,14 @@ pub fn write_response(writer: &mut impl Write, id: u64, response: &Response) -> 
                 return Err(invalid());
             }
             (0, frame.width, frame.height, frame.rgba.as_slice())
+        }
+        Ok(Output::Classification(video)) => (0, 0, 0, if *video { &[1][..] } else { &[0][..] }),
+        Ok(Output::Metadata(info)) => {
+            metadata = serde_json::to_vec(info)?;
+            if metadata.len() > MAX_METADATA_BYTES {
+                return Err(invalid());
+            }
+            (0, 0, 0, metadata.as_slice())
         }
         Err(failure) => (*failure as u32, 0, 0, &[][..]),
     };
@@ -116,7 +160,11 @@ pub fn write_response(writer: &mut impl Write, id: u64, response: &Response) -> 
     writer.flush()
 }
 
-pub fn read_response(reader: &mut impl Read, id: u64, max_side: u32) -> io::Result<Response> {
+pub fn read_response(
+    reader: &mut impl Read,
+    id: u64,
+    operation: Operation,
+) -> io::Result<Response> {
     let mut header = [0; 32];
     reader.read_exact(&mut header)?;
     if &header[..8] != MAGIC || u64::from_le_bytes(header[8..16].try_into().unwrap()) != id {
@@ -138,7 +186,27 @@ pub fn read_response(reader: &mut impl Read, id: u64, max_side: u32) -> io::Resu
             _ => return Err(invalid()),
         }));
     }
-    // Validate before allocating: a peer cannot request an unbounded pixel buffer.
+    // Validate the response against the operation before allocating a buffer.
+    if operation == Operation::TsClassify {
+        if (width, height, len) != (0, 0, 1) {
+            return Err(invalid());
+        }
+        let mut flag = [0];
+        reader.read_exact(&mut flag)?;
+        return match flag[0] {
+            0 | 1 => Ok(Ok(Output::Classification(flag[0] == 1))),
+            _ => Err(invalid()),
+        };
+    }
+    let Operation::Thumbnail(max_side) = operation else {
+        if width != 0 || height != 0 || !(1..=MAX_METADATA_BYTES).contains(&len) {
+            return Err(invalid());
+        }
+        let mut bytes = vec![0; len];
+        reader.read_exact(&mut bytes)?;
+        let info = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        return Ok(Ok(Output::Metadata(info)));
+    };
     if max_side == 0
         || max_side > MAX_THUMBNAIL_SIDE
         || !is_valid_rgba_buffer(width, height, max_side, len)
@@ -147,22 +215,23 @@ pub fn read_response(reader: &mut impl Read, id: u64, max_side: u32) -> io::Resu
     }
     let mut rgba = vec![0; len];
     reader.read_exact(&mut rgba)?;
-    Ok(Ok(Frame {
+    Ok(Ok(Output::Frame(Frame {
         rgba,
         width,
         height,
-    }))
+    })))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    const THUMB: Operation = Operation::Thumbnail(256);
 
     #[test]
     fn request_round_trip_and_clean_eof() {
         let request = Request {
             id: 7,
-            max_side: 256,
+            operation: THUMB,
             budget_ms: 15_000,
             path: r"C:\Videos\clip.mp4".into(),
         };
@@ -188,7 +257,7 @@ mod tests {
                 &mut Vec::new(),
                 &Request {
                     id: 1,
-                    max_side: 256,
+                    operation: THUMB,
                     budget_ms: 15_000,
                     path: path.into()
                 }
@@ -200,7 +269,7 @@ mod tests {
             &mut bytes,
             &Request {
                 id: 1,
-                max_side: 256,
+                operation: THUMB,
                 budget_ms: 15_000,
                 path: r"C:\Videos\clip.mp4".into(),
             },
@@ -232,24 +301,25 @@ mod tests {
         write_response(
             &mut bytes,
             7,
-            &Ok(Frame {
+            &Ok(Output::Frame(Frame {
                 rgba: vec![1, 2, 3, 255],
                 width: 1,
                 height: 1,
-            }),
+            })),
         )
         .unwrap();
-        assert_eq!(
-            read_response(&mut bytes.as_slice(), 7, 256)
-                .unwrap()
-                .unwrap()
-                .rgba,
-            [1, 2, 3, 255]
-        );
-        assert!(read_response(&mut bytes.as_slice(), 8, 256).is_err());
-        assert!(read_response(&mut &bytes[..34], 7, 256).is_err());
+        let Output::Frame(frame) = read_response(&mut bytes.as_slice(), 7, THUMB)
+            .unwrap()
+            .unwrap()
+        else {
+            panic!("expected a frame")
+        };
+        assert_eq!(frame.rgba, [1, 2, 3, 255]);
+        assert!(read_response(&mut bytes.as_slice(), 7, Operation::TsMetadata).is_err());
+        assert!(read_response(&mut bytes.as_slice(), 8, THUMB).is_err());
+        assert!(read_response(&mut &bytes[..34], 7, THUMB).is_err());
         bytes[28..32].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert!(read_response(&mut bytes.as_slice(), 7, 256).is_err());
+        assert!(read_response(&mut bytes.as_slice(), 7, THUMB).is_err());
     }
 
     #[test]
@@ -257,12 +327,15 @@ mod tests {
         let mut bytes = Vec::new();
         write_response(&mut bytes, 1, &Err(Failure::WriteLocked)).unwrap();
         assert_eq!(
-            read_response(&mut bytes.as_slice(), 1, 256)
+            read_response(&mut bytes.as_slice(), 1, THUMB)
                 .unwrap()
                 .unwrap_err(),
             Failure::WriteLocked
         );
         bytes[28..32].copy_from_slice(&4u32.to_le_bytes());
-        assert!(read_response(&mut bytes.as_slice(), 1, 256).is_err());
+        assert!(read_response(&mut bytes.as_slice(), 1, THUMB).is_err());
     }
 }
+
+#[cfg(test)]
+mod ts_tests;

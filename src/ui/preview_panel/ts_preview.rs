@@ -1,11 +1,7 @@
-use super::background::send_latest;
 use crate::domain::file_entry::{is_path_inside_archive, FileEntry};
-use crate::infrastructure::windows::mpeg_ts::{has_ts_extension, probe};
-use crossbeam_channel::{bounded, Receiver, Sender, TryRecvError};
+use crate::infrastructure::windows::mpeg_ts::has_ts_extension;
 use eframe::egui;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Status {
@@ -15,77 +11,28 @@ pub(crate) enum Status {
     Unavailable,
 }
 
-struct Request {
-    path: PathBuf,
-    reply: Sender<Status>,
-}
-
-struct Worker {
-    sender: Sender<Request>,
-    queue: Receiver<Request>,
-}
-
-static WORKER: OnceLock<Option<Worker>> = OnceLock::new();
-
-fn request(path: &Path) -> Option<Receiver<Status>> {
-    let worker = WORKER
-        .get_or_init(|| {
-            let (sender, queue) = bounded::<Request>(1);
-            let worker_queue = queue.clone();
-            std::thread::Builder::new()
-                .name("detail-ts-preview".into())
-                .spawn(move || {
-                    while let Ok(request) = worker_queue.recv() {
-                        let status = match probe(&request.path) {
-                            Ok(true) => Status::Video,
-                            Ok(false) => Status::Text,
-                            Err(_) => Status::Unavailable,
-                        };
-                        let _ = request.reply.send(status);
-                    }
-                })
-                .ok()?;
-            Some(Worker { sender, queue })
-        })
-        .as_ref()?;
-    let (reply, receiver) = bounded(1);
-    send_latest(
-        &worker.sender,
-        &worker.queue,
-        Request {
-            path: path.to_path_buf(),
-            reply,
-        },
-    )
-    .ok()?;
-    Some(receiver)
-}
-
-#[derive(Clone)]
-enum Load {
-    Pending(Receiver<Status>),
-    Ready(Status),
-}
-
-impl Load {
-    fn start(path: &Path) -> Self {
-        request(path)
-            .map(Self::Pending)
-            .unwrap_or(Self::Ready(Status::Unavailable))
-    }
-}
-
 #[derive(Clone)]
 struct State {
     path: PathBuf,
     size: u64,
     modified: u64,
     created: Option<u64>,
-    load: Load,
+    status: Status,
 }
 
 fn state_id() -> egui::Id {
     egui::Id::new("detail_ts_preview_state")
+}
+
+pub(crate) fn retain_selection(ctx: &egui::Context, selected: Option<&Path>) {
+    ctx.data_mut(|data| {
+        if data
+            .get_temp::<State>(state_id())
+            .is_some_and(|state| selected != Some(state.path.as_path()))
+        {
+            data.remove::<State>(state_id());
+        }
+    });
 }
 
 pub(crate) fn invalidate(ctx: &egui::Context, path: &Path) {
@@ -101,71 +48,50 @@ pub(crate) fn invalidate(ctx: &egui::Context, path: &Path) {
     }
 }
 
-pub(crate) fn classify(ctx: &egui::Context, file: &FileEntry) -> Option<Status> {
-    if file.is_dir || !has_ts_extension(&file.path) || is_path_inside_archive(&file.path) {
-        return None;
-    }
-
-    let id = state_id();
-    let status = ctx.data_mut(|data| {
-        let mut state = data
-            .get_temp::<State>(id)
+pub(crate) fn status(ctx: &egui::Context, file: &FileEntry) -> Option<Status> {
+    ctx.data(|data| {
+        data.get_temp::<State>(state_id())
             .filter(|state| {
                 state.path == file.path
                     && state.size == file.size
                     && state.modified == file.modified
                     && state.created == file.created
             })
-            .unwrap_or_else(|| State {
+            .map(|state| state.status)
+    })
+}
+
+pub(crate) fn set_status(ctx: &egui::Context, file: &FileEntry, status: Status) {
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            state_id(),
+            State {
                 path: file.path.clone(),
                 size: file.size,
                 modified: file.modified,
                 created: file.created,
-                load: Load::start(&file.path),
-            });
-        let status = match &state.load {
-            Load::Ready(status) => *status,
-            Load::Pending(receiver) => match receiver.try_recv() {
-                Ok(status) => status,
-                Err(TryRecvError::Empty) => Status::Loading,
-                // Superseded by a newer selection; retry if this file is still shown.
-                Err(TryRecvError::Disconnected) => {
-                    state.load = Load::start(&file.path);
-                    match state.load {
-                        Load::Pending(_) => Status::Loading,
-                        Load::Ready(status) => status,
-                    }
-                }
+                status,
             },
-        };
-        if status != Status::Loading {
-            state.load = Load::Ready(status);
-        }
-        data.insert_temp(id, state);
-        status
+        );
     });
-    if status == Status::Loading {
-        ctx.request_repaint_after(Duration::from_millis(50));
+}
+
+/// The toolbar and preview share the selection's supervised metadata request.
+/// Register interest even when only the toolbar is visible; never open files here.
+pub(crate) fn classify(ctx: &egui::Context, file: &FileEntry) -> Option<Status> {
+    if file.is_dir || !has_ts_extension(&file.path) || is_path_inside_archive(&file.path) {
+        return None;
     }
-    Some(status)
+    Some(status(ctx, file).unwrap_or_else(|| {
+        set_status(ctx, file, Status::Loading);
+        ctx.request_repaint();
+        Status::Loading
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
-
-    fn wait_for_classification(ctx: &egui::Context, file: &FileEntry) -> Status {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let status = classify(ctx, file).expect("TS classification");
-            if status != Status::Loading {
-                return status;
-            }
-            assert!(Instant::now() < deadline, "TS classification timed out");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
 
     #[test]
     fn reclassifies_ts_after_a_file_change() {
@@ -174,16 +100,15 @@ mod tests {
         let path = dir.path().join("file.TS");
         std::fs::write(&path, b"Graph.draw();").unwrap();
         let file = FileEntry::from_path(path.clone(), false);
-        assert_eq!(wait_for_classification(&ctx, &file), Status::Text);
+        assert_eq!(classify(&ctx, &file), Some(Status::Loading));
+        set_status(&ctx, &file, Status::Text);
         assert_eq!(classify(&ctx, &file), Some(Status::Text));
 
-        let mut bytes = [0xff; 188 * 3];
-        for packet in bytes.as_chunks_mut::<188>().0 {
-            packet[..4].copy_from_slice(&[0x47, 0x1f, 0xff, 0x10]);
-        }
-        std::fs::write(&path, bytes).unwrap();
-        let file = FileEntry::from_path(path.clone(), false);
-        assert_eq!(wait_for_classification(&ctx, &file), Status::Video);
+        let mut file = file;
+        file.size += 1;
+        assert_eq!(classify(&ctx, &file), Some(Status::Loading));
+        set_status(&ctx, &file, Status::Video);
+        assert_eq!(classify(&ctx, &file), Some(Status::Video));
 
         invalidate(&ctx, &path);
         assert!(ctx.data(|data| data.get_temp::<State>(state_id()).is_none()));

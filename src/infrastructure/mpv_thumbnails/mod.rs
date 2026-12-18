@@ -3,6 +3,7 @@
 //! immediately. No idle retention timer or resident libmpv session is kept.
 mod client;
 mod helper;
+mod metadata;
 mod process;
 mod protocol;
 #[cfg(test)]

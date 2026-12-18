@@ -169,6 +169,21 @@ fn cancellation_interrupts_inflight_request_without_marking_decode_failure() {
 }
 
 #[test]
+fn ts_metadata_cancellation_reaps_a_blocked_helper() {
+    let mut extractor = extractor();
+    extractor.install_test_process(peer("Start-Sleep -Seconds 60"));
+    let handle = process_handle(&extractor);
+    let start = Instant::now();
+    let result = extractor.probe_ts(
+        &fixture().with_extension("ts"),
+        &|| start.elapsed() >= Duration::from_millis(100),
+        Duration::from_secs(3),
+    );
+    assert_eq!(result.unwrap_err(), Error::Cancelled);
+    assert_exited(&handle);
+}
+
+#[test]
 fn shutdown_closes_job_without_waiting_for_client_lock() {
     let mut extractor = extractor();
     extractor.install_test_process(peer("Start-Sleep -Seconds 60"));

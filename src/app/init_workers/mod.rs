@@ -8,6 +8,7 @@ mod folder_size_batch;
 mod folder_size_diagnostics;
 mod folder_size_indexing;
 mod folder_size_service;
+mod metadata_worker;
 mod pipeline_workers;
 mod visual_workers;
 
@@ -23,13 +24,14 @@ pub(super) use filesystem_workers::{
     spawn_disk_cache_invalidation_worker, spawn_folder_preview_workers,
     spawn_folder_size_batch_worker, spawn_folder_size_worker,
 };
+pub(crate) use metadata_worker::MetadataLoading;
+pub(super) use metadata_worker::{spawn_metadata_worker, MetadataResponse};
 pub(super) use pipeline_workers::{
     spawn_file_operation_worker, spawn_global_search_worker, spawn_prefetching_workers,
     PrefetchWorkerHandles,
 };
 pub(crate) use visual_workers::font_definitions_with_embedded_icons;
 pub(super) use visual_workers::{
-    spawn_async_font_loader, spawn_file_hash_worker, spawn_icon_worker,
-    spawn_live_file_size_worker, spawn_metadata_worker,
+    spawn_async_font_loader, spawn_file_hash_worker, spawn_icon_worker, spawn_live_file_size_worker,
 };
 pub(crate) use visual_workers::{IconRequest, IconResponse};

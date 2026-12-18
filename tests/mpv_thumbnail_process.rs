@@ -3,6 +3,7 @@ use mtt_file_manager::{
     domain::thumbnail::is_valid_rgba_buffer,
     infrastructure::mpv_thumbnails::{Error, Extractor, Failure},
 };
+use std::time::Duration;
 use std::{io::Write, os::windows::fs::OpenOptionsExt, path::PathBuf};
 
 fn fixture() -> PathBuf {
@@ -68,4 +69,122 @@ fn independent_helpers_can_decode_the_same_file_concurrently() {
             assert!(!task.join().unwrap().rgba.is_empty());
         }
     });
+}
+
+#[test]
+#[ignore = "Requires FFmpeg for a synthetic TS fixture and the existing libmpv runtime"]
+fn ts_metadata_rejects_text_and_recovers_with_an_unchanged_video() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("file.ts");
+    std::fs::write(&script, b"const value: number = 1;").unwrap();
+    let video = dir.path().join("clip.TS");
+    let status = std::process::Command::new(
+        std::env::var_os("MTT_MPV_TEST_FFMPEG").unwrap_or_else(|| "ffmpeg".into()),
+    )
+    .args([
+        "-nostdin",
+        "-v",
+        "error",
+        "-n",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=320x180:rate=25:duration=4",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:sample_rate=48000:duration=4",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-c:a",
+        "aac",
+        "-f",
+        "mpegts",
+    ])
+    .arg(&video)
+    .status()
+    .unwrap();
+    assert!(status.success());
+    let budget = Duration::from_secs(3);
+    let error = extractor()
+        .probe_ts(&script, &|| false, budget)
+        .unwrap_err();
+    assert_eq!(error, Error::Helper(Failure::Decode));
+    let error = extractor()
+        .probe_ts(&video, &|| false, Duration::ZERO)
+        .unwrap_err();
+    assert_eq!(error, Error::Timeout);
+    let info = extractor().probe_ts(&video, &|| false, budget).unwrap();
+    assert_eq!((info.width, info.height), (Some(320), Some(180)));
+    assert_eq!(info.video_codec.as_deref(), Some("H.264/AVC"));
+    assert_eq!(info.audio_codec.as_deref(), Some("AAC"));
+    assert_eq!(info.audio_sample_rate, Some(48000));
+    assert!((39_000_000..=41_000_000).contains(&info.duration_100ns.unwrap()));
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(video)
+        .expect("Source must be released when the probe returns");
+}
+
+#[test]
+#[ignore = "Requires FFmpeg for a synthetic multi-program TS and the existing libmpv runtime"]
+fn ts_metadata_skips_radio_and_keeps_audio_from_the_video_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("programs.ts");
+    let status = std::process::Command::new(
+        std::env::var_os("MTT_MPV_TEST_FFMPEG").unwrap_or_else(|| "ffmpeg".into()),
+    )
+    .args([
+        "-nostdin",
+        "-v",
+        "error",
+        "-n",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:sample_rate=32000:duration=3",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=320x180:rate=25:duration=3",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=660:sample_rate=48000:duration=3",
+        "-map",
+        "0:a",
+        "-map",
+        "1:v",
+        "-map",
+        "2:a",
+        "-c:a:0",
+        "mp2",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-c:a:1",
+        "aac",
+        "-program",
+        "program_num=1:st=0",
+        "-program",
+        "program_num=2:st=1:st=2",
+        "-f",
+        "mpegts",
+    ])
+    .arg(&video)
+    .status()
+    .unwrap();
+    assert!(status.success());
+    let info = extractor()
+        .probe_ts(&video, &|| false, Duration::from_secs(3))
+        .unwrap();
+    assert_eq!((info.width, info.height), (Some(320), Some(180)));
+    assert_eq!(info.video_codec.as_deref(), Some("H.264/AVC"));
+    assert_eq!(info.audio_codec.as_deref(), Some("AAC"));
+    assert_eq!(info.audio_sample_rate, Some(48000));
+    assert!((29_000_000..=31_000_000).contains(&info.duration_100ns.unwrap()));
 }

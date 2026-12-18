@@ -205,6 +205,7 @@ impl ImageViewerApp {
 
         while let Ok(path) = self.cloud_sync_status_refresh_receiver.try_recv() {
             self.refresh_cached_sync_status_for_path(&path);
+            self.invalidate_metadata_for_path(&path);
             if path
                 .extension()
                 .and_then(|ext| ext.to_str())

@@ -915,7 +915,7 @@ impl ImageViewerApp {
         let live_size_cache = self.live_file_size_cache.len();
         let live_size_loading = self.live_file_size_loading.len();
         let metadata_cache_n = self.metadata_cache.len();
-        let metadata_loading_n = self.metadata_loading.len();
+        let metadata_loading_n = usize::from(self.metadata_loading.current().is_some());
         let scanned_folders_n = self.scanned_folders.len();
         let failed_icons_n = self.failed_icons.len();
         let loading_icons_n = self.loading_icons.len();
@@ -1259,7 +1259,7 @@ impl ImageViewerApp {
             Some("folder-size")
         } else if self.folder_size_state.has_in_flight_batch_requests() {
             Some("folder-size-batch")
-        } else if !self.metadata_loading.is_empty() {
+        } else if self.metadata_loading.current().is_some() {
             Some("metadata")
         } else if !self.live_file_size_loading.is_empty() {
             Some("live-file-size")
@@ -1567,7 +1567,10 @@ impl ImageViewerApp {
                     self.cache_manager.pending_upload_set.len() as u64,
                 ),
                 field_u64("thumbnail_results", self.image_receiver.len() as u64),
-                field_u64("metadata_loading", self.metadata_loading.len() as u64),
+                field_u64(
+                    "metadata_loading",
+                    u64::from(self.metadata_loading.current().is_some()),
+                ),
                 field_u64(
                     "live_size_loading",
                     self.live_file_size_loading.len() as u64,

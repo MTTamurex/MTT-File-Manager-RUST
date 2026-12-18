@@ -113,7 +113,7 @@ impl ImageViewerApp {
             std::mem::replace(&mut self.icon_res_receiver, disconnected_icon_res_rx);
         drop(old_icon_res_rx);
         // Async metadata worker
-        disconnect!(self.metadata_req_sender, (std::path::PathBuf, u64));
+        self.metadata_loading.shutdown();
 
         // Async live-file-size worker
         disconnect!(

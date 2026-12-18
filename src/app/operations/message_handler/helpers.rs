@@ -375,7 +375,7 @@ impl ImageViewerApp {
         self.cache_manager.loading_set.remove(&cleaned);
         self.cache_manager.pop_rgba_data(&cleaned);
         self.cache_manager.failed_thumbnails.pop(&cleaned);
-        self.metadata_cache.pop(&cleaned);
+        self.invalidate_metadata_for_path(&cleaned);
         crate::app::live_file_size::invalidate_live_file_size(
             &cleaned,
             &mut self.live_file_size_cache,
@@ -404,14 +404,6 @@ impl ImageViewerApp {
         self.cache_manager.finish_pending_upload(&cleaned);
 
         self.bump_thumbnail_request_epoch(&cleaned);
-
-        if self.last_metadata_path.as_ref() == Some(&cleaned) {
-            self.last_metadata_path = None;
-        }
-
-        if matches!(self.selected_metadata.as_ref(), Some((p, _)) if *p == cleaned) {
-            self.selected_metadata = None;
-        }
     }
 
     pub(in crate::app::operations) fn normalize_for_match(p: &Path) -> String {
@@ -713,7 +705,7 @@ impl ImageViewerApp {
         self.cache_manager.loading_set.remove(&cleaned);
         self.cache_manager.pop_rgba_data(&cleaned);
         self.cache_manager.failed_thumbnails.pop(&cleaned);
-        self.metadata_cache.pop(&cleaned);
+        self.invalidate_metadata_for_path(&cleaned);
         crate::app::live_file_size::invalidate_live_file_size(
             &cleaned,
             &mut self.live_file_size_cache,

@@ -29,6 +29,7 @@ pub(super) fn render_preview_panel_layout(
     overlay: Option<egui::Rect>,
 ) {
     let visible = app.show_preview_panel || overlay.is_some();
+    app.sync_metadata_selection(visible);
     if !visible {
         observe_panel_folder_size(&mut app.folder_size_state, None, None, false, false, false);
     }

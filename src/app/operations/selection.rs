@@ -72,7 +72,7 @@ fn selected_entry_display_changed(old: &FileEntry, new: &FileEntry) -> bool {
 
 impl ImageViewerApp {
     pub(crate) fn invalidate_changed_path_preview_state(&mut self, path: &Path) {
-        ts_preview::invalidate(&self.ui_ctx, path);
+        self.invalidate_metadata_for_path(path);
         let path = path.to_path_buf();
         let was_loading = self.cache_manager.loading_set.contains(&path);
         let was_pending_upload = self.cache_manager.pending_upload_set.contains(&path);
@@ -93,20 +93,12 @@ impl ImageViewerApp {
         self.pending_thumbnails.retain(|thumb| thumb.path != path);
         crate::workers::thumbnail::clear_failure_cache(&path);
 
-        self.metadata_cache.pop(&path);
-        self.metadata_loading.remove(&path);
         crate::app::live_file_size::invalidate_live_file_size(
             &path,
             &mut self.live_file_size_cache,
             &mut self.live_file_size_loading,
         );
 
-        if self.last_metadata_path.as_ref() == Some(&path) {
-            self.last_metadata_path = None;
-        }
-        if matches!(self.selected_metadata.as_ref(), Some((p, _)) if *p == path) {
-            self.selected_metadata = None;
-        }
         if self
             .selected_file
             .as_ref()

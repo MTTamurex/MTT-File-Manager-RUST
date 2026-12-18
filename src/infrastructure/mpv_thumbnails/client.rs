@@ -1,8 +1,9 @@
 use super::{
     process::{Control, Process},
-    protocol::{Frame, Request, Response},
+    protocol::{Frame, Operation, Output, Request},
     Error, HELPER_FLAG, REQUEST_TIMEOUT,
 };
+use crate::infrastructure::windows::MediaMetadata;
 use crossbeam_channel::RecvTimeoutError;
 use std::{
     os::windows::process::CommandExt,
@@ -67,22 +68,63 @@ impl Extractor {
         cancelled: &dyn Fn() -> bool,
         deadline: Instant,
     ) -> Result<Frame, Error> {
-        let result = self.perform(path, max_side, cancelled, deadline);
+        let result = self.perform(path, Operation::Thumbnail(max_side), cancelled, deadline);
         if result.is_err() {
             // Never retry the same request automatically; the next request gets
             // a fresh process. Existing worker failure/backoff policy still applies.
             self.release_process();
         }
-        result
+        match result? {
+            Output::Frame(frame) => Ok(frame),
+            _ => Err(Error::Transport),
+        }
+    }
+
+    /// Use a dedicated one-shot helper so metadata never queues behind frame captures.
+    /// Dropping its supervisor also interrupts native I/O on timeout or cancellation.
+    pub fn probe_ts(
+        self,
+        path: &Path,
+        cancelled: &dyn Fn() -> bool,
+        timeout: Duration,
+    ) -> Result<MediaMetadata, Error> {
+        self.inspect_ts(path, cancelled, timeout, false, &|_| {})?
+            .ok_or(Error::Helper(super::Failure::Decode))
+    }
+
+    /// Publish the packet signature before the optional native probe. Both
+    /// requests use the same child and share a single wall-clock budget.
+    pub(crate) fn inspect_ts(
+        mut self,
+        path: &Path,
+        cancelled: &dyn Fn() -> bool,
+        timeout: Duration,
+        classify_only: bool,
+        classified: &dyn Fn(bool),
+    ) -> Result<Option<MediaMetadata>, Error> {
+        let deadline = Instant::now() + timeout.min(REQUEST_TIMEOUT);
+        let Output::Classification(video) =
+            self.perform(path, Operation::TsClassify, cancelled, deadline)?
+        else {
+            return Err(Error::Transport);
+        };
+        classified(video);
+        if !video || classify_only {
+            return Ok(None);
+        }
+        match self.perform(path, Operation::TsMetadata, cancelled, deadline)? {
+            Output::Metadata(info) => Ok(Some(info.into())),
+            _ => Err(Error::Transport),
+        }
     }
 
     fn perform(
         &mut self,
         path: &Path,
-        max_side: u32,
+        operation: Operation,
         cancelled: &dyn Fn() -> bool,
         deadline: Instant,
-    ) -> Result<Frame, Error> {
+    ) -> Result<Output, Error> {
         self.check(cancelled, deadline)?;
         let path = path
             .to_str()
@@ -102,7 +144,7 @@ impl Extractor {
             .unwrap()
             .request(Request {
                 id: self.next_id,
-                max_side,
+                operation,
                 budget_ms: deadline
                     .saturating_duration_since(Instant::now())
                     .as_millis()
@@ -115,7 +157,7 @@ impl Extractor {
             match response.recv_timeout(Duration::from_millis(20)) {
                 Ok(Ok(result)) => {
                     self.check(cancelled, deadline)?;
-                    return Self::decode_response(result);
+                    return result.map_err(Error::Helper);
                 }
                 Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => {
                     self.check(cancelled, deadline)?;
@@ -134,10 +176,6 @@ impl Extractor {
                 }
             }
         }
-    }
-
-    fn decode_response(response: Response) -> Result<Frame, Error> {
-        response.map_err(Error::Helper)
     }
 
     fn check(&self, cancelled: &dyn Fn() -> bool, deadline: Instant) -> Result<(), Error> {

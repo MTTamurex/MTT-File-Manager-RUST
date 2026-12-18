@@ -77,8 +77,8 @@ pub(in crate::app) struct AppBootstrap {
     pub(in crate::app) icon_req_tx:
         crossbeam_channel::Sender<crate::app::init_workers::IconRequest>,
     pub(in crate::app) icon_res_rx: mpsc::Receiver<crate::app::init_workers::IconResponse>,
-    pub(in crate::app) meta_req_tx: mpsc::Sender<(PathBuf, u64)>,
-    pub(in crate::app) meta_res_rx: mpsc::Receiver<(PathBuf, u64, windows_infra::MediaMetadata)>,
+    pub(in crate::app) metadata_loading: super::init_workers::MetadataLoading,
+    pub(in crate::app) meta_res_rx: mpsc::Receiver<super::init_workers::MetadataResponse>,
     pub(in crate::app) live_size_req_tx: mpsc::Sender<super::live_file_size::LiveFileSizeRequest>,
     pub(in crate::app) live_size_res_rx:
         mpsc::Receiver<super::live_file_size::LiveFileSizeResponse>,
@@ -423,7 +423,7 @@ pub(in crate::app) fn bootstrap_app(ctx: &egui::Context) -> AppBootstrap {
     let (icon_req_tx, icon_res_rx) =
         spawn_icon_worker(ctx, thumbnail_generation_gate.clone(), icon_disk_cache);
 
-    let (meta_req_tx, meta_res_rx) = spawn_metadata_worker(ctx);
+    let (metadata_loading, meta_res_rx) = spawn_metadata_worker(ctx);
     let (live_size_req_tx, live_size_res_rx) = spawn_live_file_size_worker(ctx);
     let (file_hash_req_tx, file_hash_res_rx) = spawn_file_hash_worker(ctx);
     // Folder preview is a degradable component: if the composer fails to decode
@@ -545,7 +545,7 @@ pub(in crate::app) fn bootstrap_app(ctx: &egui::Context) -> AppBootstrap {
         font_rx,
         icon_req_tx,
         icon_res_rx,
-        meta_req_tx,
+        metadata_loading,
         meta_res_rx,
         live_size_req_tx,
         live_size_res_rx,

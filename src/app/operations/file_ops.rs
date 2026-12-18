@@ -48,21 +48,15 @@ fn is_cloud_sync_media_file(path: &Path) -> bool {
 
 fn open_cloud_sync_file_async(
     path: PathBuf,
-    metadata_req_sender: std::sync::mpsc::Sender<(PathBuf, u64)>,
     sync_status_refresh_sender: std::sync::mpsc::Sender<PathBuf>,
     cloud_open_failure_sender: std::sync::mpsc::Sender<()>,
     ui_ctx: egui::Context,
 ) {
-    let is_media = is_cloud_sync_media_file(&path);
     std::thread::spawn(move || {
         let open_result = file_operations::open_with_shell(&path, None);
         match open_result {
             Ok(()) => {
-                let _ = sync_status_refresh_sender.send(path.clone());
-                if is_media {
-                    crate::workers::thumbnail::clear_failure_cache(&path);
-                    let _ = metadata_req_sender.send((path.clone(), 0));
-                }
+                let _ = sync_status_refresh_sender.send(path);
                 ui_ctx.request_repaint();
             }
             Err(e) => {
@@ -120,14 +114,8 @@ impl ImageViewerApp {
             let path_buf = path.to_path_buf();
             crate::workers::thumbnail::clear_failure_cache(&path_buf);
             self.cache_manager.failed_thumbnails.pop(&path_buf);
-            self.metadata_cache.pop(&path_buf);
-            if self.last_metadata_path.as_ref() == Some(&path_buf) {
-                self.last_metadata_path = None;
-            }
-
             open_cloud_sync_file_async(
                 path_buf,
-                self.metadata_req_sender.clone(),
                 self.cloud_sync_status_refresh_sender.clone(),
                 self.cloud_open_failure_sender.clone(),
                 self.ui_ctx.clone(),

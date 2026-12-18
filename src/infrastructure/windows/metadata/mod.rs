@@ -15,7 +15,7 @@ pub use image::read_image_metadata;
 pub use video::read_video_metadata;
 pub use video_sniffing::sniff_video_codec;
 
-use crate::infrastructure::onedrive;
+use crate::infrastructure::{mpv_thumbnails, onedrive, windows::mpeg_ts};
 
 /// Maximum time allowed for the entire metadata extraction pipeline per file.
 /// Catches any remaining blocking in Property Store, Media Foundation, codec sniffing, etc.
@@ -105,6 +105,40 @@ impl MediaMetadata {
 /// to prevent blocking on cloud-only files. Additionally wraps the entire extraction
 /// in a timeout to catch any remaining blocking in COM/MF/sniffing calls.
 pub fn extract_media_metadata(path: &Path) -> MediaMetadata {
+    extract_media_metadata_cancellable(path, &|| false, false, &|_| {})
+}
+
+pub(crate) fn extract_media_metadata_cancellable(
+    path: &Path,
+    cancelled: &dyn Fn() -> bool,
+    classify_only: bool,
+    classified: &dyn Fn(bool),
+) -> MediaMetadata {
+    if mpeg_ts::has_ts_extension(path) {
+        // The helper checks availability, locks and the TS signature inside the
+        // deadline. Keep the parent's watcher guard, which only exists in this process.
+        if cancelled()
+            || crate::domain::file_entry::is_path_inside_archive(path)
+            || super::file_flags::is_file_unsafe_to_read_fast(path)
+        {
+            return MediaMetadata::default();
+        }
+        let Ok(executable) = std::env::current_exe() else {
+            return MediaMetadata::default();
+        };
+        return mpv_thumbnails::Extractor::new(executable)
+            .inspect_ts(
+                path,
+                &|| cancelled() || mpv_thumbnails::is_stopped(),
+                Duration::from_millis(METADATA_EXTRACTION_TIMEOUT_MS),
+                classify_only,
+                classified,
+            )
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+    }
+
     // CRITICAL FIX: Skip metadata extraction for cloud-only provider files
     // Reading metadata requires file I/O which can block indefinitely on cloud-only files
     if onedrive::is_cloud_sync_path(path) && !onedrive::is_locally_available(path) {
@@ -139,8 +173,7 @@ pub fn extract_media_metadata(path: &Path) -> MediaMetadata {
         return MediaMetadata::default();
     }
 
-    // Apply timeout to video files (MPEG-TS etc. can block indefinitely in
-    // Media Foundation), and to all Cloud Files paths (cloud filter driver can block).
+    // Other video formats and cloud providers can block in native calls.
     if is_video || onedrive::is_cloud_sync_path(path) {
         return extract_media_metadata_with_timeout(path, is_image, is_audio);
     }

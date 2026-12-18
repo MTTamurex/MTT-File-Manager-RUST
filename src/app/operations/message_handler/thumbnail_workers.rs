@@ -665,30 +665,11 @@ impl ImageViewerApp {
                 has_more = true;
                 break;
             }
-            let Ok((path, mtime, meta)) = self.metadata_res_receiver.try_recv() else {
+            let Ok(response) = self.metadata_res_receiver.try_recv() else {
                 break;
             };
             processed += 1;
-            self.metadata_loading.remove(&path);
-            if crate::infrastructure::onedrive::is_cloud_sync_path(&path)
-                && meta.is_empty()
-                && !crate::infrastructure::onedrive::is_locally_available(&path)
-            {
-                if let Some(selected) = &self.selected_file {
-                    if selected.path == path {
-                        self.selected_metadata = None;
-                    }
-                }
-                continue;
-            }
-            self.metadata_cache.put(path.clone(), (mtime, meta.clone()));
-
-            if let Some(selected) = &self.selected_file {
-                if selected.path == path && (mtime == 0 || selected.modified == mtime) {
-                    self.selected_metadata = Some((path.clone(), meta));
-                    metadata_updated = true;
-                }
-            }
+            metadata_updated |= self.apply_metadata_response(response);
         }
 
         if processed >= MAX_METADATA_MSGS_PER_FRAME {

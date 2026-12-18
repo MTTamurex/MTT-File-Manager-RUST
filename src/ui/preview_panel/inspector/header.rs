@@ -57,6 +57,7 @@ pub(crate) struct Header {
     pub texture: Option<egui::TextureHandle>,
     /// Drawn while `texture` is not available.
     pub symbol: SettingsIcon,
+    /// Set for a tag view: the tag's icon, in its colour, replaces the item's.
     pub tag_color: Option<Color32>,
     pub viewer: Option<Viewer>,
     pub title: String,
@@ -207,8 +208,15 @@ fn icon_tile(
     } else {
         painter.rect_filled(rect, style::RADIUS, colors.tile);
     }
-    match texture {
-        Some(texture) => paint_texture_fit(
+    match (tag_color, texture) {
+        // A tag view shows the tag itself, as large as an item's own icon.
+        (Some(color), _) => crate::ui::tag_icon::paint_filled(
+            painter,
+            rect.center(),
+            HEADER_TILE_SIZE * TEXTURE_SHARE,
+            color,
+        ),
+        (None, Some(texture)) => paint_texture_fit(
             painter,
             texture,
             egui::Rect::from_center_size(
@@ -216,22 +224,13 @@ fn icon_tile(
                 egui::Vec2::splat(HEADER_TILE_SIZE * TEXTURE_SHARE),
             ),
         ),
-        None => paint_icon(
+        (None, None) => paint_icon(
             painter,
             symbol,
             rect.center(),
             HEADER_ICON_SIZE,
             colors.text,
         ),
-    }
-    if let Some(color) = tag_color {
-        crate::ui::tag_icon::paint_filled_badge(
-            painter,
-            rect.left_top() + egui::vec2(7.0, 7.0),
-            9.0,
-            color,
-            Color32::from_black_alpha(80),
-        );
     }
     if hovered {
         // Magnifier badge: the icon opens the file in its viewer.

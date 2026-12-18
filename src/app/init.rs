@@ -138,7 +138,7 @@ impl ImageViewerApp {
             font_rx,
             icon_req_tx,
             icon_res_rx,
-            meta_req_tx,
+            metadata_loading,
             meta_res_rx,
             live_size_req_tx,
             live_size_res_rx,
@@ -798,13 +798,12 @@ impl ImageViewerApp {
             ),
 
             // Metadata worker
-            metadata_req_sender: meta_req_tx,
+            metadata_loading,
             metadata_res_receiver: meta_res_rx,
             metadata_cache: LruCache::new(
                 NonZeroUsize::new(theme::METADATA_CACHE_SIZE.max(1))
                     .expect("METADATA_CACHE_SIZE.max(1) must be non-zero"),
             ),
-            metadata_loading: FxHashSet::default(),
             cloud_sync_status_refresh_sender,
             cloud_sync_status_refresh_receiver,
             cloud_open_failure_sender,

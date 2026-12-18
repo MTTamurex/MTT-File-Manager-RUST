@@ -6,75 +6,166 @@
 //! instead of calling std::fs::metadata() on the UI thread, which can block indefinitely
 //! on OneDrive cloud-only files.
 
+use crate::app::init_workers::MetadataResponse;
 use crate::app::state::ImageViewerApp;
+use crate::domain::file_entry::FileEntry;
+use crate::infrastructure::windows::{mpeg_ts::has_ts_extension, MediaMetadata};
+use crate::ui::preview_panel::ts_preview::{self, Status};
+use std::path::Path;
+
+fn matches_file(file: &FileEntry, path: &Path, modified: u64) -> bool {
+    !file.is_dir && file.path == path && file.modified == modified
+}
+
+/// A TS probe may return useful partial data. Show it now, but let the next
+/// selection retry if the duration or frame dimensions were unavailable.
+fn cacheable_metadata(path: &Path, meta: &MediaMetadata) -> bool {
+    !has_ts_extension(path)
+        || (meta.duration_100ns.is_some() && meta.width.is_some() && meta.height.is_some())
+}
 
 impl ImageViewerApp {
-    pub fn refresh_selected_metadata(&mut self) {
-        let current_file_info = self
-            .selected_file
+    /// Cloud completions and watcher events invalidate only the affected file.
+    /// The panel issues a fresh request if that file is still selected.
+    pub(super) fn invalidate_metadata_for_path(&mut self, path: &Path) {
+        self.metadata_cache.pop(path);
+        ts_preview::invalidate(&self.ui_ctx, path);
+        self.metadata_loading.cancel_path(path);
+        if self.last_metadata_path.as_deref() == Some(path) {
+            self.last_metadata_path = None;
+        }
+        if self
+            .selected_metadata
             .as_ref()
-            .filter(|f| !f.is_dir)
-            .map(|f| (f.path.clone(), f.modified));
+            .is_some_and(|(p, _)| p == path)
+        {
+            self.selected_metadata = None;
+        }
+    }
 
-        match current_file_info {
-            Some((path, file_mtime)) => {
-                self.metadata_loading.retain(|p| p == &path);
+    /// Run even for cache hits, folders and a closed panel, which do not issue
+    /// another metadata read to interrupt the previous one.
+    pub(crate) fn sync_metadata_selection(&mut self, panel_visible: bool) {
+        let file = self.selected_file.as_ref().filter(|file| !file.is_dir);
+        let selected = file.map(|file| file.path.as_path());
+        if self.metadata_loading.current().is_some_and(|read| {
+            selected != Some(&read.path)
+                || file.is_some_and(|file| file.modified != read.modified)
+                || read.classify_only == panel_visible
+        }) {
+            self.metadata_loading.cancel();
+            self.last_metadata_path = None;
+        }
+        if self.last_metadata_path.as_deref() != selected || !panel_visible {
+            self.last_metadata_path = None;
+        }
+        ts_preview::retain_selection(&self.ui_ctx, selected);
+        if !panel_visible
+            && self.metadata_loading.current().is_none()
+            && file.is_some_and(|file| {
+                has_ts_extension(&file.path)
+                    && ts_preview::status(&self.ui_ctx, file) == Some(Status::Loading)
+            })
+        {
+            // Only the toolbar needs the signature. Do not load libmpv.
+            self.request_selected_metadata(true);
+        }
+    }
 
-                // EVENT-DRIVEN: If same file and already loaded, trust the cache.
-                // DriveWatcher clears last_metadata_path when the file changes,
-                // which triggers a re-fetch on the next frame. No polling needed.
-                if self.last_metadata_path.as_ref() == Some(&path) {
-                    if let Some((_, meta)) = self.metadata_cache.get(&path) {
-                        self.selected_metadata = Some((path, meta.clone()));
-                    }
-                    return;
+    pub fn refresh_selected_metadata(&mut self) {
+        self.request_selected_metadata(false);
+    }
+
+    fn request_selected_metadata(&mut self, classify_only: bool) {
+        let Some(file) = self.selected_file.as_ref().filter(|file| !file.is_dir) else {
+            self.selected_metadata = None;
+            self.last_metadata_path = None;
+            self.metadata_loading.cancel();
+            return;
+        };
+        let path = &file.path;
+        let ts = has_ts_extension(path);
+        if !classify_only {
+            self.last_metadata_path = Some(path.clone());
+            self.last_metadata_refresh = std::time::Instant::now();
+            self.selected_metadata = None;
+        }
+        if let Some((modified, meta)) = self.metadata_cache.get(path) {
+            if *modified == file.modified {
+                if ts {
+                    ts_preview::set_status(&self.ui_ctx, file, Status::Video);
                 }
-
-                // New file selected or DriveWatcher signaled change — initial load
-                self.last_metadata_path = Some(path.clone());
-                self.last_metadata_refresh = std::time::Instant::now();
-
-                // CRITICAL FIX: Use mtime from FileEntry.modified (already loaded during
-                // folder scan in a background thread) instead of calling onedrive_metadata()
-                // which spin-waits up to 100ms on the UI thread. After long inactivity,
-                // OneDrive dehydrates files and metadata() ALWAYS times out, causing
-                // 100ms blocking per frame.
-                let mtime = file_mtime;
-
-                if let Some((cached_mtime, meta)) = self.metadata_cache.get(&path) {
-                    if *cached_mtime == mtime {
-                        self.selected_metadata = Some((path, meta.clone()));
-                        return;
-                    }
+                if !classify_only {
+                    self.selected_metadata = Some((path.clone(), meta.clone()));
                 }
-
-                if !self.metadata_loading.contains(&path) {
-                    // Don't send metadata requests for files that are being
-                    // downloaded/written — the extraction would open them with
-                    // COM APIs that lack FILE_SHARE_WRITE, killing the download.
-                    // Uses _fast variant (no CreateFileW) to avoid blocking UI thread.
-                    if !crate::infrastructure::windows::file_flags::is_file_unsafe_to_read_fast(
-                        &path,
-                    ) {
-                        // Only mark the path as loading if the request was
-                        // actually queued; otherwise a failed send would leave the
-                        // marker stuck and block future metadata requests.
-                        if self.metadata_req_sender.send((path.clone(), mtime)).is_ok() {
-                            self.metadata_loading.insert(path.clone());
-                        }
-                    }
-                }
-
-                if !matches!(self.selected_metadata.as_ref(), Some((p, _)) if p == &path) {
-                    self.selected_metadata = None;
-                }
-            }
-            None => {
-                self.selected_metadata = None;
-                self.last_metadata_path = None;
-                self.metadata_loading.clear();
+                return;
             }
         }
+        if ts
+            && matches!(
+                ts_preview::classify(&self.ui_ctx, file),
+                None | Some(Status::Text)
+            )
+        {
+            return;
+        }
+        if self.metadata_loading.contains(path) {
+            return;
+        }
+        let started =
+            !crate::infrastructure::windows::file_flags::is_file_unsafe_to_read_fast(path)
+                && self
+                    .metadata_loading
+                    .start(path.clone(), file.modified, classify_only);
+        if ts && !started {
+            ts_preview::set_status(&self.ui_ctx, file, Status::Unavailable);
+        }
+    }
+
+    pub(super) fn apply_metadata_response(&mut self, response: MetadataResponse) -> bool {
+        let id = match &response {
+            MetadataResponse::Classified(id, _) | MetadataResponse::Finished(id, _) => *id,
+        };
+        let Some(read) = self.metadata_loading.current().filter(|read| read.id == id) else {
+            return false;
+        };
+        let Some(file) = self
+            .selected_file
+            .as_ref()
+            .filter(|file| matches_file(file, &read.path, read.modified))
+        else {
+            return false;
+        };
+        let meta = match response {
+            MetadataResponse::Classified(_, video) => {
+                let status = if video { Status::Video } else { Status::Text };
+                ts_preview::set_status(&self.ui_ctx, file, status);
+                return true;
+            }
+            MetadataResponse::Finished(_, meta) => *meta,
+        };
+        let Some(read) = self.metadata_loading.finish(id) else {
+            return false;
+        };
+        if has_ts_extension(&read.path) {
+            if ts_preview::status(&self.ui_ctx, file) == Some(Status::Loading) {
+                ts_preview::set_status(&self.ui_ctx, file, Status::Unavailable);
+            }
+            if read.classify_only || meta.is_empty() {
+                return true;
+            }
+        } else if meta.is_empty()
+            && crate::infrastructure::onedrive::is_cloud_sync_path(&read.path)
+            && !crate::infrastructure::onedrive::is_locally_available(&read.path)
+        {
+            return true;
+        }
+        if cacheable_metadata(&read.path, &meta) {
+            self.metadata_cache
+                .put(read.path.clone(), (read.modified, meta.clone()));
+        }
+        self.selected_metadata = Some((read.path, meta));
+        true
     }
 
     pub fn format_media_duration(ticks_100ns: u64) -> String {
@@ -112,5 +203,23 @@ impl ImageViewerApp {
         }
         let bits_per_sec = (size_bytes as f64 * 8.0) / seconds;
         Some(bits_per_sec.max(0.0) as u32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_cache_ts_after_duration_and_resolution_are_available() {
+        let video = Path::new("clip.TS");
+        let mut meta = MediaMetadata::default();
+        assert!(!cacheable_metadata(video, &meta));
+        assert!(cacheable_metadata(Path::new("clip.mp4"), &meta));
+        meta.width = Some(1280);
+        meta.height = Some(720);
+        assert!(!cacheable_metadata(video, &meta));
+        meta.duration_100ns = Some(10_000_000);
+        assert!(cacheable_metadata(video, &meta));
     }
 }

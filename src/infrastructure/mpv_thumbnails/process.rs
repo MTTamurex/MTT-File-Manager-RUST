@@ -126,7 +126,7 @@ impl Process {
                                 protocol::read_response(
                                     &mut output,
                                     work.request.id,
-                                    work.request.max_side,
+                                    work.request.operation,
                                 )
                             });
                         let broken = result.is_err();

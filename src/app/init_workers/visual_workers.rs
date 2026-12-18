@@ -1,6 +1,5 @@
 use crate::domain::file_entry::IconSize;
 use crate::infrastructure::icon_disk_cache::IconDiskCache;
-use crate::infrastructure::windows as windows_infra;
 use eframe::egui;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
@@ -8,8 +7,6 @@ use std::sync::{mpsc, Arc};
 
 pub(crate) type IconRequest = (PathBuf, usize, IconSize, u64);
 pub(crate) type IconResponse = (PathBuf, usize, IconSize, u64, Arc<[u8]>, u32, u32);
-type MetadataRequest = (PathBuf, u64);
-type MetadataResponse = (PathBuf, u64, windows_infra::MediaMetadata);
 type FileHashRequestIn = (PathBuf, u64, u64);
 type FileHashResponseIn = (PathBuf, u64, u64, Result<String, String>);
 const MAX_SHARED_EXTENSION_ICON_CACHE_ITEMS: usize = 192;
@@ -327,68 +324,6 @@ pub(in crate::app) fn spawn_icon_worker(
     }
 
     (icon_req_tx, icon_res_rx)
-}
-
-pub(in crate::app) fn spawn_metadata_worker(
-    ctx: &egui::Context,
-) -> (
-    mpsc::Sender<MetadataRequest>,
-    mpsc::Receiver<MetadataResponse>,
-) {
-    let (meta_req_tx, meta_req_rx) = mpsc::channel::<MetadataRequest>();
-    let (latest_req_tx, latest_req_rx) = crossbeam_channel::bounded::<MetadataRequest>(1);
-    let latest_req_rx_for_replace = latest_req_rx.clone();
-    let (meta_res_tx, meta_res_rx) = mpsc::channel();
-    let meta_ctx = ctx.clone();
-
-    let _ = std::thread::Builder::new()
-        .name("metadata-dispatcher".to_owned())
-        .spawn(move || {
-            while let Ok(mut latest) = meta_req_rx.recv() {
-                while let Ok(next) = meta_req_rx.try_recv() {
-                    latest = next;
-                }
-
-                loop {
-                    match latest_req_tx.try_send(latest) {
-                        Ok(()) => break,
-                        Err(crossbeam_channel::TrySendError::Full(returned)) => {
-                            let _ = latest_req_rx_for_replace.try_recv();
-                            latest = returned;
-                        }
-                        Err(crossbeam_channel::TrySendError::Disconnected(_)) => return,
-                    }
-                }
-            }
-        });
-
-    let _ = std::thread::Builder::new()
-        .name("metadata-worker".to_owned())
-        .spawn(move || {
-            crate::infrastructure::io_priority::set_thread_priority(
-                crate::infrastructure::io_priority::IOPriority::Background,
-            );
-
-            while let Ok((path, mtime)) = latest_req_rx.recv() {
-                // Guard against a panic in metadata extraction: without this, a
-                // crash here would kill the worker thread and leave every future
-                // `metadata_loading` marker stuck. On panic, emit a default
-                // (empty) terminal response so the UI clears the marker.
-                let meta = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    windows_infra::extract_media_metadata(&path)
-                }))
-                .unwrap_or_else(|_| {
-                    log::error!("[MetadataWorker] panic extracting metadata for {:?}", path);
-                    windows_infra::MediaMetadata::default()
-                });
-                if meta_res_tx.send((path, mtime, meta)).is_err() {
-                    break;
-                }
-                meta_ctx.request_repaint();
-            }
-        });
-
-    (meta_req_tx, meta_res_rx)
 }
 
 pub(in crate::app) fn spawn_live_file_size_worker(
