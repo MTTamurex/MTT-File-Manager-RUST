@@ -1,6 +1,6 @@
 //! This PC cards: drive icon and name, usage bar, a health warning when the
-//! drive reports one, and its free and total space (red when the drive is
-//! nearly full).
+//! drive reports one, and its free and total space. Low space shows only in
+//! the bar's colour.
 //! Saved network locations get the same card without the capacity lines.
 
 use super::*;
@@ -105,11 +105,8 @@ pub(super) fn render_drive_slot<O: ItemSlotOperations>(
     }
 
     if drive_info.total_space > 0 {
-        let nearly_full = ratio.is_some_and(|ratio| ratio > theme::DRIVE_USAGE_CRITICAL_RATIO);
-        let color = match ratio {
-            Some(ratio) if nearly_full => theme::drive_usage_color(ui.ctx(), ratio),
-            _ => theme::secondary_text_color(ui.ctx()),
-        };
+        // Only the usage bar signals low space; the text keeps the theme colour.
+        let color = theme::secondary_text_color(ui.ctx());
         let free_rect = egui::Rect::from_min_size(
             egui::pos2(content.left(), y),
             egui::vec2(content.width(), text_height(ui, DETAIL_SIZE)),
