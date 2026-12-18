@@ -286,7 +286,7 @@ pub fn render_cloud_roots(
     ui.add_space(6.0);
 }
 
-fn path_starts_with_case_insensitive(path: &str, prefix: &str) -> bool {
+pub(crate) fn path_starts_with_case_insensitive(path: &str, prefix: &str) -> bool {
     let path_components: Vec<String> = Path::new(path)
         .components()
         .map(|component| component.as_os_str().to_string_lossy().to_lowercase())

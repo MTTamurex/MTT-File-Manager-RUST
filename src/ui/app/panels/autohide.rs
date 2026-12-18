@@ -57,7 +57,8 @@ pub(super) fn update(
     };
     let now = std::time::Instant::now();
 
-    let left_enabled = app.explorer_preferences.autohide_left_sidebar && !app.show_left_sidebar;
+    let left_enabled =
+        app.explorer_preferences.sidebar_mode == crate::app::sidebar_mode::SidebarMode::AutoHide;
     let left_probe = probe(left_rect, |pos, region| {
         pos.x <= region.left() + EDGE_TRIGGER_WIDTH
     });

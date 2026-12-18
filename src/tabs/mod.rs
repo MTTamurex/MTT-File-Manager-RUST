@@ -122,8 +122,6 @@ pub struct TabState {
         String,
         rustc_hash::FxHashSet<crate::application::grouping::GroupKey>,
     >,
-    /// Whether the left sidebar is visible in this tab
-    pub show_left_sidebar: bool,
     /// Whether the right preview/details panel is visible in this tab
     pub show_preview_panel: bool,
     /// Quick search buffer (type-to-search like Explorer)
@@ -196,7 +194,6 @@ impl TabState {
             group_descending: false,
             group_projection: Arc::new(Default::default()),
             collapsed_groups_by_context: Default::default(),
-            show_left_sidebar: true,
             show_preview_panel: true,
             quick_search_buffer: String::new(),
             quick_search_last_input: std::time::Instant::now(),
@@ -261,7 +258,6 @@ impl TabState {
             group_descending: false,
             group_projection: Arc::new(Default::default()),
             collapsed_groups_by_context: Default::default(),
-            show_left_sidebar: true,
             show_preview_panel: true,
             quick_search_buffer: String::new(),
             quick_search_last_input: std::time::Instant::now(),
@@ -534,7 +530,6 @@ impl TabManager {
         }
         let mut tab = TabState::new_at_computer(self.next_id);
         let current = self.active();
-        tab.show_left_sidebar = current.show_left_sidebar;
         tab.show_preview_panel = current.show_preview_panel;
         tab.collapse_tags = current.collapse_tags;
         tab.group_mode = current.group_mode;

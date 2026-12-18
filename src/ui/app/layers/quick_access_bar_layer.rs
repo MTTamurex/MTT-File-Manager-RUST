@@ -64,7 +64,9 @@ pub(crate) fn render_quick_access_bar_layer(app: &mut ImageViewerApp, root_ui: &
             ..Default::default()
         })
         .show(root_ui, |ui| {
-            let bar_rect = ui.max_rect();
+            // The panel's own edges, outside its padding; half a point in so
+            // the panel's clip does not cut the line.
+            let bar_rect = ui.max_rect().expand2(egui::vec2(0.0, 3.0 - 0.5));
             let separator_stroke = egui::Stroke::new(1.0, separator_color);
             // The address bar's native panel separator is disabled while this
             // bar is visible, so both edges here get the same light stroke:

@@ -218,7 +218,6 @@ impl ImageViewerApp {
             group_descending,
             thumbnail_size,
             view_mode,
-            show_left_sidebar,
             show_preview_panel,
             upload_budget_ms,
             saved_window_width,
@@ -436,7 +435,6 @@ impl ImageViewerApp {
         if saved_tab_session.is_none() {
             let active = tab_manager.active_mut();
             active.view_mode = view_mode;
-            active.show_left_sidebar = show_left_sidebar;
             active.show_preview_panel = show_preview_panel;
             active.active_tag_filter = active_tag_filter;
             active.sort_mode = sort_mode;
@@ -459,7 +457,6 @@ impl ImageViewerApp {
         let initial_group_mode = initial_tab.group_mode;
         let initial_group_descending = initial_tab.group_descending;
         let initial_view_mode = initial_tab.view_mode;
-        let initial_show_left_sidebar = initial_tab.show_left_sidebar;
         let initial_show_preview_panel = initial_tab.show_preview_panel;
         let initial_dual_panel_active = initial_tab.dual_panel_active;
         let initial_active_tag_filter = initial_tab.active_tag_filter;
@@ -563,7 +560,6 @@ impl ImageViewerApp {
             video_player_close_in_progress: false,
             pending_video_player_action: None,
             selected_metadata: None,
-            show_left_sidebar: initial_show_left_sidebar,
             show_preview_panel: initial_show_preview_panel,
             sidebar_reveal: Default::default(),
             show_recycle_bin,  // Loaded from SQLite

@@ -1,3 +1,4 @@
+use crate::app::sidebar_mode::SidebarMode;
 use crate::app::ImageViewerApp;
 use crate::ui::sidebar::{SidebarAction, SidebarContext};
 use eframe::egui;
@@ -16,8 +17,9 @@ pub(super) fn render(
     overlay: Option<egui::Rect>,
 ) -> Option<SidebarAction> {
     let started = std::time::Instant::now();
-    if !app.show_left_sidebar && overlay.is_none() {
-        app.cancel_sidebar_folder_rename();
+    let mode = app.explorer_preferences.sidebar_mode;
+    if mode == SidebarMode::AutoHide && overlay.is_none() {
+        app.cancel_sidebar_edits();
         return None;
     }
     let target_width = app
@@ -54,6 +56,20 @@ pub(super) fn render(
         ))
     };
     let inner = match overlay {
+        _ if mode == SidebarMode::Compact => {
+            let quick_access_visible = app.show_quick_access
+                && app.quick_access_placement
+                    == crate::app::navigation_state::QuickAccessPlacement::Sidebar;
+            egui::Panel::left("sidebar_compact")
+                .exact_size(crate::ui::sidebar::COMPACT_WIDTH)
+                .resizable(false)
+                .frame(frame)
+                .show(root_ui, |ui| {
+                    let mut sidebar_ctx = context(app, can_drop_items_to_recycle_bin);
+                    crate::ui::sidebar::compact::render(ui, &mut sidebar_ctx, quick_access_visible)
+                })
+                .inner
+        }
         Some(rect) => super::autohide::show_overlay(
             &ctx,
             "sidebar_overlay",

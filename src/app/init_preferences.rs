@@ -17,7 +17,6 @@ pub(super) struct StartupPreferences {
     pub(super) group_descending: bool,
     pub(super) thumbnail_size: f32,
     pub(super) view_mode: ViewMode,
-    pub(super) show_left_sidebar: bool,
     pub(super) show_preview_panel: bool,
     pub(super) upload_budget_ms: f32,
     pub(super) saved_window_width: f32,
@@ -151,11 +150,6 @@ impl StartupPreferences {
         };
 
         let view_mode = parse_view_mode(prefs.get("view_mode"));
-
-        let show_left_sidebar = prefs
-            .get("show_left_sidebar")
-            .map(|s| s != "false")
-            .unwrap_or(true);
 
         let show_preview_panel = prefs
             .get("show_preview_panel")
@@ -458,7 +452,6 @@ impl StartupPreferences {
             group_descending,
             thumbnail_size,
             view_mode,
-            show_left_sidebar,
             show_preview_panel,
             upload_budget_ms,
             saved_window_width,

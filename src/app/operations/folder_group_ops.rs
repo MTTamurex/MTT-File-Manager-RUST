@@ -156,7 +156,6 @@ impl ImageViewerApp {
         tab.sort_mode = self.sort_mode;
         tab.sort_descending = self.sort_descending;
         tab.folders_position = self.folders_position;
-        tab.show_left_sidebar = self.show_left_sidebar;
         tab.show_preview_panel = self.show_preview_panel;
         tab.collapse_tags = self.collapse_tags;
         tab.group_mode = self.group_mode;
@@ -234,7 +233,6 @@ impl ImageViewerApp {
         let folders_position = self.folders_position;
         let group_mode = self.group_mode;
         let group_descending = self.group_descending;
-        let show_left_sidebar = self.show_left_sidebar;
         let show_preview_panel = self.show_preview_panel;
         let collapse_tags = self.collapse_tags;
         let mut tabs: Vec<_> = paths
@@ -247,7 +245,6 @@ impl ImageViewerApp {
                 tab.folders_position = folders_position;
                 tab.group_mode = group_mode;
                 tab.group_descending = group_descending;
-                tab.show_left_sidebar = show_left_sidebar;
                 tab.show_preview_panel = show_preview_panel;
                 tab.collapse_tags = collapse_tags;
                 tab

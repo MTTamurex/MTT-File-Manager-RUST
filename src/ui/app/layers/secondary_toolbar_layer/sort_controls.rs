@@ -7,6 +7,41 @@ use rust_i18n::t;
 pub(super) const FOLDERS_POSITION_MENU_WIDTH: f32 =
     theme::ICON_SIZE_LG + theme::PADDING_SM * 2.0 + 12.0;
 
+/// egui puts a dropdown in its own row, as tall as the minimum control
+/// height, and grows that row downward when the text is taller: the dropdown
+/// then sits below the bar's centre line. A minimum equal to the dropdown's
+/// own height keeps it centred.
+pub(super) fn center_dropdown(ui: &mut egui::Ui) {
+    let height =
+        ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
+    ui.spacing_mut().interact_size.y = height.max(ui.spacing().icon_width);
+}
+
+/// Frameless arrow that reverses an order, for sorting and for grouping.
+pub(super) fn direction_button(ui: &mut egui::Ui, symbol: &str, tooltip: &str) -> egui::Response {
+    ui.scope(|ui| {
+        let hover_color = if ui.visuals().dark_mode {
+            theme::color_dark_hover()
+        } else {
+            theme::color_hover()
+        };
+        let widgets = &mut ui.visuals_mut().widgets;
+        for state in [&mut widgets.inactive, &mut widgets.noninteractive] {
+            state.bg_fill = egui::Color32::TRANSPARENT;
+            state.weak_bg_fill = egui::Color32::TRANSPARENT;
+            state.bg_stroke = egui::Stroke::NONE;
+        }
+        for state in [&mut widgets.hovered, &mut widgets.active] {
+            state.bg_fill = hover_color;
+            state.weak_bg_fill = hover_color;
+            state.bg_stroke = egui::Stroke::NONE;
+        }
+        let text = egui::RichText::new(symbol).color(theme::text_color(ui.ctx()));
+        ui.add(egui::Button::new(text)).on_hover_text(tooltip)
+    })
+    .inner
+}
+
 pub(super) fn render_sort_controls(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
     let locked = app.current_folder_locked;
     let sort_symbol = if app.sort_descending {
@@ -19,28 +54,7 @@ pub(super) fn render_sort_controls(ui: &mut egui::Ui, app: &mut ImageViewerApp) 
         if locked {
             ui.disable();
         }
-        let hover_color = if ui.visuals().dark_mode {
-            theme::color_dark_hover()
-        } else {
-            theme::color_hover()
-        };
-
-        ui.visuals_mut().widgets.inactive.bg_fill = egui::Color32::TRANSPARENT;
-        ui.visuals_mut().widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
-        ui.visuals_mut().widgets.inactive.fg_stroke = egui::Stroke::NONE;
-        ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::NONE;
-
-        ui.visuals_mut().widgets.hovered.bg_fill = hover_color;
-        ui.visuals_mut().widgets.hovered.fg_stroke = egui::Stroke::NONE;
-        ui.visuals_mut().widgets.hovered.bg_stroke = egui::Stroke::NONE;
-
-        if ui
-            .add(egui::Button::new(
-                egui::RichText::new(sort_symbol).color(theme::text_color(ui.ctx())),
-            ))
-            .on_hover_text(t!("secondary_toolbar.reverse_order"))
-            .clicked()
-        {
+        if direction_button(ui, sort_symbol, &t!("secondary_toolbar.reverse_order")).clicked() {
             app.change_sort_direction(!app.sort_descending);
         }
     });
@@ -76,6 +90,7 @@ pub(super) fn render_sort_controls(ui: &mut egui::Ui, app: &mut ImageViewerApp) 
         ui.visuals_mut().widgets.active.bg_stroke = egui::Stroke::NONE;
 
         ui.visuals_mut().override_text_color = Some(fg_color);
+        center_dropdown(ui);
 
         egui::ComboBox::from_id_salt("sort_mode_secondary")
             .popup_style(super::menu_popup_style.into())

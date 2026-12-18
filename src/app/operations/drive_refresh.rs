@@ -210,7 +210,8 @@ impl ImageViewerApp {
         }
 
         if periodic_scans_allowed
-            && (self.navigation_state.is_computer_view || self.show_left_sidebar)
+            && (self.navigation_state.is_computer_view
+                || self.explorer_preferences.sidebar_mode.is_docked())
         {
             if !self
                 .drive_state

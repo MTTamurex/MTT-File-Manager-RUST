@@ -1,4 +1,5 @@
 use crate::app::explorer_preferences::ListColumnSizeMode;
+use crate::app::sidebar_mode::SidebarMode;
 use crate::app::ImageViewerApp;
 use crate::ui::components::settings_ui::{self, Group, SettingRow, SettingsIcon};
 use eframe::egui;
@@ -27,6 +28,24 @@ fn mode_row(
     }
     *mode = target;
     true
+}
+
+/// Normal, Compact or Auto-hide, the same modes the sidebar button cycles.
+fn sidebar_mode_row(ui: &mut egui::Ui, mode: &mut SidebarMode) -> bool {
+    let modes = SidebarMode::ALL;
+    let labels: Vec<_> = modes.iter().map(|mode| mode.label()).collect();
+    let labels: Vec<&str> = labels.iter().map(|label| label.as_ref()).collect();
+    SettingRow::new(&t!("settings.sidebar_mode"))
+        .icon(SettingsIcon::Sidebar)
+        .description(&t!("settings.sidebar_mode_description"))
+        .stacked(ui, |ui| {
+            let selected = modes.iter().position(|value| value == mode).unwrap_or(0);
+            let index = settings_ui::choice_list(ui, &labels, selected);
+            if let Some(index) = index {
+                *mode = modes[index];
+            }
+            index.is_some()
+        })
 }
 
 pub(crate) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
@@ -83,23 +102,18 @@ pub(crate) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
                     .description(&t!("settings.sidebar_unified_scroll_description"))
                     .toggle(ui, &mut prefs.sidebar_unified_scroll)
             });
-            (preview, sidebar)
+            let sidebar_mode = card.row(|ui| sidebar_mode_row(ui, &mut prefs.sidebar_mode));
+            (preview, sidebar || sidebar_mode)
         });
 
     let autohide_changed = Group::new(&t!("settings.group_autohide"))
         .description(&t!("settings.autohide_description"))
         .show(ui, |card| {
-            let sidebar = card.row(|ui| {
-                SettingRow::new(&t!("settings.autohide_left_sidebar"))
-                    .icon(SettingsIcon::Sidebar)
-                    .toggle(ui, &mut prefs.autohide_left_sidebar)
-            });
-            let preview = card.row(|ui| {
+            card.row(|ui| {
                 SettingRow::new(&t!("settings.autohide_preview_panel"))
                     .icon(SettingsIcon::Info)
                     .toggle(ui, &mut prefs.autohide_preview_panel)
-            });
-            sidebar || preview
+            })
         });
 
     let copy_path_changed = Group::new(&t!("settings.group_copy_path"))

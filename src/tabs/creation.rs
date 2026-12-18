@@ -32,7 +32,6 @@ impl TabManager {
         }
         let mut tab = TabState::new_at_path(self.next_id, path);
         let current = self.active();
-        tab.show_left_sidebar = current.show_left_sidebar;
         tab.show_preview_panel = current.show_preview_panel;
         tab.collapse_tags = current.collapse_tags;
         tab.group_mode = current.group_mode;

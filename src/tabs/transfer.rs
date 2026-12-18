@@ -243,7 +243,6 @@ impl TabManagerSession {
     ) -> Self {
         let mut tab = TabState::new_at_path(0, &snapshot.path);
         tab.pinned = pinned;
-        tab.show_left_sidebar = workspace.show_left_sidebar;
         tab.show_preview_panel = workspace.show_preview_panel;
         tab.collapse_tags = workspace.collapse_tags;
         tab.view_mode = snapshot.view_mode;
@@ -307,14 +306,12 @@ mod tests {
     fn panel_transfer_keeps_workspace_visibility_and_panel_browser_state() {
         let snapshot = crate::tabs::panel_tabs::snapshot_sync_tests::snapshot("C:\\");
         let mut workspace = TabState::new_at_computer(0);
-        workspace.show_left_sidebar = false;
         workspace.show_preview_panel = false;
         workspace.collapse_tags = true;
         let transfer = TabTransfer::from_panel(&snapshot, true, &workspace);
         let transfer = TabTransfer::from_json(&serde_json::to_string(&transfer).unwrap()).unwrap();
         let restored = transfer.session.clone().into_tab_manager();
         let tab = restored.active();
-        assert!(!tab.show_left_sidebar);
         assert!(!tab.show_preview_panel);
         assert!(tab.collapse_tags);
         assert!(tab.pinned);

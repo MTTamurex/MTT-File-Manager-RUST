@@ -47,53 +47,56 @@ pub(crate) fn render_secondary_toolbar_layer(app: &mut ImageViewerApp, root_ui: 
             ..Default::default()
         })
         .show(root_ui, |ui| {
+            // The bar's own bottom edge, below its padding, so the controls
+            // sit midway between this line and the one above the bar.
             let rect = ui.max_rect();
             ui.painter().hline(
                 rect.x_range(),
-                rect.bottom(),
+                rect.bottom() + 7.0 - 0.5,
                 egui::Stroke::new(1.0, separator_color),
             );
 
-            ui.horizontal(|ui| {
-                let toggle_icon_size = theme::ICON_SIZE_SM - 2.0;
+            // One row as tall as the bar, so every control is centred on the
+            // same line whatever its height (ui.horizontal grows as taller
+            // controls are added and centres the earlier ones on less).
+            let row = egui::Layout::left_to_right(egui::Align::Center);
+            ui.allocate_ui_with_layout(ui.available_size(), row, |ui| {
+                let sidebar_mode = app.explorer_preferences.sidebar_mode;
+                // Same size and column as the compact sidebar's icons, in
+                // every mode, so the button never moves under the pointer.
+                let toggle_icon_size = crate::ui::sidebar::COMPACT_ICON_SIZE;
                 let toggle_padding = 1.0;
-                let toggle_button_width = toggle_icon_size + toggle_padding * 2.0;
+                let toggle_lead = crate::ui::sidebar::ICON_CENTER_X
+                    - ui.max_rect().left()
+                    - toggle_icon_size / 2.0
+                    - toggle_padding;
+                let toggle_button_width = toggle_lead + toggle_icon_size + toggle_padding * 2.0;
                 let toggle_gap = 12.0;
-                let sidebar_tooltip = if app.show_left_sidebar {
-                    rust_i18n::t!("secondary_toolbar.hide_sidebar")
-                } else {
-                    rust_i18n::t!("secondary_toolbar.show_sidebar")
-                };
                 let sidebar_tooltip = format!(
                     "{} ({})",
-                    sidebar_tooltip,
+                    rust_i18n::t!(
+                        "secondary_toolbar.sidebar_mode",
+                        current = sidebar_mode.label(),
+                        next = sidebar_mode.next().label()
+                    ),
                     app.shortcuts
                         .label(crate::app::shortcuts::ShortcutAction::ToggleLeftSidebar)
                 );
 
+                ui.add_space(toggle_lead);
                 let sidebar_button = widgets::toggle_icon_button_sized(
                     ui,
                     &mut app.svg_icon_manager,
                     "sidebar_left_panel",
-                    app.show_left_sidebar,
+                    sidebar_mode.is_docked(),
                     &sidebar_tooltip,
                     toggle_icon_size,
                     toggle_padding,
                     1.0,
                 );
                 if sidebar_button.clicked() {
-                    app.toggle_left_sidebar();
+                    app.cycle_sidebar_mode();
                 }
-                sidebar_button.context_menu(|ui| {
-                    let mut autohide = app.explorer_preferences.autohide_left_sidebar;
-                    if ui
-                        .checkbox(&mut autohide, rust_i18n::t!("toolbar.auto_hide"))
-                        .clicked()
-                    {
-                        app.toggle_left_sidebar_autohide();
-                        ui.close();
-                    }
-                });
 
                 ui.add_space(toggle_gap);
 

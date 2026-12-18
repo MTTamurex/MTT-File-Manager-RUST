@@ -1,4 +1,4 @@
-use super::{SidebarAction, SidebarContext};
+use super::{SidebarAction, SidebarContext, ICON_CENTER_X, ICON_SIZE};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense};
 use rust_i18n::t;
 use rustc_hash::FxHashMap;
@@ -14,8 +14,6 @@ const TAG_LEVEL_INDENT: f32 = 14.0;
 // (see `render_sidebar_drives`) so arrows, icons and names line up.
 const ARROW_CENTER_X: f32 = 10.0;
 const ARROW_ZONE_WIDTH: f32 = 20.0;
-const ICON_CENTER_X: f32 = 28.0;
-const ICON_SIZE: f32 = 16.0;
 const TEXT_X: f32 = 44.0;
 
 /// Shared state threaded through the recursive tree walk.
@@ -32,7 +30,7 @@ struct TagTreeState<'a> {
 
 /// Builds the sidebar tree from the user's flat drag order: roots in flat
 /// order, each parent's children in flat order too (see `reorder_sidebar_tag`).
-fn build_sidebar_tag_tree(
+pub(super) fn build_sidebar_tag_tree(
     sidebar_tag_ids: &[i64],
     tag_definitions: &FxHashMap<i64, crate::domain::file_tag::FileTag>,
 ) -> (Vec<i64>, FxHashMap<i64, Vec<i64>>) {

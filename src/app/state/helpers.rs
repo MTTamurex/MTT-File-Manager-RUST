@@ -2270,10 +2270,12 @@ impl ImageViewerApp {
 
         let screen = self.ui_ctx.viewport_rect();
         let mut central_width = screen.width()
-            - if self.show_left_sidebar {
-                self.layout.sidebar_left_width.clamp(150.0, 500.0)
-            } else {
-                0.0
+            - match self.explorer_preferences.sidebar_mode {
+                crate::app::sidebar_mode::SidebarMode::Normal => {
+                    self.layout.sidebar_left_width.clamp(150.0, 500.0)
+                }
+                crate::app::sidebar_mode::SidebarMode::Compact => crate::ui::sidebar::COMPACT_WIDTH,
+                crate::app::sidebar_mode::SidebarMode::AutoHide => 0.0,
             }
             - if self.show_preview_panel {
                 self.layout.sidebar_right_width.clamp(250.0, 500.0)

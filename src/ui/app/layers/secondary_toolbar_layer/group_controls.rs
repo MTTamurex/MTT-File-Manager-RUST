@@ -45,6 +45,7 @@ pub(super) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
                 GroupMode::Column(id) => column_options::label(id, &app.columns.catalog),
                 _ => t!("secondary_toolbar.group_none").to_string(),
             });
+        super::sort_controls::center_dropdown(ui);
         egui::ComboBox::from_id_salt("group_mode_secondary")
             .popup_style(super::menu_popup_style.into())
             .width(140.0)
@@ -65,14 +66,17 @@ pub(super) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
         } else {
             "\u{2191}"
         };
-        if ui
-            .add_enabled(
-                app.group_mode != GroupMode::None,
-                egui::Button::new(direction),
-            )
-            .on_hover_text(t!("secondary_toolbar.reverse_group_order"))
-            .clicked()
-        {
+        let reversible = app.group_mode != GroupMode::None;
+        let reverse = ui
+            .add_enabled_ui(reversible, |ui| {
+                super::sort_controls::direction_button(
+                    ui,
+                    direction,
+                    &t!("secondary_toolbar.reverse_group_order"),
+                )
+            })
+            .inner;
+        if reverse.clicked() {
             app.change_group_direction(!app.group_descending);
         }
     });

@@ -27,7 +27,7 @@ pub(super) fn handle_interface_input(app: &mut ImageViewerApp, ctx: &egui::Conte
                 }
             }
             ShortcutAction::TogglePreviewPanel => app.toggle_preview_panel(),
-            ShortcutAction::ToggleLeftSidebar => app.toggle_left_sidebar(),
+            ShortcutAction::ToggleLeftSidebar => app.cycle_sidebar_mode(),
             ShortcutAction::ToggleDualPanel => app.dual_panel_toggle(),
             _ => unreachable!("only interface shortcuts are read"),
         }

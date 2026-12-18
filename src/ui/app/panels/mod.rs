@@ -116,7 +116,7 @@ fn render_resize_handles(app: &mut ImageViewerApp, ctx: &egui::Context) {
         }
         + 46.0;
 
-    if app.show_left_sidebar {
+    if app.explorer_preferences.sidebar_mode == crate::app::sidebar_mode::SidebarMode::Normal {
         let left_width = app
             .layout
             .sidebar_left_width

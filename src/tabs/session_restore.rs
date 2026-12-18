@@ -34,7 +34,6 @@ impl SessionTab {
             folders_position: folders_position_preference(tab.folders_position).to_string(),
             group_mode: tab.group_mode.preference_value().to_string(),
             group_descending: tab.group_descending,
-            show_left_sidebar: tab.show_left_sidebar,
             show_preview_panel: tab.show_preview_panel,
             collapse_tags: tab.collapse_tags,
             active_tag_filter: tab.active_tag_filter,
@@ -73,7 +72,6 @@ impl SessionTab {
         tab.folders_position = parse_folders_position(&self.folders_position);
         tab.group_mode = GroupMode::from_preference(&self.group_mode);
         tab.group_descending = self.group_descending;
-        tab.show_left_sidebar = self.show_left_sidebar;
         tab.show_preview_panel = self.show_preview_panel;
         tab.collapse_tags = self.collapse_tags;
         tab.active_tag_filter = self.active_tag_filter;

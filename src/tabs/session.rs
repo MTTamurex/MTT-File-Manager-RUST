@@ -25,7 +25,6 @@ pub(crate) struct SessionTab {
     pub(crate) folders_position: String,
     pub(crate) group_mode: String,
     pub(crate) group_descending: bool,
-    pub(crate) show_left_sidebar: bool,
     pub(crate) show_preview_panel: bool,
     pub(crate) collapse_tags: bool,
     pub(crate) active_tag_filter: Option<i64>,
@@ -283,6 +282,19 @@ mod tests {
         assert_eq!(tabs.left.tabs[1].path, r"D:\Work\Archive");
         assert_eq!(tabs.left.tabs[1].column_widths.values[0], 120.0);
         assert_eq!(tabs.right.active_tab, 0);
+    }
+
+    #[test]
+    fn sessions_saved_with_a_per_tab_sidebar_still_restore() {
+        let manager = TabManager::new_at_path(r"C:\FolderOne");
+        let mut value =
+            serde_json::to_value(TabManagerSession::from_tab_manager(&manager)).unwrap();
+        // Older versions saved the sidebar's visibility with each tab.
+        value["tabs"][0]["show_left_sidebar"] = serde_json::Value::Bool(false);
+
+        let restored = TabManagerSession::from_json(&value.to_string()).unwrap();
+
+        assert_eq!(restored.into_tab_manager().tabs[0].path, r"C:\FolderOne");
     }
 
     #[test]

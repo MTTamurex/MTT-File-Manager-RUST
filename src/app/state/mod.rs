@@ -430,7 +430,6 @@ pub struct ImageViewerApp {
     pub file_hash_loading: FxHashSet<PathBuf>,
     pub last_metadata_refresh: Instant,
     pub last_metadata_path: Option<PathBuf>,
-    pub show_left_sidebar: bool,
     pub show_preview_panel: bool,
     /// Whether each auto-hidden sidebar is currently open over the content.
     pub(crate) sidebar_reveal: crate::app::sidebar_autohide::SidebarReveal,

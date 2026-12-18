@@ -65,7 +65,7 @@ impl ImageViewerApp {
                 self.change_view_mode(self.view_mode.cycle(false));
             }
             Command::Preview => self.toggle_preview_panel(),
-            Command::Sidebar => self.toggle_left_sidebar(),
+            Command::Sidebar => self.cycle_sidebar_mode(),
             Command::DualPanel => self.dual_panel_toggle(),
             Command::GlobalSearch => self.toggle_global_search(),
             Command::SelectAll => {

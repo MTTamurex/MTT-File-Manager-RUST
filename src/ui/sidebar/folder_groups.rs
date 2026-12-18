@@ -29,23 +29,25 @@ pub(super) fn render(
             ui.painter()
                 .rect_filled(rect, 0.0, crate::ui::theme::selection_hover_color(ui.ctx()));
         }
+        // Same icon and name columns as the drive and tag rows.
+        let icon_center = Pos2::new(rect.left() + 28.0, rect.center().y);
         if !crate::ui::icon_pack::paint_glyph(
             ui.painter(),
             crate::ui::icon_pack::IconId::Group,
-            Pos2::new(rect.left() + 19.0, rect.center().y),
+            icon_center,
             14.0,
             Color32::from_gray(130),
         ) {
             ui.painter().text(
-                Pos2::new(rect.left() + 12.0, rect.center().y),
-                egui::Align2::LEFT_CENTER,
+                icon_center,
+                egui::Align2::CENTER_CENTER,
                 "▤",
                 egui::FontId::proportional(14.0),
                 Color32::from_gray(130),
             );
         }
         ui.painter().text(
-            Pos2::new(rect.left() + 34.0, rect.center().y),
+            Pos2::new(rect.left() + 44.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             &group.name,
             egui::FontId::proportional(11.5),
@@ -56,7 +58,19 @@ pub(super) fn render(
     if response.clicked() && !ctx.is_renaming && !ctx.is_item_dragging {
         *action = Some(SidebarAction::OpenFolderGroup(group.id));
     }
-    response.clone().context_menu(|ui| {
+    context_menu(&response, ctx, action, group);
+    ui.add_space(2.0);
+    (rect, response)
+}
+
+/// "Open all" and "Delete group", on the full row and on the compact icon.
+pub(super) fn context_menu(
+    response: &egui::Response,
+    ctx: &SidebarContext<'_>,
+    action: &mut Option<SidebarAction>,
+    group: &crate::domain::folder_group::FolderGroup,
+) {
+    response.context_menu(|ui| {
         if ui
             .add_enabled(
                 !ctx.is_renaming && !ctx.is_item_dragging,
@@ -79,6 +93,4 @@ pub(super) fn render(
             ui.close();
         }
     });
-    ui.add_space(2.0);
-    (rect, response)
 }

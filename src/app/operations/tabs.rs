@@ -138,7 +138,6 @@ impl ImageViewerApp {
             self.group_descending = active.group_descending;
             self.group_projection = active.group_projection.clone();
             self.collapsed_groups_by_context = active.collapsed_groups_by_context.clone();
-            self.show_left_sidebar = active.show_left_sidebar;
             self.show_preview_panel = active.show_preview_panel;
             self.collapse_quick_access = active.collapse_quick_access;
             self.collapse_cloud_drives = active.collapse_cloud_drives;

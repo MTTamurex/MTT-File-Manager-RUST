@@ -1,3 +1,4 @@
+use crate::app::sidebar_mode::SidebarMode;
 use std::collections::HashMap;
 
 /// How the detailed list decides column widths.
@@ -49,10 +50,9 @@ pub struct ExplorerPreferences {
     pub copy_path_quotes: bool,
     /// "Copy path" writes `/` instead of `\`.
     pub copy_path_forward_slashes: bool,
-    /// When not pinned, the left sidebar opens over the content from the
+    pub sidebar_mode: SidebarMode,
+    /// When not pinned, the details panel opens over the content from the
     /// window edge instead of staying hidden.
-    pub autohide_left_sidebar: bool,
-    /// Same as `autohide_left_sidebar`, for the details panel.
     pub autohide_preview_panel: bool,
 }
 
@@ -70,7 +70,7 @@ impl Default for ExplorerPreferences {
             auto_dismiss_successful_deletions: false,
             copy_path_quotes: true,
             copy_path_forward_slashes: false,
-            autohide_left_sidebar: false,
+            sidebar_mode: SidebarMode::Normal,
             autohide_preview_panel: false,
         }
     }
@@ -136,10 +136,7 @@ impl ExplorerPreferences {
                 .get("copy_path_forward_slashes")
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(false),
-            autohide_left_sidebar: prefs
-                .get("autohide_left_sidebar")
-                .and_then(|value| value.parse().ok())
-                .unwrap_or(false),
+            sidebar_mode: SidebarMode::load(prefs),
             autohide_preview_panel: prefs
                 .get("autohide_preview_panel")
                 .and_then(|value| value.parse().ok())
@@ -178,10 +175,7 @@ impl ExplorerPreferences {
                 "copy_path_forward_slashes",
                 self.copy_path_forward_slashes.to_string(),
             ),
-            (
-                "autohide_left_sidebar",
-                self.autohide_left_sidebar.to_string(),
-            ),
+            self.sidebar_mode.preference(),
             (
                 "autohide_preview_panel",
                 self.autohide_preview_panel.to_string(),
@@ -271,7 +265,11 @@ mod tests {
                             auto_dismiss_successful_deletions: auto_dismiss_successful_transfers,
                             copy_path_quotes: !hover_preview,
                             copy_path_forward_slashes: sidebar_unified_scroll,
-                            autohide_left_sidebar: hover_preview,
+                            sidebar_mode: if hover_preview {
+                                SidebarMode::AutoHide
+                            } else {
+                                SidebarMode::Compact
+                            },
                             autohide_preview_panel: !hover_preview,
                         };
                         let prefs = options
@@ -308,7 +306,7 @@ mod tests {
             auto_dismiss_successful_deletions: true,
             copy_path_quotes: false,
             copy_path_forward_slashes: true,
-            autohide_left_sidebar: true,
+            sidebar_mode: SidebarMode::Compact,
             autohide_preview_panel: true,
         };
         for (key, value) in options.preferences() {

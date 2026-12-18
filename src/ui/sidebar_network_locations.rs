@@ -202,7 +202,7 @@ pub(super) fn render_network_locations(
     ui.add_space(6.0);
 }
 
-fn path_is_at_or_under(path: &str, root: &str) -> bool {
+pub(crate) fn path_is_at_or_under(path: &str, root: &str) -> bool {
     let path = crate::domain::network_location::network_location_path_key(Path::new(path));
     let root = crate::domain::network_location::network_location_path_key(Path::new(root));
     path == root || path.starts_with(&format!(r"{root}\"))

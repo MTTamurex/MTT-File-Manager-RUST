@@ -6,9 +6,10 @@ impl ImageViewerApp {
         self.navigation_state.show_settings_window = true;
     }
 
-    pub(crate) fn toggle_left_sidebar(&mut self) {
-        self.show_left_sidebar = !self.show_left_sidebar;
-        self.tab_manager.active_mut().show_left_sidebar = self.show_left_sidebar;
+    /// Normal → Compact → Auto-hide → Normal, for the whole app.
+    pub(crate) fn cycle_sidebar_mode(&mut self) {
+        let prefs = &mut self.explorer_preferences;
+        prefs.sidebar_mode = prefs.sidebar_mode.next();
         self.save_preferences();
     }
 
@@ -21,10 +22,9 @@ impl ImageViewerApp {
         self.update_video_visibility();
     }
 
-    /// An auto-hidden sidebar that is not pinned opens over the content.
+    /// An auto-hidden sidebar opens over the content.
     pub(crate) fn left_sidebar_overlay_open(&self) -> bool {
-        self.explorer_preferences.autohide_left_sidebar
-            && !self.show_left_sidebar
+        self.explorer_preferences.sidebar_mode == crate::app::sidebar_mode::SidebarMode::AutoHide
             && self.sidebar_reveal.left.is_open()
     }
 
@@ -37,12 +37,6 @@ impl ImageViewerApp {
     /// The details panel is on screen, pinned or opened over the content.
     pub(crate) fn preview_panel_visible(&self) -> bool {
         self.show_preview_panel || self.preview_panel_overlay_open()
-    }
-
-    pub(crate) fn toggle_left_sidebar_autohide(&mut self) {
-        let prefs = &mut self.explorer_preferences;
-        prefs.autohide_left_sidebar = !prefs.autohide_left_sidebar;
-        self.save_preferences();
     }
 
     pub(crate) fn toggle_preview_panel_autohide(&mut self) {

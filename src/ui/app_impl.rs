@@ -110,7 +110,8 @@ impl ImageViewerApp {
         let local_scope = crate::app::drive_state::DriveInfoRefreshScope::Local;
         // Periodic drive-info refreshes pause while unfocused; no wakeup for them.
         let drive_info_refresh_elapsed = (self.was_focused
-            && (self.show_left_sidebar || self.navigation_state.is_computer_view))
+            && (self.explorer_preferences.sidebar_mode.is_docked()
+                || self.navigation_state.is_computer_view))
             .then(|| {
                 (!self.drive_state.drive_info_refresh.is_pending(local_scope))
                     .then(|| self.drive_state.drive_info_refresh.elapsed(local_scope))

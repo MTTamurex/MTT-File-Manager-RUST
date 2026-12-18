@@ -10,6 +10,9 @@ use rust_i18n::t;
 use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 
+pub(crate) mod compact;
+mod drive_rename;
+mod drive_tooltip;
 mod folder_groups;
 pub(crate) mod item_drop;
 #[cfg(test)]
@@ -19,6 +22,13 @@ pub(crate) mod section_menu;
 #[cfg(test)]
 mod section_menu_tests;
 mod tags;
+pub(crate) use compact::{COMPACT_ICON_SIZE, COMPACT_WIDTH};
+
+/// Distance from the sidebar's left edge to the centre of its icons, in the
+/// full sidebar and in the compact strip.
+pub(crate) const ICON_CENTER_X: f32 = 28.0;
+/// Icon size of the full sidebar's rows.
+pub(crate) const ICON_SIZE: f32 = 16.0;
 pub use tags::render_tags_section;
 
 /// Cached drive type results. Drive types don't change at runtime
@@ -476,6 +486,8 @@ pub fn render_sidebar_drives(
         }
     }
 
+    let collapse_local_disks = ctx.collapse_local_disks;
+    let collapse_network_drives = ctx.collapse_network_drives;
     let mut render_drive_group = |title: &str,
                                   drives: Vec<(&String, &String)>,
                                   collapsed: bool,
@@ -765,56 +777,15 @@ pub fn render_sidebar_drives(
             // Inline rename TextEdit (rendered outside the visibility guard so it always works)
             let is_inline_renaming = ctx
                 .sidebar_renaming
-                .map(|(rp, _)| rp == disk_path.as_str())
-                .unwrap_or(false);
+                .is_some_and(|(rp, _)| rp == disk_path.as_str());
 
             if is_inline_renaming {
-                let edit_text = ctx.sidebar_renaming.unwrap().1;
-                let text_edit_id = egui::Id::new("sidebar_drive_rename");
-                let mut buf = edit_text.to_string();
                 let text_rect = Rect::from_min_size(
                     Pos2::new(rect.min.x + 36.0, rect.min.y + 3.0),
                     egui::vec2(rect.width() - 44.0, 26.0),
                 );
-                let te = ui.put(
-                    text_rect,
-                    egui::TextEdit::singleline(&mut buf)
-                        .id(text_edit_id)
-                        .font(egui::FontId::proportional(11.5))
-                        .desired_width(text_rect.width())
-                        .margin(egui::Margin::symmetric(4, 2)),
-                );
-
-                if ctx.sidebar_rename_focus {
-                    te.request_focus();
-                    // Select all text on first frame
-                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), text_edit_id) {
-                        state
-                            .cursor
-                            .set_char_range(Some(egui::text::CCursorRange::two(
-                                egui::text::CCursor::new(0),
-                                egui::text::CCursor::new(buf.len()),
-                            )));
-                        state.store(ui.ctx(), text_edit_id);
-                    }
-                }
-
-                let committed = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let cancelled = te.lost_focus() && !ui.input(|i| i.key_pressed(egui::Key::Enter));
-
-                if committed {
-                    action = Some(SidebarAction::CommitDriveRename {
-                        drive_path: disk_path.to_string(),
-                        new_label: buf,
-                    });
-                } else if cancelled {
-                    action = Some(SidebarAction::CancelDriveRename);
-                } else if te.changed() {
-                    // Propagate text change — the panels handler will update sidebar_renaming
-                    action = Some(SidebarAction::CommitDriveRename {
-                        drive_path: String::new(), // sentinel: empty path = text update only
-                        new_label: buf,
-                    });
+                if let Some(rename_action) = drive_rename::render(ui, text_rect, disk_path, ctx) {
+                    action = Some(rename_action);
                 }
             } else if action.is_none()
                 && eject_response
@@ -865,46 +836,7 @@ pub fn render_sidebar_drives(
                 }
             }
 
-            // ── Drive tooltip (same content/behavior as This PC drive tooltips) ──
-            let hover_timer_id = response
-                .id
-                .with("sidebar_drive_hover_start")
-                .with(disk_path.as_str());
-            if response.hovered() && !ctx.is_item_dragging && !ctx.is_renaming {
-                if crate::ui::context_menu::should_suppress_tooltips(ui.ctx()) {
-                    ui.ctx().data_mut(|d| d.remove::<f64>(hover_timer_id));
-                } else {
-                    let current_time = ui.input(|i| i.time);
-                    let hover_start_time = ui.ctx().data_mut(|d| {
-                        *d.get_temp_mut_or_insert_with(hover_timer_id, || current_time)
-                    });
-                    let hover_duration = (current_time - hover_start_time) as f32;
-
-                    if hover_duration < crate::ui::views::common::TOOLTIP_DELAY_SECS {
-                        ui.ctx()
-                            .request_repaint_after(std::time::Duration::from_secs_f32(
-                                crate::ui::views::common::TOOLTIP_DELAY_SECS - hover_duration
-                                    + 0.01,
-                            ));
-                    } else {
-                        let icon = ctx.icon_loader.get_or_load_drive_icon(
-                            ui.ctx(),
-                            crate::domain::icon_area::IconArea::ListPlaces,
-                            disk_path,
-                        );
-                        if let Some(drive) = ctx.drive_info_cache.get(disk_path.as_str()) {
-                            let card = crate::ui::views::file_tooltip::drive_card(
-                                std::borrow::Cow::Borrowed(disk_label.as_str()),
-                                drive,
-                                icon.as_ref(),
-                            );
-                            crate::ui::views::file_tooltip::show(ui, response.id, &card);
-                        }
-                    }
-                }
-            } else {
-                ui.ctx().data_mut(|d| d.remove::<f64>(hover_timer_id));
-            }
+            drive_tooltip::show(ui, &response, ctx, disk_path, disk_label);
 
             ui.add_space(1.0);
 
@@ -940,13 +872,13 @@ pub fn render_sidebar_drives(
     render_drive_group(
         &t!("sidebar.local_disks"),
         local_drives,
-        ctx.collapse_local_disks,
+        collapse_local_disks,
         SidebarAction::ToggleLocalDisks,
     );
     render_drive_group(
         &t!("sidebar.network_drives"),
         network_drives,
-        ctx.collapse_network_drives,
+        collapse_network_drives,
         SidebarAction::ToggleNetworkDrives,
     );
 
