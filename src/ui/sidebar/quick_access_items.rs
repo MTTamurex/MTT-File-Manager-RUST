@@ -92,7 +92,8 @@ pub(super) fn render(
                         );
                     }
 
-                    let mut cursor_x = rect.min.x + 12.0;
+                    // Same icon and name columns as the drive and tag rows.
+                    let mut cursor_x = rect.min.x + 20.0;
                     let folder_icon = ctx.icon_loader.get_or_load_folder_navigation_icon(
                         ui.ctx(),
                         crate::domain::icon_area::IconArea::Folders,

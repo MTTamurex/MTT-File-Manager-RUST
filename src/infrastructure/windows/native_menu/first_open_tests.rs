@@ -18,7 +18,7 @@ fn seven_zip_submenu_has_a_visible_icon_on_first_extraction() {
     assert!(item.pending_submenu_handle.is_some());
     let (pixels, width, height) = item.icon_rgba.as_ref().expect("7-Zip icon");
     assert_eq!(pixels.len(), (width * height * 4) as usize);
-    assert!(pixels.chunks_exact(4).any(|pixel| pixel[3] != 0));
+    assert!(pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0));
 }
 
 #[test]

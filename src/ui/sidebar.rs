@@ -357,7 +357,8 @@ pub fn render_quick_access(ui: &mut egui::Ui, ctx: &mut SidebarContext) -> Optio
                     );
                 }
 
-                let mut cursor_x = rect.min.x + 12.0;
+                // Same icon and name columns as the drive and tag rows.
+                let mut cursor_x = rect.min.x + 20.0;
 
                 // Recycle Bin has a dedicated shell extraction path to match Explorer.
                 let recycle_icon = ctx.icon_loader.ensure_recycle_bin_icon(
