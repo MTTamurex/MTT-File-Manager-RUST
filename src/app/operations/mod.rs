@@ -84,6 +84,7 @@ pub mod tag_ops;
 pub mod thumbnails;
 pub mod trait_impls;
 pub mod ui_rendering;
+mod undo_ops;
 mod view_mode;
 pub mod view_setup;
 pub mod watcher;

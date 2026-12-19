@@ -7,11 +7,16 @@ mod recycle_single;
 mod rename_paths;
 mod search_delete;
 mod shfile_ops;
+mod transfer_tracking;
+mod undo_move;
 pub(crate) use rename_paths::{
     batch_rename_path_lengths_supported, batch_rename_source_available,
     directory_is_case_sensitive, rename_destination_unavailable, RenameDestinationKey,
 };
 pub(crate) use shfile_ops::rename_to_with_shell_after_destination_check;
+pub(crate) use transfer_tracking::comparable_path;
+pub use transfer_tracking::ShellTransferOutcome;
+pub use undo_move::{item_identity, move_back, MoveBackError};
 mod working_directory;
 
 use windows::core::PCWSTR;
@@ -25,7 +30,7 @@ pub use context_menu::{
 };
 pub use file_op::{
     copy_item_with_file_op, copy_items_with_file_op, move_item_with_file_op,
-    move_items_with_file_op,
+    move_items_with_file_op, recycle_items_with_file_op, RecycleConfirmation,
 };
 pub use organizer_move::{
     move_file_without_replace, move_organizer_file_without_replace,

@@ -34,6 +34,10 @@ pub(super) fn handle(
             return;
         }
     };
+    if !permanently {
+        // Before DeleteCompleted, which clears the tags the entry keeps.
+        super::undo_deletes::record_recycles(outcome.recycled, outcome.deleted_paths.len(), sender);
+    }
     if !outcome.deleted_paths.is_empty() {
         let parents: HashSet<_> = outcome
             .deleted_paths

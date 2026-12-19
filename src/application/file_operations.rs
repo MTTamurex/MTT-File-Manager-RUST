@@ -143,14 +143,6 @@ pub fn create_new_folder(base_path: &Path) -> OpResult<PathBuf> {
     }
 }
 
-/// Restores file from Recycle Bin.
-pub fn restore_from_recycle_bin(physical_path: &Path, original_path: &Path) -> OpResult<()> {
-    let valid_physical = sanitize_operation_path(physical_path)?;
-    let valid_original = sanitize_operation_path(original_path)?;
-    recycle_bin::restore_from_recycle_bin(&valid_physical, &valid_original)
-        .map_err(|e| e.to_string())
-}
-
 /// Deletes file permanently (no Recycle Bin).
 pub fn delete_permanently(
     physical_path: &Path,

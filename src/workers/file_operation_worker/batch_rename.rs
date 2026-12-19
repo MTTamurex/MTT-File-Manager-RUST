@@ -4,6 +4,7 @@ use super::{sanitize_operation_path, FileOperationResult, SendHwnd};
 use crate::app::batch_rename::{
     check_before_rename, order_batch_renames, temporary_name, PlannedRename,
 };
+use crate::domain::undo::{OperationOrigin, RenamedItem, UndoEntry};
 use crate::infrastructure::windows::shell_operations;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,7 +18,7 @@ enum StepError {
 
 #[derive(Default)]
 struct Outcomes {
-    renamed: usize,
+    renamed: Vec<RenamedItem>,
     invalid_names: usize,
     failed: usize,
     timed_out: usize,
@@ -25,30 +26,44 @@ struct Outcomes {
 }
 
 impl Outcomes {
-    fn record(&mut self, result: &Result<PathBuf, StepError>) {
+    /// `source` is the item's path before the batch, not a temporary name.
+    fn record(&mut self, source: &Path, result: &Result<PathBuf, StepError>) {
         match result {
-            Ok(_) => self.renamed += 1,
+            Ok(destination) => self.renamed.push(RenamedItem {
+                from: source.to_owned(),
+                to: destination.clone(),
+                identity: shell_operations::item_identity(destination).ok(),
+            }),
             Err(StepError::InvalidName) => self.invalid_names += 1,
             Err(StepError::Failed) => self.failed += 1,
             Err(StepError::TimedOut) => self.timed_out += 1,
         }
     }
 
-    fn report(self, sender: &Sender<FileOperationResult>) {
-        if self.renamed > 0 {
-            let _ = sender.send(FileOperationResult::RenameBatchCompleted {
-                count: self.renamed,
-            });
+    fn report(self, origin: OperationOrigin, sender: &Sender<FileOperationResult>) {
+        if !self.renamed.is_empty() {
+            let count = self.renamed.len();
+            if origin == OperationOrigin::User {
+                let _ = sender.send(FileOperationResult::UndoRecorded(UndoEntry::Rename(
+                    self.renamed,
+                )));
+            }
+            let _ = sender.send(FileOperationResult::RenameBatchCompleted { count, origin });
         }
+        // Undo fails mostly because the previous name was taken meanwhile.
+        let failed_key = match origin {
+            OperationOrigin::User => "operations.error_cancelled",
+            OperationOrigin::Undo => "undo.rename_failed",
+        };
         let failures = [
             (self.invalid_names, "operations.error_invalid_name"),
-            (self.failed, "operations.error_cancelled"),
+            (self.failed, failed_key),
             (self.timed_out, "batch_rename.destination_check_timeout"),
         ];
         for (count, key) in failures {
             if count > 0 {
                 let _ = sender.send(FileOperationResult::OperationFailed {
-                    message: rust_i18n::t!(key).to_string(),
+                    message: rust_i18n::t!(key, count = count).to_string(),
                 });
             }
         }
@@ -67,6 +82,7 @@ impl Outcomes {
 pub(super) fn handle_rename_batch(
     renames: Vec<(PathBuf, String)>,
     hwnd: SendHwnd,
+    origin: OperationOrigin,
     result_sender: &Sender<FileOperationResult>,
 ) {
     let mut completed = 0;
@@ -82,7 +98,7 @@ pub(super) fn handle_rename_batch(
             });
         },
     );
-    outcomes.report(result_sender);
+    outcomes.report(origin, result_sender);
 }
 
 /// Runs the planned steps. `finished` is called once per item, after its
@@ -99,7 +115,7 @@ fn execute(
         let index = match step {
             PlannedRename::Direct(index) => {
                 let (source, name) = &renames[index];
-                outcomes.record(&rename(source, name));
+                outcomes.record(source, &rename(source, name));
                 index
             }
             PlannedRename::Park(index) => {
@@ -110,7 +126,7 @@ fn execute(
                         continue;
                     }
                     Err(error) => {
-                        outcomes.record(&Err(error));
+                        outcomes.record(source, &Err(error));
                         index
                     }
                 }
@@ -128,7 +144,7 @@ fn execute(
                         .left_temporary
                         .push(left.to_string_lossy().into_owned());
                 }
-                outcomes.record(&result);
+                outcomes.record(source, &result);
                 index
             }
         };
@@ -217,9 +233,26 @@ mod tests {
     use windows::Win32::Foundation::HWND;
 
     fn run(renames: Vec<(PathBuf, String)>) -> Vec<FileOperationResult> {
+        run_from(renames, OperationOrigin::User)
+    }
+
+    fn run_from(
+        renames: Vec<(PathBuf, String)>,
+        origin: OperationOrigin,
+    ) -> Vec<FileOperationResult> {
         let (sender, receiver) = std::sync::mpsc::channel();
-        handle_rename_batch(renames, SendHwnd(HWND::default()), &sender);
+        handle_rename_batch(renames, SendHwnd(HWND::default()), origin, &sender);
         receiver.try_iter().collect()
+    }
+
+    fn recorded(events: &[FileOperationResult]) -> Vec<&UndoEntry> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                FileOperationResult::UndoRecorded(entry) => Some(entry),
+                _ => None,
+            })
+            .collect()
     }
 
     fn names(directory: &Path) -> Vec<String> {
@@ -258,7 +291,7 @@ mod tests {
 
         assert!(events.iter().any(|event| matches!(
             event,
-            FileOperationResult::RenameBatchCompleted { count: 1 }
+            FileOperationResult::RenameBatchCompleted { count: 1, .. }
         )));
         assert_eq!(names(&directory), ["File.txt"]);
     }
@@ -286,8 +319,90 @@ mod tests {
         assert_eq!(steps, 3, "every real rename, including the temporary one");
         assert!(events.iter().any(|event| matches!(
             event,
-            FileOperationResult::RenameBatchCompleted { count: 2 }
+            FileOperationResult::RenameBatchCompleted { count: 2, .. }
         )));
+        let [UndoEntry::Rename(items)] = recorded(&events)[..] else {
+            panic!("one rename entry expected");
+        };
+        let mut pairs: Vec<_> = items
+            .iter()
+            .map(|item| (item.from.clone(), item.to.clone()))
+            .collect();
+        pairs.sort();
+        assert_eq!(
+            pairs,
+            [(first.clone(), second.clone()), (second, first)],
+            "undo sees each item's original path, never the temporary name"
+        );
+    }
+
+    #[test]
+    fn a_batch_run_by_undo_records_no_new_undo_entry() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("renamed.txt");
+        std::fs::write(&source, b"1").unwrap();
+
+        let events = run_from(vec![(source, "original.txt".into())], OperationOrigin::Undo);
+
+        assert_eq!(names(directory.path()), ["original.txt"]);
+        assert!(recorded(&events).is_empty());
+        assert!(events.iter().any(|event| matches!(
+            event,
+            FileOperationResult::RenameBatchCompleted {
+                count: 1,
+                origin: OperationOrigin::Undo,
+            }
+        )));
+    }
+
+    #[test]
+    fn undo_never_replaces_an_item_that_took_the_previous_name() {
+        let directory = tempfile::tempdir().unwrap();
+        let renamed = directory.path().join("renamed.txt");
+        let newcomer = directory.path().join("original.txt");
+        std::fs::write(&renamed, b"renamed").unwrap();
+        std::fs::write(&newcomer, b"newcomer").unwrap();
+
+        let events = run_from(
+            vec![(renamed.clone(), "original.txt".into())],
+            OperationOrigin::Undo,
+        );
+
+        assert_eq!(std::fs::read(&renamed).unwrap(), b"renamed");
+        assert_eq!(std::fs::read(&newcomer).unwrap(), b"newcomer");
+        let expected = rust_i18n::t!("undo.rename_failed", count = 1).to_string();
+        let messages: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                FileOperationResult::OperationFailed { message } => Some(message.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(messages, [expected.as_str()]);
+    }
+
+    #[test]
+    fn undoing_a_swap_restores_both_contents() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = directory.path().join("first.txt");
+        let second = directory.path().join("second.txt");
+        std::fs::write(&first, b"1").unwrap();
+        std::fs::write(&second, b"2").unwrap();
+        let events = run(vec![
+            (first.clone(), "second.txt".into()),
+            (second.clone(), "first.txt".into()),
+        ]);
+        let [UndoEntry::Rename(items)] = recorded(&events)[..] else {
+            panic!("one rename entry expected");
+        };
+
+        run_from(
+            crate::domain::undo::reverse_renames(items),
+            OperationOrigin::Undo,
+        );
+
+        assert_eq!(std::fs::read(&first).unwrap(), b"1");
+        assert_eq!(std::fs::read(&second).unwrap(), b"2");
     }
 
     /// A swap of `first.txt` and `second.txt` in which every rename out of
@@ -325,7 +440,7 @@ mod tests {
     fn a_parked_item_gets_its_name_back_when_its_cycle_breaks() {
         let (outcomes, files) = broken_swap(|_| false);
         assert_eq!(files, ["first.txt", "second.txt"]);
-        assert_eq!((outcomes.renamed, outcomes.failed), (0, 2));
+        assert_eq!((outcomes.renamed.len(), outcomes.failed), (0, 2));
         assert!(outcomes.left_temporary.is_empty());
     }
 

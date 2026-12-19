@@ -18,6 +18,7 @@ mod notifications;
 mod operations;
 pub(crate) mod purge;
 pub(crate) mod repair;
+mod restore;
 
 // Property keys for Recycle Bin items.
 pub const PKEY_SIZE: PROPERTYKEY = PROPERTYKEY {
@@ -168,13 +169,7 @@ pub(crate) fn delete_recycle_bin_items_with_progress(
     )
 }
 
-/// Restore a file from the Recycle Bin to its original location.
-pub fn restore_from_recycle_bin(
-    physical_path: &std::path::Path,
-    original_path: &std::path::Path,
-) -> Result<()> {
-    operations::restore_from_recycle_bin(physical_path, original_path)
-}
+pub use restore::restore_from_recycle_bin;
 
 /// Permanently delete a file from the Recycle Bin.
 /// Shows native Windows confirmation dialog before deleting.

@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use windows::core::{Error, Result, PCWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Shell::{
-    SHFileOperationW, FILEOPERATION_FLAGS, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FO_DELETE,
-    SHFILEOPSTRUCTW,
+    SHFileOperationW, FILEOPERATION_FLAGS, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_WANTNUKEWARNING,
+    FO_DELETE, SHFILEOPSTRUCTW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
@@ -15,15 +15,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub(crate) struct DeleteOutcome {
     pub deleted_paths: Vec<PathBuf>,
     pub completed: bool,
+    /// Recycled items as `(original, bin entry)`, when Shell reported them.
+    pub recycled: Vec<(PathBuf, PathBuf)>,
 }
 
 fn confirmed_flags(permanently: bool) -> FILEOPERATION_FLAGS {
     // Suppression is permitted only after the warning explicitly covers permanent deletion.
-    // ALLOWUNDO asks Shell to honor each volume's recycling configuration; it is not a guarantee.
+    // ALLOWUNDO asks Shell to honor each volume's recycling configuration; it is not a guarantee,
+    // so WANTNUKEWARNING still asks before an item the Recycle Bin cannot take is deleted for good.
     if permanently {
         FOF_NOCONFIRMATION
     } else {
-        FOF_NOCONFIRMATION | FOF_ALLOWUNDO
+        FOF_NOCONFIRMATION | FOF_ALLOWUNDO | FOF_WANTNUKEWARNING
     }
 }
 
@@ -106,6 +109,22 @@ pub(crate) fn delete_search_selection(
         .filter(|path| std::fs::symlink_metadata(path).is_ok())
         .cloned()
         .collect();
+    if !permanently {
+        if let Some(outcome) = super::recycle_items_with_file_op(
+            paths,
+            hwnd,
+            super::RecycleConfirmation::AlreadyConfirmed,
+        ) {
+            return Ok(Some(DeleteOutcome {
+                deleted_paths: existing
+                    .into_iter()
+                    .filter(|path| is_definitely_absent(path))
+                    .collect(),
+                completed: outcome.succeeded,
+                recycled: outcome.transferred,
+            }));
+        }
+    }
     let mut from = Vec::new();
     for path in paths {
         from.extend(path.as_os_str().encode_wide());
@@ -127,6 +146,7 @@ pub(crate) fn delete_search_selection(
             .filter(|path| is_definitely_absent(path))
             .collect(),
         completed: result == 0 && !operation.fAnyOperationsAborted.as_bool(),
+        recycled: Vec::new(),
     }))
 }
 
@@ -136,7 +156,10 @@ mod tests {
 
     #[test]
     fn confirmed_delete_respects_recycling_unless_explicitly_permanent() {
-        assert_eq!(confirmed_flags(false), FOF_NOCONFIRMATION | FOF_ALLOWUNDO);
+        assert_eq!(
+            confirmed_flags(false),
+            FOF_NOCONFIRMATION | FOF_ALLOWUNDO | FOF_WANTNUKEWARNING
+        );
         assert_eq!(confirmed_flags(true), FOF_NOCONFIRMATION);
     }
 

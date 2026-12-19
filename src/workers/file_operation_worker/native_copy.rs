@@ -1,5 +1,8 @@
 use super::{native_transfer, FileOperationRequest, FileOperationResult};
 use crate::infrastructure::copy_engine::CopyRuntime;
+use crate::infrastructure::windows::shell_operations::comparable_path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{mpsc::Sender, Arc};
 
@@ -24,7 +27,21 @@ pub(super) fn try_handle(
     if !super::shell_transfers::is_filesystem_transfer(paths, destination) {
         return false;
     }
+    // The engine refuses links; the Shell moves or copies a selected link
+    // itself, as Explorer does.
+    if paths
+        .iter()
+        .any(|path| super::handlers::is_reparse_point(path))
+    {
+        return false;
+    }
     let validated = native_transfer::validate(paths, destination);
+    // The engine reports paths under the validated destination.
+    let target = validated.as_ref().ok().map(|(_, target)| target.clone());
+    let occupied = target
+        .as_deref()
+        .map(|target| super::undo_moves::occupied_destinations(paths, target))
+        .unwrap_or_default();
     let job = runtime.start(paths.to_vec(), destination.clone());
     let _monitor =
         crate::infrastructure::copy_engine::diagnostics::Monitor::start(job.operation.clone());
@@ -34,12 +51,34 @@ pub(super) fn try_handle(
     let copied_dests = result
         .map(|summary| summary.destinations)
         .unwrap_or_default();
+    let created = target
+        .as_deref()
+        .map(|target| top_level(&copied_dests, target))
+        .unwrap_or_default();
     let _ = sender.send(FileOperationResult::CopyCompleted {
         dest_folder: destination.clone(),
         copied_dests,
     });
+    super::undo_copies::record_copies(created, 0, &occupied, sender);
     job.finish(outcome);
     true
+}
+
+/// The engine reports every file it published plus each folder root; the
+/// items placed directly in `target` are the ones the copy created.
+fn top_level(copied: &[PathBuf], target: &Path) -> Vec<PathBuf> {
+    let target = comparable_path(target);
+    // Every copied file passes through here, so duplicates are found by key.
+    let mut seen = HashSet::new();
+    copied
+        .iter()
+        .filter(|path| {
+            path.parent()
+                .is_some_and(|parent| comparable_path(parent) == target)
+                && seen.insert(comparable_path(path))
+        })
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]
@@ -111,6 +150,20 @@ mod tests {
             receiver.try_recv().unwrap(),
             FileOperationResult::CopyCompleted { .. }
         ));
+        match receiver.try_recv().unwrap() {
+            FileOperationResult::UndoRecorded(crate::domain::undo::UndoEntry::Copy {
+                items,
+                left_behind: 0,
+                ..
+            }) => assert_eq!(
+                items
+                    .iter()
+                    .map(|item| comparable_path(&item.path))
+                    .collect::<Vec<_>>(),
+                [comparable_path(&destination.join("file.txt"))]
+            ),
+            _ => panic!("Expected the created copy to be recorded for undo"),
+        }
         assert!(receiver.try_recv().is_err());
         assert_eq!(
             std::fs::read(destination.join("file.txt")).unwrap(),
@@ -191,5 +244,20 @@ mod tests {
         assert!(!try_handle(&request, &sender, &runtime));
         assert!(receiver.try_recv().is_err());
         assert_eq!(std::fs::read_dir(destination).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn only_items_placed_directly_in_the_target_count_as_created() {
+        let target = PathBuf::from(r"C:\target");
+        let copied = vec![
+            target.join("folder"),
+            target.join("folder").join("inner.txt"),
+            target.join("file (2).txt"),
+            target.join("file (2).txt"),
+        ];
+        assert_eq!(
+            top_level(&copied, &target),
+            [target.join("folder"), target.join("file (2).txt")]
+        );
     }
 }

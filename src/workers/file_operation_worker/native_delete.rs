@@ -152,6 +152,11 @@ fn handle_with_confirmation(
     {
         progress.failed();
     }
+    if !permanently {
+        // The engine does not report bin entries: record the delete so Ctrl+Z
+        // says it cannot bring these back instead of undoing an older operation.
+        super::undo_deletes::record_recycles(Vec::new(), deleted_paths.len(), sender);
+    }
     // Refresh all selected parents, even when only some children were removed.
     let parents: HashSet<_> = paths
         .iter()

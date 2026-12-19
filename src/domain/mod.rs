@@ -27,3 +27,4 @@ mod sort_mode;
 pub mod special_paths;
 pub mod tag_tree;
 pub mod thumbnail;
+pub mod undo;

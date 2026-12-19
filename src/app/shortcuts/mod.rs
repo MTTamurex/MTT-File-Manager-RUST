@@ -9,6 +9,8 @@ mod interface_tests;
 mod palette_tests;
 #[cfg(test)]
 mod reopen_tests;
+#[cfg(test)]
+mod undo_tests;
 pub use action::ShortcutAction;
 use action::DEFAULT_BINDINGS;
 use binding::{binding_from_event, validate_binding_policy};
@@ -85,6 +87,7 @@ impl ShortcutBindings {
             ShortcutAction::TogglePreviewPanel,
             ShortcutAction::ToggleLeftSidebar,
             ShortcutAction::ToggleDualPanel,
+            ShortcutAction::Undo,
         ] {
             if !prefs.contains_key(new_action.preference_key())
                 && ShortcutAction::ALL.iter().any(|&action| {
@@ -199,19 +202,38 @@ impl ShortcutBindings {
         })
     }
     pub fn consume_triggered(&self, action: ShortcutAction, ctx: &egui::Context) -> bool {
+        self.consume(action, ctx, |_| true)
+    }
+
+    /// Like `consume_triggered`, but a held key's repeats are consumed without
+    /// triggering, for actions that must run once per press.
+    pub fn consume_pressed(&self, action: ShortcutAction, ctx: &egui::Context) -> bool {
+        self.consume(action, ctx, |event| {
+            !matches!(event, egui::Event::Key { repeat: true, .. })
+        })
+    }
+
+    /// Removes every event of `action` and reports whether one `triggers`.
+    fn consume(
+        &self,
+        action: ShortcutAction,
+        ctx: &egui::Context,
+        triggers: impl Fn(&egui::Event) -> bool,
+    ) -> bool {
         let binding = self.get(action);
         ctx.input_mut(|input| {
-            let mut consumed = false;
+            let (mut consumed, mut triggered) = (false, false);
             let modifiers = input.modifiers;
             input.events.retain(|event| {
                 let matches = binding_from_event(event, modifiers) == Some(binding);
                 consumed |= matches;
+                triggered |= matches && triggers(event);
                 !matches
             });
             if consumed && binding.is_scroll() {
                 clear_scroll(input);
             }
-            consumed
+            triggered
         })
     }
 }

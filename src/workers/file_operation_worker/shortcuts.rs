@@ -1,4 +1,4 @@
-use super::{sanitize_operation_path, sanitize_operation_paths, FileOperationResult};
+use super::{sanitize_destination_folder, sanitize_operation_paths, FileOperationResult};
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
@@ -10,7 +10,7 @@ pub(super) fn create_shortcuts(
     sender: &Sender<FileOperationResult>,
 ) {
     let result = sanitize_operation_paths(&paths).and_then(|paths| {
-        let destination = sanitize_operation_path(&dest_folder)?;
+        let destination = sanitize_destination_folder(&dest_folder)?;
         let mut created = Vec::new();
         let mut failure = None;
         for path in paths {

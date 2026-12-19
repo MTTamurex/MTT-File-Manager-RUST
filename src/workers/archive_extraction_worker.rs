@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender};
 
+use crate::domain::undo::UndoEntry;
 use crate::infrastructure::archive_extract::{
     self, ExtractionCancelFlag, SharedExtractionProgress,
 };
@@ -36,6 +37,26 @@ pub(crate) enum ArchiveExtractionRequest {
     },
 }
 
+impl ArchiveExtractionRequest {
+    /// Extraction does not report the names it writes, so none of its items
+    /// can be undone. Its entry is recorded anyway, even after a cancel that
+    /// may have written some, so Ctrl+Z says so instead of silently undoing
+    /// an older operation.
+    fn undo_entry(&self) -> UndoEntry {
+        match self {
+            Self::Copy { paths, .. } => UndoEntry::Copy {
+                items: Vec::new(),
+                left_behind: paths.len(),
+                finished_at: std::time::SystemTime::now(),
+            },
+            Self::MoveSingle { paths, .. } | Self::MoveBatch { paths, .. } => UndoEntry::Move {
+                items: Vec::new(),
+                left_behind: paths.len(),
+            },
+        }
+    }
+}
+
 /// Starts the archive extraction worker thread.
 ///
 /// The worker processes one extraction request at a time. It shares the same
@@ -54,6 +75,7 @@ pub(crate) fn start_archive_extraction_worker(
 
             let progress = extraction_progress.clone();
             let cancel = extraction_cancel.clone();
+            let undo_entry = request.undo_entry();
 
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match request {
                 ArchiveExtractionRequest::Copy {
@@ -162,6 +184,8 @@ pub(crate) fn start_archive_extraction_worker(
                 }
             }
 
+            // Before completion, which lets Ctrl+Z run again.
+            let _ = result_sender.send(FileOperationResult::UndoRecorded(undo_entry));
             // Always signal completion so file_ops_in_progress is decremented.
             let _ = result_sender.send(FileOperationResult::FinishedNoRefresh);
         }
@@ -173,5 +197,35 @@ pub(crate) fn start_archive_extraction_worker(
             error
         );
         diag_error("archive_extraction_worker", "spawn_failed", &[]);
+    }
+}
+
+#[cfg(test)]
+mod undo_tests {
+    use super::*;
+
+    #[test]
+    fn every_extraction_records_an_entry_with_nothing_to_undo() {
+        let paths = vec![PathBuf::from(r"C:\archive.zip\a.txt"); 2];
+        let copy = ArchiveExtractionRequest::Copy {
+            paths: paths.clone(),
+            dest_folder: PathBuf::from(r"C:\folder"),
+            copied_dests: Vec::new(),
+        };
+        let r#move = ArchiveExtractionRequest::MoveSingle {
+            paths,
+            dest_folder: PathBuf::from(r"C:\folder"),
+            source_folder: PathBuf::from(r"C:\archive.zip"),
+            moved_dest: None,
+        };
+
+        assert!(matches!(
+            copy.undo_entry(),
+            UndoEntry::Copy { items, left_behind: 2, .. } if items.is_empty()
+        ));
+        assert!(matches!(
+            r#move.undo_entry(),
+            UndoEntry::Move { items, left_behind: 2 } if items.is_empty()
+        ));
     }
 }

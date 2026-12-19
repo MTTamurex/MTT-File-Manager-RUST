@@ -278,7 +278,17 @@ impl ImageViewerApp {
         }
 
         match file_operations::create_new_folder(base_path) {
-            Ok(full_path) => self.show_created_item(&full_path, true),
+            Ok(full_path) => {
+                if let Ok(identity) =
+                    crate::infrastructure::windows::shell_operations::item_identity(&full_path)
+                {
+                    self.record_undo(crate::domain::undo::UndoEntry::NewFolder {
+                        path: full_path.clone(),
+                        identity,
+                    });
+                }
+                self.show_created_item(&full_path, true);
+            }
             Err(e) => {
                 log::error!("Erro ao criar pasta: {}", e);
                 self.notifications.warning(

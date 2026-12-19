@@ -242,6 +242,28 @@ fn reparse_point_item_is_stale() {
     }
 }
 
+/// The run re-checks the validated path, which must still be the junction.
+#[test]
+fn validated_junction_item_is_stale() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let target = directory.path().join("target");
+    let link = directory.path().join("link");
+    std::fs::create_dir(&target).expect("target");
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&link)
+        .arg(&target)
+        .output()
+        .expect("mklink");
+    assert!(made.status.success(), "junction not created");
+    let validated = super::super::sanitize_operation_path(&link).expect("validated");
+
+    assert!(matches!(
+        evaluate_candidate(&validated, 0, &|| false),
+        CandidateStatus::Stale("reparse_point")
+    ));
+}
+
 #[test]
 fn rejected_path_skips_only_that_item() {
     let (sender, receiver) = std::sync::mpsc::channel();

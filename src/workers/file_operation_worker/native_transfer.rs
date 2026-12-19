@@ -1,5 +1,5 @@
 //! Preserve item diagnostics before the worker hands off its refresh paths.
-use super::sanitize_operation_path;
+use super::{sanitize_destination_folder, sanitize_operation_path};
 use crate::infrastructure::copy_engine::{CopyOperation, OperationText, Outcome, OutcomeKind};
 use mtt_copy_engine::{ItemFailure, Summary};
 use std::io::ErrorKind;
@@ -7,18 +7,19 @@ use std::path::{Path, PathBuf};
 
 type Validated = Result<(Vec<PathBuf>, PathBuf), ItemFailure>;
 
+/// Selected items stay unresolved, so a link is never swapped for its
+/// target; the destination folder is resolved like any folder items go into.
 pub(super) fn validate(paths: &[PathBuf], destination: &Path) -> Validated {
-    let check = |path: &Path| {
-        sanitize_operation_path(path).map_err(|reason| ItemFailure {
-            path: path.to_owned(),
-            reason,
-        })
+    let failure = |path: &Path| {
+        let path = path.to_owned();
+        move |reason| ItemFailure { path, reason }
     };
     let sources = paths
         .iter()
-        .map(|path| check(path))
+        .map(|path| sanitize_operation_path(path).map_err(failure(path)))
         .collect::<Result<_, _>>()?;
-    Ok((sources, check(destination)?))
+    let destination = sanitize_destination_folder(destination).map_err(failure(destination))?;
+    Ok((sources, destination))
 }
 
 pub(super) fn run(operation: &CopyOperation, validated: Validated) -> (Option<Summary>, Outcome) {

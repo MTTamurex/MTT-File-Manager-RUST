@@ -17,6 +17,7 @@ mod updates;
 pub(crate) use updates::TagUpdates;
 pub(crate) mod purge_worker;
 mod sidebar_order;
+mod undo_restore;
 mod view;
 mod view_hides;
 mod view_reload;

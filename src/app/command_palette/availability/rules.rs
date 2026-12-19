@@ -13,6 +13,8 @@ pub(crate) fn disabled_reason(command: Command, context: &CommandContext) -> Opt
         }
         CloseTab if context.tab_pinned => Some("command_palette.pinned_tab"),
         ReopenTab if !context.has_closed_tabs => Some("command_palette.no_closed_tabs"),
+        Undo if !context.can_undo => Some("undo.nothing_to_undo"),
+        Undo if context.undo_waits_for_operation => Some("undo.wait_for_operation"),
         NextTab | PreviousTab | MoveTabLeft | MoveTabRight | DetachTab
             if !context.has_other_tabs =>
         {

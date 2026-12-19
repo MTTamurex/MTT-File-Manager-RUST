@@ -90,6 +90,7 @@ pub(crate) enum Command {
     SelectAll,
     ClearSelection,
     InvertSelection,
+    Undo,
     CreateFolder,
     Rename,
     Properties,

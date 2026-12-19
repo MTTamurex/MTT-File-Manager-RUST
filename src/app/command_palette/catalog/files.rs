@@ -7,6 +7,7 @@ pub(super) const CATEGORY: Category = Category {
         spec!(Copy, "copy", Copy, Copy),
         spec!(Cut, "cut", Cut, Cut),
         spec!(Paste, "paste", Clipboard, Paste),
+        spec!(Undo, "undo", RotateLeft, Undo),
         spec!(CreateFolder, "create_folder", FolderNew, CreateFolder),
         spec!(Rename, "rename", Rename, Rename),
         spec!(Delete, "delete", Delete, Delete),

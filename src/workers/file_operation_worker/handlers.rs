@@ -1,6 +1,6 @@
 use super::{
-    sanitize_operation_path, sanitize_operation_paths, sanitize_organizer_path,
-    FileOperationResult, SendHwnd,
+    sanitize_destination_folder, sanitize_operation_path, sanitize_operation_paths,
+    sanitize_organizer_path, FileOperationResult, SendHwnd,
 };
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -50,7 +50,18 @@ pub(super) fn handle_delete(
                 .filter(|path| std::fs::symlink_metadata(path).is_ok())
                 .cloned()
                 .collect();
-            let shell_succeeded = shell_operations::delete_items_with_shell(&valid_paths, hwnd.0);
+            let (shell_succeeded, recycled) = match shell_operations::recycle_items_with_file_op(
+                &valid_paths,
+                hwnd.0,
+                shell_operations::RecycleConfirmation::Shell,
+            ) {
+                Some(outcome) => (outcome.succeeded, outcome.transferred),
+                // Without IFileOperation the delete still works, untracked.
+                None => (
+                    shell_operations::delete_items_with_shell(&valid_paths, hwnd.0),
+                    Vec::new(),
+                ),
+            };
             // SHFileOperation can remove some items before cancellation/failure.
             // Only report paths that existed before and are now definitely absent.
             let recycled_paths: Vec<_> = existing_shell_paths
@@ -60,6 +71,8 @@ pub(super) fn handle_delete(
                         if error.kind() == std::io::ErrorKind::NotFound)
                 })
                 .collect();
+            // Before DeleteCompleted, which clears the tags the entry keeps.
+            super::undo_deletes::record_recycles(recycled, recycled_paths.len(), result_sender);
             if !shell_succeeded && recycled_paths.is_empty() {
                 log::warn!(
                     "[FileOps] Delete cancelled or failed for {} paths",
@@ -205,11 +218,20 @@ pub(super) fn handle_rename(
             let success = shell_operations::rename_item_with_shell(&valid_path, &new_name, hwnd.0);
             if success {
                 if let Some(parent) = valid_path.parent().map(|p| p.to_path_buf()) {
+                    let to = parent.join(&new_name);
+                    let renamed = crate::domain::undo::RenamedItem {
+                        from: valid_path.clone(),
+                        identity: shell_operations::item_identity(&to).ok(),
+                        to,
+                    };
                     let _ = result_sender.send(FileOperationResult::RenameCompleted {
                         path: valid_path,
                         new_name: new_name.clone(),
                         parent_folder: parent,
                     });
+                    let _ = result_sender.send(FileOperationResult::UndoRecorded(
+                        crate::domain::undo::UndoEntry::Rename(vec![renamed]),
+                    ));
                 }
             } else {
                 let _ = result_sender.send(FileOperationResult::OperationFailed {
@@ -231,7 +253,7 @@ pub(super) fn handle_copy(
     archive_extract_sender: &Sender<ArchiveExtractionRequest>,
 ) -> HandlerCompletion {
     let valid_path = sanitize_operation_path(&path);
-    let valid_dest = sanitize_operation_path(&dest_folder);
+    let valid_dest = sanitize_destination_folder(&dest_folder);
     match (valid_path, valid_dest) {
         (Ok(path), Ok(dest_folder)) => {
             let is_virtual = path_requires_native_extraction(&path);
@@ -270,8 +292,22 @@ pub(super) fn handle_copy(
             // Prefer IFileOperation for all copy/move paths. It matches modern
             // Explorer behavior better than SHFileOperationW, especially for
             // virtual filesystem providers such as Cryptomator.
-            let success = shell_operations::copy_item_with_file_op(&path, &dest_folder, hwnd.0);
+            let occupied =
+                super::undo_moves::occupied_destinations(std::slice::from_ref(&path), &dest_folder);
+            let outcome = shell_operations::copy_item_with_file_op(&path, &dest_folder, hwnd.0);
+            let success = outcome.succeeded;
             log::debug!("[FileOps] handle_copy result: success={}", success);
+            let untracked = super::undo_copies::untracked_copies(&outcome, 1, &copied_dests);
+            super::undo_copies::record_copies(
+                outcome
+                    .transferred
+                    .into_iter()
+                    .map(|(_, copy)| copy)
+                    .collect(),
+                untracked,
+                &occupied,
+                result_sender,
+            );
 
             if success {
                 let _ = result_sender.send(FileOperationResult::CopyCompleted {
@@ -315,7 +351,7 @@ pub(super) fn handle_move(
     }
 
     let valid_path = sanitize_operation_path(&path);
-    let valid_dest = sanitize_operation_path(&dest_folder);
+    let valid_dest = sanitize_destination_folder(&dest_folder);
     match (valid_path, valid_dest) {
         (Ok(path), Ok(dest_folder)) => {
             // Capture source folder before move
@@ -360,11 +396,24 @@ pub(super) fn handle_move(
             }
 
             let moved_dest = known_exact_move_dest(&path, &dest_folder);
+            let occupied =
+                super::undo_moves::occupied_destinations(std::slice::from_ref(&path), &dest_folder);
             // Prefer IFileOperation for all copy/move paths. It matches modern
             // Explorer behavior better than SHFileOperationW, especially for
             // virtual filesystem providers such as Cryptomator.
-            let success = shell_operations::move_item_with_file_op(&path, &dest_folder, hwnd.0);
+            let outcome = shell_operations::move_item_with_file_op(&path, &dest_folder, hwnd.0);
+            let success = outcome.succeeded;
             log::debug!("[FileOps] handle_move result: success={}", success);
+            let untracked = super::undo_moves::unreported_moves(
+                std::slice::from_ref(&path),
+                &outcome.transferred,
+            );
+            super::undo_moves::record_moves(
+                outcome.transferred,
+                untracked,
+                &occupied,
+                result_sender,
+            );
 
             if success {
                 if let Some(src) = source_folder {
@@ -988,7 +1037,7 @@ pub(super) fn handle_organizer_move(
     persist_and_send_organizer_result(app_state_db, operation_id, result, result_sender);
 }
 
-fn is_reparse_point(path: &Path) -> bool {
+pub(super) fn is_reparse_point(path: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
 
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
@@ -1004,7 +1053,7 @@ pub(super) fn handle_copy_batch(
     archive_extract_sender: &Sender<ArchiveExtractionRequest>,
 ) -> HandlerCompletion {
     let valid_paths = sanitize_operation_paths(&paths);
-    let valid_dest = sanitize_operation_path(&dest_folder);
+    let valid_dest = sanitize_destination_folder(&dest_folder);
     match (valid_paths, valid_dest) {
         (Ok(paths), Ok(dest_folder)) => {
             let has_virtual_path = paths.iter().any(|p| path_requires_native_extraction(p));
@@ -1045,8 +1094,22 @@ pub(super) fn handle_copy_batch(
             // Prefer IFileOperation for all copy/move paths. It matches modern
             // Explorer behavior better than SHFileOperationW, especially for
             // virtual filesystem providers such as Cryptomator.
-            let success = shell_operations::copy_items_with_file_op(&paths, &dest_folder, hwnd.0);
+            let occupied = super::undo_moves::occupied_destinations(&paths, &dest_folder);
+            let outcome = shell_operations::copy_items_with_file_op(&paths, &dest_folder, hwnd.0);
+            let success = outcome.succeeded;
             log::debug!("[FileOps] handle_copy_batch result: success={}", success);
+            let untracked =
+                super::undo_copies::untracked_copies(&outcome, paths.len(), &copied_dests);
+            super::undo_copies::record_copies(
+                outcome
+                    .transferred
+                    .into_iter()
+                    .map(|(_, copy)| copy)
+                    .collect(),
+                untracked,
+                &occupied,
+                result_sender,
+            );
 
             if success {
                 let _ = result_sender.send(FileOperationResult::CopyCompleted {
@@ -1135,7 +1198,7 @@ pub(super) fn handle_move_batch(
     let paths = regular_paths;
 
     let valid_paths = sanitize_operation_paths(&paths);
-    let valid_dest = sanitize_operation_path(&dest_folder);
+    let valid_dest = sanitize_destination_folder(&dest_folder);
     match (valid_paths, valid_dest) {
         (Ok(paths), Ok(dest_folder)) => {
             // Collect unique source folders before move
@@ -1184,8 +1247,17 @@ pub(super) fn handle_move_batch(
             // Explorer behavior better than SHFileOperationW, especially for
             // virtual filesystem providers such as Cryptomator.
             let existing = super::batch_outcome::existing_paths(&paths);
-            let success = shell_operations::move_items_with_file_op(&paths, &dest_folder, hwnd.0);
+            let occupied = super::undo_moves::occupied_destinations(&paths, &dest_folder);
+            let outcome = shell_operations::move_items_with_file_op(&paths, &dest_folder, hwnd.0);
+            let success = outcome.succeeded;
             let moved_files = super::batch_outcome::completed_sources(existing);
+            let untracked = super::undo_moves::unreported_moves(&moved_files, &outcome.transferred);
+            super::undo_moves::record_moves(
+                outcome.transferred,
+                untracked,
+                &occupied,
+                result_sender,
+            );
             let fully_completed = success && moved_files.len() == paths.len();
             let moved_sources: HashSet<_> = moved_files.iter().collect();
             let known_moved_pairs = known_moved_pairs
@@ -1229,34 +1301,6 @@ fn known_exact_move_pairs(paths: &[PathBuf], dest_folder: &Path) -> Vec<(PathBuf
             known_exact_move_dest(path, dest_folder).map(|dest| (path.clone(), dest))
         })
         .collect()
-}
-
-pub(super) fn handle_restore_from_recycle_bin(
-    items: Vec<(PathBuf, PathBuf)>,
-    result_sender: &Sender<FileOperationResult>,
-) {
-    let mut parents = HashSet::new();
-    for (physical_path, original_path) in items {
-        let valid_physical = sanitize_operation_path(&physical_path);
-        let valid_original = sanitize_operation_path(&original_path);
-        match (valid_physical, valid_original) {
-            (Ok(physical_path), Ok(original_path)) => {
-                if let Some(parent) = original_path.parent() {
-                    parents.insert(parent.to_path_buf());
-                }
-                let _ = recycle_bin::restore_from_recycle_bin(&physical_path, &original_path);
-            }
-            (Err(err), _) | (_, Err(err)) => {
-                log::warn!("[SECURITY] Restore blocked: {}", err);
-            }
-        }
-    }
-    if !parents.is_empty() {
-        let _ = result_sender.send(FileOperationResult::RestoreCompleted {
-            parent_folders: parents.into_iter().collect(),
-        });
-    }
-    let _ = result_sender.send(FileOperationResult::RecycleBinChanged);
 }
 
 pub(super) fn handle_delete_permanently(

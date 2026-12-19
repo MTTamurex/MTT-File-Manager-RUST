@@ -274,7 +274,7 @@ fn shell_lists_directly_recycled_items_with_their_original_path_and_size() {
 
 #[test]
 #[ignore = "writes synthetic entries into the real Recycle Bin; run with --ignored"]
-fn shell_restores_directly_recycled_files_and_folders() {
+fn directly_recycled_files_and_folders_are_restored() {
     use crate::infrastructure::windows::recycle_bin;
     let _com = recycle_bin::ComApartmentGuard::init_sta_best_effort();
     let temp = tempfile::tempdir().unwrap();
@@ -297,7 +297,9 @@ fn shell_restores_directly_recycled_files_and_folders() {
         .collect();
     let restored: Vec<_> = listed
         .iter()
-        .map(|item| recycle_bin::restore_from_recycle_bin(&item.physical_path, &item.original_path))
+        .map(|item| {
+            recycle_bin::restore_from_recycle_bin(&item.physical_path, &item.original_path, None)
+        })
         .collect();
     let still_listed = recycle_bin::enumerate_recycle_bin()
         .unwrap()

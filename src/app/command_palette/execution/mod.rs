@@ -96,6 +96,7 @@ impl ImageViewerApp {
                 self.open_properties(paths);
             }
             Command::Settings => self.open_settings(SettingsSection::General),
+            Command::Undo => self.undo_last_operation(),
             Command::PreviewSelected => {
                 self.trigger_selected_preview_overlay_action();
             }

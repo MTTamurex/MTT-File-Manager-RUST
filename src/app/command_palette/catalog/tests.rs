@@ -57,6 +57,7 @@ fn is_listed(command: Command) -> bool {
         | SelectAll
         | ClearSelection
         | InvertSelection
+        | Undo
         | CreateFolder
         | Rename
         | Properties
@@ -101,7 +102,7 @@ fn every_variant_is_declared_in_exactly_one_category() {
     // Every variant of the exhaustive list above; update checks exist only with their feature.
     assert_eq!(
         COMMANDS.len(),
-        87 + usize::from(cfg!(feature = "online-updates"))
+        88 + usize::from(cfg!(feature = "online-updates"))
     );
     for &command in COMMANDS.iter() {
         assert!(is_listed(command));

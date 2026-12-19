@@ -99,8 +99,25 @@ impl ImageViewerApp {
                             total,
                             current_name,
                         } => self.handle_rename_batch_progress(completed, total, current_name),
-                        FileOperationResult::RenameBatchCompleted { count } => {
-                            self.handle_rename_batch_completed(count)
+                        FileOperationResult::RenameBatchCompleted { count, origin } => {
+                            self.handle_rename_batch_completed(count, origin)
+                        }
+                        FileOperationResult::UndoRecorded(entry) => self.record_undo(entry),
+                        FileOperationResult::UndoDeleteCompleted { restored } => {
+                            self.finish_undo_delete(restored)
+                        }
+                        FileOperationResult::UndoNewFolderCompleted => self
+                            .notifications
+                            .success(rust_i18n::t!("undo.new_folder_completed").to_string()),
+                        FileOperationResult::UndoMoveCompleted { count } => {
+                            self.notifications.success(
+                                rust_i18n::t!("undo.move_completed", count = count).to_string(),
+                            )
+                        }
+                        FileOperationResult::UndoCopyCompleted { count } => {
+                            self.notifications.success(
+                                rust_i18n::t!("undo.copy_completed", count = count).to_string(),
+                            )
                         }
                         FileOperationResult::DriveRenameCompleted {
                             drive_path,
@@ -871,15 +888,22 @@ impl ImageViewerApp {
             });
     }
 
-    fn handle_rename_batch_completed(&mut self, count: usize) {
+    fn handle_rename_batch_completed(
+        &mut self,
+        count: usize,
+        origin: crate::domain::undo::OperationOrigin,
+    ) {
         // Each item was already handled incrementally by handle_rename_completed
         // (in-place path/name update, cache key migration, dirty-flag cleanup).
         // This handler only finalises the progress indicator and shows the toast.
         self.file_operation_state.batch_rename_progress = None;
         if count > 0 {
-            self.notifications.success(
-                rust_i18n::t!("batch_rename.progress_complete", count = count).to_string(),
-            );
+            let key = match origin {
+                crate::domain::undo::OperationOrigin::User => "batch_rename.progress_complete",
+                crate::domain::undo::OperationOrigin::Undo => "undo.rename_completed",
+            };
+            self.notifications
+                .success(rust_i18n::t!(key, count = count).to_string());
         }
     }
 

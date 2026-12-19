@@ -329,6 +329,16 @@ pub fn handle_input(app: &mut ImageViewerApp, ctx: &egui::Context) {
             user_active = true;
         }
 
+        // Same guards as the palette: never while a modal, popup, text field
+        // or shortcut capture could own the key. Once per press: a held key
+        // would otherwise undo one older operation after another.
+        if app.can_open_command_palette(ctx)
+            && app.shortcuts.consume_pressed(ShortcutAction::Undo, ctx)
+        {
+            app.undo_last_operation();
+            user_active = true;
+        }
+
         if handle_paste_shortcut(app, ctx, text_input_active, app_has_focus) {
             app.command_paste(None);
             user_active = true;

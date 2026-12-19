@@ -2,6 +2,17 @@ use super::*;
 use crate::infrastructure::copy_engine::OutcomeKind;
 use std::path::PathBuf;
 
+/// The `(from, to)` pairs of the undo entry a finished move recorded.
+fn undone(result: FileOperationResult) -> Vec<(PathBuf, PathBuf)> {
+    match result {
+        FileOperationResult::UndoRecorded(crate::domain::undo::UndoEntry::Move {
+            items,
+            left_behind: 0,
+        }) => items.into_iter().map(|item| (item.from, item.to)).collect(),
+        _ => panic!("Expected an undo entry"),
+    }
+}
+
 fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let root = tempfile::tempdir().unwrap();
     let file = root.path().join("file.txt");
@@ -68,6 +79,10 @@ fn manual_move_dispatch_and_clipboard_move_report_actual_pairs_and_success_token
             receiver.try_recv().unwrap(),
             FileOperationResult::CopyCompleted { .. }
         ));
+        assert_eq!(
+            undone(receiver.try_recv().unwrap()),
+            [(file.clone(), target.join("file.txt"))]
+        );
         assert!(receiver.try_recv().is_err());
         assert!(!file.exists());
         assert_eq!(std::fs::read(target.join("file.txt")).unwrap(), b"contents");
@@ -127,6 +142,11 @@ fn same_volume_folder_move_reports_the_root_and_preserves_all_contents() {
         }
         _ => panic!("Expected destination refresh"),
     }
+    assert_eq!(
+        undone(receiver.try_recv().unwrap()),
+        [(source.clone(), destination.join("tree"))],
+        "only the requested folder, never its contents"
+    );
     assert!(receiver.try_recv().is_err());
     assert!(!source.exists());
     assert_eq!(
@@ -215,4 +235,26 @@ fn skipped_or_cancelled_clipboard_move_keeps_source_and_releases_token_without_m
         );
         root.close().unwrap();
     }
+}
+
+#[test]
+fn only_a_requested_folder_that_kept_some_moved_contents_counts_as_partly_moved() {
+    let root = tempfile::tempdir().unwrap();
+    let kept = root.path().join("tree");
+    let sibling = root.path().join("tree2");
+    let gone = root.path().join("gone");
+    std::fs::create_dir(&kept).unwrap();
+    std::fs::create_dir(&sibling).unwrap();
+    let target = root.path().join("target");
+    let pairs = vec![
+        (kept.join("a.txt"), target.join("tree").join("a.txt")),
+        (sibling.join("b.txt"), target.join("tree2").join("b.txt")),
+        (gone.join("c.txt"), target.join("gone").join("c.txt")),
+    ];
+
+    assert_eq!(partly_moved_folders(&[kept, gone], &pairs), 1);
+    assert_eq!(
+        partly_moved_folders(&[root.path().join("tree")], &pairs[1..]),
+        0
+    );
 }

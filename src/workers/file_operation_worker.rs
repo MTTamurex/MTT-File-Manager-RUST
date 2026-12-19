@@ -14,20 +14,27 @@ mod cleanup;
 mod clipboard_file;
 pub(crate) use cleanup::CleanupDeleteItem;
 mod handlers;
+#[cfg(test)]
+mod link_path_tests;
 mod message_pump;
 mod native_copy;
 mod native_delete;
 mod native_move;
 mod native_transfer;
+mod recycle_restore;
 mod search_delete;
 mod shell_transfers;
 mod shortcuts;
+mod undo_copies;
+mod undo_deletes;
+mod undo_moves;
+mod undo_renames;
 
 use crate::infrastructure::copy_engine::OperationText;
 use crate::infrastructure::diagnostic_logger::{diag_error, field_label};
 use crate::infrastructure::security::{
-    classify_shell_namespace_path, sanitize_path_with_local_drive_fallback, sanitize_unc_path,
-    validate_no_reparse_points, SecurityConfig,
+    classify_shell_namespace_path, sanitize_item_path, sanitize_path_with_local_drive_fallback,
+    sanitize_unc_path, validate_no_reparse_points, SecurityConfig, SecurityError,
 };
 use crate::infrastructure::windows::ComScope;
 use crate::workers::archive_extraction_worker::ArchiveExtractionRequest;
@@ -153,7 +160,24 @@ pub enum FileOperationResult {
     RenameBatchCompleted {
         /// Number of items successfully renamed.
         count: usize,
+        origin: crate::domain::undo::OperationOrigin,
     },
+    /// A user operation finished and can be reversed with Undo.
+    UndoRecorded(crate::domain::undo::UndoEntry),
+    /// Undo moved this many items back to where they were.
+    UndoMoveCompleted {
+        count: usize,
+    },
+    /// Undo sent this many copies to the Recycle Bin.
+    UndoCopyCompleted {
+        count: usize,
+    },
+    /// Undo brought these items back from the Recycle Bin.
+    UndoDeleteCompleted {
+        restored: Vec<PathBuf>,
+    },
+    /// Undo removed the folder the app had created.
+    UndoNewFolderCompleted,
     DriveRenameCompleted {
         drive_path: PathBuf,
         new_label: String,
@@ -356,6 +380,12 @@ pub(crate) enum FileOperationRequest {
         renames: Vec<(PathBuf, String)>,
         hwnd: SendHwnd,
     },
+    /// Gives renamed items their previous names back, each only while it is
+    /// still the item that was renamed.
+    UndoRename {
+        items: Vec<crate::domain::undo::RenamedItem>,
+        hwnd: SendHwnd,
+    },
     Copy {
         path: PathBuf,
         dest_folder: PathBuf,
@@ -407,6 +437,29 @@ pub(crate) enum FileOperationRequest {
     },
     RestoreFromRecycleBin {
         items: Vec<(PathBuf, PathBuf)>,
+    },
+    /// Moves recorded items back. Never replaces an item and never records a
+    /// new undo entry.
+    UndoMove {
+        items: Vec<crate::domain::undo::MovedItem>,
+    },
+    /// Sends recorded copies to the Recycle Bin when nothing in them changed
+    /// since `finished_at`. Never deletes anything for good.
+    UndoCopy {
+        items: Vec<crate::domain::undo::CopiedItem>,
+        finished_at: std::time::SystemTime,
+        hwnd: SendHwnd,
+    },
+    /// Brings recycled items back to their original paths. Never replaces an
+    /// item.
+    UndoDelete {
+        items: Vec<crate::domain::undo::RecycledItem>,
+    },
+    /// Removes a folder the app created, only if it is still the same folder
+    /// and empty.
+    UndoNewFolder {
+        path: PathBuf,
+        identity: crate::domain::undo::FileIdentity,
     },
     DeletePermanently {
         physical_paths: Vec<PathBuf>,
@@ -504,6 +557,13 @@ impl FileOperationRequest {
             hwnd: SendHwnd(hwnd),
         }
     }
+    /// Gives renamed items their previous names back without recording a new undo entry.
+    pub fn undo_rename(items: Vec<crate::domain::undo::RenamedItem>, hwnd: HWND) -> Self {
+        Self::UndoRename {
+            items,
+            hwnd: SendHwnd(hwnd),
+        }
+    }
     pub fn copy_batch(paths: Vec<PathBuf>, dest_folder: PathBuf, hwnd: HWND) -> Self {
         Self::CopyBatch {
             paths,
@@ -576,6 +636,7 @@ impl FileOperationRequest {
                 hwnd,
             },
             Self::RenameBatch { renames, .. } => Self::RenameBatch { renames, hwnd },
+            Self::UndoRename { items, .. } => Self::UndoRename { items, hwnd },
             Self::Copy {
                 path, dest_folder, ..
             } => Self::Copy {
@@ -649,6 +710,16 @@ impl FileOperationRequest {
                 hwnd,
             },
             Self::EmptyRecycleBin { .. } => Self::EmptyRecycleBin { hwnd },
+            Self::UndoMove { items } => Self::UndoMove { items },
+            Self::UndoDelete { items } => Self::UndoDelete { items },
+            Self::UndoNewFolder { path, identity } => Self::UndoNewFolder { path, identity },
+            Self::UndoCopy {
+                items, finished_at, ..
+            } => Self::UndoCopy {
+                items,
+                finished_at,
+                hwnd,
+            },
             Self::ShowProperties { paths, hwnd } => Self::ShowProperties { paths, hwnd },
             Self::CleanupDelete {
                 items,
@@ -712,7 +783,21 @@ fn is_unc_path(path: &Path) -> bool {
     }
 }
 
+type LocalPathCheck = fn(&Path, &SecurityConfig) -> Result<PathBuf, SecurityError>;
+
+/// Validates a path the operation acts on. A selected junction or link stays
+/// the link: resolving it would act on the real folder it points to.
 fn sanitize_operation_path(path: &Path) -> Result<PathBuf, String> {
+    sanitize_operation_path_with(path, sanitize_item_path)
+}
+
+/// Validates a folder that items are placed into. Resolving a junction here
+/// places them in the same folder, and the copy engine refuses link ancestors.
+fn sanitize_destination_folder(path: &Path) -> Result<PathBuf, String> {
+    sanitize_operation_path_with(path, sanitize_path_with_local_drive_fallback)
+}
+
+fn sanitize_operation_path_with(path: &Path, local: LocalPathCheck) -> Result<PathBuf, String> {
     if should_bypass_sanitization(path) {
         return Ok(path.to_path_buf());
     }
@@ -723,7 +808,7 @@ fn sanitize_operation_path(path: &Path) -> Result<PathBuf, String> {
         return sanitize_unc_path(path).map_err(|e| e.to_string());
     }
 
-    sanitize_path_with_local_drive_fallback(path, &operation_security_config())
+    local(path, &operation_security_config())
         .map_err(|e| format!("Security validation failed for '{}': {}", path.display(), e))
 }
 
@@ -885,7 +970,16 @@ fn run_file_operation_loop(
                     handlers::handle_rename(path, new_name, hwnd, &result_sender);
                 }
                 FileOperationRequest::RenameBatch { renames, hwnd } => {
-                    batch_rename::handle_rename_batch(renames, hwnd, &result_sender);
+                    batch_rename::handle_rename_batch(
+                        renames,
+                        hwnd,
+                        crate::domain::undo::OperationOrigin::User,
+                        &result_sender,
+                    );
+                    return CompletionBehavior::SendFinishedNoRefresh;
+                }
+                FileOperationRequest::UndoRename { items, hwnd } => {
+                    undo_renames::handle_undo_rename(items, hwnd, &result_sender);
                     return CompletionBehavior::SendFinishedNoRefresh;
                 }
                 FileOperationRequest::Copy {
@@ -1030,7 +1124,31 @@ fn run_file_operation_loop(
                     };
                 }
                 FileOperationRequest::RestoreFromRecycleBin { items } => {
-                    handlers::handle_restore_from_recycle_bin(items, &result_sender);
+                    recycle_restore::handle_restore_from_recycle_bin(items, &result_sender);
+                }
+                FileOperationRequest::UndoMove { items } => {
+                    undo_moves::handle_undo_move(items, &result_sender);
+                    // MoveBatchCompleted already refreshed the affected views.
+                    return CompletionBehavior::SendFinishedNoRefresh;
+                }
+                FileOperationRequest::UndoCopy {
+                    items,
+                    finished_at,
+                    hwnd,
+                } => {
+                    undo_copies::handle_undo_copy(items, finished_at, hwnd, &result_sender);
+                    // DeleteCompleted already refreshed the affected views.
+                    return CompletionBehavior::SendFinishedNoRefresh;
+                }
+                FileOperationRequest::UndoDelete { items } => {
+                    undo_deletes::handle_undo_delete(items, &result_sender);
+                    // RestoreCompleted already refreshed the affected views.
+                    return CompletionBehavior::SendFinishedNoRefresh;
+                }
+                FileOperationRequest::UndoNewFolder { path, identity } => {
+                    undo_deletes::handle_undo_new_folder(&path, identity, &result_sender);
+                    // DeleteCompleted already refreshed the affected views.
+                    return CompletionBehavior::SendFinishedNoRefresh;
                 }
                 FileOperationRequest::DeletePermanently {
                     physical_paths,

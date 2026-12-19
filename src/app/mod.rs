@@ -64,6 +64,7 @@ pub(crate) mod subtree_search_state;
 pub mod tab_preferences;
 pub mod tab_transfer;
 pub mod ui_state;
+pub(crate) mod undo_history;
 #[cfg(feature = "online-updates")]
 pub(crate) mod update_state;
 

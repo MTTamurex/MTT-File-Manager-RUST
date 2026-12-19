@@ -2,7 +2,8 @@
 //! organizer jobs retain their existing engines and completion semantics.
 
 use super::{
-    sanitize_operation_path, sanitize_operation_paths, FileOperationRequest, FileOperationResult,
+    sanitize_destination_folder, sanitize_operation_paths, FileOperationRequest,
+    FileOperationResult,
 };
 use crate::domain::file_entry::is_path_inside_existing_archive_file;
 use crate::infrastructure::security::classify_shell_namespace_path;
@@ -81,7 +82,7 @@ pub(super) fn try_delegate(
     }
     let (Ok(paths), Ok(destination)) = (
         sanitize_operation_paths(paths),
-        sanitize_operation_path(destination),
+        sanitize_destination_folder(destination),
     ) else {
         // Let the existing handler report validation failures as before.
         return false;

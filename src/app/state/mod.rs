@@ -629,6 +629,9 @@ pub struct ImageViewerApp {
     // NOTIFICATION SYSTEM (toast messages)
     pub notifications: crate::application::NotificationManager,
 
+    /// File operations of this session that Ctrl+Z can reverse.
+    pub(crate) undo_history: crate::app::undo_history::UndoHistory,
+
     /// Pending confirmation for high-risk shell-open sources (UNC/shell namespace).
     /// First attempt warns; second attempt on the same path within a short window confirms.
     pub pending_shell_open_confirmation: Option<(PathBuf, Instant)>,

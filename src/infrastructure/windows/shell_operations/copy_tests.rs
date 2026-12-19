@@ -12,13 +12,16 @@ fn same_folder_copy_renames_single_and_multiple_items_without_touching_originals
     std::fs::create_dir(&folder).unwrap();
     std::fs::write(folder.join("child.txt"), b"child").unwrap();
 
-    assert!(copy_item_with_file_op(&file, temp.path(), HWND::default()));
+    assert!(copy_item_with_file_op(&file, temp.path(), HWND::default()).succeeded);
     assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 3);
-    assert!(copy_items_with_file_op(
-        &[file.clone(), folder.clone()],
-        temp.path(),
-        HWND::default()
-    ));
+    assert!(
+        copy_items_with_file_op(
+            &[file.clone(), folder.clone()],
+            temp.path(),
+            HWND::default()
+        )
+        .succeeded
+    );
     assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 5);
     assert_eq!(std::fs::read(&file).unwrap(), b"original");
     let directories: Vec<_> = std::fs::read_dir(temp.path())

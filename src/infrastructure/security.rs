@@ -6,10 +6,12 @@ use thiserror::Error;
 
 mod components;
 mod drive;
+mod item;
 mod shell_namespace;
 mod symlink;
 mod unc;
 
+pub use item::sanitize_item_path;
 pub use shell_namespace::{
     classify_shell_namespace_path, classify_shell_namespace_str, ShellNamespacePathKind,
 };

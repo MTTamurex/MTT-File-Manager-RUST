@@ -153,6 +153,7 @@ fn action_label(action: ShortcutAction) -> String {
         ShortcutAction::GoBack => t!("settings.shortcut_go_back").to_string(),
         ShortcutAction::GoForward => t!("settings.shortcut_go_forward").to_string(),
         ShortcutAction::GoUp => t!("settings.shortcut_go_up").to_string(),
+        ShortcutAction::Undo => t!("command_palette.undo").to_string(),
     }
 }
 

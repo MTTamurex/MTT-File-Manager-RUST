@@ -736,6 +736,7 @@ impl ImageViewerApp {
 
             // NOTIFICATION SYSTEM
             notifications: crate::application::NotificationManager::new(),
+            undo_history: Default::default(),
             pending_shell_open_confirmation: None,
 
             // OPTIMIZED GIF MANAGER

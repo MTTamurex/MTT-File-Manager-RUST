@@ -354,7 +354,9 @@ where
     Ok(destination_snapshot)
 }
 
-fn rename_file_handle(file: &std::fs::File, destination: &Path) -> std::io::Result<()> {
+/// Renames the open item to the absolute `destination`, never replacing an
+/// existing item. Fails with error 17 when `destination` is on another volume.
+pub(super) fn rename_file_handle(file: &std::fs::File, destination: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
@@ -362,7 +364,7 @@ fn rename_file_handle(file: &std::fs::File, destination: &Path) -> std::io::Resu
     if !destination.is_absolute() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "organizer destination must be absolute",
+            "rename destination must be absolute",
         ));
     }
     let destination_wide: Vec<u16> = destination.as_os_str().encode_wide().collect();
