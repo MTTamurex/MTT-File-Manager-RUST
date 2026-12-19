@@ -1,6 +1,13 @@
 use crate::application::context_menu::ContextMenuItem;
 use rust_i18n::t;
 
+pub(super) fn append_for_selection(items: &mut Vec<ContextMenuItem>, single_drive: bool) {
+    items.extend(terminal(true));
+    if single_drive {
+        items.extend(command_prompt());
+    }
+}
+
 pub(super) fn terminal(enabled: bool) -> [ContextMenuItem; 2] {
     let label = t!("context_menu.open_terminal");
     [
@@ -30,6 +37,23 @@ pub(super) fn command_prompt() -> [ContextMenuItem; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_single_drive_adds_both_cmd_actions_after_terminal() {
+        let mut items = Vec::new();
+        append_for_selection(&mut items, true);
+        assert_eq!(
+            items.iter().map(|item| item.id).collect::<Vec<_>>(),
+            [-80, -81, -405, -406]
+        );
+        assert!(items
+            .iter()
+            .all(|item| item.is_enabled && !item.show_in_overflow));
+
+        let mut other = Vec::new();
+        append_for_selection(&mut other, false);
+        assert_eq!(other.len(), 2);
+    }
 
     #[test]
     fn only_elevated_commands_mark_the_shared_label_with_a_shield() {

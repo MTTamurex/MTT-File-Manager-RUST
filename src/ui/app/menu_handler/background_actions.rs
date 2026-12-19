@@ -1,7 +1,7 @@
 use super::run_in_context_panel;
 use crate::app::ImageViewerApp;
 use crate::application::context_menu::ContextMenuState;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn folder_target(menu: &ContextMenuState) -> Option<&Path> {
     if !menu.is_empty_area {
@@ -12,10 +12,22 @@ fn folder_target(menu: &ContextMenuState) -> Option<&Path> {
         .or_else(|| menu.target_paths.first().map(|path| path.as_path()))
 }
 
+fn drive_cmd_target(menu: &ContextMenuState, command: &str) -> Option<PathBuf> {
+    // In This PC the operation directory is a virtual view, not the clicked drive.
+    match (command, menu.target_paths.as_slice()) {
+        ("open_cmd" | "open_cmd_admin", [drive]) if !menu.is_empty_area => {
+            crate::infrastructure::windows::normalize_drive_root_path(drive).map(PathBuf::from)
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn handle(app: &mut ImageViewerApp, menu: &ContextMenuState, command: &str) -> bool {
     if matches!(command, "open_cmd" | "open_cmd_admin" | "folder_properties") {
-        if let Some(path) = folder_target(menu) {
-            let path = app.resolve_network_location_path(path);
+        let target = folder_target(menu)
+            .map(|path| app.resolve_network_location_path(path))
+            .or_else(|| drive_cmd_target(menu, command));
+        if let Some(path) = target {
             if crate::app::operations::file_operation_policy::path_accepts_file_children(&path) {
                 if command == "folder_properties" {
                     app.open_properties(vec![path]);
@@ -50,7 +62,40 @@ pub(super) fn handle(app: &mut ImageViewerApp, menu: &ContextMenuState, command:
 mod tests {
     use super::*;
     use eframe::egui;
-    use std::path::PathBuf;
+
+    #[test]
+    fn both_cmd_actions_use_the_clicked_drive_in_this_pc_and_the_sidebar() {
+        let mut computer = ContextMenuState::new();
+        computer.open(egui::Pos2::ZERO, Some(0), vec![r"D:\".into()], false);
+        computer.operation_directory = Some(crate::domain::special_paths::COMPUTER_VIEW_ID.into());
+        let mut sidebar = ContextMenuState::new();
+        sidebar.open_for_sidebar_tree(egui::Pos2::ZERO, "d:".into());
+
+        for menu in [&computer, &sidebar] {
+            for command in ["open_cmd", "open_cmd_admin"] {
+                assert_eq!(
+                    drive_cmd_target(menu, command).as_deref(),
+                    Some(Path::new(r"D:\"))
+                );
+            }
+            assert_eq!(drive_cmd_target(menu, "folder_properties"), None);
+        }
+    }
+
+    #[test]
+    fn drive_cmd_requires_one_selected_root() {
+        let mut menu = ContextMenuState::new();
+        for paths in [
+            vec![r"D:\Folder".into()],
+            vec![r"C:\".into(), r"D:\".into()],
+        ] {
+            menu.open(egui::Pos2::ZERO, None, paths, false);
+            assert_eq!(drive_cmd_target(&menu, "open_cmd"), None);
+        }
+        menu.open(egui::Pos2::ZERO, None, vec![r"D:\".into()], true);
+        assert_eq!(drive_cmd_target(&menu, "open_cmd_admin"), None);
+        assert_eq!(folder_target(&menu), Some(Path::new(r"D:\")));
+    }
 
     #[test]
     fn background_target_uses_captured_directory_not_a_previous_selection() {

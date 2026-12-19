@@ -902,7 +902,7 @@ impl ImageViewerApp {
                     ..Default::default()
                 });
             }
-            items.extend(terminals::terminal(true));
+            terminals::append_for_selection(&mut items, drive_target_path.is_some());
             items.push(ContextMenuItem::separator());
             items.push(
                 ContextMenuItem::new(-24, t!("context_menu.copy_path"))
