@@ -32,25 +32,34 @@ impl Rows<'_> {
             .show(ctx, |ui| {
                 let frame = video_overlay::popup_frame(ui, popup_id);
                 let margin = frame.total_margin().sum();
+                let content_height = count as f32 * ROW_HEIGHT;
                 let height = (ctx.content_rect().bottom() - pos.y - margin.y)
-                    .clamp(ROW_HEIGHT, ROW_HEIGHT * 8.0);
+                    .clamp(ROW_HEIGHT, ROW_HEIGHT * 8.0)
+                    .min(content_height);
                 frame.show(ui, |ui| {
                     ui.set_width((bar.width() - margin.x).max(1.0));
                     ui.spacing_mut().item_spacing.y = 0.0;
+                    // Area remembers the previous size, even after a one-row result.
                     let mut scroll = egui::ScrollArea::vertical()
                         .max_height(height)
-                        .min_scrolled_height(ROW_HEIGHT);
+                        .min_scrolled_height(height);
                     if let Some(index) = selected.filter(|_| reveal_selection) {
                         // The selected row may be outside the virtualized range.
                         let center = (index as f32 + 0.5) * ROW_HEIGHT;
-                        scroll = scroll.vertical_scroll_offset((center - height * 0.5).max(0.0));
+                        let offset = (center - height * 0.5).clamp(0.0, content_height - height);
+                        scroll = scroll.vertical_scroll_offset(offset);
                     } else if reset_scroll {
                         scroll = scroll.vertical_scroll_offset(0.0);
                     }
                     scroll.show_rows(ui, ROW_HEIGHT, count, |ui, range| {
                         for index in range {
-                            let (name, icon) = match self {
-                                Self::History(paths) => (paths[index].0.as_str(), None),
+                            // A release must target the same path in the same row as the press.
+                            let (id, name, icon) = match self {
+                                Self::History(paths) => (
+                                    popup_id.with((index, &paths[index].1)),
+                                    paths[index].0.as_str(),
+                                    None,
+                                ),
                                 Self::Suggestions(list) => {
                                     let entry = list.get(index);
                                     let icon = if entry.is_dir {
@@ -58,10 +67,16 @@ impl Rows<'_> {
                                     } else {
                                         SettingsIcon::File
                                     };
-                                    (entry.name.as_str(), Some(icon))
+                                    let id = popup_id.with((index, list.path(index), entry.is_dir));
+                                    (id, entry.name.as_str(), Some(icon))
                                 }
                             };
-                            if row(ui, name, icon, selected == Some(index)).clicked() {
+                            let response = row(ui, id, name, icon, selected == Some(index));
+                            if response.clicked()
+                                && response
+                                    .interact_pointer_pos()
+                                    .is_none_or(|p| response.interact_rect.contains(p))
+                            {
                                 clicked = Some(index);
                             }
                         }
@@ -75,12 +90,15 @@ impl Rows<'_> {
 
 fn row(
     ui: &mut egui::Ui,
+    id: egui::Id,
     name: &str,
     icon: Option<SettingsIcon>,
     selected: bool,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), ROW_HEIGHT),
+    let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), ROW_HEIGHT));
+    let response = ui.interact(
+        rect,
+        id,
         egui::Sense::click() - egui::Sense::focusable_noninteractive(),
     );
     if selected || response.hovered() {

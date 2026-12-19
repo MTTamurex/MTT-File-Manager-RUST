@@ -1,10 +1,10 @@
 use super::{address_popup::Rows, ToolbarAction};
-use crate::app::address_suggestions::AddressSuggestions;
-use crate::domain::file_entry::FileEntry;
+use crate::app::address_suggestions::{AddressSuggestions, SuggestionSource};
 use crate::ui::theme;
 use eframe::egui;
 use rust_i18n::t;
-use std::sync::Arc;
+
+mod keyboard;
 
 pub struct AddressBar<'a> {
     pub input: &'a mut String,
@@ -13,8 +13,7 @@ pub struct AddressBar<'a> {
     pub focus_request: &'a mut bool,
     pub recent_paths: &'a [(String, String)],
     pub suggestions: &'a mut AddressSuggestions,
-    pub current_items: Option<&'a Arc<Vec<FileEntry>>>,
-    pub show_hidden: bool,
+    pub source: SuggestionSource<'a>,
 }
 
 impl AddressBar<'_> {
@@ -29,11 +28,14 @@ impl AddressBar<'_> {
         if activating {
             *self.suggestions = Default::default();
         }
-        let loaded = self.suggestions.poll(self.input);
+        let loaded = self
+            .suggestions
+            .poll(ui.ctx(), self.input, current, self.source);
         if loaded && self.suggestions.len() > 0 {
             *self.show_history = false;
         }
-        let moved = self.handle_completion_keys(ui, id);
+        let keys = self.take_completion_keys(ui, id);
+        self.apply_keys(ui, id, keys.before_edit);
         let (text_rect, close_rect) = edit_rects(
             bar,
             *self.show_history && !self.recent_paths.is_empty(),
@@ -53,19 +55,22 @@ impl AddressBar<'_> {
         );
         let changed = response.changed() || menu.text_changed;
         if changed {
-            if self.suggestions.edit(
-                ui.ctx(),
-                self.input,
-                current,
-                self.current_items,
-                self.show_hidden,
-            ) {
+            if self
+                .suggestions
+                .edit(ui.ctx(), self.input, current, self.source)
+            {
                 *self.show_history = false;
             }
         } else if response.clicked() && self.suggestions.len() == 0 && !self.recent_paths.is_empty()
         {
             *self.show_history = true;
         }
+        self.apply_keys(ui, id, keys.after_edit);
+        if !keys.deferred.is_empty() {
+            self.suggestions.deferred_input = keys.deferred;
+            ui.ctx().request_repaint();
+        }
+        let moved = (keys.moved || loaded) && self.suggestions.selected.is_some();
 
         if activating {
             response.request_focus();
@@ -130,7 +135,11 @@ impl AddressBar<'_> {
                     }
                 });
             }
-            if ui.input(|i| i.pointer.press_origin().is_some_and(|p| popup.contains(p))) {
+            if ui.input(|i| {
+                i.pointer.press_origin().is_some_and(|p| popup.contains(p))
+                    || (i.pointer.any_released()
+                        && i.pointer.interact_pos().is_some_and(|p| popup.contains(p)))
+            }) {
                 if !response.has_focus() {
                     response.request_focus();
                 }
@@ -149,34 +158,6 @@ impl AddressBar<'_> {
             path: self.suggestions.path(row),
             is_dir: self.suggestions.get(row).is_dir,
         }
-    }
-
-    /// Consume navigation before TextEdit moves its caret or egui traverses focus.
-    fn handle_completion_keys(&mut self, ui: &egui::Ui, id: egui::Id) -> bool {
-        if self.suggestions.len() == 0 || !ui.memory(|m| m.has_focus(id)) {
-            return false;
-        }
-        let (up, down, tab) = ui.input_mut(|i| {
-            if i.modifiers.any() {
-                return (false, false, false);
-            }
-            (
-                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-                i.consume_key(egui::Modifiers::NONE, egui::Key::Tab),
-            )
-        });
-        if up || down || tab {
-            ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
-        }
-        if up || down {
-            self.suggestions.move_selection(up);
-        }
-        if tab {
-            self.suggestions.complete(self.input);
-            set_cursor(ui.ctx(), id, self.input, false);
-        }
-        up || down
     }
 }
 

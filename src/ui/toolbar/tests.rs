@@ -1,6 +1,7 @@
 use super::*;
-use crate::app::address_suggestions::AddressSuggestions;
+use crate::app::address_suggestions::{AddressSuggestions, SuggestionSource};
 use crate::domain::file_entry::FileEntry;
+use crate::infrastructure::directory_dirty_registry::DirectoryDirtyRegistry;
 use egui::{Event, PointerButton, Pos2, RawInput, Rect, Vec2};
 use std::sync::Arc;
 
@@ -24,6 +25,8 @@ struct ToolbarTestState {
     address_bar_focus_request: bool,
     suggestions: AddressSuggestions,
     current_items: Arc<Vec<FileEntry>>,
+    items_revision: u64,
+    directory_changes: DirectoryDirtyRegistry,
     search_query: String,
     recent_paths: Vec<(String, String)>,
     svg_manager: SvgIconManager,
@@ -41,6 +44,8 @@ impl Default for ToolbarTestState {
             address_bar_focus_request: false,
             suggestions: AddressSuggestions::default(),
             current_items: Arc::default(),
+            items_revision: 0,
+            directory_changes: DirectoryDirtyRegistry::default(),
             search_query: String::new(),
             recent_paths: vec![("Folder".to_owned(), "C:\\Folder".to_owned())],
             svg_manager: SvgIconManager::default(),
@@ -60,6 +65,8 @@ impl ToolbarTestState {
             address_bar_focus_request,
             suggestions,
             current_items,
+            items_revision,
+            directory_changes,
             search_query,
             recent_paths,
             svg_manager,
@@ -69,7 +76,7 @@ impl ToolbarTestState {
         let mut action = None;
         let output = ctx.run_ui(
             RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 120.0))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 400.0))),
                 events,
                 ..RawInput::default()
             },
@@ -88,8 +95,12 @@ impl ToolbarTestState {
                         focus_request: address_bar_focus_request,
                         recent_paths,
                         suggestions,
-                        current_items: Some(current_items),
-                        show_hidden: false,
+                        source: SuggestionSource {
+                            current_items: Some(current_items),
+                            items_revision: *items_revision,
+                            directory_changes,
+                            show_hidden: false,
+                        },
                     },
                     search_query,
                     false,

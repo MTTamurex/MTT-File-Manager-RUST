@@ -114,27 +114,180 @@ fn enter_without_an_explicit_selection_keeps_the_typed_destination() {
         Some(ToolbarAction::CommitPathInput(path)) if path == r"C:\Te"));
 }
 
-fn click_popup_row(state: &mut ToolbarTestState, text: &str) -> Option<ToolbarAction> {
-    state.render(Vec::new());
-    let pos = state
-        .shapes
-        .iter()
-        .find_map(|shape| match &shape.shape {
-            egui::Shape::Text(row) if row.galley.text() == text => {
-                Some(row.pos + row.galley.size() * 0.5)
-            }
-            _ => None,
-        })
-        .expect("row should be visible in the popup");
-    state.render(vec![Event::PointerMoved(pos)]);
-    let button = |pressed| Event::PointerButton {
+fn visible_row(state: &ToolbarTestState, text: &str) -> Option<Pos2> {
+    state.shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Text(row) if row.galley.text() == text => {
+            let center = row.pos + row.galley.size() * 0.5;
+            shape.clip_rect.contains(center).then_some(center)
+        }
+        _ => None,
+    })
+}
+
+fn button(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
         pos,
         button: PointerButton::Primary,
         pressed,
         modifiers: egui::Modifiers::NONE,
-    };
-    assert!(state.render(vec![button(true)]).is_none());
-    state.render(vec![button(false)])
+    }
+}
+
+fn press_popup_row(state: &mut ToolbarTestState, text: &str) -> Pos2 {
+    state.render(Vec::new());
+    let pos = visible_row(state, text).expect("row should be visible in the popup");
+    state.render(vec![Event::PointerMoved(pos)]);
+    assert!(state.render(vec![button(pos, true)]).is_none());
+    pos
+}
+
+fn click_popup_row(state: &mut ToolbarTestState, text: &str) -> Option<ToolbarAction> {
+    let pos = press_popup_row(state, text);
+    state.render(vec![button(pos, false)])
+}
+
+#[test]
+fn popup_grows_again_when_the_prefix_matches_more_items() {
+    let mut state = editing();
+    state.render(vec![Event::Text(r"C:\Tex".into())]);
+    state.render(vec![]);
+    assert!(visible_row(&state, "Text.txt").is_some());
+    state.render(vec![
+        press(egui::Key::Backspace),
+        press(egui::Key::Backspace),
+    ]);
+    state.render(vec![]);
+    assert_eq!(state.suggestions.len(), 3);
+    for name in ["Test", "Tools", "Text.txt"] {
+        assert!(visible_row(&state, name).is_some(), "{name} is clipped");
+    }
+    assert!(matches!(click_popup_row(&mut state, "Text.txt"),
+        Some(ToolbarAction::OpenAddressSuggestion { path, is_dir: false })
+            if path == std::path::Path::new(r"C:\Text.txt")));
+}
+
+#[test]
+fn releasing_on_a_replacement_row_does_not_open_it() {
+    let mut state = editing();
+    state.render(vec![Event::Text(r"C:\T".into())]);
+    let pos = press_popup_row(&mut state, "Test");
+    let action = state.render(vec![Event::Text("o".into()), button(pos, false)]);
+    assert_eq!(state.suggestions.get(0).name, "Tools");
+    assert!(action.is_none());
+    assert!(state.ctx.text_edit_focused());
+}
+
+#[test]
+fn tab_uses_the_prefix_typed_earlier_in_the_same_frame() {
+    let mut state = editing();
+    state.render(vec![Event::Text(r"C:\T".into())]);
+    state.render(vec![Event::Text("o".into()), press(egui::Key::Tab)]);
+    assert_eq!(state.path_input, r"C:\Tools\");
+    assert_eq!(
+        state.selection().primary.index,
+        state.path_input.chars().count().into()
+    );
+}
+
+#[test]
+fn tab_during_a_folder_read_keeps_focus_and_completes_when_ready() {
+    let mut state = editing();
+    state.render(vec![Event::Text(r"C:\To".into())]);
+    let finish = state.suggestions.delay_listing();
+    let action = state.render(vec![press(egui::Key::Tab)]);
+    assert!(action.is_none(), "{action:?}");
+    assert!(state.ctx.text_edit_focused());
+    assert_eq!(state.path_input, r"C:\To");
+    finish();
+    assert!(state.render(vec![]).is_none());
+    assert_eq!(state.path_input, r"C:\Tools\");
+    assert!(state.ctx.text_edit_focused());
+}
+
+#[test]
+fn typing_a_new_prefix_cancels_a_pending_tab() {
+    for same_frame in [false, true] {
+        let mut state = editing();
+        state.render(vec![Event::Text(r"C:\T".into())]);
+        let finish = state.suggestions.delay_listing();
+        state.render(vec![press(egui::Key::Tab)]);
+        let mut events = vec![Event::Text("e".into())];
+        if !same_frame {
+            state.render(std::mem::take(&mut events));
+        }
+        finish();
+        assert!(state.render(events).is_none());
+        assert_eq!(state.path_input, r"C:\Te");
+        assert_eq!(state.suggestions.len(), 2);
+    }
+}
+
+#[test]
+fn interleaved_typing_and_tab_resume_at_the_completed_caret() {
+    let mut state = editing();
+    state.render(vec![Event::Text(r"C:\Te".into())]);
+    state.render(vec![
+        Event::Text("x".into()),
+        press(egui::Key::Tab),
+        Event::Text("2".into()),
+    ]);
+    state.render(vec![]);
+    assert_eq!(state.path_input, r"C:\Text.txt2");
+    assert_eq!(state.suggestions.completed_file, None);
+}
+
+#[test]
+fn repeated_arrows_and_enter_follow_the_new_prefix_in_event_order() {
+    let mut state = editing();
+    let action = state.render(vec![
+        Event::Paste(r"C:\Te".into()),
+        press(egui::Key::ArrowDown),
+        press(egui::Key::ArrowDown),
+        press(egui::Key::Enter),
+    ]);
+    assert!(
+        matches!(action, Some(ToolbarAction::OpenAddressSuggestion { path, is_dir: false })
+        if path == std::path::Path::new(r"C:\Text.txt"))
+    );
+}
+
+#[test]
+fn tab_uses_the_latest_folder_contents_while_editing() {
+    let mut state = editing();
+    state.render(vec![Event::Text(r"C:\Te".into())]);
+    state.render(vec![press(egui::Key::ArrowDown)]);
+    state.current_items = Arc::new(vec![FileEntry::from_path(r"C:\Template".into(), true)]);
+    state.items_revision += 1;
+    state.render(vec![press(egui::Key::Tab)]);
+    assert_eq!(state.path_input, r"C:\Template\");
+}
+
+#[test]
+fn a_new_match_before_the_selection_does_not_change_the_enter_target() {
+    let mut state = editing();
+    state.render(vec![Event::Text(r"C:\T".into())]);
+    state.render(vec![
+        press(egui::Key::ArrowDown),
+        press(egui::Key::ArrowDown),
+    ]);
+    Arc::make_mut(&mut state.current_items).push(FileEntry::from_path(r"C:\Table".into(), true));
+    state.items_revision += 1;
+    state.render(vec![]);
+    assert_eq!(state.suggestions.selected, Some(2));
+    assert!(matches!(state.render(vec![press(egui::Key::Enter)]),
+        Some(ToolbarAction::OpenAddressSuggestion { path, is_dir: true })
+            if path == std::path::Path::new(r"C:\Tools")));
+}
+
+#[test]
+fn enter_after_tab_does_not_open_a_file_removed_from_the_listing() {
+    let mut state = editing();
+    state.render(vec![Event::Text(r"C:\Tex".into()), press(egui::Key::Tab)]);
+    assert_eq!(state.path_input, r"C:\Text.txt");
+    state.current_items = Arc::default();
+    state.items_revision += 1;
+    assert!(matches!(state.render(vec![press(egui::Key::Enter)]),
+        Some(ToolbarAction::CommitPathInput(path)) if path == r"C:\Text.txt"));
 }
 
 #[test]
@@ -177,13 +330,12 @@ fn up_from_the_first_row_reveals_the_last_match_in_a_long_list() {
             .collect(),
     );
     state.render(vec![Event::Text(r"C:\Fo".into())]);
+    state.render(vec![]);
+    assert!(visible_row(&state, "Folder8").is_some());
+    assert!(visible_row(&state, "Folder9").is_none());
     state.render(vec![press(egui::Key::ArrowDown)]);
     state.render(vec![press(egui::Key::ArrowUp)]);
     state.render(Vec::new());
     assert_eq!(state.suggestions.selected, Some(29));
-    assert!(state.shapes.iter().any(|shape| {
-        matches!(&shape.shape, egui::Shape::Text(row)
-            if row.galley.text() == "Folder30"
-                && shape.clip_rect.contains(row.pos + row.galley.size() * 0.5))
-    }));
+    assert!(visible_row(&state, "Folder30").is_some());
 }

@@ -1,5 +1,6 @@
 //! One directory per address edit. Only the final component changes while typing.
 use crate::domain::file_entry::{is_archive_extension, FileEntry};
+use crate::infrastructure::directory_dirty_registry::DirectoryDirtyRegistry;
 use crate::infrastructure::onedrive;
 use crate::infrastructure::windows::{
     directory_entry_filter::should_include_directory_entry, environment::expand_environment_strings,
@@ -26,15 +27,60 @@ impl Candidate {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct SuggestionSource<'a> {
+    pub current_items: Option<&'a Arc<Vec<FileEntry>>>,
+    pub items_revision: u64,
+    pub directory_changes: &'a DirectoryDirtyRegistry,
+    pub show_hidden: bool,
+}
+
+#[derive(Default, PartialEq)]
+struct ListingKey {
+    items_revision: Option<u64>,
+    directory_version: Option<u64>,
+    show_hidden: bool,
+}
+
+impl<'a> SuggestionSource<'a> {
+    fn listing(
+        self,
+        parent: &Path,
+        current: &str,
+    ) -> (Option<&'a Arc<Vec<FileEntry>>>, ListingKey) {
+        let items = self.current_items.filter(|_| same_folder(parent, current));
+        let key = ListingKey {
+            items_revision: items.map(|_| self.items_revision),
+            // A disk listing can also be invalidated by operations in another panel.
+            directory_version: if items.is_none() {
+                self.directory_changes.version(parent)
+            } else {
+                None
+            },
+            show_hidden: self.show_hidden,
+        };
+        (items, key)
+    }
+}
+
+enum RefreshTarget {
+    Selected { name: String, is_dir: bool },
+    CompletedFile(PathBuf),
+}
+
 #[derive(Default)]
 pub struct AddressSuggestions {
     parent: PathBuf,
+    listing: ListingKey,
     input: String,
     entries: Vec<Candidate>,
     matches: Vec<usize>,
     pending: Option<mpsc::Receiver<Vec<Candidate>>>,
+    refresh_target: Option<RefreshTarget>,
     pub(crate) selected: Option<usize>,
     pub(crate) completed_file: Option<PathBuf>,
+    pub(crate) pending_tab: bool,
+    pub(crate) deferred_input: Vec<egui::Event>,
 }
 
 impl AddressSuggestions {
@@ -44,23 +90,23 @@ impl AddressSuggestions {
         ctx: &egui::Context,
         input: &str,
         current: &str,
-        current_items: Option<&Arc<Vec<FileEntry>>>,
-        show_hidden: bool,
+        source: SuggestionSource<'_>,
     ) -> bool {
         self.completed_file = None;
+        self.pending_tab = false;
+        self.refresh_target = None;
         let Some((parent, prefix)) = split_path(input, current) else {
             *self = Self::default();
             return false;
         };
-        if self.parent != parent {
-            // Dropping the previous receiver also discards late results.
+        let (items, listing) = source.listing(&parent, current);
+        if self.parent != parent || self.listing != listing {
             *self = Self::default();
             if prefix.is_empty() {
                 return true;
             }
             self.parent = parent;
-            let items = current_items.filter(|_| same_folder(&self.parent, current));
-            self.load(ctx, items, show_hidden);
+            self.load(ctx, items, listing);
         }
         let refining = !self.matches.is_empty() && input.starts_with(&self.input);
         input.clone_into(&mut self.input);
@@ -72,8 +118,15 @@ impl AddressSuggestions {
         &mut self,
         ctx: &egui::Context,
         items: Option<&Arc<Vec<FileEntry>>>,
-        show_hidden: bool,
+        listing: ListingKey,
     ) {
+        // Drop the old receiver and rows before accepting another click or key.
+        self.pending = None;
+        self.selected = None;
+        self.entries.clear();
+        self.matches.clear();
+        let show_hidden = listing.show_hidden;
+        self.listing = listing;
         // Keep small, already loaded folders responsive even on the first keystroke.
         if let Some(items) = items.filter(|items| items.len() <= 1024) {
             self.entries = candidates(Some(items), &self.parent, show_hidden);
@@ -93,24 +146,72 @@ impl AddressSuggestions {
         });
     }
 
-    pub(crate) fn poll(&mut self, input: &str) -> bool {
+    pub(crate) fn poll(
+        &mut self,
+        ctx: &egui::Context,
+        input: &str,
+        current: &str,
+        source: SuggestionSource<'_>,
+    ) -> bool {
+        if self.input.is_empty() {
+            return false;
+        }
         // Navigation or a tab change can replace the text outside TextEdit.
-        if !self.input.is_empty() && self.input != input {
+        if self.input != input {
             *self = Self::default();
             return false;
         }
-        let Some(rx) = &self.pending else {
+        if input.ends_with(['\\', '/']) {
             return false;
-        };
-        match rx.try_recv() {
-            Ok(entries) => self.entries = entries,
-            Err(mpsc::TryRecvError::Empty) => return false,
-            Err(mpsc::TryRecvError::Disconnected) => {}
         }
-        self.pending = None;
+        let (items, listing) = source.listing(&self.parent, current);
+        let refresh = self.listing != listing;
+        if refresh {
+            // A revision can insert rows or only change metadata. Preserve the
+            // target by identity, never by its old position, even on async loads.
+            if let Some(row) = self.selected {
+                let entry = self.get(row);
+                self.refresh_target = Some(RefreshTarget::Selected {
+                    name: entry.name.clone(),
+                    is_dir: entry.is_dir,
+                });
+            } else if let Some(path) = self.completed_file.take() {
+                self.refresh_target = Some(RefreshTarget::CompletedFile(path));
+            }
+            self.load(ctx, items, listing);
+        }
+        if let Some(rx) = &self.pending {
+            match rx.try_recv() {
+                Ok(entries) => self.entries = entries,
+                Err(mpsc::TryRecvError::Empty) => return false,
+                Err(mpsc::TryRecvError::Disconnected) => {}
+            }
+            self.pending = None;
+        } else if !refresh {
+            return false;
+        }
         let prefix = input.rsplit(['\\', '/']).next().unwrap_or_default();
         self.filter(prefix, false);
+        self.restore_target();
         true
+    }
+
+    fn restore_target(&mut self) {
+        match self.refresh_target.take() {
+            Some(RefreshTarget::Selected { name, is_dir }) => {
+                self.selected = (0..self.len()).find(|&row| {
+                    let entry = self.get(row);
+                    entry.name == name && entry.is_dir == is_dir
+                });
+            }
+            Some(RefreshTarget::CompletedFile(path)) => {
+                if (0..self.len()).any(|row| !self.get(row).is_dir && self.path(row) == path) {
+                    self.completed_file = Some(path);
+                }
+                self.matches.clear();
+            }
+            None => {}
+        }
     }
 
     fn filter(&mut self, prefix: &str, refining: bool) {
@@ -137,6 +238,10 @@ impl AddressSuggestions {
 
     pub(crate) fn len(&self) -> usize {
         self.matches.len()
+    }
+
+    pub(crate) fn is_loading(&self) -> bool {
+        self.pending.is_some() && !self.input.ends_with(['\\', '/'])
     }
 
     pub(crate) fn get(&self, row: usize) -> &Candidate {

@@ -1,4 +1,4 @@
-use crate::app::ImageViewerApp;
+use crate::app::{address_suggestions::SuggestionSource, ImageViewerApp};
 use crate::ui::address_bar;
 use eframe::egui;
 use rust_i18n::t;
@@ -90,9 +90,13 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                     focus_request: &mut app.address_bar_focus_request,
                     recent_paths: &recent_paths_displayed,
                     suggestions: &mut app.address_suggestions,
-                    current_items: (!app.is_loading_folder && app.folder_load_error.is_none())
-                        .then_some(&app.all_items),
-                    show_hidden: app.show_hidden_files,
+                    source: SuggestionSource {
+                        current_items: (!app.is_loading_folder && app.folder_load_error.is_none())
+                            .then_some(&app.all_items),
+                        items_revision: app.items_revision,
+                        directory_changes: &app.directory_dirty_registry,
+                        show_hidden: app.show_hidden_files,
+                    },
                 },
                 &mut app.search_query,
                 app.local_search_include_subfolders,
