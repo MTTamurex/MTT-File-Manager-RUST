@@ -107,12 +107,6 @@ pub(crate) fn refresh_item(app: &ImageViewerApp) -> ContextMenuItem {
 
 pub(super) fn folder_items(app: &ImageViewerApp) -> Vec<ContextMenuItem> {
     vec![
-        ContextMenuItem::new(-405, t!("context_menu.open_cmd"))
-            .with_command("open_cmd")
-            .with_svg_icon("terminal"),
-        ContextMenuItem::new(-406, t!("context_menu.open_cmd_admin"))
-            .with_command("open_cmd_admin")
-            .with_svg_icon("terminal"),
         ContextMenuItem::separator(),
         ContextMenuItem::new(-407, t!("context_menu.properties"))
             .with_command("folder_properties")

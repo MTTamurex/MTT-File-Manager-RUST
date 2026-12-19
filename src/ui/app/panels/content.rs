@@ -728,7 +728,7 @@ fn render_physical_panel_content(
     panel: ActivePanel,
     content_rect: egui::Rect,
     clip_rect: egui::Rect,
-) {
+) -> Option<super::folder_error::Back> {
     let panel_id = physical_panel_ui_id(ui.id(), panel);
     crate::ui::new_tab_request::set_render_panel(
         ui.ctx(),
@@ -737,14 +737,15 @@ fn render_physical_panel_content(
             && app.renaming_state.is_none()
             && !app.file_panel_input_blocked_by_drag_move_confirmation(),
     );
-    ui.scope_builder(
+    let response = ui.scope_builder(
         egui::UiBuilder::new().id(panel_id).max_rect(content_rect),
         |ui| {
             ui.set_clip_rect(content_rect.intersect(clip_rect));
-            render_single_panel_content(app, ui);
+            render_single_panel_content(app, ui)
         },
     );
     crate::ui::new_tab_request::set_render_panel(ui.ctx(), panel, false);
+    response.inner
 }
 
 pub(super) fn render_central_panel_layout(app: &mut ImageViewerApp, root_ui: &mut egui::Ui) {
@@ -767,7 +768,11 @@ pub(super) fn render_central_panel_layout(app: &mut ImageViewerApp, root_ui: &mu
             } else {
                 let panel = app.dual_panel_active;
                 let content_rect = ui.available_rect_before_wrap().intersect(ui.clip_rect());
-                render_physical_panel_content(app, ui, panel, content_rect, ui.clip_rect());
+                if render_physical_panel_content(app, ui, panel, content_rect, ui.clip_rect())
+                    .is_some()
+                {
+                    app.go_back();
+                }
             }
         });
 }
@@ -1109,7 +1114,9 @@ fn render_dual_panel(app: &mut ImageViewerApp, ui: &mut egui::Ui) {
     // Keep each physical panel's egui identity stable when switching between
     // dual and single layouts so its visual scroll state survives the transition.
     let central_clip = ui.clip_rect().intersect(total_rect);
-    render_physical_panel_content(app, ui, active, active_content_rect, central_clip);
+    let mut back_from =
+        render_physical_panel_content(app, ui, active, active_content_rect, central_clip)
+            .map(|_| active);
 
     // ── Render INACTIVE panel content with unique ID scope ──
     app.with_inactive_panel(|app_with_inactive| {
@@ -1118,13 +1125,17 @@ fn render_dual_panel(app: &mut ImageViewerApp, ui: &mut egui::Ui) {
         app_with_inactive.suppress_file_panel_keyboard = true;
         app_with_inactive.drag_drop_cross_panel_context = true;
 
-        render_physical_panel_content(
+        if render_physical_panel_content(
             app_with_inactive,
             ui,
             active.other(),
             inactive_content_rect,
             central_clip,
-        );
+        )
+        .is_some()
+        {
+            back_from = Some(active.other());
+        }
         app_with_inactive.drag_drop_cross_panel_context = false;
         app_with_inactive.suppress_file_panel_keyboard = false;
     });
@@ -1152,8 +1163,14 @@ fn render_dual_panel(app: &mut ImageViewerApp, ui: &mut egui::Ui) {
             ActivePanel::Left => right_tab_strip_rect,
             ActivePanel::Right => left_tab_strip_rect,
         };
-        if panel_focus::clicked_in_panel(ui, inactive_content_rect, inactive_tab_strip) {
+        if back_from == Some(active.other())
+            || panel_focus::clicked_in_panel(ui, inactive_content_rect, inactive_tab_strip)
+        {
             app.dual_panel_switch_active();
+        }
+        // History navigation syncs the active tab. Never run it inside the temporary pane swap.
+        if back_from == Some(app.dual_panel_active) && app.can_go_back() {
+            app.go_back();
         }
     }
 
@@ -1185,7 +1202,10 @@ fn render_dual_panel(app: &mut ImageViewerApp, ui: &mut egui::Ui) {
 
 /// Render a single panel's content (loading / empty / grid or list view).
 /// Extracted so it can be used by both single and dual panel modes.
-fn render_single_panel_content(app: &mut ImageViewerApp, ui: &mut egui::Ui) {
+fn render_single_panel_content(
+    app: &mut ImageViewerApp,
+    ui: &mut egui::Ui,
+) -> Option<super::folder_error::Back> {
     use crate::domain::file_entry::ViewMode;
 
     let file_panel_input_blocked = app.file_panel_input_blocked_by_drag_move_confirmation();
@@ -1222,7 +1242,7 @@ fn render_single_panel_content(app: &mut ImageViewerApp, ui: &mut egui::Ui) {
             }
         }
     } else if app.folder_load_error.is_some() {
-        super::folder_error::render(app, ui);
+        return super::folder_error::render(app, ui);
     } else if app.items.is_empty() && !matches!(app.view_mode, ViewMode::Miller | ViewMode::List) {
         let response = ui
             .centered_and_justified(|ui| {
@@ -1321,6 +1341,7 @@ fn render_single_panel_content(app: &mut ImageViewerApp, ui: &mut egui::Ui) {
             });
         }
     }
+    None
 }
 
 #[cfg(test)]

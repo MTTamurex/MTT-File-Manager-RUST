@@ -37,6 +37,8 @@ pub struct ContextMenuItem {
     pub id: i32,
     /// Display text (mnemonics like & already removed)
     pub text: String,
+    /// Full label for assistive technology and when the Windows elevation shield is unavailable.
+    pub elevation_label: Option<String>,
     /// 16x16 icon texture
     pub icon: Option<egui::TextureHandle>,
     /// Submenu items (for expandable menus like 7-Zip, WinRAR)
@@ -74,6 +76,7 @@ impl Default for ContextMenuItem {
         Self {
             id: 0,
             text: String::new(),
+            elevation_label: None,
             icon: None,
             sub_items: Vec::new(),
             is_separator: false,
@@ -120,6 +123,12 @@ impl ContextMenuItem {
             is_enabled: true,
             ..Default::default()
         }
+    }
+
+    /// Mark an elevated action with the Windows shield after its regular label.
+    pub fn with_elevation_label(mut self, label: impl Into<String>) -> Self {
+        self.elevation_label = Some(label.into());
+        self
     }
 
     /// Builder: add keyboard shortcut

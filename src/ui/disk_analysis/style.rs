@@ -97,6 +97,7 @@ enum Kind {
     Outlined,
     /// Accent-filled main action of a region (Find duplicates).
     Primary,
+    Destructive,
 }
 
 /// Button of the analyzer's toolbars: optional icon followed by a label, at
@@ -112,6 +113,7 @@ pub(super) struct ActionButton<'a> {
     selected: Option<bool>,
     badge: bool,
     height: f32,
+    max_width: f32,
 }
 
 impl<'a> ActionButton<'a> {
@@ -125,6 +127,7 @@ impl<'a> ActionButton<'a> {
             selected: None,
             badge: false,
             height: CONTROL_HEIGHT,
+            max_width: f32::INFINITY,
         }
     }
 
@@ -149,6 +152,17 @@ impl<'a> ActionButton<'a> {
         self
     }
 
+    pub(super) fn destructive(mut self) -> Self {
+        self.kind = Kind::Destructive;
+        self
+    }
+
+    /// Wrap long localized actions inside a narrow comparison column.
+    pub(super) fn max_width(mut self, width: f32) -> Self {
+        self.max_width = width;
+        self
+    }
+
     pub(super) fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
@@ -166,21 +180,43 @@ impl<'a> ActionButton<'a> {
         self
     }
 
+    fn padding(&self) -> f32 {
+        BUTTON_PAD_X * 2.0 + self.icon.map_or(0.0, |_| ICON_SIZE + BUTTON_GAP)
+    }
+
+    fn galley(&self, ui: &egui::Ui) -> Arc<egui::Galley> {
+        ui.painter().layout(
+            self.label.to_owned(),
+            egui::FontId::proportional(BODY_SIZE),
+            Color32::PLACEHOLDER,
+            (self.max_width - self.padding()).max(1.0),
+        )
+    }
+
+    pub(super) fn width(&self, ui: &egui::Ui) -> f32 {
+        self.padding() + self.galley(ui).size().x
+    }
+
     pub(super) fn show(self, ui: &mut egui::Ui) -> egui::Response {
+        self.show_inner(ui, None)
+    }
+
+    /// Match another button's width, wrapping the label when necessary.
+    pub(super) fn show_at_width(self, ui: &mut egui::Ui, width: f32) -> egui::Response {
+        self.max_width(width).show_inner(ui, Some(width))
+    }
+
+    fn show_inner(self, ui: &mut egui::Ui, width: Option<f32>) -> egui::Response {
         let colors = colors(ui.ctx());
-        let font = egui::FontId::proportional(BODY_SIZE);
-        // Placeholder colour: the state-dependent colour is chosen when painting.
-        let galley = ui
-            .painter()
-            .layout_no_wrap(self.label.to_owned(), font, Color32::PLACEHOLDER);
-        let icon_w = self.icon.map_or(0.0, |_| ICON_SIZE + BUTTON_GAP);
-        let width = BUTTON_PAD_X * 2.0 + icon_w + galley.size().x;
+        let galley = self.galley(ui);
+        let width = width.unwrap_or_else(|| self.padding() + galley.size().x);
+        let height = self.height.max(galley.size().y + 8.0);
         let sense = if self.enabled {
             Sense::click()
         } else {
             Sense::hover()
         };
-        let (rect, mut response) = ui.allocate_exact_size(egui::vec2(width, self.height), sense);
+        let (rect, mut response) = ui.allocate_exact_size(egui::vec2(width, height), sense);
         if self.enabled {
             response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
         }
@@ -229,7 +265,14 @@ impl<'a> ActionButton<'a> {
                 Stroke::new(1.0, colors.accent),
                 colors.text,
             ),
-            Kind::Outlined => {
+            Kind::Destructive if self.enabled => {
+                let active = pressed || hovered;
+                let ink = super::mix(colors.error, colors.text, 0.36);
+                let fill = super::mix(colors.card, colors.error, if active { 0.16 } else { 0.08 });
+                let border = super::mix(colors.card_border, ink, if active { 0.8 } else { 0.45 });
+                (fill, Stroke::new(1.0, border), ink)
+            }
+            Kind::Outlined | Kind::Destructive => {
                 let fill = if pressed || hovered {
                     colors.control_hover
                 } else {

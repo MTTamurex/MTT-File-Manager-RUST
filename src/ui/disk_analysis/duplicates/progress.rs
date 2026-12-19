@@ -60,20 +60,15 @@ pub(super) fn render_progress(
         skipped_by_limit: progress.skipped_by_limit,
         ..Default::default()
     };
-    egui::ScrollArea::vertical()
-        .id_salt("duplicate_live_details")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            details::render(
-                ui,
-                &stats,
-                progress.current_idx.map(|idx| (model.as_ref(), idx)),
-                matches!(
-                    state.duplicates.phase,
-                    DuplicatePhase::Hashing | DuplicatePhase::Finalizing
-                ),
-            );
-        });
+    details::render(
+        ui,
+        &stats,
+        progress.current_idx.map(|idx| (model.as_ref(), idx)),
+        matches!(
+            state.duplicates.phase,
+            DuplicatePhase::Hashing | DuplicatePhase::Finalizing
+        ),
+    );
 }
 
 #[cfg(test)]

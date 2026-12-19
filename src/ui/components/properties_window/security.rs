@@ -6,9 +6,9 @@ use crate::app::properties::model::{Load, WindowModel};
 use crate::infrastructure::windows::file_properties::security::sheet::SheetButton;
 use crate::infrastructure::windows::file_properties::security::{Access, Permission};
 use crate::infrastructure::windows::file_properties::PropertiesTarget;
+use crate::ui::icon_loader::elevation_shield;
 use eframe::egui;
 use rust_i18n::t;
-use std::sync::OnceLock;
 
 pub fn show(ui: &mut egui::Ui, model: &mut WindowModel, intents: &mut Vec<Intent>) {
     let info = match &model.security {
@@ -68,7 +68,9 @@ pub fn show(ui: &mut egui::Ui, model: &mut WindowModel, intents: &mut Vec<Intent
         ui.label(t!("properties.edit_hint"));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // Windows' shield when changing them asks for administrator rights.
-            let shield = (!info.can_change).then(|| shield(ui.ctx())).flatten();
+            let shield = (!info.can_change)
+                .then(|| elevation_shield(ui.ctx()))
+                .flatten();
             let edit = match &shield {
                 Some(shield) => egui::Button::image_and_text(
                     egui::Image::new(shield).fit_to_exact_size(egui::vec2(16.0, 16.0)),
@@ -144,20 +146,4 @@ fn row_label(permission: Permission) -> String {
         Permission::Special => t!("properties.right_special"),
     }
     .to_string()
-}
-
-/// Windows' shield icon, read once and kept as a texture.
-fn shield(ctx: &egui::Context) -> Option<egui::TextureHandle> {
-    static PIXELS: OnceLock<Option<(Vec<u8>, u32, u32)>> = OnceLock::new();
-    let id = egui::Id::new("properties_shield");
-    if let Some(texture) = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id)) {
-        return Some(texture);
-    }
-    let (rgba, width, height) = PIXELS
-        .get_or_init(|| crate::infrastructure::windows::icons::extract_shield_icon().ok())
-        .as_ref()?;
-    let image = egui::ColorImage::from_rgba_unmultiplied([*width as usize, *height as usize], rgba);
-    let texture = ctx.load_texture("properties_shield", image, egui::TextureOptions::LINEAR);
-    ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
-    Some(texture)
 }

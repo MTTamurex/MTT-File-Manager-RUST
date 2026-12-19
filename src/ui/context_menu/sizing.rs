@@ -1,5 +1,5 @@
 use super::{
-    egui, truncated_label, ContextMenuItem, ICON_TEXT_GAP, ITEM_ICON_SIZE, ITEM_TEXT_FONT_SIZE,
+    egui, label, ContextMenuItem, ICON_TEXT_GAP, ITEM_ICON_SIZE, ITEM_TEXT_FONT_SIZE,
     MENU_MAX_WIDTH, SHORTCUT_TEXT_FONT_SIZE,
 };
 
@@ -28,7 +28,8 @@ pub(super) fn items_width(ctx: &egui::Context, items: &[&ContextMenuItem]) -> f3
         .iter()
         .filter(|item| !item.is_separator)
         .map(|item| {
-            let label = truncated_label(&item.text);
+            let (text, shield) = label::text_and_shield(ctx, item);
+            let shield_width = shield.map_or(0.0, |_| label::SHIELD_GAP + ITEM_ICON_SIZE);
             let trailing = if !item.sub_items.is_empty() || item.has_pending_submenu {
                 24.0
             } else {
@@ -38,7 +39,8 @@ pub(super) fn items_width(ctx: &egui::Context, items: &[&ContextMenuItem]) -> f3
             };
             10.0 + ITEM_ICON_SIZE
                 + ICON_TEXT_GAP
-                + measure_text(ctx, &label, ITEM_TEXT_FONT_SIZE)
+                + measure_text(ctx, &text, ITEM_TEXT_FONT_SIZE)
+                + shield_width
                 + trailing
                 + 10.0
         })

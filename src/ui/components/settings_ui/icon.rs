@@ -142,13 +142,26 @@ pub fn paint_icon(
     ) {
         return;
     }
-    painter.text(
-        center,
-        egui::Align2::CENTER_CENTER,
-        icon.glyph(),
-        egui::FontId::new(size, egui::FontFamily::Name("icons".into())),
-        color,
-    );
+    icon.paint_fallback(painter, center, size, color);
+}
+
+impl SettingsIcon {
+    /// For callers that have already resolved the pack for their own icon area.
+    pub(crate) fn paint_fallback(
+        self,
+        painter: &egui::Painter,
+        center: egui::Pos2,
+        size: f32,
+        color: egui::Color32,
+    ) {
+        painter.text(
+            center,
+            egui::Align2::CENTER_CENTER,
+            self.glyph(),
+            egui::FontId::new(size, egui::FontFamily::Name("icons".into())),
+            color,
+        );
+    }
 }
 
 /// Rounded square with a tinted icon, shown at the start of a setting row.

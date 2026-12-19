@@ -1,4 +1,21 @@
 use super::*;
+use std::sync::OnceLock;
+
+/// Windows' elevation shield, extracted once and cached per egui context.
+pub(crate) fn elevation_shield(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    static PIXELS: OnceLock<Option<(Vec<u8>, u32, u32)>> = OnceLock::new();
+    let id = egui::Id::new("elevation_shield");
+    if let Some(texture) = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id)) {
+        return Some(texture);
+    }
+    let (rgba, width, height) = PIXELS
+        .get_or_init(|| windows::icons::extract_shield_icon().ok())
+        .as_ref()?;
+    let image = egui::ColorImage::from_rgba_unmultiplied([*width as usize, *height as usize], rgba);
+    let texture = ctx.load_texture("elevation_shield", image, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
+    Some(texture)
+}
 
 impl IconLoader {
     /// Ensures the computer icon texture is loaded and returns it.

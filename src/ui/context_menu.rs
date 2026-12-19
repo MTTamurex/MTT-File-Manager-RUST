@@ -7,6 +7,7 @@ use std::cell::RefCell;
 pub use crate::application::context_menu::{ContextMenuItem, ContextMenuState};
 use crate::ui::svg_icons::SvgIconManager;
 
+mod label;
 mod layering;
 mod sizing;
 mod viewport;
@@ -90,18 +91,6 @@ fn menu_chrome(ctx: &egui::Context) -> (egui::Color32, egui::Stroke) {
             egui::Color32::from_rgb(248, 248, 248),
             egui::Stroke::new(1.0, egui::Color32::from_gray(224)),
         )
-    }
-}
-
-/// Truncates long item labels (like drive paths in "Send to") with an
-/// ellipsis, exactly as they are painted. Single source of truth shared with
-/// the width measurement in `sizing` so measured width always matches what is
-/// drawn.
-pub(super) fn truncated_label(text: &str) -> String {
-    if text.chars().count() > 45 {
-        format!("{}…", text.chars().take(43).collect::<String>())
-    } else {
-        text.to_owned()
     }
 }
 
@@ -608,15 +597,11 @@ fn render_single_item(
         }
     }
 
-    // Text with ellipsis truncation to prevent overflow
-    let text_x = icon_rect.right() + ICON_TEXT_GAP;
-    let display_text = truncated_label(&item.text);
-
-    ui.painter().text(
-        egui::pos2(text_x, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        &display_text,
-        egui::FontId::proportional(ITEM_TEXT_FONT_SIZE),
+    label::paint(
+        ui,
+        item,
+        &response,
+        egui::pos2(icon_rect.right() + ICON_TEXT_GAP, rect.center().y),
         text_color,
     );
 

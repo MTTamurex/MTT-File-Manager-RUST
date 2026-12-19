@@ -5,11 +5,9 @@
 //! in the comparison view, with validation and native Windows confirmations.
 
 use super::style::{self, ActionButton};
-use super::{
-    analyzer_text_color, attach_row_menu, largest_items::weak_text, paint_cell, ROW_HEIGHT,
-};
+use super::{attach_row_menu, paint_cell, HEADER_ROW_H, ROW_HEIGHT, TABLE_FONT_SIZE};
 use crate::app::disk_analysis_duplicates::{DuplicatePhase, DuplicateReadMode, DuplicateReport};
-use crate::app::disk_analysis_model::DiskAnalysisModel;
+use crate::app::disk_analysis_model::{AnalysisNode, DiskAnalysisModel, FileCategory};
 use crate::app::disk_analysis_state::DiskAnalysisState;
 use crate::infrastructure::windows::formatting::format_size;
 use crate::ui::components::settings_ui::{self, SettingsIcon};
@@ -18,8 +16,15 @@ use rust_i18n::t;
 use std::sync::Arc;
 
 mod details;
+mod groups;
+mod input;
+mod members;
 mod progress;
 mod review;
+mod summary;
+#[cfg(test)]
+mod tests;
+use input::{activated, option_chosen, pointer_inside, reveal_focus};
 use progress::{phase_label, render_progress};
 
 pub fn render(state: &mut DiskAnalysisState, ui: &mut egui::Ui) {
@@ -30,20 +35,98 @@ pub fn render(state: &mut DiskAnalysisState, ui: &mut egui::Ui) {
         return;
     };
 
-    render_controls(state, ui, &model);
+    // Leave room for a full group header. Localized controls and validation
+    // messages can take several lines, so measure the actual toolbar.
+    let controls_id = ui.make_persistent_id("duplicate_controls");
+    let height_id = controls_id.with(state.duplicates.is_running());
+    let max_fixed =
+        ui.available_height() - ui.spacing().item_spacing.y - 2.0 * style::COMPACT_HEIGHT;
+    let height = ui
+        .data(|d| d.get_temp::<f32>(height_id))
+        .unwrap_or(2.0 * style::COMPACT_HEIGHT);
+    let scroll_controls = height > max_fixed;
+    let controls = |state: &mut DiskAnalysisState, ui: &mut egui::Ui| {
+        // Keep input focus when the controls move into or out of the scroll area.
+        let response = ui
+            .scope_builder(egui::UiBuilder::new().id(controls_id), |ui| {
+                render_controls(state, ui, &model);
+            })
+            .response;
+        let measured = response.rect.height();
+        ui.data_mut(|d| d.insert_temp(height_id, measured));
+        if (measured > max_fixed) != scroll_controls {
+            ui.ctx()
+                .request_discard("duplicate search toolbar changed height");
+        }
+    };
+    if !scroll_controls {
+        controls(state, ui);
+    }
+    let scroll_id = if state.duplicates.is_running() {
+        "duplicate_live_details"
+    } else if state.duplicates.report.is_some() {
+        "disk_analysis_dup_report_scroll"
+    } else {
+        "duplicate_idle"
+    };
+    let mut scroll = egui::ScrollArea::vertical()
+        .id_salt(scroll_id)
+        .min_scrolled_height(0.0)
+        .auto_shrink([false, false]);
+    // A new search must show its summary and coverage warnings even if the
+    // previous list was scrolled to the bottom.
+    let last = ui.make_persistent_id("duplicate_scroll_view");
+    let changed = ui.data_mut(|d| {
+        let previous = d.get_temp_mut_or_default::<&'static str>(last);
+        std::mem::replace(previous, scroll_id) != scroll_id
+    });
+    if changed {
+        scroll = scroll.vertical_scroll_offset(0.0);
+    }
+    scroll.show(ui, |ui| {
+        if scroll_controls {
+            controls(state, ui);
+        }
+        render_results(state, ui, &model);
+    });
+}
 
+fn render_results(
+    state: &mut DiskAnalysisState,
+    ui: &mut egui::Ui,
+    model: &Arc<DiskAnalysisModel>,
+) {
     if state.duplicates.is_running() {
-        ui.add_space(8.0);
-        render_progress(state, ui, &model);
+        ui.add_space(4.0);
+        render_progress(state, ui, model);
         return;
     }
 
     match state.duplicates.report.clone() {
         Some(report) => {
             state.duplicates.review.bind_report(&report);
-            ui.add_space(8.0);
-            render_report(state, ui, &model, &report);
-            review::render(state, ui, &model, &report);
+            ui.spacing_mut().item_spacing.y = 6.0;
+            summary::render(ui, &report);
+            let stats = &report.stats;
+            details::warnings(
+                ui,
+                stats.inaccessible,
+                stats.changed_during_read,
+                stats.skipped_unavailable,
+            );
+            let compare = if report.groups.is_empty() {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new(t!("disk_analysis.dup_none"))
+                            .color(style::colors(ui.ctx()).secondary),
+                    );
+                });
+                None
+            } else {
+                groups::render(state, ui, model, &report)
+            };
+            review::render(state, ui, model, &report, compare);
         }
         None => render_no_report(state, ui),
     }
@@ -59,7 +142,12 @@ fn render_no_report(state: &DiskAnalysisState, ui: &mut egui::Ui) {
     style::hline(ui.painter(), rect.x_range(), rect.center().y, ui.ctx());
     ui.add_space(16.0);
     ui.vertical_centered(|ui| {
-        style::inline_icon(ui, SettingsIcon::Copy, 20.0, colors.secondary);
+        let (icon, tint) = match state.duplicates.phase {
+            DuplicatePhase::Failed => (SettingsIcon::Warning, colors.error),
+            DuplicatePhase::Cancelled => (SettingsIcon::Info, colors.secondary),
+            _ => (SettingsIcon::Copy, colors.secondary),
+        };
+        style::inline_icon(ui, icon, 20.0, tint);
         ui.add_space(4.0);
         if state.duplicates.phase == DuplicatePhase::Idle {
             ui.label(
@@ -81,12 +169,11 @@ fn render_controls(
     if state.duplicates.is_running() {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            if ActionButton::new(&t!("disk_analysis.dup_cancel"))
+            let cancel = ActionButton::new(&t!("disk_analysis.dup_cancel"))
                 .icon(SettingsIcon::Close)
                 .compact()
-                .show(ui)
-                .clicked()
-            {
+                .show(ui);
+            if activated(&cancel) {
                 state.duplicates.cancel();
                 ui.ctx().request_repaint();
             }
@@ -104,14 +191,13 @@ fn render_controls(
             // Capture drive/model/subtree at start time (plan section 7).
             let valid_min_size = state.duplicates.min_size().is_some();
             let root = state.current_root().unwrap_or(model.root);
-            if ActionButton::new(&t!("disk_analysis.dup_start"))
+            let start = ActionButton::new(&t!("disk_analysis.dup_start"))
                 .icon(SettingsIcon::Search)
                 .primary()
                 .compact()
                 .enabled(valid_min_size)
-                .show(ui)
-                .clicked()
-            {
+                .show(ui);
+            if activated(&start) {
                 state.duplicates.start(model.clone(), root);
                 ui.ctx().request_repaint();
             }
@@ -151,19 +237,24 @@ fn read_mode_control(state: &mut DiskAnalysisState, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         control_label(ui, &t!("disk_analysis.dup_read_mode"));
-        egui::ComboBox::from_id_salt("duplicate_read_mode")
+        let salt = "duplicate_read_mode";
+        let id = ui.make_persistent_id(egui::IdSalt::new(salt));
+        let response = egui::ComboBox::from_id_salt(salt)
             .selected_text(read_mode_label(state.duplicates.read_mode))
             .show_ui(ui, |ui| {
                 for mode in [DuplicateReadMode::Conservative, DuplicateReadMode::Parallel] {
-                    ui.selectable_value(
-                        &mut state.duplicates.read_mode,
-                        mode,
+                    let option = ui.selectable_label(
+                        state.duplicates.read_mode == mode,
                         read_mode_label(mode),
                     );
+                    if option_chosen(ui, &option, id) {
+                        state.duplicates.read_mode = mode;
+                    }
                 }
             })
             .response
             .on_hover_text(t!("disk_analysis.dup_read_hint").to_string());
+        reveal_focus(&response);
     });
 }
 
@@ -193,6 +284,7 @@ fn min_size_control(state: &mut DiskAnalysisState, ui: &mut egui::Ui) {
                 })
                 .vertical_align(egui::Align::Center),
         );
+        reveal_focus(&response);
         let pos = egui::pos2(
             response.rect.right() - 8.0 - unit_galley.size().x,
             response.rect.center().y - unit_galley.size().y / 2.0,
@@ -201,140 +293,37 @@ fn min_size_control(state: &mut DiskAnalysisState, ui: &mut egui::Ui) {
     });
 }
 
-fn render_report(
-    state: &mut DiskAnalysisState,
-    ui: &mut egui::Ui,
-    model: &Arc<DiskAnalysisModel>,
-    report: &Arc<DuplicateReport>,
-) {
-    let stats = report.stats;
-    ui.horizontal_wrapped(|ui| {
-        ui.label(
-            egui::RichText::new(
-                t!(
-                    "disk_analysis.dup_summary",
-                    groups = report.groups.len(),
-                    recoverable = format_size(report.total_recoverable)
-                )
-                .to_string(),
-            )
-            .strong(),
-        );
-    });
-    details::warnings(
-        ui,
-        stats.inaccessible,
-        stats.changed_during_read,
-        stats.skipped_unavailable,
-    );
-
-    egui::ScrollArea::vertical()
-        .id_salt("disk_analysis_dup_report_scroll")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            details::render(ui, &stats, None, true);
-            if report.groups.is_empty() {
-                ui.label(t!("disk_analysis.dup_none").to_string());
-                return;
-            }
-            for (group_idx, group) in report.groups.iter().enumerate() {
-                let header_id = egui::Id::new("dup_group")
-                    .with(group.logical_size)
-                    .with(group.members.first().map(|m| m.idx).unwrap_or(0));
-                let header = format!(
-                    "{} \u{00D7} {} \u{2014} +{}{}",
-                    group.members.len(),
-                    format_size(group.logical_size),
-                    format_size(group.recoverable),
-                    if group.has_hardlinks {
-                        " \u{1F517}"
-                    } else {
-                        ""
-                    },
-                );
-                egui::CollapsingHeader::new(egui::RichText::new(header).strong())
-                    .id_salt(header_id)
-                    .icon(crate::ui::disclosure::collapsing_icon)
-                    .show(ui, |ui| {
-                        if ActionButton::new(&t!("disk_analysis.dup_compare"))
-                            .compact()
-                            .show(ui)
-                            .clicked()
-                            && state.duplicates.review.open_group(report, group_idx)
-                        {
-                            review::center_on_open(ui.ctx());
-                        }
-                        let total_w = ui.available_width();
-                        for member in &group.members {
-                            let resp = ui.allocate_response(
-                                egui::vec2(total_w, ROW_HEIGHT),
-                                egui::Sense::click(),
-                            );
-                            if resp.hovered() {
-                                ui.painter().rect_filled(
-                                    resp.rect,
-                                    4.0,
-                                    settings_ui::hover_fill(ui.ctx()),
-                                );
-                            }
-                            paint_member_row(
-                                ui.painter(),
-                                resp.rect,
-                                model,
-                                member.idx,
-                                total_w,
-                                analyzer_text_color(ui),
-                                weak_text(ui),
-                            );
-                            if resp.clicked() {
-                                // Selecting a member highlights it in the treemap.
-                                let idx = member.idx;
-                                if model.nodes[idx as usize].is_dir {
-                                    state.navigate_to(idx);
-                                } else {
-                                    state.reveal_file(idx);
-                                }
-                            }
-                            attach_row_menu(state, ui, &resp, member.idx, true);
-                        }
-                    });
-            }
-        });
-}
-
-/// Member row inside a group: path + allocated size (physical footprint).
-#[allow(clippy::too_many_arguments)]
-fn paint_member_row(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    model: &Arc<DiskAnalysisModel>,
-    idx: u32,
-    total_w: f32,
-    text_color: egui::Color32,
-    weak: egui::Color32,
-) {
-    let node = &model.nodes[idx as usize];
-    let mut x = rect.left();
-    let name_w = (total_w * 0.35).clamp(140.0, 320.0);
-    let alloc_w = 90.0;
-
-    paint_cell(painter, rect, &mut x, name_w, &node.name, false, text_color);
-    paint_cell(
-        painter,
-        rect,
-        &mut x,
-        total_w - name_w - alloc_w,
-        &model.path_of(idx),
+/// Resolve from the file name and the scanned category only. Native shell
+/// lookups could touch unavailable files or start new background work.
+fn file_icon(painter: &egui::Painter, center: egui::Pos2, size: f32, node: &AnalysisNode) {
+    if let Some(texture) = crate::ui::icon_pack::file_texture(
+        painter.ctx(),
+        std::path::Path::new(&node.name),
         false,
-        weak,
-    );
-    paint_cell(
-        painter,
-        rect,
-        &mut x,
-        alloc_w,
-        &format_size(node.allocated_size),
-        true,
-        weak,
-    );
+        crate::domain::file_entry::IconSize::Small,
+    ) {
+        painter.image(
+            texture.id(),
+            egui::Rect::from_center_size(center, egui::Vec2::splat(size)),
+            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+            egui::Color32::WHITE,
+        );
+    } else {
+        let icon = match node.category {
+            FileCategory::Video => SettingsIcon::Video,
+            FileCategory::Images => SettingsIcon::Image,
+            FileCategory::Audio => SettingsIcon::Audio,
+            FileCategory::Archives => SettingsIcon::Archive,
+            FileCategory::Code => SettingsIcon::Code,
+            FileCategory::Documents => SettingsIcon::Document,
+            FileCategory::System => SettingsIcon::Application,
+            FileCategory::Other => SettingsIcon::File,
+        };
+        icon.paint_fallback(
+            painter,
+            center,
+            size,
+            style::colors(painter.ctx()).secondary,
+        );
+    }
 }

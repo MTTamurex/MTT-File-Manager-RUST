@@ -26,6 +26,7 @@ pub(crate) use folder_navigation_icons::uses_native_icon;
 mod network_location_icons;
 mod refresh_fingerprint;
 mod special_icons;
+pub(crate) use special_icons::elevation_shield;
 #[cfg(test)]
 mod test_support;
 

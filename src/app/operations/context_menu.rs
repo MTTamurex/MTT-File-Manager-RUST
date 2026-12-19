@@ -8,6 +8,7 @@ mod grouping;
 mod local_open;
 mod new_submenu;
 mod open_with;
+mod terminals;
 
 use crate::app::state::ImageViewerApp;
 use crate::domain::network_path::{is_network_location_root, unc_server_name};
@@ -848,16 +849,7 @@ impl ImageViewerApp {
                 ));
             }
             items.push(ContextMenuItem::separator());
-            items.push(
-                ContextMenuItem::new(-80, t!("context_menu.open_terminal"))
-                    .with_svg_icon("terminal")
-                    .enabled(!is_server_background),
-            );
-            items.push(
-                ContextMenuItem::new(-81, t!("context_menu.open_terminal_admin"))
-                    .with_svg_icon("terminal")
-                    .enabled(!is_server_background),
-            );
+            items.extend(terminals::terminal(!is_server_background));
             // Empty area of a drive root that hosts cleanup roots.
             if operation_location.parent().is_none()
                 && Self::drive_has_cleanup_roots(operation_location)
@@ -867,6 +859,7 @@ impl ImageViewerApp {
                 );
             }
             if can_create_folder {
+                items.extend(terminals::command_prompt());
                 items.extend(background::folder_items(self));
             }
         } else {
@@ -909,14 +902,7 @@ impl ImageViewerApp {
                     ..Default::default()
                 });
             }
-            items.push(
-                ContextMenuItem::new(-80, t!("context_menu.open_terminal"))
-                    .with_svg_icon("terminal"),
-            );
-            items.push(
-                ContextMenuItem::new(-81, t!("context_menu.open_terminal_admin"))
-                    .with_svg_icon("terminal"),
-            );
+            items.extend(terminals::terminal(true));
             items.push(ContextMenuItem::separator());
             items.push(
                 ContextMenuItem::new(-24, t!("context_menu.copy_path"))
@@ -1216,6 +1202,7 @@ impl ImageViewerApp {
             Some(ContextMenuItem {
                 id: item.id as i32,
                 text: item.text.clone(),
+                elevation_label: None,
                 icon,
                 sub_items,
                 is_separator: item.is_separator,
@@ -1551,6 +1538,7 @@ impl ImageViewerApp {
             ContextMenuItem {
                 id: item.id as i32,
                 text: item.text.clone(),
+                elevation_label: None,
                 icon,
                 sub_items: item
                     .sub_items
