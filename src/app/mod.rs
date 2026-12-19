@@ -6,6 +6,7 @@
 //! - `operations`: Implements business logic and operations.
 //! - State sub-modules for better organization
 
+pub mod address_suggestions;
 pub mod batch_rename;
 pub mod cache_state;
 pub mod cleanup_selection;

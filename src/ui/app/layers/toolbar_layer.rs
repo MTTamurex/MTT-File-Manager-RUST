@@ -43,7 +43,7 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
             use crate::domain::special_paths::{
                 COMPUTER_VIEW_ID, RECYCLE_BIN_VIEW_ID, TAG_VIEW_PREFIX,
             };
-            use crate::ui::toolbar::{render_toolbar, ToolbarAction};
+            use crate::ui::toolbar::{render_toolbar, AddressBar, ToolbarAction};
             let current_path_display_override =
                 app.virtual_view_display_name_for_path(&app.navigation_state.current_path);
 
@@ -83,14 +83,20 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                 &app.drive_state.cloud_roots,
                 &app.drive_state.disks,
                 current_path_display_override.as_deref(),
-                &mut app.navigation_state.path_input,
-                &mut app.is_address_editing,
-                &mut app.show_address_history_menu,
-                &mut app.address_bar_focus_request,
+                AddressBar {
+                    input: &mut app.navigation_state.path_input,
+                    editing: app.is_address_editing,
+                    show_history: &mut app.show_address_history_menu,
+                    focus_request: &mut app.address_bar_focus_request,
+                    recent_paths: &recent_paths_displayed,
+                    suggestions: &mut app.address_suggestions,
+                    current_items: (!app.is_loading_folder && app.folder_load_error.is_none())
+                        .then_some(&app.all_items),
+                    show_hidden: app.show_hidden_files,
+                },
                 &mut app.search_query,
                 app.local_search_include_subfolders,
                 app.is_item_dragging,
-                &recent_paths_displayed,
                 can_go_back,
                 can_go_forward,
                 can_go_up,
@@ -257,7 +263,19 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                         app.navigate_to(&path);
                         app.is_address_editing = false;
                     }
+                    ToolbarAction::OpenAddressSuggestion { path, is_dir } => {
+                        app.is_address_editing = false;
+                        app.navigation_state.path_input = app.navigation_state.current_path.clone();
+                        if is_dir {
+                            app.navigate_to(&path.to_string_lossy());
+                        } else {
+                            app.open_with_shell_guarded(&path);
+                        }
+                    }
                     _ => {}
+                }
+                if !app.is_address_editing {
+                    app.address_suggestions = Default::default();
                 }
             }
         });

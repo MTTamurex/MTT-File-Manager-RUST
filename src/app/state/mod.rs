@@ -642,6 +642,7 @@ pub struct ImageViewerApp {
     // NAVIGATION / ADDRESS BAR (Breadcrumbs vs Edit)
     pub is_address_editing: bool,
     pub show_address_history_menu: bool,
+    pub(crate) address_suggestions: crate::app::address_suggestions::AddressSuggestions,
 
     // SCROLL TO SELECTED (for keyboard navigation)
     pub scroll_to_selected: bool,

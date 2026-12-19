@@ -1,5 +1,10 @@
 use super::*;
+use crate::app::address_suggestions::AddressSuggestions;
+use crate::domain::file_entry::FileEntry;
 use egui::{Event, PointerButton, Pos2, RawInput, Rect, Vec2};
+use std::sync::Arc;
+
+mod suggestions;
 
 #[test]
 fn network_server_breadcrumb_preserves_the_unc_navigation_target() {
@@ -17,6 +22,8 @@ struct ToolbarTestState {
     is_editing_path: bool,
     show_address_history_menu: bool,
     address_bar_focus_request: bool,
+    suggestions: AddressSuggestions,
+    current_items: Arc<Vec<FileEntry>>,
     search_query: String,
     recent_paths: Vec<(String, String)>,
     svg_manager: SvgIconManager,
@@ -27,11 +34,13 @@ struct ToolbarTestState {
 impl Default for ToolbarTestState {
     fn default() -> Self {
         Self {
-            ctx: egui::Context::default(),
+            ctx: crate::ui::components::settings_ui::context_with_icon_font(),
             path_input: String::new(),
             is_editing_path: false,
             show_address_history_menu: false,
             address_bar_focus_request: false,
+            suggestions: AddressSuggestions::default(),
+            current_items: Arc::default(),
             search_query: String::new(),
             recent_paths: vec![("Folder".to_owned(), "C:\\Folder".to_owned())],
             svg_manager: SvgIconManager::default(),
@@ -49,6 +58,8 @@ impl ToolbarTestState {
             is_editing_path,
             show_address_history_menu,
             address_bar_focus_request,
+            suggestions,
+            current_items,
             search_query,
             recent_paths,
             svg_manager,
@@ -70,14 +81,19 @@ impl ToolbarTestState {
                     &[],
                     &[],
                     None,
-                    path_input,
-                    is_editing_path,
-                    show_address_history_menu,
-                    address_bar_focus_request,
+                    AddressBar {
+                        input: path_input,
+                        editing: *is_editing_path,
+                        show_history: show_address_history_menu,
+                        focus_request: address_bar_focus_request,
+                        recent_paths,
+                        suggestions,
+                        current_items: Some(current_items),
+                        show_hidden: false,
+                    },
                     search_query,
                     false,
                     false,
-                    recent_paths,
                     false,
                     false,
                     true,

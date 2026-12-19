@@ -6,9 +6,11 @@ use crate::ui::widgets;
 use eframe::egui;
 use rust_i18n::t;
 mod address_bar;
+mod address_popup;
 mod breadcrumb_view;
 mod breadcrumbs;
 mod navigation_buttons;
+pub use address_bar::AddressBar;
 use breadcrumbs::breadcrumb_segments;
 
 #[derive(Debug, Clone)]
@@ -36,7 +38,10 @@ pub enum ToolbarAction {
     OpenSettings,
     StartAddressEdit,
     StartAddressEditWithHistory,
-    UpdatePathInput(String),
+    OpenAddressSuggestion {
+        path: std::path::PathBuf,
+        is_dir: bool,
+    },
     CommitPathInput(String),
     CancelPathInput,
     SelectAddressHistoryPath(String),
@@ -49,14 +54,10 @@ pub fn render_toolbar(
     cloud_roots: &[crate::domain::cloud_root::CloudRoot],
     disks: &[(String, String)],
     current_path_display_override: Option<&str>,
-    path_input: &mut String,
-    is_editing_path: &mut bool,
-    show_address_history_menu: &mut bool,
-    address_bar_focus_request: &mut bool,
+    mut address: AddressBar<'_>,
     search_query: &mut String,
     search_includes_subfolders: bool,
     is_item_dragging: bool,
-    recent_paths: &[(String, String)],
     can_go_back: bool,
     can_go_forward: bool,
     can_go_up: bool,
@@ -299,155 +300,9 @@ pub fn render_toolbar(
             );
             addr_ui.set_clip_rect(addr_rect);
 
-            if *is_editing_path {
-                let show_history_close_button =
-                    *show_address_history_menu && !recent_paths.is_empty();
-                let (text_rect, close_rect) = address_bar::edit_rects(
-                    addr_rect,
-                    show_history_close_button,
-                    addr_ui.spacing().item_spacing.x,
-                );
-                let edit_response = addr_ui.put(
-                    text_rect,
-                    egui::TextEdit::singleline(path_input)
-                        .hint_text(t!("toolbar.path_placeholder"))
-                        .id_source("address_edit")
-                        .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
-                        .text_color(theme::text_color(ui.ctx()))
-                        .vertical_align(egui::Align::Center),
-                );
-                let address_text_menu = crate::ui::components::inline_rename::add_text_context_menu(
-                    &mut addr_ui,
-                    &edit_response,
-                    path_input,
-                    false,
-                );
-
-                let mut close_history_clicked = false;
-
-                if let Some(close_rect) = close_rect {
-                    let close_history_response = address_bar::render_centered_clear_button(
-                        &mut addr_ui,
-                        close_rect,
-                        "close_address_history",
-                        &t!("toolbar.close_history"),
-                    );
-
-                    if close_history_response.clicked() {
-                        *show_address_history_menu = false;
-                        close_history_clicked = true;
-                    }
-                }
-
-                if edit_response.clicked() && !recent_paths.is_empty() {
-                    *show_address_history_menu = true;
-                }
-
-                if !close_history_clicked
-                    && !address_text_menu.menu_active
-                    && (edit_response.clicked_elsewhere()
-                        || (edit_response.lost_focus()
-                            && !addr_ui.input(|i| i.key_pressed(egui::Key::Enter))))
-                {
-                    action = Some(ToolbarAction::CancelPathInput);
-                }
-
-                // Select only on explicit activation, not on subsequent cursor clicks.
-                if *address_bar_focus_request {
-                    edit_response.request_focus();
-                    let mut state =
-                        egui::TextEdit::load_state(ui.ctx(), edit_response.id).unwrap_or_default();
-                    state
-                        .cursor
-                        .set_char_range(Some(egui::text::CCursorRange::two(
-                            egui::text::CCursor::new(0),
-                            egui::text::CCursor::new(path_input.chars().count()),
-                        )));
-                    state.store(ui.ctx(), edit_response.id);
-                    ui.ctx().request_repaint();
-                    *address_bar_focus_request = false;
-                }
-
-                if close_history_clicked {
-                    edit_response.request_focus();
-                }
-
-                if addr_ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    action = Some(ToolbarAction::CommitPathInput(path_input.clone()));
-                }
-
-                if addr_ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    action = Some(ToolbarAction::CancelPathInput);
-                }
-
-                if *show_address_history_menu && !recent_paths.is_empty() {
-                    let popup_id = egui::Id::new("address_history_popup");
-                    let mut selected_path = None;
-
-                    let popup_response = egui::Area::new(popup_id)
-                        .order(egui::Order::Foreground)
-                        .fixed_pos(egui::pos2(addr_rect.left(), addr_rect.bottom() + 2.0))
-                        .show(ui.ctx(), |ui| {
-                            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                                ui.set_min_width(addr_rect.width());
-                                ui.set_max_width(addr_rect.width());
-                                ui.spacing_mut().item_spacing.y = 0.0;
-
-                                for (display, actual_path) in recent_paths {
-                                    let item_size = egui::vec2(addr_rect.width() - 8.0, 28.0);
-                                    let (item_rect, response) =
-                                        ui.allocate_exact_size(item_size, egui::Sense::click());
-                                    let visuals = ui.style().interact(&response);
-
-                                    if response.hovered() || response.highlighted() {
-                                        ui.painter().rect_filled(
-                                            item_rect,
-                                            visuals.corner_radius,
-                                            visuals.weak_bg_fill,
-                                        );
-                                    }
-
-                                    let text_rect = item_rect.shrink2(egui::vec2(8.0, 0.0));
-                                    let font_id = egui::TextStyle::Button.resolve(ui.style());
-                                    let truncated =
-                                        crate::ui::preview_panel::utils::truncate_text_to_fit(
-                                            display,
-                                            text_rect.width(),
-                                            &font_id,
-                                            ui,
-                                        );
-                                    ui.painter().text(
-                                        egui::pos2(text_rect.left(), text_rect.center().y),
-                                        egui::Align2::LEFT_CENTER,
-                                        &truncated,
-                                        font_id,
-                                        theme::text_color(ui.ctx()),
-                                    );
-
-                                    if truncated != *display {
-                                        let _ = response.clone().on_hover_text(display.clone());
-                                    }
-
-                                    if response.clicked() {
-                                        selected_path = Some(actual_path.clone());
-                                    }
-                                }
-                            });
-                        });
-
-                    if let Some(path) = selected_path {
-                        *show_address_history_menu = false;
-                        action = Some(ToolbarAction::SelectAddressHistoryPath(path));
-                    } else if ui.ctx().input(|i| i.pointer.any_pressed()) {
-                        if let Some(pointer_pos) = ui.ctx().input(|i| i.pointer.press_origin()) {
-                            let clicked_address_bar = addr_rect.contains(pointer_pos);
-                            let clicked_popup = popup_response.response.rect.contains(pointer_pos);
-
-                            if !clicked_address_bar && !clicked_popup {
-                                *show_address_history_menu = false;
-                            }
-                        }
-                    }
+            if address.editing {
+                if let Some(edit_action) = address.render(&mut addr_ui, addr_rect, current_path) {
+                    action = Some(edit_action);
                 }
             } else {
                 addr_ui.spacing_mut().item_spacing.x = 2.0;
@@ -521,7 +376,7 @@ pub fn render_toolbar(
                 Some(ToolbarAction::StartAddressEdit)
                     | Some(ToolbarAction::StartAddressEditWithHistory)
             ) {
-                *address_bar_focus_request = true;
+                *address.focus_request = true;
             }
         });
     });
