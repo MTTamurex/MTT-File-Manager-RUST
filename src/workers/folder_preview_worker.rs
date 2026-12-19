@@ -183,7 +183,7 @@ pub fn spawn_folder_preview_worker(
             // Empty DashMap — content thumbnail extraction doesn't need deletion tracking
             let empty_deletions = dashmap::DashMap::new();
             let mut last_repaint = Instant::now();
-            let mut last_ssd_state: Option<bool> = None;
+            let mut last_background_state: Option<bool> = None;
 
             while let Ok(request) = rx.recv() {
                 let FolderPreviewRequest {
@@ -235,15 +235,15 @@ pub fn spawn_folder_preview_worker(
                     continue;
                 }
 
-                let is_ssd = crate::infrastructure::io_priority::is_ssd(&path);
-                if last_ssd_state != Some(is_ssd) {
-                    let priority = if is_ssd {
-                        crate::infrastructure::io_priority::IOPriority::Prefetch
-                    } else {
+                let background_io = crate::infrastructure::io_priority::background_io_useful(&path);
+                if last_background_state != Some(background_io) {
+                    let priority = if background_io {
                         crate::infrastructure::io_priority::IOPriority::Background
+                    } else {
+                        crate::infrastructure::io_priority::IOPriority::Prefetch
                     };
                     crate::infrastructure::io_priority::set_thread_priority(priority);
-                    last_ssd_state = Some(is_ssd);
+                    last_background_state = Some(background_io);
                 }
 
                 // Skip cloud-only sync-provider folders — Shell API can block on network I/O.
@@ -369,10 +369,10 @@ pub fn spawn_folder_preview_worker(
                 }
 
                 // SLOW PATH: Custom composition (primary) → Shell API (fallback)
-                let io_priority = if is_ssd {
-                    crate::infrastructure::io_priority::IOPriority::Prefetch
-                } else {
+                let io_priority = if background_io {
                     crate::infrastructure::io_priority::IOPriority::Background
+                } else {
+                    crate::infrastructure::io_priority::IOPriority::Prefetch
                 };
 
                 // Try custom composition first; fall back to empty (back+front only) for folders

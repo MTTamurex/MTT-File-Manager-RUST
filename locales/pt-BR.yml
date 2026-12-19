@@ -1199,7 +1199,8 @@ vdrive_settings:
   remove: "Remover configuração"
   config_info: "As configurações são salvas em virtual_drive_config.json e aplicadas imediatamente"
   close: "Fechar"
-  default_label: "(padrão)"
+  auto_detected_label: "(automático: %{kind}, detectado pelo disco do cofre)"
+  auto_unknown_label: "(automático: SSD, disco do cofre não detectado)"
 secondary_toolbar:
   sidebar_mode: "Barra lateral: %{current} — clique para %{next}"
   lock_unavailable: "Bloqueio indisponível nesta vista"

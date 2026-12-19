@@ -146,7 +146,8 @@ fn deleter_count(paths: &[PathBuf]) -> usize {
     cores.min(PARALLEL_DELETERS)
 }
 
-/// A drive-letter path on a fixed local drive that reports no seek penalty.
+/// A drive-letter path on a fixed local, non-virtual drive that reports no
+/// seek penalty.
 /// The SSD probe alone answers "yes" for places it cannot probe, such as
 /// network shares, so the drive type is checked first.
 fn on_local_solid_state(path: &Path) -> bool {
@@ -158,15 +159,20 @@ fn on_local_solid_state(path: &Path) -> bool {
     let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
         return false;
     };
-    let root: Vec<u16> = format!("{}:\\", char::from(letter))
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
+    // Probes take the plain root: `\\?\X:\...` paths carry no drive letter
+    // at the start, and the profile probes would treat them as unknown.
+    let root_path = format!("{}:\\", char::from(letter));
+    let root: Vec<u16> = root_path.encode_utf16().chain(Some(0)).collect();
     // SAFETY: a NUL-terminated root path.
     let kind = unsafe {
         windows::Win32::Storage::FileSystem::GetDriveTypeW(windows::core::PCWSTR(root.as_ptr()))
     };
-    kind == DRIVE_FIXED && crate::infrastructure::io_priority::is_ssd(path)
+    // Virtual drives (Cryptomator/WinFsp) stay sequential whatever disk backs
+    // them: their user-mode driver is known to fail under parallel I/O.
+    let root_path = Path::new(&root_path);
+    kind == DRIVE_FIXED
+        && !crate::infrastructure::io_priority::is_virtual_drive_path(root_path)
+        && crate::infrastructure::io_priority::is_ssd(root_path)
 }
 
 /// Measured with the `benchmark` test on an NVMe drive, 20,000 files in 40

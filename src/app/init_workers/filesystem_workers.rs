@@ -513,11 +513,11 @@ pub(in crate::app) fn spawn_folder_size_worker(
             }
 
             // Non-NTFS fallback: local recursive scan.
-            let is_ssd = crate::infrastructure::io_priority::is_ssd(&folder_path);
-            let priority = if is_ssd {
-                crate::infrastructure::io_priority::IOPriority::Prefetch
-            } else {
+            let priority = if crate::infrastructure::io_priority::background_io_useful(&folder_path)
+            {
                 crate::infrastructure::io_priority::IOPriority::Background
+            } else {
+                crate::infrastructure::io_priority::IOPriority::Prefetch
             };
             crate::infrastructure::io_priority::set_thread_priority(priority);
 
@@ -774,12 +774,12 @@ pub(in crate::app) fn spawn_folder_size_batch_worker(
                 }
 
                 // Slow path: FindFirstFileExW parallel scan.
-                let is_ssd = crate::infrastructure::io_priority::is_ssd(&path);
-                let priority = if is_ssd {
-                    crate::infrastructure::io_priority::IOPriority::Prefetch
-                } else {
-                    crate::infrastructure::io_priority::IOPriority::Background
-                };
+                let priority =
+                    if crate::infrastructure::io_priority::background_io_useful(&path) {
+                        crate::infrastructure::io_priority::IOPriority::Background
+                    } else {
+                        crate::infrastructure::io_priority::IOPriority::Prefetch
+                    };
                 crate::infrastructure::io_priority::set_thread_priority(priority);
 
                 let walk_start = std::time::Instant::now();

@@ -72,7 +72,26 @@ pub fn try_is_ssd(path: &Path) -> Option<bool> {
     detection::try_is_ssd_cached(path)
 }
 
-/// Invalidate cache for a specific drive (useful after configuration changes).
+/// Non-blocking virtual-drive check based only on cached drive profile.
+/// Returns `None` when the drive was never profiled yet.
+pub fn try_is_virtual(path: &Path) -> Option<bool> {
+    detection::try_is_virtual_cached(path)
+}
+
+/// Worker-only: whether background I/O priority helps for this path
+/// (a local seek-penalty disk, not a virtual drive).
+pub fn background_io_useful(path: &Path) -> bool {
+    detection::background_io_useful(path)
+}
+
+/// Disk type of the physical disk behind a Cryptomator drive letter with
+/// volume label `volume_label` (`Some(true)` = SSD), or `None` when it
+/// cannot be resolved. Blocking.
+pub fn auto_detect_virtual_is_ssd(drive_letter: char, volume_label: &str) -> Option<bool> {
+    detection::auto_detect_virtual_is_ssd(drive_letter, volume_label)
+}
+
+/// Invalidate cache for a specific drive (configuration change, mount or unmount).
 pub fn invalidate_drive_cache(drive_letter: char) {
     detection::invalidate_drive_cache(drive_letter)
 }

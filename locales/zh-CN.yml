@@ -1199,7 +1199,8 @@ vdrive_settings:
   remove: "移除配置"
   config_info: "配置保存于virtual_drive_config.json，修改立即生效"
   close: "关闭"
-  default_label: "（默认）"
+  auto_detected_label: "（自动：%{kind}，根据保险库所在磁盘检测）"
+  auto_unknown_label: "（自动：SSD，未检测到保险库所在磁盘）"
 secondary_toolbar:
   sidebar_mode: "侧边栏：%{current} — 单击切换为%{next}"
   lock_unavailable: "当前视图不支持锁定"

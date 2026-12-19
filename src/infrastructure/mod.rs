@@ -9,6 +9,7 @@ pub mod cleanup_rules;
 pub mod cleanup_scan;
 pub(crate) mod command_wait;
 pub mod copy_engine;
+pub mod cryptomator_settings;
 pub mod db_utils;
 pub mod delete_engine;
 pub mod diagnostic_logger;

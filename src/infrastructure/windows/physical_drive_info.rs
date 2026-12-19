@@ -116,7 +116,7 @@ pub fn query_hardware_fields(path: &str, drive_type: DriveType) -> HardwareField
 /// Checks whether a drive letter belongs to a virtual drive (Cryptomator,
 /// Dokan, WinFsp) or has a user-configured override.
 ///
-/// Mirrors the logic in `io_priority::detection::determine_disk_type`.
+/// Mirrors the logic in `io_priority::detection::determine_profile`.
 fn is_virtual_drive(drive_letter: char) -> bool {
     use crate::infrastructure::virtual_drive_config;
 

@@ -290,7 +290,12 @@ impl ImageViewerApp {
         // Unknown drives fall back to HDD behavior to avoid UI stalls.
         let is_ssd = io_priority::try_is_ssd(Path::new(&self.navigation_state.current_path))
             .unwrap_or(false);
-        let prefetch_rows = if self.is_vulkan_backend() || is_ssd {
+        // Each extra row on a virtual drive is more file opens through its
+        // user-mode filesystem, with no seek locality to gain.
+        let is_virtual =
+            io_priority::try_is_virtual(Path::new(&self.navigation_state.current_path))
+                .unwrap_or(false);
+        let prefetch_rows = if self.is_vulkan_backend() || is_ssd || is_virtual {
             1
         } else {
             3

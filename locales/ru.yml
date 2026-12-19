@@ -1199,7 +1199,8 @@ vdrive_settings:
   remove: "Удалить конфигурацию"
   config_info: "Настройки сохраняются в virtual_drive_config.json и применяются немедленно"
   close: "Закрыть"
-  default_label: "(по умолчанию)"
+  auto_detected_label: "(автоматически: %{kind}, по диску хранилища)"
+  auto_unknown_label: "(автоматически: SSD, диск хранилища не определён)"
 secondary_toolbar:
   sidebar_mode: "Боковая панель: %{current} — нажмите для режима «%{next}»"
   lock_unavailable: "Блокировка недоступна в этом представлении"

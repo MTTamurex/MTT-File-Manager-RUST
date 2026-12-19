@@ -1,19 +1,28 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 
-/// Cache of disk type detection results (drive letter -> is_ssd).
-static DISK_TYPE_CACHE: OnceLock<Mutex<FxHashMap<char, bool>>> = OnceLock::new();
+use crate::infrastructure::virtual_drive_config::{self, DiskTypeOverride, VirtualDriveProbe};
 
-fn get_disk_cache() -> &'static Mutex<FxHashMap<char, bool>> {
-    DISK_TYPE_CACHE.get_or_init(|| Mutex::new(FxHashMap::default()))
+/// What a drive letter is backed by, probed once per mount.
+#[derive(Debug, Clone, Copy)]
+struct DriveProfile {
+    is_ssd: bool,
+    is_virtual: bool,
 }
 
-/// Detects if a drive is a virtual Cryptomator drive.
-fn is_virtual_drive(drive_letter: char) -> bool {
-    crate::infrastructure::virtual_drive_config::detect_virtual_drive(drive_letter).is_some()
+/// Cache of drive profiles (drive letter -> profile).
+static DRIVE_PROFILE_CACHE: OnceLock<Mutex<FxHashMap<char, DriveProfile>>> = OnceLock::new();
+
+/// Bumped on every invalidation so a probe that raced with a mount or a
+/// configuration change does not store its outdated result.
+static PROFILE_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+fn get_profile_cache() -> &'static Mutex<FxHashMap<char, DriveProfile>> {
+    DRIVE_PROFILE_CACHE.get_or_init(|| Mutex::new(FxHashMap::default()))
 }
 
 fn extract_drive_letter(path: &Path) -> Option<char> {
@@ -28,6 +37,26 @@ fn extract_drive_letter(path: &Path) -> Option<char> {
         .map(|c| c.to_ascii_uppercase())
 }
 
+fn drive_profile(drive_letter: char) -> DriveProfile {
+    if let Some(&profile) = get_profile_cache().lock().get(&drive_letter) {
+        return profile;
+    }
+    let epoch = PROFILE_EPOCH.load(Ordering::Acquire);
+    let (profile, conclusive) = determine_profile(drive_letter);
+    if conclusive {
+        let mut cache = get_profile_cache().lock();
+        if PROFILE_EPOCH.load(Ordering::Acquire) == epoch {
+            cache.insert(drive_letter, profile);
+        }
+    }
+    profile
+}
+
+fn cached_profile(path: &Path) -> Option<DriveProfile> {
+    let drive_letter = extract_drive_letter(path)?;
+    get_profile_cache().lock().get(&drive_letter).copied()
+}
+
 /// Checks whether a path belongs to a virtual drive.
 pub(super) fn is_virtual_drive_path(path: &Path) -> bool {
     if path
@@ -38,35 +67,30 @@ pub(super) fn is_virtual_drive_path(path: &Path) -> bool {
         return true;
     }
 
-    let Some(drive_letter) = extract_drive_letter(path) else {
-        return false;
-    };
+    extract_drive_letter(path).is_some_and(|letter| drive_profile(letter).is_virtual)
+}
 
-    if crate::infrastructure::virtual_drive_config::get_drive_override(drive_letter).is_some() {
-        return true;
-    }
-
-    is_virtual_drive(drive_letter)
+/// Non-blocking virtual-drive check from the cached profile only.
+pub(super) fn try_is_virtual_cached(path: &Path) -> Option<bool> {
+    cached_profile(path).map(|profile| profile.is_virtual)
 }
 
 /// Detect if a path is on an SSD (no seek penalty) or HDD (has seek penalty).
 pub(super) fn is_ssd(path: &Path) -> bool {
-    let Some(drive_letter) = extract_drive_letter(path) else {
-        return true; // Assume SSD for network paths, etc.
-    };
+    // Assume SSD for network paths, etc.
+    extract_drive_letter(path).is_none_or(|letter| drive_profile(letter).is_ssd)
+}
 
-    {
-        let cache = get_disk_cache().lock();
-        if let Some(&is_ssd) = cache.get(&drive_letter) {
-            return is_ssd;
-        }
-    }
-
-    let result = determine_disk_type(drive_letter);
-
-    get_disk_cache().lock().insert(drive_letter, result);
-
-    result
+/// Whether lowering the calling thread's I/O priority eases disk contention.
+///
+/// Virtual drives forward each request to a user-mode filesystem process
+/// that does the real disk I/O at its own priority, so background mode only
+/// slows the caller there.
+pub(super) fn background_io_useful(path: &Path) -> bool {
+    extract_drive_letter(path).is_some_and(|letter| {
+        let profile = drive_profile(letter);
+        !profile.is_ssd && !profile.is_virtual
+    })
 }
 
 /// Non-blocking cache lookup for disk type.
@@ -74,35 +98,76 @@ pub(super) fn is_ssd(path: &Path) -> bool {
 /// - Some(is_ssd) when cached
 /// - None when drive is unknown (caller may choose a safe fallback without probing)
 pub(super) fn try_is_ssd_cached(path: &Path) -> Option<bool> {
-    let drive_letter = extract_drive_letter(path)?;
-    let cache = get_disk_cache().lock();
-    cache.get(&drive_letter).copied()
+    cached_profile(path).map(|profile| profile.is_ssd)
 }
 
-fn determine_disk_type(drive_letter: char) -> bool {
-    // Check user configuration first (manual overrides).
-    if let Some(override_type) =
-        crate::infrastructure::virtual_drive_config::get_drive_override(drive_letter)
+/// The drive's profile, and whether it may be cached. A volume that did not
+/// answer (not mounted yet, no media) is probed again on next use, so a
+/// vault mounted later is never mistaken for a plain disk.
+fn determine_profile(drive_letter: char) -> (DriveProfile, bool) {
+    if let Some(override_type) = virtual_drive_config::get_drive_override(drive_letter) {
+        let profile = DriveProfile {
+            is_ssd: override_type == DiskTypeOverride::SSD,
+            is_virtual: true,
+        };
+        return (profile, true);
+    }
+
+    match virtual_drive_config::probe_virtual_drive(drive_letter) {
+        VirtualDriveProbe::Virtual(drive) => {
+            let profile = DriveProfile {
+                // Default to SSD when the backing disk is unknown (safe default).
+                is_ssd: auto_detect_virtual_is_ssd(drive_letter, &drive.label).unwrap_or(true),
+                is_virtual: true,
+            };
+            (profile, true)
+        }
+        VirtualDriveProbe::NotVirtual => {
+            let profile = DriveProfile {
+                is_ssd: query_disk_seek_penalty(drive_letter),
+                is_virtual: false,
+            };
+            (profile, true)
+        }
+        VirtualDriveProbe::Unavailable => {
+            let profile = DriveProfile {
+                is_ssd: query_disk_seek_penalty(drive_letter),
+                is_virtual: false,
+            };
+            (profile, false)
+        }
+    }
+}
+
+/// Disk type of the physical drive holding the Cryptomator vault mounted at
+/// `drive_letter` (with volume label `volume_label`), or `None` when it
+/// cannot be resolved to a local disk.
+pub(super) fn auto_detect_virtual_is_ssd(drive_letter: char, volume_label: &str) -> Option<bool> {
+    let vault = crate::infrastructure::cryptomator_settings::vault_path_for_drive(
+        drive_letter,
+        volume_label,
+    )?;
+    let backing = crate::infrastructure::cryptomator_settings::path_drive_letter(&vault)?;
+    if backing == drive_letter.to_ascii_uppercase()
+        || virtual_drive_config::detect_virtual_drive(backing).is_some()
     {
-        return matches!(
-            override_type,
-            crate::infrastructure::virtual_drive_config::DiskTypeOverride::SSD
-        );
+        return None;
     }
-
-    if is_virtual_drive(drive_letter) {
-        // Default to SSD for unconfigured virtual drives (safe default).
-        return true;
-    }
-
-    query_disk_seek_penalty(drive_letter)
+    let is_ssd = query_disk_seek_penalty(backing);
+    log::debug!(
+        "[DISK-DETECT] Virtual drive {}: vault on drive {}, is_ssd={}",
+        drive_letter,
+        backing,
+        is_ssd
+    );
+    Some(is_ssd)
 }
 
-/// Invalidate cache for a specific drive (useful after configuration changes).
+/// Invalidate cache for a specific drive (configuration change, mount or unmount).
 pub(super) fn invalidate_drive_cache(drive_letter: char) {
-    get_disk_cache()
-        .lock()
-        .remove(&drive_letter.to_ascii_uppercase());
+    let mut cache = get_profile_cache().lock();
+    PROFILE_EPOCH.fetch_add(1, Ordering::AcqRel);
+    cache.remove(&drive_letter.to_ascii_uppercase());
 }
 
 /// Query Windows for whether a disk has seek penalty (HDD) or not (SSD).

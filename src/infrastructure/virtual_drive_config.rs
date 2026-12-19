@@ -1,7 +1,8 @@
 //! Configuration for virtual drive disk type overrides
 //!
 //! Allows users to manually configure whether virtual drives (Cryptomator, etc.)
-//! should be treated as SSD or HDD for I/O optimization purposes.
+//! should be treated as SSD or HDD for I/O optimization purposes. Drives
+//! without an override use the disk type detected behind the vault.
 
 use rustc_hash::FxHashMap;
 use std::fs;
@@ -154,17 +155,6 @@ impl VirtualDriveConfig {
     pub fn clear(&mut self) {
         self.overrides.clear();
     }
-
-    fn from_detected_virtual_drives(drives: &[DetectedVirtualDrive]) -> Self {
-        let mut config = Self::default();
-
-        for drive in drives {
-            // Safe default for virtual drives until the user overrides it.
-            config.set_override(drive.letter, DiskTypeOverride::SSD);
-        }
-
-        config
-    }
 }
 
 fn has_virtual_markers(value: &str) -> bool {
@@ -226,7 +216,23 @@ fn mapped_provider_name(drive_letter: char) -> Option<String> {
     }
 }
 
+/// Outcome of probing one drive letter for a virtual filesystem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VirtualDriveProbe {
+    Virtual(DetectedVirtualDrive),
+    NotVirtual,
+    /// The volume did not answer (no drive, no media, not mounted yet).
+    Unavailable,
+}
+
 pub fn detect_virtual_drive(drive_letter: char) -> Option<DetectedVirtualDrive> {
+    match probe_virtual_drive(drive_letter) {
+        VirtualDriveProbe::Virtual(drive) => Some(drive),
+        VirtualDriveProbe::NotVirtual | VirtualDriveProbe::Unavailable => None,
+    }
+}
+
+pub fn probe_virtual_drive(drive_letter: char) -> VirtualDriveProbe {
     use windows::core::PCWSTR;
     use windows::Win32::Storage::FileSystem::GetVolumeInformationW;
 
@@ -256,10 +262,10 @@ pub fn detect_virtual_drive(drive_letter: char) -> Option<DetectedVirtualDrive> 
 
     if ok.is_err() {
         if !provider_is_virtual {
-            return None;
+            return VirtualDriveProbe::Unavailable;
         }
 
-        return Some(DetectedVirtualDrive {
+        return VirtualDriveProbe::Virtual(DetectedVirtualDrive {
             letter: normalized_letter,
             label: provider_name
                 .clone()
@@ -283,10 +289,10 @@ pub fn detect_virtual_drive(drive_letter: char) -> Option<DetectedVirtualDrive> 
         has_virtual_markers(&volume) || has_virtual_markers(&file_system) || provider_is_virtual;
 
     if !is_virtual {
-        return None;
+        return VirtualDriveProbe::NotVirtual;
     }
 
-    Some(DetectedVirtualDrive {
+    VirtualDriveProbe::Virtual(DetectedVirtualDrive {
         letter: normalized_letter,
         label: volume,
         file_system,
@@ -309,13 +315,6 @@ pub fn detect_virtual_drives() -> Vec<DetectedVirtualDrive> {
 
     virtual_drives.sort_by_key(|drive| drive.letter);
     virtual_drives
-}
-
-fn create_default_config_from_detected_drives() -> Result<VirtualDriveConfig, String> {
-    let detected_drives = detect_virtual_drives();
-    let config = VirtualDriveConfig::from_detected_virtual_drives(&detected_drives);
-    config.save()?;
-    Ok(config)
 }
 
 /// Global configuration instance
@@ -352,27 +351,6 @@ pub fn get_all_overrides() -> FxHashMap<char, DiskTypeOverride> {
         .lock()
         .map(|cfg| cfg.overrides.clone())
         .unwrap_or_default()
-}
-
-/// Ensure the config file exists on disk.
-///
-/// When the file is missing, the app detects current virtual drives and creates
-/// a default config with SSD entries so users can adjust them later in settings.
-pub fn ensure_config_exists() -> Result<(), String> {
-    let path = VirtualDriveConfig::config_path();
-    if path.exists() {
-        return Ok(());
-    }
-
-    let config = create_default_config_from_detected_drives()?;
-
-    if let Some(global) = CONFIG.get() {
-        let mut cfg = global.lock().map_err(|e| format!("Lock error: {}", e))?;
-        *cfg = config;
-    }
-
-    log::info!("[Config] Created virtual drive configuration at {:?}", path);
-    Ok(())
 }
 
 /// Reload configuration from disk (useful after external changes)

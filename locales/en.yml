@@ -1199,7 +1199,8 @@ vdrive_settings:
   remove: "Remove configuration"
   config_info: "Settings are saved in virtual_drive_config.json and applied immediately"
   close: "Close"
-  default_label: "(default)"
+  auto_detected_label: "(automatic: %{kind}, detected from the vault's disk)"
+  auto_unknown_label: "(automatic: SSD, vault disk not detected)"
 secondary_toolbar:
   sidebar_mode: "Sidebar: %{current} — click for %{next}"
   lock_unavailable: "Lock unavailable in this view"

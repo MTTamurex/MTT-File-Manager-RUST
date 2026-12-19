@@ -333,7 +333,12 @@ impl ImageViewerApp {
                         misses
                             .first()
                             .or(paths.first())
-                            .map(|p| crate::infrastructure::io_priority::is_ssd(p))
+                            // Virtual drives probe sequentially: parallel
+                            // I/O overloads their user-mode driver.
+                            .map(|p| {
+                                crate::infrastructure::io_priority::is_ssd(p)
+                                    && !crate::infrastructure::io_priority::is_virtual_drive_path(p)
+                            })
                             .unwrap_or(true)
                     });
 

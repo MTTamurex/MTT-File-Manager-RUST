@@ -1199,7 +1199,8 @@ vdrive_settings:
   remove: "Αφαίρεση διαμόρφωσης"
   config_info: "Οι ρυθμίσεις αποθηκεύονται στο virtual_drive_config.json και εφαρμόζονται αμέσως"
   close: "Κλείσιμο"
-  default_label: "(προεπιλογή)"
+  auto_detected_label: "(αυτόματο: %{kind}, από τον δίσκο του θησαυροφυλακίου)"
+  auto_unknown_label: "(αυτόματο: SSD, ο δίσκος του θησαυροφυλακίου δεν εντοπίστηκε)"
 secondary_toolbar:
   sidebar_mode: "Πλαϊνή στήλη: %{current} — κλικ για %{next}"
   lock_unavailable: "Το κλείδωμα δεν είναι διαθέσιμο σε αυτήν την προβολή"

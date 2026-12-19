@@ -216,14 +216,6 @@ pub(in crate::app) fn bootstrap_app(ctx: &egui::Context) -> AppBootstrap {
     // still allowing the UI upload loop to batch a few frames worth of results.
     const THUMBNAIL_RESULT_CHANNEL_CAPACITY: usize = 32;
 
-    if let Err(error) = crate::infrastructure::virtual_drive_config::ensure_config_exists() {
-        log::warn!(
-            "[Config] Failed to initialize virtual drive configuration: {}",
-            error
-        );
-    }
-    log_bootstrap_step!("virtual_drive_config");
-
     let (file_entry_sender, file_entry_receiver) = mpsc::channel::<(usize, Vec<FileEntry>)>();
     let (folder_load_failure_sender, folder_load_failure_receiver) =
         mpsc::channel::<(usize, FolderLoadError)>();

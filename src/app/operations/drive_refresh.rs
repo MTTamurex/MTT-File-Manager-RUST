@@ -198,6 +198,14 @@ impl ImageViewerApp {
                     self.drive_state.last_drive_bitmask,
                     current_bitmask
                 );
+                // A letter that appeared or vanished may now belong to another
+                // device (e.g. a Cryptomator vault): re-probe it on next use.
+                let changed = current_bitmask ^ self.drive_state.last_drive_bitmask;
+                for bit in (0..26u8).filter(|bit| changed & (1 << bit) != 0) {
+                    crate::infrastructure::io_priority::invalidate_drive_cache(char::from(
+                        b'A' + bit,
+                    ));
+                }
                 self.drive_state.last_drive_bitmask = current_bitmask;
                 self.drive_state.last_drive_full_refresh = now;
                 self.reload_drive_list_async();
