@@ -620,7 +620,10 @@ fn premultiply_upload(pixels: &mut Arc<Vec<u8>>) {
     }
 }
 
-fn decode_cache_entry(entry: ThumbnailCacheEntry, req_size: u32) -> Option<SharedThumbnail> {
+pub(crate) fn decode_cache_entry(
+    entry: ThumbnailCacheEntry,
+    req_size: u32,
+) -> Option<SharedThumbnail> {
     if !cache_entry_satisfies_request(&entry, req_size) {
         return None;
     }

@@ -75,25 +75,27 @@ pub fn render_preview_panel(
 
     // 1. What the preview area shows.
     let ts_status = ts_preview::classify(ui.ctx(), file);
-    let is_ts_video = ts_status == Some(ts_preview::Status::Video);
-    let is_playable = is_ts_video
-        || file
-            .path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|extension| {
-                crate::infrastructure::windows::is_video_extension(extension)
-                    || crate::infrastructure::windows::is_audio_extension(extension)
-            });
-    // PERFORMANCE: Use is_media() method to avoid registry lookups
-    let is_media = is_ts_video || file.is_media();
+    let is_playable = ts_status.map_or_else(
+        || {
+            file.path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|extension| {
+                    crate::infrastructure::windows::is_video_extension(extension)
+                        || crate::infrastructure::windows::is_audio_extension(extension)
+                })
+        },
+        |status| status == ts_preview::Status::Video,
+    );
     // Switched-off thumbnails leave the type icon (video still plays).
-    let thumbnail =
-        if is_failed || !is_media || !crate::ui::media_previews::thumbnails_enabled(ui.ctx()) {
-            None
-        } else {
-            selected_thumbnail.cloned().or(texture_cache_peek)
-        };
+    let thumbnail = if is_failed
+        || !crate::ui::media_previews::thumbnails_enabled(ui.ctx())
+        || !ts_preview::allows_thumbnail(file, ts_status)
+    {
+        None
+    } else {
+        selected_thumbnail.cloned().or(texture_cache_peek)
+    };
     let visual = visual::choose(visual::Inputs {
         content: content_preview::content_kind(file, ui.ctx(), ts_status),
         gif: selected_gif,
@@ -111,9 +113,11 @@ pub fn render_preview_panel(
         (ui.clip_rect().height() * PREVIEW_SHARE).max(MIN_PREVIEW_HEIGHT),
     );
 
-    // The thumbnail refresh button keeps its old condition; it sits on the
-    // preview when there is one, otherwise in the header.
-    let can_regenerate = !file.is_dir && file.drive_info.is_none() && file.is_media();
+    // A cached TS image alone must never enable source extraction.
+    let can_regenerate = !file.is_dir
+        && file.drive_info.is_none()
+        && matches!(ts_status, None | Some(ts_preview::Status::Video))
+        && file.is_media();
 
     // 2. Header.
     let icon = item_icon::resolve(
@@ -250,8 +254,74 @@ fn floating_bar_reserve(scroll: &egui::style::ScrollStyle) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::floating_bar_reserve;
+    use super::*;
     use eframe::egui::style::ScrollStyle;
+
+    #[test]
+    fn pending_ts_paints_the_selected_or_cached_texture_without_metadata() {
+        let ctx = crate::ui::components::settings_ui::context_with_icon_font();
+        let file = FileEntry::from_path("clip.ts".into(), false);
+        let texture = ctx.load_texture(
+            "thumbnail",
+            egui::ColorImage::filled([512, 288], egui::Color32::BLACK),
+            egui::TextureOptions::LINEAR,
+        );
+        let mut icons = IconLoader::new();
+        let mut svg = SvgIconManager::new();
+        let (sender, _receiver) = std::sync::mpsc::channel();
+        for (selected, enabled) in [(false, true), (true, true), (true, false)] {
+            crate::ui::media_previews::remember(&ctx, enabled, true);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(340.0, 720.0),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                render_preview_panel(
+                    ui,
+                    &file,
+                    1,
+                    Default::default(),
+                    selected.then_some(&texture),
+                    None,
+                    None,
+                    None,
+                    (!selected).then(|| texture.clone()),
+                    true,
+                    None,
+                    false,
+                    false,
+                    false,
+                    &mut lru::LruCache::unbounded(),
+                    &mut Default::default(),
+                    &sender,
+                    None,
+                    false,
+                    false,
+                    &mut icons,
+                    &mut svg,
+                    None,
+                    false,
+                    false,
+                    None,
+                    None,
+                    None,
+                    None,
+                );
+            });
+            let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
+            let painted = primitives.iter().any(|shape| {
+                matches!(&shape.primitive, egui::epaint::Primitive::Mesh(mesh) if mesh.texture_id == texture.id())
+            });
+            assert_eq!(
+                ts_preview::status(&ctx, &file),
+                Some(ts_preview::Status::Loading)
+            );
+            assert_eq!(painted, enabled);
+        }
+    }
 
     #[test]
     fn floating_bars_keep_their_full_width_and_gap_free() {

@@ -382,7 +382,12 @@ pub(super) fn render_preview_panel_layout(
                                         app.cache_manager.loading_set.remove(&path);
                                         app.cache_manager.finish_pending_upload(&path);
                                         app.pending_thumbnails.retain(|thumb| thumb.path != path);
-                                        if was_loading || queued_removed > 0 {
+                                        // A TS cache read can still be in flight outside the
+                                        // extraction queue when the format becomes known.
+                                        if was_loading
+                                            || queued_removed > 0
+                                            || windows_infra::mpeg_ts::has_ts_extension(&path)
+                                        {
                                             app.bump_thumbnail_request_epoch(&path);
                                         }
                                         log::debug!("[REFRESH THUMBNAIL] Loading set cleared");

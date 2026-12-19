@@ -7,6 +7,8 @@ use crate::domain::thumbnail::ThumbnailData;
 use crate::workers::thumbnail::ThumbnailPriority;
 use std::path::{Path, PathBuf};
 
+mod cached_upload;
+
 impl ImageViewerApp {
     pub(crate) fn bump_thumbnail_request_epoch(&mut self, path: &Path) -> u64 {
         let epoch = self
@@ -192,12 +194,7 @@ impl ImageViewerApp {
         // EXCEPTION: allow bucket upgrades to bypass the throttle. A detail-panel
         // request for 512 px should not be blocked just because a 64 px list
         // request was dispatched moments ago.
-        let is_bucket_upgrade = self
-            .cache_manager
-            .attempted_thumbnail_bucket_for(&path)
-            .is_some_and(|previous| desired_bucket > previous);
-
-        if !is_bucket_upgrade && self.cache_manager.should_throttle_thumbnail_request(&path) {
+        if self.thumbnail_bucket_throttled(&path, desired_bucket) {
             // Caller (file_slot/list_view) inserted into loading_set BEFORE
             // queueing the deferred action. Remove it so the next frame's
             // slot guard does not see is_loading=true forever.
@@ -205,60 +202,9 @@ impl ImageViewerApp {
             return;
         }
 
-        // PERFORMANCE: Check RAM cache first before sending to worker
-        // This avoids disk I/O entirely if the RGBA data is already in RAM
-        if let Some((rgba_data, width, height)) = self
-            .cache_manager
-            .get_rgba_data(&path)
-            .map(|(d, w, h)| (std::sync::Arc::clone(d), *w, *h))
-        {
-            let cached_max_dim = width.max(height);
-
-            // Only reuse the RAM cache when it meets or exceeds the requested
-            // size: a lower-resolution copy must not silently replace the
-            // requested bucket (the tile would stay soft until the texture is
-            // evicted and re-requested).
-            if cached_max_dim >= effective_size_px {
-                let pending_bytes = self.pending_thumbnail_rgba_bytes();
-                let visible_paths = self.visible_grid_paths_snapshot();
-                let pending_bytes = self
-                    .trim_pending_thumbnail_uploads_to_limit(pending_bytes, visible_paths.as_ref());
-                let pending_limit = self.current_pending_thumbnail_upload_limit();
-                let pending_byte_limit = self.current_pending_thumbnail_upload_byte_limit();
-                if self.pending_thumbnails.len() >= pending_limit
-                    || pending_bytes.saturating_add(rgba_data.len()) > pending_byte_limit
-                {
-                    self.cache_manager.finish_loading(&path);
-                    self.ui_ctx.request_repaint();
-                    return;
-                }
-
-                self.cache_manager
-                    .note_attempted_thumbnail_bucket(&path, desired_bucket);
-                self.cache_manager.thumbnail_trace.record_ram_cache_hit();
-                // Data is in RAM cache - add directly to pending_thumbnails for GPU upload
-                // No disk I/O needed!
-                //
-                // FIX: Remove from loading_set since we won't go through the worker channel.
-                // The caller (file_slot/list_view) inserts into loading_set before calling us.
-                // Without this, loading_set leaks entries on every RAM-cache hit, eventually
-                // reaching the 200-entry cap and blocking ALL new thumbnail loads.
-                self.cache_manager.finish_loading(&path);
-                self.cache_manager.start_pending_upload(path.clone());
-                self.cache_manager.note_thumbnail_request_sent(&path);
-                self.pending_thumbnails.push_back(ThumbnailData {
-                    path,
-                    image_data: std::sync::Arc::clone(&rgba_data),
-                    width,
-                    height,
-                    generation: effective_gen,
-                    request_epoch,
-                    priority: effective_priority,
-                    not_found: false,
-                    premultiplied: true, // RAM cache stores worker-premultiplied data
-                });
-                return;
-            }
+        if let Some(data) = self.ram_thumbnail(&path, effective_size_px, effective_priority) {
+            self.queue_cached_thumbnail_upload(data, desired_bucket);
+            return;
         }
 
         // REMOVED: Lazy loading that prevented video thumbnail generation

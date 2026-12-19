@@ -4,8 +4,9 @@ use crate::app::state::ImageViewerApp;
 use crate::domain::file_entry::FileEntry;
 use crate::infrastructure::diagnostic_logger::{diag_info, field_u64};
 use crate::ui::preview_panel::ts_preview::{self, Status as TsStatus};
+use crate::workers::thumbnail::ThumbnailPriority;
 use eframe::egui;
-use std::path::PathBuf;
+use std::task::Poll;
 
 fn best_effort_texture_available(
     texture: Option<&egui::TextureHandle>,
@@ -18,27 +19,17 @@ fn best_effort_texture_available(
 
 impl ImageViewerApp {
     pub fn ensure_detail_panel_thumbnail_for_file(&mut self, file: &FileEntry) {
-        let is_media = ts_preview::classify(&self.ui_ctx, file)
-            .map_or_else(|| file.is_media(), |status| status == TsStatus::Video);
-        self.ensure_detail_panel_thumbnail_request(
-            file.path.clone(),
-            file.modified,
-            is_media,
-            crate::domain::thumbnail::detail_preview_size(&file.path),
-        );
-    }
-
-    pub(super) fn ensure_detail_panel_thumbnail_request(
-        &mut self,
-        path: PathBuf,
-        modified: u64,
-        is_media: bool,
-        size: u32,
-    ) {
-        if !is_media || !self.show_thumbnails || self.cache_manager.is_failed(&path) {
+        let ts_status = ts_preview::classify(&self.ui_ctx, file);
+        if !self.show_thumbnails
+            || !ts_preview::allows_thumbnail(file, ts_status)
+            || self.cache_manager.is_failed(&file.path)
+        {
             return;
         }
 
+        let path = file.path.clone();
+        let modified = file.modified;
+        let size = crate::domain::thumbnail::detail_preview_size(&path);
         let effective_req_size = self.effective_thumbnail_request_size_px(size);
         let required_preview_bucket =
             crate::workers::thumbnail::processing::get_bucket_size(effective_req_size);
@@ -107,6 +98,11 @@ impl ImageViewerApp {
                     );
                 }
             } else {
+                if let Some(status) = ts_status {
+                    if self.try_cached_ts_thumbnail(file, status, required_preview_bucket) {
+                        return;
+                    }
+                }
                 self.cache_manager.loading_set.insert(path.clone());
                 self.request_thumbnail_load_with_index_and_modified(path, size, 0, modified);
                 // A quick tab round-trip can hit the request cooldown. Retry
@@ -115,6 +111,47 @@ impl ImageViewerApp {
                     .request_repaint_after(crate::ui::cache::THUMBNAIL_REQUEST_COOLDOWN);
             }
         }
+    }
+
+    /// A miss can proceed to the normal source reader only for confirmed video.
+    fn try_cached_ts_thumbnail(&mut self, file: &FileEntry, status: TsStatus, bucket: u32) -> bool {
+        if self
+            .file_operation_state
+            .pending_deletions
+            .contains_key(&file.path)
+        {
+            return true;
+        }
+        if self.thumbnail_bucket_throttled(&file.path, bucket) {
+            self.ui_ctx
+                .request_repaint_after(crate::ui::cache::THUMBNAIL_REQUEST_COOLDOWN);
+            return true;
+        }
+        let data = if let Some(ram) =
+            self.ram_thumbnail(&file.path, bucket, ThumbnailPriority::Interactive)
+        {
+            ram
+        } else {
+            let epoch = self
+                .thumbnail_request_epochs
+                .get(&file.path)
+                .copied()
+                .unwrap_or(0);
+            match ts_preview::poll_cached_thumbnail(
+                &self.ui_ctx,
+                file,
+                &self.disk_cache,
+                self.generation,
+                epoch,
+            ) {
+                Poll::Pending => return true,
+                Poll::Ready(None) => return status != TsStatus::Video,
+                Poll::Ready(Some(data)) => data,
+            }
+        };
+        self.queue_cached_thumbnail_upload(data, bucket);
+        self.ui_ctx.request_repaint();
+        true
     }
 }
 

@@ -1,7 +1,6 @@
 //! Chooses what the preview area shows for the selected item (content
-//! preview, animated GIF, video player, play launcher or thumbnail) with the
-//! same precedence the panel always used, and draws it in the shared preview
-//! frame. Folders show no preview.
+//! preview, animated GIF, video player, play launcher or thumbnail)
+//! and draws it in the shared preview frame. Folders show no preview.
 
 use super::actions::PreviewPanelAction;
 use super::content_preview::ContentKind;
@@ -34,9 +33,14 @@ pub(super) struct Inputs<'a> {
     pub thumbnail: Option<egui::TextureHandle>,
 }
 
-/// What the preview area shows, in the order the panel always used.
+/// A TS placeholder gives way to cached pixels without enabling playback.
 pub(super) fn choose(inputs: Inputs<'_>) -> Option<Visual<'_>> {
     if let Some(kind) = inputs.content {
+        if matches!(kind, ContentKind::Loading | ContentKind::Unavailable) {
+            if let Some(texture) = inputs.thumbnail {
+                return Some(Visual::Thumbnail(texture));
+            }
+        }
         return Some(Visual::Content(kind));
     }
     let texture = inputs.thumbnail;
@@ -132,5 +136,43 @@ mod tests {
         assert!(matches!(visual, Some(Visual::Launcher(None))));
 
         assert!(choose(inputs()).is_none());
+    }
+
+    #[test]
+    fn cached_ts_image_replaces_only_placeholders_and_never_enables_playback() {
+        let ctx = egui::Context::default();
+        let tex = ctx.load_texture(
+            "thumbnail",
+            egui::ColorImage::filled([2, 2], egui::Color32::WHITE),
+            egui::TextureOptions::LINEAR,
+        );
+        for kind in [ContentKind::Loading, ContentKind::Unavailable] {
+            let visual = choose(Inputs {
+                content: Some(kind),
+                thumbnail: Some(tex.clone()),
+                is_playable: true,
+                ..inputs()
+            });
+            assert!(matches!(visual, Some(Visual::Thumbnail(t)) if t.id() == tex.id()));
+            assert!(matches!(
+                choose(Inputs {
+                    content: Some(kind),
+                    ..inputs()
+                }),
+                Some(Visual::Content(_))
+            ));
+        }
+        let text = choose(Inputs {
+            content: Some(ContentKind::Text),
+            thumbnail: Some(tex.clone()),
+            ..inputs()
+        });
+        assert!(matches!(text, Some(Visual::Content(ContentKind::Text))));
+        let video = choose(Inputs {
+            is_playable: true,
+            thumbnail: Some(tex.clone()),
+            ..inputs()
+        });
+        assert!(matches!(video, Some(Visual::Launcher(Some(t))) if t.id() == tex.id()));
     }
 }

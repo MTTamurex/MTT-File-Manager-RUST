@@ -22,6 +22,7 @@ use windows::Win32::Media::MediaFoundation::{MFShutdown, MFStartup, MFSTARTUP_NO
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
 mod request_processing;
+pub(crate) use request_processing::decode_cache_entry;
 
 /// Hard RAM safety cap for concurrent decode operations.
 /// Each decode can temporarily use tens of MB, so keep bounded even on high-core CPUs.

@@ -3,12 +3,21 @@ use crate::infrastructure::windows::mpeg_ts::has_ts_extension;
 use eframe::egui;
 use std::path::{Path, PathBuf};
 
+mod thumbnail;
+pub(crate) use thumbnail::poll_cached_thumbnail;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Status {
     Loading,
     Video,
     Text,
     Unavailable,
+}
+
+/// A cached image can be displayed before the signature is known. Only a
+/// confirmed video can start playback or extract a new frame.
+pub(crate) fn allows_thumbnail(file: &FileEntry, status: Option<Status>) -> bool {
+    status.map_or_else(|| file.is_media(), |status| status != Status::Text)
 }
 
 #[derive(Clone)]
@@ -18,6 +27,16 @@ struct State {
     modified: u64,
     created: Option<u64>,
     status: Status,
+    thumbnail: Option<thumbnail::Lookup>,
+}
+
+impl State {
+    fn matches(&self, file: &FileEntry) -> bool {
+        self.path == file.path
+            && self.size == file.size
+            && self.modified == file.modified
+            && self.created == file.created
+    }
 }
 
 fn state_id() -> egui::Id {
@@ -51,18 +70,19 @@ pub(crate) fn invalidate(ctx: &egui::Context, path: &Path) {
 pub(crate) fn status(ctx: &egui::Context, file: &FileEntry) -> Option<Status> {
     ctx.data(|data| {
         data.get_temp::<State>(state_id())
-            .filter(|state| {
-                state.path == file.path
-                    && state.size == file.size
-                    && state.modified == file.modified
-                    && state.created == file.created
-            })
+            .filter(|state| state.matches(file))
             .map(|state| state.status)
     })
 }
 
 pub(crate) fn set_status(ctx: &egui::Context, file: &FileEntry, status: Status) {
     ctx.data_mut(|data| {
+        // Classification can finish before the cache read. Keep that read
+        // across the transition, unless the file turned out to be source code.
+        let thumbnail = data
+            .get_temp::<State>(state_id())
+            .filter(|state| status != Status::Text && state.matches(file))
+            .and_then(|state| state.thumbnail);
         data.insert_temp(
             state_id(),
             State {
@@ -71,6 +91,7 @@ pub(crate) fn set_status(ctx: &egui::Context, file: &FileEntry, status: Status) 
                 modified: file.modified,
                 created: file.created,
                 status,
+                thumbnail,
             },
         );
     });
