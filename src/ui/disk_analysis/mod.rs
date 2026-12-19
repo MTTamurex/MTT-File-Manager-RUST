@@ -224,6 +224,9 @@ fn render_sidebar_panel(state: &mut DiskAnalysisState, ui: &mut egui::Ui) {
                 }),
         )
         .show(ui, |ui| {
+            // Leave a gap beside the scrollbar even when it expands on hover.
+            let scroll = &mut ui.spacing_mut().scroll;
+            scroll.floating_allocated_width = scroll.bar_width + 8.0;
             egui::ScrollArea::vertical()
                 .id_salt("disk_analysis_sidebar_scroll")
                 .show(ui, |ui| sidebar::render_sidebar(state, ui));
