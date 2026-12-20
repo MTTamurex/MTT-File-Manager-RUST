@@ -1,4 +1,5 @@
 use eframe::egui;
+#[cfg(test)]
 use std::collections::HashMap;
 
 mod action;
@@ -7,6 +8,7 @@ mod binding;
 mod interface_tests;
 #[cfg(test)]
 mod palette_tests;
+mod preferences;
 #[cfg(test)]
 mod reopen_tests;
 #[cfg(test)]
@@ -63,82 +65,6 @@ impl Default for ShortcutBindings {
 }
 
 impl ShortcutBindings {
-    pub fn from_preferences(prefs: &HashMap<String, String>) -> Self {
-        let mut bindings = DEFAULT_BINDINGS;
-        let mut customized = [false; ShortcutAction::COUNT];
-        for action in ShortcutAction::CONFIGURABLE {
-            let Some(candidate) = prefs
-                .get(action.preference_key())
-                .and_then(|raw| ShortcutBinding::parse(raw))
-            else {
-                continue;
-            };
-            if validate_action_binding(action, candidate).is_err() {
-                continue;
-            }
-            bindings[action.index()] = candidate;
-            customized[action.index()] = candidate != action.default_binding();
-        }
-        // Preserve existing assignments when an installation gains a new action.
-        for new_action in [
-            ShortcutAction::CommandPalette,
-            ShortcutAction::OpenSettings,
-            ShortcutAction::InvertSelection,
-            ShortcutAction::TogglePreviewPanel,
-            ShortcutAction::ToggleLeftSidebar,
-            ShortcutAction::ToggleDualPanel,
-            ShortcutAction::Undo,
-        ] {
-            if !prefs.contains_key(new_action.preference_key())
-                && ShortcutAction::ALL.iter().any(|&action| {
-                    action != new_action && bindings[action.index()] == bindings[new_action.index()]
-                })
-            {
-                let fallback = std::iter::once(egui::Key::P)
-                    .chain(egui::Key::ALL.iter().copied())
-                    .map(|key| ShortcutBinding::new(true, true, true, key))
-                    .find(|candidate| {
-                        validate_action_binding(new_action, *candidate).is_ok()
-                            && !bindings.contains(candidate)
-                    });
-                if let Some(fallback) = fallback {
-                    bindings[new_action.index()] = fallback;
-                    customized[new_action.index()] = true;
-                }
-            }
-        }
-        let mut changed = true;
-        let mut iterations = 0;
-        while changed && iterations < ShortcutAction::COUNT {
-            iterations += 1;
-            changed = false;
-            for action in ShortcutAction::ALL {
-                let binding = bindings[action.index()];
-                let duplicates: Vec<_> = ShortcutAction::ALL
-                    .iter()
-                    .copied()
-                    .filter(|other| bindings[other.index()] == binding)
-                    .collect();
-                if duplicates.len() <= 1 {
-                    continue;
-                }
-                let winner = duplicates
-                    .iter()
-                    .copied()
-                    .find(|other| !customized[other.index()] && other.default_binding() == binding)
-                    .unwrap_or(duplicates[0]);
-                for other in duplicates {
-                    if other != winner && bindings[other.index()] != other.default_binding() {
-                        bindings[other.index()] = other.default_binding();
-                        customized[other.index()] = false;
-                        changed = true;
-                    }
-                }
-            }
-        }
-        Self { bindings }
-    }
-
     pub fn get(&self, action: ShortcutAction) -> ShortcutBinding {
         self.bindings[action.index()]
     }
@@ -187,11 +113,6 @@ impl ShortcutBindings {
             .iter()
             .copied()
             .find(|other| *other != action && self.bindings[other.index()] == binding)
-    }
-    pub fn append_preferences(&self, prefs: &mut Vec<(&'static str, String)>) {
-        for action in ShortcutAction::CONFIGURABLE {
-            prefs.push((action.preference_key(), self.get(action).serialize()));
-        }
     }
     pub fn is_triggered(&self, action: ShortcutAction, ctx: &egui::Context) -> bool {
         let binding = self.get(action);
@@ -248,6 +169,22 @@ fn validate_action_binding(
     action: ShortcutAction,
     binding: ShortcutBinding,
 ) -> Result<(), ShortcutValidationError> {
+    // egui-winit translates these into clipboard events even with extra
+    // modifiers. They never reach the interface as distinct key presses.
+    if cfg!(target_os = "windows") {
+        let fixed = match binding.trigger {
+            ShortcutTrigger::Key(egui::Key::Delete) if binding.shift => {
+                Some(ShortcutAction::DeletePermanently)
+            }
+            ShortcutTrigger::Key(egui::Key::C) if binding.ctrl => Some(ShortcutAction::Copy),
+            ShortcutTrigger::Key(egui::Key::X) if binding.ctrl => Some(ShortcutAction::Cut),
+            ShortcutTrigger::Key(egui::Key::V) if binding.ctrl => Some(ShortcutAction::Paste),
+            _ => None,
+        };
+        if let Some(other) = fixed.filter(|&other| other != action) {
+            return Err(ShortcutValidationError::Conflict(other));
+        }
+    }
     // Only navigation actions explicitly guard Backspace while editing text.
     if matches!(binding.trigger, ShortcutTrigger::Key(egui::Key::Backspace))
         && !matches!(
@@ -271,12 +208,17 @@ fn validate_action_binding(
 pub fn capture_shortcut(ctx: &egui::Context) -> Option<ShortcutCapture> {
     let capture = ctx.input(|i| {
         for event in &i.events {
+            if matches!(event, egui::Event::Key { repeat: true, .. }) {
+                continue;
+            }
             if matches!(event, egui::Event::Key { key: egui::Key::Escape, pressed: true, modifiers, .. }
                 if !modifiers.ctrl && !modifiers.alt && !modifiers.shift)
             {
                 return Some(ShortcutCapture::Cancelled);
             }
-            if let Some(binding) = binding_from_event(event, i.modifiers) { return Some(ShortcutCapture::Binding(binding)); }
+            if let Some(binding) = binding_from_event(event, i.modifiers) {
+                return Some(ShortcutCapture::Binding(binding));
+            }
         }
         None
     });

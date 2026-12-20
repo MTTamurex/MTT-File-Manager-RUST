@@ -3,6 +3,7 @@ use crate::app::shortcuts::{
     ShortcutValidationError,
 };
 use crate::ui::components::settings_ui::{self, Group, SettingRow};
+use crate::ui::held_keys;
 use eframe::egui::{self, RichText};
 use rust_i18n::t;
 
@@ -14,7 +15,10 @@ pub fn render_shortcut_settings_section(
     let mut changed = false;
 
     if let Some(action) = editor_state.capturing_action {
-        if let Some(capture) = capture_shortcut(ui.ctx()) {
+        let capture = capture_shortcut(ui.ctx());
+        // A recorded key must not also activate a button or move focus.
+        held_keys::consume_key_presses(ui.ctx(), |_, _, _| true);
+        if let Some(capture) = capture {
             match capture {
                 ShortcutCapture::Cancelled => editor_state.clear(),
                 ShortcutCapture::Binding(binding) => {
@@ -101,6 +105,7 @@ fn render_action_row(
                 .add_sized([220.0, 28.0], egui::Button::new(button_text))
                 .clicked()
             {
+                held_keys::reserve_activation_keys(ui.ctx());
                 editor_state.begin_capture(action);
             }
             changed
@@ -121,40 +126,7 @@ fn render_action_row(
 }
 
 fn action_label(action: ShortcutAction) -> String {
-    match action {
-        ShortcutAction::CommandPalette => t!("command_palette.title").to_string(),
-        ShortcutAction::OpenSettings => t!("command_palette.settings").to_string(),
-        ShortcutAction::InvertSelection => t!("command_palette.invert_selection").to_string(),
-        ShortcutAction::TogglePreviewPanel => t!("command_palette.preview").to_string(),
-        ShortcutAction::ToggleLeftSidebar => t!("command_palette.sidebar").to_string(),
-        ShortcutAction::ToggleDualPanel => t!("command_palette.dual_panel").to_string(),
-        ShortcutAction::NewTab => t!("settings.shortcut_new_tab").to_string(),
-        ShortcutAction::CloseTab => t!("settings.shortcut_close_tab").to_string(),
-        ShortcutAction::ReopenClosedTab => t!("settings.shortcut_reopen_closed_tab").to_string(),
-        ShortcutAction::NextTab => t!("settings.shortcut_next_tab").to_string(),
-        ShortcutAction::PreviousTab => t!("settings.shortcut_previous_tab").to_string(),
-        ShortcutAction::MoveTabLeft => t!("settings.shortcut_move_tab_left").to_string(),
-        ShortcutAction::MoveTabRight => t!("settings.shortcut_move_tab_right").to_string(),
-        ShortcutAction::Copy => t!("settings.shortcut_copy").to_string(),
-        ShortcutAction::Cut => t!("settings.shortcut_cut").to_string(),
-        ShortcutAction::Paste => t!("settings.shortcut_paste").to_string(),
-        ShortcutAction::Rename => t!("settings.shortcut_rename").to_string(),
-        ShortcutAction::Delete => t!("settings.shortcut_delete").to_string(),
-        ShortcutAction::DeletePermanently => t!("settings.shortcut_delete_permanently").to_string(),
-        ShortcutAction::Refresh => t!("settings.shortcut_refresh").to_string(),
-        ShortcutAction::FocusAddressBar => t!("settings.shortcut_focus_address_bar").to_string(),
-        ShortcutAction::GlobalSearch => t!("settings.shortcut_global_search").to_string(),
-        ShortcutAction::Properties => t!("settings.shortcut_properties").to_string(),
-        ShortcutAction::CreateFolder => t!("settings.shortcut_create_folder").to_string(),
-        ShortcutAction::PreviewSelected => t!("settings.shortcut_preview_selected").to_string(),
-        ShortcutAction::SelectAll => t!("settings.shortcut_select_all").to_string(),
-        ShortcutAction::NextViewMode => t!("settings.shortcut_next_view_mode").to_string(),
-        ShortcutAction::PreviousViewMode => t!("settings.shortcut_previous_view_mode").to_string(),
-        ShortcutAction::GoBack => t!("settings.shortcut_go_back").to_string(),
-        ShortcutAction::GoForward => t!("settings.shortcut_go_forward").to_string(),
-        ShortcutAction::GoUp => t!("settings.shortcut_go_up").to_string(),
-        ShortcutAction::Undo => t!("command_palette.undo").to_string(),
-    }
+    t!(action.translation_key()).to_string()
 }
 
 fn validation_message(message: ShortcutValidationError) -> String {

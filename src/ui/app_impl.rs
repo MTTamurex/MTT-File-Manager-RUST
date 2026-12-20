@@ -766,8 +766,7 @@ impl eframe::App for ImageViewerApp {
                 self.save_preferences_async();
             }
             if output.shortcuts_changed {
-                self.save_preferences();
-                self.save_preferences_async();
+                self.save_shortcut_preferences();
             }
             if output.quick_access_changed {
                 self.save_preferences();

@@ -1,10 +1,11 @@
 use super::*;
 
-const ACTIONS: [ShortcutAction; 5] = [
+const ACTIONS: [ShortcutAction; 6] = [
     ShortcutAction::OpenSettings,
     ShortcutAction::InvertSelection,
     ShortcutAction::TogglePreviewPanel,
     ShortcutAction::ToggleLeftSidebar,
+    ShortcutAction::ToggleCommandBar,
     ShortcutAction::ToggleDualPanel,
 ];
 
@@ -21,6 +22,7 @@ fn interface_defaults_are_configurable_valid_unique_and_round_trip() {
         ShortcutBinding::ctrl(egui::Key::I),
         ShortcutBinding::alt(egui::Key::P),
         ShortcutBinding::ctrl(egui::Key::B),
+        ShortcutBinding::ctrl_shift(egui::Key::B),
         ShortcutBinding::ctrl_shift(egui::Key::D),
     ]) {
         assert!(ShortcutAction::CONFIGURABLE.contains(&action));
@@ -77,6 +79,25 @@ fn new_defaults_never_replace_legacy_assignments() {
             assert_eq!(bindings.find_conflict(action, bindings.get(action)), None);
             assert_eq!(round_trip(&bindings).get(action), bindings.get(action));
         }
+    }
+}
+
+#[test]
+fn invalid_command_bar_binding_does_not_displace_an_existing_shortcut() {
+    let bar = ShortcutAction::ToggleCommandBar;
+    let previous = ShortcutAction::GlobalSearch;
+    for invalid in ["", "Ctrl+F99", "Backspace", "Alt+F4", "F2", "Ctrl+T"] {
+        let preferences = HashMap::from([
+            (bar.preference_key().into(), invalid.into()),
+            (
+                previous.preference_key().into(),
+                bar.default_binding().serialize(),
+            ),
+        ]);
+        let bindings = ShortcutBindings::from_preferences(&preferences);
+        assert_eq!(bindings.get(previous), bar.default_binding());
+        assert!(bindings.validate_candidate(bar, bindings.get(bar)).is_ok());
+        assert_eq!(round_trip(&bindings), bindings);
     }
 }
 

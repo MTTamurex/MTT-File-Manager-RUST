@@ -8,6 +8,144 @@ use std::sync::Arc;
 use std::time::Duration;
 
 #[test]
+fn command_bar_remapping_survives_an_older_window_saving_other_shortcuts() {
+    use super::shortcuts::{ShortcutAction, ShortcutBinding};
+    use eframe::egui::Key;
+
+    let db = Arc::new(AppStateDb::new_in_memory().unwrap());
+    let mut writer = PreferenceWriter::new(db.clone()).unwrap();
+    let original = StartupPreferences::load(&db);
+    let bar = ShortcutAction::ToggleCommandBar;
+    let sidebar = ShortcutAction::ToggleLeftSidebar;
+    let mut shortcuts = original.shortcuts.clone();
+    shortcuts.set(bar, ShortcutBinding::ctrl_shift(Key::K));
+    let changes = shortcuts.changes_since(&original.shortcuts).collect();
+    let guard = db.test_hold_writer();
+    writer.submit(changes).unwrap();
+    let mut prefs = original.explorer_preferences;
+    prefs.hide_command_bar = true;
+    let last = writer.submit(vec![prefs.command_bar_preference()]).unwrap();
+    drop(guard);
+    assert!(writer.wait(last, Duration::from_secs(2)));
+
+    let mut older = original.shortcuts.clone();
+    assert_eq!(older.changes_since(&original.shortcuts).count(), 0);
+    older.set(sidebar, ShortcutBinding::ctrl_shift(Key::J));
+    let mut older_writer = PreferenceWriter::new(db.clone()).unwrap();
+    let id = older_writer
+        .submit(older.changes_since(&original.shortcuts).collect())
+        .unwrap();
+    assert!(older_writer.wait(id, Duration::from_secs(2)));
+    let restored = StartupPreferences::load(&db);
+    assert!(restored.explorer_preferences.hide_command_bar);
+    assert_eq!(restored.shortcuts.get(bar), shortcuts.get(bar));
+    assert_eq!(restored.shortcuts.get(sidebar), older.get(sidebar));
+
+    let mut reset = restored.shortcuts.clone();
+    reset.reset(bar).unwrap();
+    let changes = reset.changes_since(&restored.shortcuts).collect::<Vec<_>>();
+    assert_eq!(changes, [(bar.preference_key(), "Ctrl+Shift+B".into())]);
+    let id = writer.submit(changes).unwrap();
+    assert!(writer.wait(id, Duration::from_secs(2)));
+    assert_eq!(StartupPreferences::load(&db).shortcuts, reset);
+}
+
+#[test]
+fn freeing_the_legacy_command_bar_binding_keeps_the_displayed_alternative_after_restart() {
+    use super::shortcuts::ShortcutAction;
+
+    let db = Arc::new(AppStateDb::new_in_memory().unwrap());
+    let mut writer = PreferenceWriter::new(db.clone()).unwrap();
+    let legacy = ShortcutAction::GlobalSearch;
+    let bar = ShortcutAction::ToggleCommandBar;
+    db.set_preference(legacy.preference_key(), "Ctrl+Shift+B")
+        .unwrap();
+    let initial = StartupPreferences::load(&db).shortcuts;
+    assert!(!initial.is_default(bar));
+    let mut edited = initial.clone();
+    edited.reset(legacy).unwrap();
+    let id = writer
+        .submit(edited.changes_since(&initial).collect())
+        .unwrap();
+    assert!(writer.wait(id, Duration::from_secs(2)));
+    let restored = StartupPreferences::load(&db).shortcuts;
+    assert_eq!(restored.get(bar), edited.get(bar));
+    assert!(restored.is_default(legacy));
+
+    let mut reset = restored.clone();
+    reset.reset_all();
+    let id = writer
+        .submit(reset.changes_since(&restored).collect())
+        .unwrap();
+    assert!(writer.wait(id, Duration::from_secs(2)));
+    assert_eq!(StartupPreferences::load(&db).shortcuts, reset);
+}
+
+#[test]
+fn explicit_command_bar_edits_override_the_legacy_alternative_in_the_same_write() {
+    use super::shortcuts::{ShortcutAction, ShortcutBinding};
+    use eframe::egui::Key;
+
+    for reset_all in [false, true] {
+        let db = Arc::new(AppStateDb::new_in_memory().unwrap());
+        let mut writer = PreferenceWriter::new(db.clone()).unwrap();
+        let legacy = ShortcutAction::GlobalSearch;
+        let bar = ShortcutAction::ToggleCommandBar;
+        db.set_preference(legacy.preference_key(), "Ctrl+Shift+B")
+            .unwrap();
+        db.set_preference(bar.preference_key(), "F2").unwrap();
+        let initial = StartupPreferences::load(&db).shortcuts;
+        assert_eq!(initial.get(legacy), bar.default_binding());
+        let mut edited = initial.clone();
+        if reset_all {
+            edited.reset_all();
+        } else {
+            edited.set(bar, ShortcutBinding::ctrl_shift(Key::K));
+        }
+        let id = writer
+            .submit(edited.changes_since(&initial).collect())
+            .unwrap();
+        assert!(writer.wait(id, Duration::from_secs(2)));
+        assert_eq!(StartupPreferences::load(&db).shortcuts, edited);
+    }
+}
+
+#[test]
+fn retrying_a_legacy_shortcut_edit_preserves_the_latest_command_bar_assignment() {
+    use super::shortcuts::{ShortcutAction, ShortcutBinding};
+    use eframe::egui::Key;
+
+    let db = Arc::new(AppStateDb::new_in_memory().unwrap());
+    let mut writer = PreferenceWriter::new(db.clone()).unwrap();
+    let legacy = ShortcutAction::GlobalSearch;
+    let bar = ShortcutAction::ToggleCommandBar;
+    db.set_preference(legacy.preference_key(), "Ctrl+Shift+B")
+        .unwrap();
+    let initial = StartupPreferences::load(&db).shortcuts;
+    let mut edited = initial.clone();
+    edited.reset(legacy).unwrap();
+    db.test_hold_writer()
+        .execute_batch("PRAGMA query_only = ON")
+        .unwrap();
+    let id = writer
+        .submit(edited.changes_since(&initial).collect())
+        .unwrap();
+    assert!(!writer.wait(id, Duration::from_secs(2)));
+    assert!(db.get_preference(bar.preference_key()).is_none());
+    db.test_hold_writer()
+        .execute_batch("PRAGMA query_only = OFF")
+        .unwrap();
+    let custom = ShortcutBinding::ctrl_shift(Key::K);
+    db.set_preference(bar.preference_key(), &custom.serialize())
+        .unwrap();
+    let retry = writer.retry_failed().unwrap();
+    assert!(writer.wait(retry, Duration::from_secs(2)));
+    let restored = StartupPreferences::load(&db).shortcuts;
+    assert_eq!(restored.get(bar), custom);
+    assert!(restored.is_default(legacy));
+}
+
+#[test]
 fn changing_the_command_bar_keeps_sidebar_changes_from_another_window() {
     let db = Arc::new(AppStateDb::new_in_memory().unwrap());
     let mut window = StartupPreferences::load(&db).explorer_preferences;

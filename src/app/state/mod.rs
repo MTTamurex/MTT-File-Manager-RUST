@@ -849,6 +849,7 @@ pub struct ImageViewerApp {
 
     // Configurable keyboard shortcuts
     pub shortcuts: ShortcutBindings,
+    pub(crate) submitted_shortcuts: ShortcutBindings,
     pub shortcut_editor: ShortcutEditorState,
     pub(crate) command_palette: crate::app::command_palette::CommandPaletteState,
 

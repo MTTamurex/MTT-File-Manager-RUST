@@ -60,6 +60,7 @@ fn commands_show_current_bindings_including_the_fixed_panel_shortcut() {
         (Command::InvertSelection, ShortcutAction::InvertSelection),
         (Command::Preview, ShortcutAction::TogglePreviewPanel),
         (Command::Sidebar, ShortcutAction::ToggleLeftSidebar),
+        (Command::ToggleCommandBar, ShortcutAction::ToggleCommandBar),
         (Command::PreviewSelected, ShortcutAction::PreviewSelected),
         (Command::Copy, ShortcutAction::Copy),
         (Command::Cut, ShortcutAction::Cut),

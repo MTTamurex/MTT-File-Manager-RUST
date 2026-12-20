@@ -2,6 +2,31 @@ use super::*;
 use crate::ui::command_palette::{description_tests::text_bounds, tests::key};
 
 #[test]
+fn confirming_the_command_bar_does_not_pass_held_enter_to_files() {
+    use crate::ui::components::copy_progress_panel::filter_held_keys;
+    let mut palette = Palette::new();
+    palette.state.category = Some("command_palette.views");
+    palette.state.query = "Ctrl+Shift+B".into();
+    palette.state.available_only = true;
+    let output = palette.settle();
+    palette.assert_help(&output, Command::ToggleCommandBar);
+    assert_eq!(
+        palette.frame(vec![key(egui::Key::Enter)]).0,
+        Some(Command::ToggleCommandBar)
+    );
+    assert!(!palette.state.active);
+    let mut raw = egui::RawInput {
+        events: vec![key(egui::Key::Enter)],
+        ..Default::default()
+    };
+    filter_held_keys(&palette.ctx, &mut raw);
+    assert!(raw.events.is_empty());
+    raw.events = vec![key_up(egui::Key::Enter), key(egui::Key::Enter)];
+    filter_held_keys(&palette.ctx, &mut raw);
+    assert_eq!(raw.events.len(), 2);
+}
+
+#[test]
 fn pointer_release_cannot_run_a_command_that_replaced_the_pressed_target() {
     for use_footer in [false, true] {
         let mut palette = Palette::new();

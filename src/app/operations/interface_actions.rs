@@ -13,6 +13,11 @@ impl ImageViewerApp {
         self.save_preferences();
     }
 
+    pub(crate) fn toggle_command_bar(&mut self) {
+        self.explorer_preferences.hide_command_bar = !self.explorer_preferences.hide_command_bar;
+        self.save_command_bar_preference();
+    }
+
     pub(crate) fn toggle_preview_panel(&mut self) {
         self.show_preview_panel = !self.show_preview_panel;
         self.tab_manager.active_mut().show_preview_panel = self.show_preview_panel;

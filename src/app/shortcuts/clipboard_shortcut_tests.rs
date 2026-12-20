@@ -29,6 +29,40 @@ fn windows_shift_delete_triggers_permanent_delete_without_cutting_or_recycling()
 }
 
 #[test]
+fn native_cut_cannot_be_recorded_as_a_command_bar_shortcut() {
+    let bindings = ShortcutBindings::default();
+    let modifiers = egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+    frame(modifiers, vec![egui::Event::Cut], |ctx| {
+        let Some(ShortcutCapture::Binding(candidate)) = capture_shortcut(ctx) else {
+            panic!("expected a binding");
+        };
+        assert_eq!(
+            bindings.validate_candidate(ShortcutAction::ToggleCommandBar, candidate),
+            Err(ShortcutValidationError::Conflict(
+                ShortcutAction::DeletePermanently
+            ))
+        );
+    });
+}
+
+#[test]
+fn extra_modifiers_do_not_make_native_clipboard_keys_available_to_the_command_bar() {
+    let bindings = ShortcutBindings::default();
+    for (key, owner) in [
+        (egui::Key::C, ShortcutAction::Copy),
+        (egui::Key::X, ShortcutAction::Cut),
+        (egui::Key::V, ShortcutAction::Paste),
+        (egui::Key::Delete, ShortcutAction::DeletePermanently),
+    ] {
+        let binding = ShortcutBinding::new(true, true, true, key);
+        assert_eq!(
+            bindings.validate_candidate(ShortcutAction::ToggleCommandBar, binding),
+            Err(ShortcutValidationError::Conflict(owner))
+        );
+    }
+}
+
+#[test]
 fn ctrl_x_keeps_cut_semantics_for_native_and_explicit_key_events() {
     let shortcuts = ShortcutBindings::default();
     for events in [

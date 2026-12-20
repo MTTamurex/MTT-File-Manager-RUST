@@ -17,6 +17,7 @@ pub(crate) mod folder_group_tooltip;
 pub mod fonts;
 pub(crate) mod frame_timing;
 pub mod global_search_overlay;
+pub(crate) mod held_keys;
 pub(crate) mod icon_pack;
 
 pub(crate) mod always_on_top;

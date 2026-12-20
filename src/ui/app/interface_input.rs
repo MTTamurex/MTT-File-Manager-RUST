@@ -1,13 +1,15 @@
 use crate::app::shortcuts::{ShortcutAction, ShortcutBinding, ShortcutBindings};
 use crate::app::{navigation_state::SettingsSection, ImageViewerApp};
+use crate::ui::held_keys::consume_key_presses;
 use crate::workers::idle_warmup::IdleWarmupMessage;
 use eframe::egui;
 
-const ACTIONS: [ShortcutAction; 5] = [
+const ACTIONS: [ShortcutAction; 6] = [
     ShortcutAction::OpenSettings,
     ShortcutAction::InvertSelection,
     ShortcutAction::TogglePreviewPanel,
     ShortcutAction::ToggleLeftSidebar,
+    ShortcutAction::ToggleCommandBar,
     ShortcutAction::ToggleDualPanel,
 ];
 
@@ -28,6 +30,7 @@ pub(super) fn handle_interface_input(app: &mut ImageViewerApp, ctx: &egui::Conte
             }
             ShortcutAction::TogglePreviewPanel => app.toggle_preview_panel(),
             ShortcutAction::ToggleLeftSidebar => app.cycle_sidebar_mode(),
+            ShortcutAction::ToggleCommandBar => app.toggle_command_bar(),
             ShortcutAction::ToggleDualPanel => app.dual_panel_toggle(),
             _ => unreachable!("only interface shortcuts are read"),
         }
@@ -54,30 +57,19 @@ fn read_interface_input(
     }
     let mut consumed = false;
     let mut action = None;
-    ctx.input_mut(|input| {
-        input.events.retain(|event| {
-            if let egui::Event::Key {
-                key,
-                modifiers,
-                pressed: true,
-                repeat,
-                ..
-            } = event
-            {
-                let binding = ShortcutBinding::from_modifiers(*key, *modifiers);
-                if let Some(&matched) = ACTIONS
-                    .iter()
-                    .find(|&&candidate| shortcuts.get(candidate) == binding)
-                {
-                    consumed = true;
-                    if !repeat && action.is_none() {
-                        action = Some(matched);
-                    }
-                    return false;
-                }
-            }
-            true
-        });
+    consume_key_presses(ctx, |key, modifiers, repeat| {
+        let binding = ShortcutBinding::from_modifiers(key, modifiers);
+        let Some(matched) = ACTIONS
+            .into_iter()
+            .find(|&candidate| shortcuts.get(candidate) == binding)
+        else {
+            return false;
+        };
+        consumed = true;
+        if !repeat && action.is_none() {
+            action = Some(matched);
+        }
+        true
     });
     (consumed, action)
 }

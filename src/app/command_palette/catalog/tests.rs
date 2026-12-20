@@ -35,6 +35,7 @@ fn is_listed(command: Command) -> bool {
         | PreviousView
         | Preview
         | Sidebar
+        | ToggleCommandBar
         | DualPanel
         | HiddenFiles
         | LockFolder
@@ -102,7 +103,7 @@ fn every_variant_is_declared_in_exactly_one_category() {
     // Every variant of the exhaustive list above; update checks exist only with their feature.
     assert_eq!(
         COMMANDS.len(),
-        88 + usize::from(cfg!(feature = "online-updates"))
+        89 + usize::from(cfg!(feature = "online-updates"))
     );
     for &command in COMMANDS.iter() {
         assert!(is_listed(command));

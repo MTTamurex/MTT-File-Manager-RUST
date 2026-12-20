@@ -5,9 +5,6 @@ fn scroll_cancel_id(viewport: egui::ViewportId) -> egui::Id {
 }
 
 pub(crate) fn finish_input(ctx: &egui::Context) {
-    use crate::infrastructure::windows::is_virtual_key_down;
-    use egui::Key;
-
     // Let a menu process choices made before dismissal, then close it too.
     super::dismiss_popup(ctx);
 
@@ -20,31 +17,8 @@ pub(crate) fn finish_input(ctx: &egui::Context) {
         }
     });
 
-    // A repeat after dismissal can open a file or act on the selection.
-    let (mut keys, scrolling, focused) = ctx.input(|input| {
-        (
-            input.keys_down.clone(),
-            input.is_scrolling(),
-            input.viewport().focused.unwrap_or(false),
-        )
-    });
-    if focused {
-        // egui-winit converts clipboard shortcuts (including Shift+Delete)
-        // into clipboard events instead of reporting their key presses.
-        for (vk, key) in [
-            (0x43, Key::C),
-            (0x56, Key::V),
-            (0x58, Key::X),
-            (0x2D, Key::Insert),
-            (0x2E, Key::Delete),
-        ] {
-            if is_virtual_key_down(vk) {
-                keys.insert(key);
-            }
-        }
-    }
-    crate::ui::components::copy_progress_panel::presentation::reserve_held_keys(ctx, keys);
-    if scrolling {
+    crate::ui::held_keys::reserve_on_dismissal(ctx);
+    if ctx.input(|input| input.is_scrolling()) {
         request_scroll_cancel(ctx);
     }
 }
@@ -111,8 +85,9 @@ pub(crate) fn disable_background(ui: &mut egui::Ui) -> SettingsInput {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::components::copy_progress_panel::{filter_held_keys, key_reserved};
+    use crate::ui::components::copy_progress_panel::filter_held_keys;
     use crate::ui::components::settings_window::render_settings_backdrop;
+    use crate::ui::held_keys::key_reserved;
 
     fn key(key: egui::Key, pressed: bool) -> egui::Event {
         egui::Event::Key {

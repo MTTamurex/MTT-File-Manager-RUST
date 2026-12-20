@@ -11,6 +11,7 @@ pub(super) const CATEGORY: Category = Category {
         spec!(PreviousView, "previous_view", Back, PreviousViewMode),
         spec!(Preview, "preview", Info, TogglePreviewPanel),
         spec!(Sidebar, "sidebar", Sidebar, ToggleLeftSidebar),
+        spec!(ToggleCommandBar, "command_bar", Eye, ToggleCommandBar),
         spec!(DualPanel, "dual_panel", DualPanel, ToggleDualPanel),
         spec!(HiddenFiles, "hidden_files", Eye),
         spec!(LockFolder, "lock_folder", Lock),

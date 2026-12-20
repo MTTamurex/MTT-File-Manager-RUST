@@ -55,6 +55,7 @@ impl CommandPaletteState {
     }
 
     pub fn close(&mut self, ctx: &egui::Context) {
+        crate::ui::held_keys::reserve_on_dismissal(ctx);
         if let Some(id) = self.previous_focus.take() {
             ctx.memory_mut(|memory| memory.request_focus(id));
         } else {

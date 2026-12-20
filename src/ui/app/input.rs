@@ -2,7 +2,7 @@ use crate::app::shortcuts::{ShortcutAction, ShortcutBinding};
 use crate::app::ImageViewerApp;
 use crate::infrastructure::windows::is_virtual_key_down;
 use crate::ui::address_bar;
-use crate::ui::components::copy_progress_panel::key_reserved;
+use crate::ui::held_keys::key_reserved;
 use crate::workers::idle_warmup::IdleWarmupMessage;
 use eframe::egui;
 

@@ -33,6 +33,7 @@ impl ImageViewerApp {
     pub(crate) fn preferences_pending(&self) -> bool {
         self.preferences_dirty
             || self.command_bar_visibility_dirty
+            || self.shortcuts != self.submitted_shortcuts
             || self
                 .preference_writer
                 .as_ref()
@@ -59,6 +60,8 @@ impl ImageViewerApp {
             self.enqueue_preferences();
         } else if self.command_bar_visibility_dirty {
             self.save_command_bar_preference();
+        } else if self.shortcuts != self.submitted_shortcuts {
+            self.save_shortcut_preferences();
         } else if self
             .preference_writer
             .as_mut()
@@ -103,6 +106,22 @@ impl ImageViewerApp {
         self.command_bar_visibility_dirty = self.submit_preferences(update).is_none();
         if self.command_bar_visibility_dirty && !self.preferences_dirty {
             // Retry just this edit if the writer could not be started.
+            self.preferences_last_save = std::time::Instant::now();
+        }
+    }
+
+    pub(crate) fn save_shortcut_preferences(&mut self) {
+        if self.shortcuts == self.submitted_shortcuts {
+            return;
+        }
+        let changes = self
+            .shortcuts
+            .changes_since(&self.submitted_shortcuts)
+            .collect();
+        if self.submit_preferences(changes).is_some() {
+            // The writer retains accepted edits through coalescing and retries.
+            self.submitted_shortcuts.clone_from(&self.shortcuts);
+        } else if !self.preferences_dirty {
             self.preferences_last_save = std::time::Instant::now();
         }
     }
@@ -154,6 +173,7 @@ impl ImageViewerApp {
         let id = self.submit_preferences(snapshot)?;
         self.preferences_dirty = false;
         self.command_bar_visibility_dirty = false;
+        self.submitted_shortcuts.clone_from(&self.shortcuts);
         self.upload_budget_persist_pending = false;
         self.global_search_engine_dirty = false;
         self.folder_size_policy_dirty = false;
@@ -574,8 +594,8 @@ impl ImageViewerApp {
                 .unwrap_or_default(),
         ));
 
-        // Configurable keyboard shortcuts
-        self.shortcuts.append_preferences(&mut prefs);
+        // Include shortcut edits only if their separate submission failed.
+        prefs.extend(self.shortcuts.changes_since(&self.submitted_shortcuts));
 
         // Save list view column widths - Regular view
         prefs.push((

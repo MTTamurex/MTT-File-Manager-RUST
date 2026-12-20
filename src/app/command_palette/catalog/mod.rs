@@ -68,6 +68,7 @@ pub(crate) enum Command {
     PreviousView,
     Preview,
     Sidebar,
+    ToggleCommandBar,
     DualPanel,
     HiddenFiles,
     LockFolder,

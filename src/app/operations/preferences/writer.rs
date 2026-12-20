@@ -45,7 +45,19 @@ impl PreferenceWriter {
                     // A following snapshot may omit a one-time edit.
                     merge_omitted_preferences(std::mem::take(&mut worker.pending), &mut snapshot);
                     worker.pending = snapshot;
-                    let result = target.set_preferences_batch(&worker.pending);
+                    let result = if worker
+                        .pending
+                        .iter()
+                        .any(|(key, _)| key.starts_with("shortcut_"))
+                    {
+                        target.set_preferences_batch_with_related(
+                            &worker.pending,
+                            "shortcut_*",
+                            crate::app::shortcuts::ShortcutBindings::recovered_preferences,
+                        )
+                    } else {
+                        target.set_preferences_batch(&worker.pending)
+                    };
                     if result.is_ok() {
                         worker.pending.clear();
                         success.store(id, Ordering::Release);

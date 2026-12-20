@@ -942,6 +942,7 @@ impl ImageViewerApp {
             scroll_interpolation_enabled,
             diagnostic_mode,
             diagnostic_mode_enabled_at,
+            submitted_shortcuts: shortcuts.clone(),
             shortcuts,
             shortcut_editor: crate::app::shortcuts::ShortcutEditorState::default(),
             command_palette: crate::app::command_palette::CommandPaletteState::default(),

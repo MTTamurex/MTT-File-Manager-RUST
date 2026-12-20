@@ -77,6 +77,35 @@ impl AppStateDb {
         Ok(())
     }
 
+    /// Derive related preferences from the latest committed values under the
+    /// same write lock as the edits. Explicit edits take precedence.
+    pub(crate) fn set_preferences_batch_with_related(
+        &self,
+        entries: &[(&str, String)],
+        pattern: &str,
+        related: impl FnOnce(&std::collections::HashMap<String, String>) -> Vec<(&'static str, String)>,
+    ) -> Result<(), AppStateWriteError> {
+        let mut db = self
+            .writer
+            .lock()
+            .map_err(|_| AppStateWriteError::WriterLockPoisoned)?;
+        Self::with_busy_timeout(&mut db, BLOCKING_WRITE_TIMEOUT, |db| {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let stored = tx
+                .prepare_cached("SELECT key, value FROM user_preferences WHERE key GLOB ?")?
+                .query_map([pattern], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut extra = related(&stored);
+            extra.retain(|(key, _)| !entries.iter().any(|(edited, _)| edited == key));
+            if !extra.is_empty() {
+                Self::write_entries(&tx, &extra)?;
+            }
+            Self::write_entries(&tx, entries)?;
+            tx.commit()
+        })?;
+        Ok(())
+    }
+
     /// Bounded batch write for final persistence. Both the process-local writer
     /// lock and SQLite's external writer lock share the same deadline.
     pub fn set_preferences_batch_bounded(
@@ -154,15 +183,20 @@ impl AppStateDb {
         }
 
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        {
-            let mut statement = tx.prepare_cached(
-                "INSERT OR REPLACE INTO user_preferences (key, value) VALUES (?, ?)",
-            )?;
-            for (key, value) in entries {
-                statement.execute(params![key, value])?;
-            }
-        }
+        Self::write_entries(&tx, entries)?;
         tx.commit()
+    }
+
+    fn write_entries(
+        tx: &rusqlite::Transaction<'_>,
+        entries: &[(&str, String)],
+    ) -> rusqlite::Result<()> {
+        let mut statement = tx
+            .prepare_cached("INSERT OR REPLACE INTO user_preferences (key, value) VALUES (?, ?)")?;
+        for (key, value) in entries {
+            statement.execute(params![key, value])?;
+        }
+        Ok(())
     }
 
     /// Gets a user preference

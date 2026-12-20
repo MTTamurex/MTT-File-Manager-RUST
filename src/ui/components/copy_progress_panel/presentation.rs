@@ -9,11 +9,10 @@ use rust_i18n::t;
 pub(super) use settings_ui::SettingsIcon as Icon;
 mod interaction;
 mod selection;
-pub(in crate::ui::components) use interaction::{
-    consume_escape, decision_clicked, reserve_activation_keys, reserve_held_keys,
-};
+pub(in crate::ui::components) use crate::ui::held_keys::reserve_activation_keys;
+pub(crate) use interaction::filter_held_keys;
+pub(in crate::ui::components) use interaction::{consume_escape, decision_clicked};
 pub(super) use interaction::{decision_scope, had_visible_focus};
-pub(crate) use interaction::{filter_held_keys, key_reserved};
 use selection::items;
 pub(in crate::ui::components) use selection::{visible_entries, Selection};
 use std::{
