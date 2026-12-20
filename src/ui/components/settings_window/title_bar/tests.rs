@@ -38,6 +38,8 @@ fn check_close_mark(ctx: &egui::Context, pack: IconPack) {
         (ThemeMode::Dark, 1.25),
         (ThemeMode::DarkDeep, 1.5),
         (ThemeMode::GitHubDark, 1.75),
+        (ThemeMode::SoftGraphite, 1.25),
+        (ThemeMode::WarmIvory, 1.5),
         (ThemeMode::Light, 2.0),
     ] {
         theme::apply_theme_visuals(ctx, mode);

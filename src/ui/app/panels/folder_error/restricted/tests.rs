@@ -106,6 +106,8 @@ fn centers_the_warning_and_uses_the_system_shield_across_themes_packs_and_dpi() 
                 (ThemeMode::Dark, 1.25),
                 (ThemeMode::DarkDeep, 1.5),
                 (ThemeMode::GitHubDark, 2.0),
+                (ThemeMode::SoftGraphite, 1.25),
+                (ThemeMode::WarmIvory, 1.5),
             ] {
                 theme::apply_theme_visuals(&ctx, mode);
                 check(scale);

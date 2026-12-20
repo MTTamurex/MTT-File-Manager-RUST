@@ -41,11 +41,14 @@ pub fn render_miller_column(
     if ctx.is_item_dragging && pointer_pos.is_some_and(|position| rect.contains(position)) {
         *ctx.drop_target = Some(ctx.directory.to_path_buf());
     }
-    let sep_color = if dark {
-        theme::palette::border(ui.ctx(), Color32::from_gray(60))
-    } else {
-        Color32::from_gray(210)
-    };
+    let sep_color = theme::palette::border(
+        ui.ctx(),
+        if dark {
+            Color32::from_gray(60)
+        } else {
+            Color32::from_gray(210)
+        },
+    );
     ui.painter().vline(
         rect.right(),
         rect.top()..=rect.bottom(),

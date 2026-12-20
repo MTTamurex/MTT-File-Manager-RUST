@@ -14,14 +14,14 @@ pub(crate) fn render_tab_bar_layer(
         .show_separator_line(false)
         .exact_size(36.0)
         .frame(egui::Frame {
-            fill: if dark_mode {
-                crate::ui::theme::palette::background(
-                    root_ui.ctx(),
-                    egui::Color32::from_rgb(30, 30, 30),
-                )
-            } else {
-                egui::Color32::from_rgb(230, 230, 230)
-            },
+            fill: crate::ui::theme::palette::tab_strip(
+                root_ui.ctx(),
+                if dark_mode {
+                    egui::Color32::from_rgb(30, 30, 30)
+                } else {
+                    egui::Color32::from_rgb(230, 230, 230)
+                },
+            ),
             ..Default::default()
         })
         .show(root_ui, |ui| {

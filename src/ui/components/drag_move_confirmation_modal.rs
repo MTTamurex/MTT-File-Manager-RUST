@@ -142,11 +142,14 @@ pub fn render_drag_move_confirmation_modal(app: &mut ImageViewerApp, ctx: &egui:
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             let dark_mode = ui.visuals().dark_mode;
-            let bg_color = if dark_mode {
-                theme::palette::surface(ui.ctx(), Color32::from_rgb(50, 50, 50))
-            } else {
-                Color32::from_rgb(250, 250, 250)
-            };
+            let bg_color = theme::palette::panel(
+                ui.ctx(),
+                if dark_mode {
+                    Color32::from_rgb(50, 50, 50)
+                } else {
+                    Color32::from_rgb(250, 250, 250)
+                },
+            );
 
             egui::Frame::new()
                 .inner_margin(Margin {
@@ -159,11 +162,14 @@ pub fn render_drag_move_confirmation_modal(app: &mut ImageViewerApp, ctx: &egui:
                 .fill(bg_color)
                 .stroke(egui::Stroke::new(
                     1.0,
-                    if dark_mode {
-                        theme::palette::border(ui.ctx(), Color32::from_gray(70))
-                    } else {
-                        Color32::from_gray(220)
-                    },
+                    theme::palette::border(
+                        ui.ctx(),
+                        if dark_mode {
+                            Color32::from_gray(70)
+                        } else {
+                            Color32::from_gray(220)
+                        },
+                    ),
                 ))
                 .shadow(egui::epaint::Shadow {
                     spread: 4,
@@ -199,11 +205,14 @@ pub fn render_drag_move_confirmation_modal(app: &mut ImageViewerApp, ctx: &egui:
                     ui.add_space(12.0);
 
                     // Destination block
-                    let dest_bg = if dark_mode {
-                        theme::palette::raised(ui.ctx(), Color32::from_rgb(40, 40, 40))
-                    } else {
-                        Color32::from_rgb(240, 240, 240)
-                    };
+                    let dest_bg = theme::palette::raised(
+                        ui.ctx(),
+                        if dark_mode {
+                            Color32::from_rgb(40, 40, 40)
+                        } else {
+                            Color32::from_rgb(240, 240, 240)
+                        },
+                    );
                     egui::Frame::new()
                         .fill(dest_bg)
                         .inner_margin(Margin::same(10))

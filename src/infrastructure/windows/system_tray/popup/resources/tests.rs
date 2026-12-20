@@ -8,6 +8,8 @@ fn popup_uses_the_owner_application_palette_instead_of_the_windows_theme() {
         ThemeMode::Dark,
         ThemeMode::DarkDeep,
         ThemeMode::GitHubDark,
+        ThemeMode::SoftGraphite,
+        ThemeMode::WarmIvory,
     ] {
         let ctx = eframe::egui::Context::default();
         crate::ui::theme::apply_theme_visuals(&ctx, mode);

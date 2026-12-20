@@ -296,6 +296,8 @@ fn review_fits_the_viewport_in_each_theme_and_pack() {
             ThemeMode::Dark,
             ThemeMode::DarkDeep,
             ThemeMode::GitHubDark,
+            ThemeMode::SoftGraphite,
+            ThemeMode::WarmIvory,
             ThemeMode::System,
         ] {
             theme::apply_theme_visuals(&view.ctx, mode);

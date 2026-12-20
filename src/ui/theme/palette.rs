@@ -21,11 +21,33 @@ pub fn border(ctx: &Context, legacy: Color32) -> Color32 {
     super::current_palette(ctx).map_or(legacy, |p| p.border)
 }
 
+pub fn tab_strip(ctx: &Context, legacy: Color32) -> Color32 {
+    super::current_palette(ctx).map_or(legacy, |p| p.tab_strip)
+}
+
+pub fn panel(ctx: &Context, legacy: Color32) -> Color32 {
+    super::current_palette(ctx).map_or(legacy, |p| p.panel)
+}
+
+pub fn text(ctx: &Context, legacy: Color32) -> Color32 {
+    super::current_palette(ctx).map_or(legacy, |p| p.text)
+}
+
+pub fn secondary(ctx: &Context, legacy: Color32) -> Color32 {
+    super::current_palette(ctx).map_or(legacy, |p| p.secondary)
+}
+
 /// Semantic colors shared by the file manager and standalone viewer chrome.
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
+    /// File area and egui panel fill.
     pub background: Color32,
+    /// Navigation sidebar, details panel, toolbars and the active tab.
     pub surface: Color32,
+    /// Strip behind the tabs, inactive tabs and the native caption.
+    pub tab_strip: Color32,
+    /// Popups and dialogs; in light palettes, also the details panel tiles.
+    pub panel: Color32,
     pub input: Color32,
     pub raised: Color32,
     pub hover: Color32,
@@ -43,6 +65,8 @@ pub fn for_mode(mode: ThemeMode) -> Option<Palette> {
         ThemeMode::DarkDeep => Some(Palette {
             background: Color32::from_gray(24),
             surface: Color32::from_gray(30),
+            tab_strip: Color32::from_gray(24),
+            panel: Color32::from_gray(30),
             input: Color32::from_gray(20),
             raised: Color32::from_gray(37),
             hover: Color32::from_gray(44),
@@ -57,6 +81,8 @@ pub fn for_mode(mode: ThemeMode) -> Option<Palette> {
         ThemeMode::GitHubDark => Some(Palette {
             background: Color32::from_rgb(13, 17, 23),
             surface: Color32::from_rgb(22, 27, 34),
+            tab_strip: Color32::from_rgb(13, 17, 23),
+            panel: Color32::from_rgb(22, 27, 34),
             input: Color32::from_rgb(13, 17, 23),
             raised: Color32::from_rgb(33, 38, 45),
             hover: Color32::from_rgb(41, 46, 54),
@@ -68,13 +94,45 @@ pub fn for_mode(mode: ThemeMode) -> Option<Palette> {
             selection: Color32::from_rgb(31, 58, 96),
             selection_text: Color32::from_rgb(230, 237, 243),
         }),
+        ThemeMode::SoftGraphite => Some(Palette {
+            background: Color32::from_rgb(0xF8, 0xF9, 0xFA),
+            surface: Color32::from_rgb(0xEA, 0xEC, 0xEF),
+            tab_strip: Color32::from_rgb(0xF1, 0xF2, 0xF4),
+            panel: Color32::from_rgb(0xFC, 0xFC, 0xFD),
+            input: Color32::WHITE,
+            raised: Color32::from_rgb(0xE4, 0xE7, 0xEB),
+            hover: Color32::from_rgb(0xDD, 0xE1, 0xE6),
+            active: Color32::from_rgb(0xD0, 0xD5, 0xDC),
+            border: Color32::from_rgb(0xD6, 0xD9, 0xDF),
+            text: Color32::from_rgb(0x1F, 0x23, 0x28),
+            secondary: Color32::from_rgb(0x4F, 0x58, 0x62),
+            accent: Color32::from_rgb(0x59, 0x6D, 0x86),
+            selection: Color32::from_rgb(0xC8, 0xD1, 0xDC),
+            selection_text: Color32::from_rgb(0x1F, 0x23, 0x28),
+        }),
+        ThemeMode::WarmIvory => Some(Palette {
+            background: Color32::from_rgb(0xFA, 0xF8, 0xF4),
+            surface: Color32::from_rgb(0xEE, 0xE9, 0xE1),
+            tab_strip: Color32::from_rgb(0xF4, 0xF0, 0xEA),
+            panel: Color32::from_rgb(0xFF, 0xFC, 0xF8),
+            input: Color32::WHITE,
+            raised: Color32::from_rgb(0xE9, 0xE3, 0xD9),
+            hover: Color32::from_rgb(0xE3, 0xDC, 0xD0),
+            active: Color32::from_rgb(0xD6, 0xCD, 0xBF),
+            border: Color32::from_rgb(0xDC, 0xD5, 0xCA),
+            text: Color32::from_rgb(0x2B, 0x26, 0x20),
+            secondary: Color32::from_rgb(0x5A, 0x51, 0x45),
+            accent: Color32::from_rgb(0xA1, 0x7A, 0x4C),
+            selection: Color32::from_rgb(0xDB, 0xCC, 0xBA),
+            selection_text: Color32::from_rgb(0x2B, 0x26, 0x20),
+        }),
         _ => None,
     }
 }
 
 impl Palette {
     pub fn apply(self, visuals: &mut Visuals) {
-        visuals.window_fill = self.surface;
+        visuals.window_fill = self.panel;
         visuals.panel_fill = self.background;
         visuals.extreme_bg_color = self.input;
         visuals.faint_bg_color = self.surface;

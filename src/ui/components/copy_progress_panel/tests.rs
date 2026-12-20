@@ -150,6 +150,8 @@ fn cards_render_in_application_themes_without_changing_operation_state() {
         ThemeMode::Dark,
         ThemeMode::DarkDeep,
         ThemeMode::GitHubDark,
+        ThemeMode::SoftGraphite,
+        ThemeMode::WarmIvory,
     ] {
         theme::apply_theme_visuals(&ctx, mode);
         let output = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -322,6 +324,8 @@ fn confirmation_and_result_use_the_application_icon_packs_and_themes() {
             ThemeMode::Dark,
             ThemeMode::DarkDeep,
             ThemeMode::GitHubDark,
+            ThemeMode::SoftGraphite,
+            ThemeMode::WarmIvory,
             ThemeMode::System,
         ] {
             theme::apply_theme_visuals(&ctx, mode);

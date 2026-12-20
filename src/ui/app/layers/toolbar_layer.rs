@@ -27,14 +27,14 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
         .show_separator_line(!quick_access_bar_visible)
         .exact_size(46.0)
         .frame(egui::Frame {
-            fill: if dark_mode {
-                crate::ui::theme::palette::surface(
-                    root_ui.ctx(),
-                    egui::Color32::from_rgb(45, 45, 45),
-                )
-            } else {
-                egui::Color32::from_rgb(243, 243, 243)
-            },
+            fill: crate::ui::theme::palette::surface(
+                root_ui.ctx(),
+                if dark_mode {
+                    egui::Color32::from_rgb(45, 45, 45)
+                } else {
+                    egui::Color32::from_rgb(243, 243, 243)
+                },
+            ),
             inner_margin: egui::Margin {
                 left: 8,
                 right: 8,

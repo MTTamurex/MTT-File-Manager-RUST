@@ -310,7 +310,7 @@ fn render_tag_level(
                     egui::Align2::RIGHT_CENTER,
                     count.to_string(),
                     egui::FontId::proportional(10.0),
-                    Color32::from_gray(130),
+                    crate::ui::theme::secondary_text_color(ui.ctx()),
                 );
             }
 

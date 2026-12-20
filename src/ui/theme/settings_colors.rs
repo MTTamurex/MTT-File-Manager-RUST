@@ -123,6 +123,8 @@ mod tests {
             ThemeMode::Dark,
             ThemeMode::DarkDeep,
             ThemeMode::GitHubDark,
+            ThemeMode::SoftGraphite,
+            ThemeMode::WarmIvory,
         ] {
             let ctx = Context::default();
             crate::ui::theme::apply_theme_visuals(&ctx, mode);

@@ -269,6 +269,8 @@ fn palette_uses_shared_surfaces_and_icon_packs_after_live_appearance_changes() {
         ThemeMode::Dark,
         ThemeMode::DarkDeep,
         ThemeMode::GitHubDark,
+        ThemeMode::SoftGraphite,
+        ThemeMode::WarmIvory,
         ThemeMode::System,
     ] {
         theme::apply_theme_visuals(&ctx, theme);

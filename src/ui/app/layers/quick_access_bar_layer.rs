@@ -27,11 +27,14 @@ pub(crate) fn render_quick_access_bar_layer(app: &mut ImageViewerApp, root_ui: &
     }
 
     let dark_mode = root_ui.visuals().dark_mode;
-    let separator_color = if dark_mode {
-        crate::ui::theme::palette::border(root_ui.ctx(), Color32::from_rgb(80, 80, 80))
-    } else {
-        Color32::from_rgb(210, 210, 210)
-    };
+    let separator_color = crate::ui::theme::palette::border(
+        root_ui.ctx(),
+        if dark_mode {
+            Color32::from_rgb(80, 80, 80)
+        } else {
+            Color32::from_rgb(210, 210, 210)
+        },
+    );
     let folder_items: Vec<(String, String)> = app
         .pinned_folders
         .iter()
@@ -50,11 +53,14 @@ pub(crate) fn render_quick_access_bar_layer(app: &mut ImageViewerApp, root_ui: &
         .show_separator_line(false)
         .exact_size(QUICK_ACCESS_BAR_HEIGHT)
         .frame(egui::Frame {
-            fill: if dark_mode {
-                crate::ui::theme::palette::surface(root_ui.ctx(), Color32::from_rgb(45, 45, 45))
-            } else {
-                Color32::from_rgb(243, 243, 243)
-            },
+            fill: crate::ui::theme::palette::surface(
+                root_ui.ctx(),
+                if dark_mode {
+                    Color32::from_rgb(45, 45, 45)
+                } else {
+                    Color32::from_rgb(243, 243, 243)
+                },
+            ),
             inner_margin: egui::Margin {
                 left: 8,
                 right: 8,

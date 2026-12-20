@@ -77,21 +77,21 @@ const HOVER_H_MARGIN: f32 = 4.0;
 
 /// Menu surface fill + border, matching the modernized window chrome.
 fn menu_chrome(ctx: &egui::Context) -> (egui::Color32, egui::Stroke) {
-    let dark_mode = ctx.global_style().visuals.dark_mode;
-    if dark_mode {
+    let (fill, border) = if ctx.global_style().visuals.dark_mode {
         (
-            crate::ui::theme::palette::surface(ctx, egui::Color32::from_rgb(44, 44, 44)),
-            egui::Stroke::new(
-                1.0,
-                crate::ui::theme::palette::border(ctx, egui::Color32::from_gray(70)),
-            ),
+            egui::Color32::from_rgb(44, 44, 44),
+            egui::Color32::from_gray(70),
         )
     } else {
         (
             egui::Color32::from_rgb(248, 248, 248),
-            egui::Stroke::new(1.0, egui::Color32::from_gray(224)),
+            egui::Color32::from_gray(224),
         )
-    }
+    };
+    (
+        crate::ui::theme::palette::panel(ctx, fill),
+        egui::Stroke::new(1.0, crate::ui::theme::palette::border(ctx, border)),
+    )
 }
 
 /// SVG icon names for header bar (matching main toolbar style)

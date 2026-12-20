@@ -106,6 +106,8 @@ fn matrix_keeps_long_paths_and_properties_aligned_across_themes_and_packs() {
             ThemeMode::Dark,
             ThemeMode::DarkDeep,
             ThemeMode::GitHubDark,
+            ThemeMode::SoftGraphite,
+            ThemeMode::WarmIvory,
             ThemeMode::System,
         ] {
             theme::apply_viewer_visuals(&view.ctx, mode);

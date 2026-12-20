@@ -25,6 +25,8 @@ fn offscreen_paint_renders_all_application_palettes_at_multiple_dpi_scales() {
             ThemeMode::Dark,
             ThemeMode::DarkDeep,
             ThemeMode::GitHubDark,
+            ThemeMode::SoftGraphite,
+            ThemeMode::WarmIvory,
         ]
         .into_iter()
         .flat_map(|mode| [(mode, false), (mode, true)])

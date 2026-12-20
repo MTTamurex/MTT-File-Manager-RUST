@@ -30,11 +30,14 @@ pub(super) fn render(
     let ctx = root_ui.ctx().clone();
     crate::ui::sidebar_tree::rename::begin_frame(&ctx);
     let can_drop_items_to_recycle_bin = app.can_drop_drag_payload_to_recycle_bin();
-    let frame = egui::Frame::NONE.fill(if dark_mode {
-        crate::ui::theme::palette::surface(root_ui.ctx(), egui::Color32::from_rgb(45, 45, 45))
-    } else {
-        egui::Color32::WHITE
-    });
+    let frame = egui::Frame::NONE.fill(crate::ui::theme::palette::surface(
+        root_ui.ctx(),
+        if dark_mode {
+            egui::Color32::from_rgb(45, 45, 45)
+        } else {
+            egui::Color32::WHITE
+        },
+    ));
     let contents = |ui: &mut egui::Ui| {
         // Register before rows so item context menus retain priority.
         let background = ui.interact(

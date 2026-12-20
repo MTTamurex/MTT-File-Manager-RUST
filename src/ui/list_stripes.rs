@@ -80,6 +80,8 @@ mod tests {
             ThemeMode::Dark,
             ThemeMode::DarkDeep,
             ThemeMode::GitHubDark,
+            ThemeMode::SoftGraphite,
+            ThemeMode::WarmIvory,
             ThemeMode::System,
         ] {
             crate::ui::theme::apply_theme_visuals(&ctx, mode);

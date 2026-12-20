@@ -427,11 +427,14 @@ fn breadcrumb_button_with_label(ui: &mut egui::Ui, label: egui::RichText) -> egu
     ui.visuals_mut().widgets.hovered.weak_bg_fill = hover_color;
     ui.visuals_mut().widgets.hovered.bg_stroke = egui::Stroke::NONE;
 
-    ui.visuals_mut().widgets.active.bg_fill = if ui.visuals().dark_mode {
-        theme::palette::border(ui.ctx(), egui::Color32::from_gray(70))
-    } else {
-        egui::Color32::from_gray(210)
-    };
+    ui.visuals_mut().widgets.active.bg_fill = theme::palette::border(
+        ui.ctx(),
+        if ui.visuals().dark_mode {
+            egui::Color32::from_gray(70)
+        } else {
+            egui::Color32::from_gray(210)
+        },
+    );
     ui.visuals_mut().widgets.active.bg_stroke = egui::Stroke::NONE;
 
     ui.button(label)

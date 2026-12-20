@@ -43,19 +43,25 @@ pub fn render_group_header(
         ui.painter().rect_filled(
             rect,
             3.0,
-            if ui.visuals().dark_mode {
-                crate::ui::theme::palette::hover(ui.ctx(), Color32::from_gray(48))
-            } else {
-                Color32::from_gray(242)
-            },
+            crate::ui::theme::palette::hover(
+                ui.ctx(),
+                if ui.visuals().dark_mode {
+                    Color32::from_gray(48)
+                } else {
+                    Color32::from_gray(242)
+                },
+            ),
         );
     }
 
-    let text_color = if ui.visuals().dark_mode {
-        crate::ui::theme::current_palette(ui.ctx()).map_or(Color32::from_gray(195), |p| p.text)
-    } else {
-        Color32::from_gray(40)
-    };
+    let text_color = crate::ui::theme::palette::text(
+        ui.ctx(),
+        if ui.visuals().dark_mode {
+            Color32::from_gray(195)
+        } else {
+            Color32::from_gray(40)
+        },
+    );
     let secondary = crate::ui::theme::current_palette(ui.ctx())
         .map_or(Color32::from_gray(125), |p| p.secondary);
     let left = rect.left() + 8.0;

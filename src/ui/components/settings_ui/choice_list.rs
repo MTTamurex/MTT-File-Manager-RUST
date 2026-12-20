@@ -104,11 +104,14 @@ pub fn choice_list_with_details(
                     8.0,
                     Stroke::new(
                         1.0,
-                        if dark_mode {
-                            theme::palette::border(ui.ctx(), Color32::from_gray(70))
-                        } else {
-                            Color32::from_gray(215)
-                        },
+                        theme::palette::border(
+                            ui.ctx(),
+                            if dark_mode {
+                                Color32::from_gray(70)
+                            } else {
+                                Color32::from_gray(215)
+                            },
+                        ),
                     ),
                     StrokeKind::Inside,
                 );

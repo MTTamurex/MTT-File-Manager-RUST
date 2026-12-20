@@ -139,17 +139,25 @@ fn draw_wheel_picker(
         ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click_and_drag());
 
     // Background with subtle border
-    let bg_color = if dark_mode {
-        crate::ui::theme::palette::raised(ui.ctx(), egui::Color32::from_rgb(50, 50, 55))
-    } else {
-        egui::Color32::from_rgb(235, 235, 240)
-    };
+    let bg_color = crate::ui::theme::palette::raised(
+        ui.ctx(),
+        if dark_mode {
+            egui::Color32::from_rgb(50, 50, 55)
+        } else {
+            egui::Color32::from_rgb(235, 235, 240)
+        },
+    );
     let border_color = if response.hovered() {
         egui::Color32::from_rgb(100, 150, 200)
-    } else if dark_mode {
-        crate::ui::theme::palette::border(ui.ctx(), egui::Color32::from_rgb(70, 70, 75))
     } else {
-        egui::Color32::from_rgb(200, 200, 205)
+        crate::ui::theme::palette::border(
+            ui.ctx(),
+            if dark_mode {
+                egui::Color32::from_rgb(70, 70, 75)
+            } else {
+                egui::Color32::from_rgb(200, 200, 205)
+            },
+        )
     };
 
     ui.painter().rect_filled(rect, 4.0, bg_color);

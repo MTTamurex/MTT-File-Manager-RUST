@@ -6,7 +6,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, IsWindow, IsWindowVis
 
 pub(super) fn title_bar_colors(ctx: &Context) -> Option<([u8; 3], [u8; 3])> {
     let rgb = |color: Color32| [color.r(), color.g(), color.b()];
-    current_palette(ctx).map(|p| (rgb(p.background), rgb(p.text)))
+    current_palette(ctx).map(|p| (rgb(p.tab_strip), rgb(p.text)))
 }
 
 /// Keep native viewer captions aligned with the main window's custom tab strip.

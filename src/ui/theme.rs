@@ -110,10 +110,12 @@ pub fn drive_usage_color(ctx: &egui::Context, usage_ratio: f32) -> Color32 {
 }
 
 pub fn drive_usage_background_color(ctx: &egui::Context) -> Color32 {
-    if let Some(p) = current_palette(ctx) {
-        return p.raised;
-    }
     let dark_mode = ctx.global_style().visuals.dark_mode;
+    if let Some(p) = current_palette(ctx) {
+        // Light palettes draw the track on their sidebar surface, where the
+        // raised tone is too close to show.
+        return if dark_mode { p.raised } else { p.border };
+    }
     if dark_mode {
         DRIVE_USAGE_DARK_BACKGROUND_COLOR
     } else {

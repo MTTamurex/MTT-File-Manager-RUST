@@ -127,17 +127,23 @@ pub(super) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
             // Override visuals for the popup body so selectable_label's
             // background matches the popup frame.
             let dark_mode = ui.visuals().dark_mode;
-            let popup_fill = if dark_mode {
-                theme::palette::surface(ui.ctx(), egui::Color32::from_rgb(40, 40, 44))
-            } else {
-                egui::Color32::from_rgb(245, 245, 247)
-            };
+            let popup_fill = theme::palette::panel(
+                ui.ctx(),
+                if dark_mode {
+                    egui::Color32::from_rgb(40, 40, 44)
+                } else {
+                    egui::Color32::from_rgb(245, 245, 247)
+                },
+            );
             ui.visuals_mut().widgets.inactive.bg_fill = popup_fill;
-            ui.visuals_mut().widgets.hovered.bg_fill = if dark_mode {
-                theme::palette::hover(ui.ctx(), egui::Color32::from_rgb(58, 58, 62))
-            } else {
-                egui::Color32::from_rgb(225, 225, 230)
-            };
+            ui.visuals_mut().widgets.hovered.bg_fill = theme::palette::hover(
+                ui.ctx(),
+                if dark_mode {
+                    egui::Color32::from_rgb(58, 58, 62)
+                } else {
+                    egui::Color32::from_rgb(225, 225, 230)
+                },
+            );
             ui.visuals_mut().widgets.hovered.weak_bg_fill = ui.visuals().widgets.hovered.bg_fill;
             ui.visuals_mut().widgets.active.bg_fill = ui.visuals().widgets.hovered.bg_fill;
             ui.visuals_mut().widgets.active.weak_bg_fill = ui.visuals().widgets.hovered.bg_fill;

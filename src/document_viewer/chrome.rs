@@ -304,13 +304,11 @@ pub(crate) fn paint_placeholder(
     dark_mode: bool,
 ) {
     let (bg, text) = if dark_mode {
-        (
-            theme::palette::surface(painter.ctx(), egui::Color32::from_gray(40)),
-            egui::Color32::from_gray(140),
-        )
+        (egui::Color32::from_gray(40), egui::Color32::from_gray(140))
     } else {
         (egui::Color32::from_gray(220), egui::Color32::from_gray(100))
     };
+    let bg = theme::palette::surface(painter.ctx(), bg);
     painter.rect_filled(rect, 0.0, bg);
     painter.text(
         rect.center(),

@@ -16,13 +16,16 @@ pub(super) fn render_window_controls(
     let text_color = if is_dark {
         theme::text_color(ui.ctx())
     } else {
-        Color32::from_rgb(30, 30, 30)
+        theme::palette::text(ui.ctx(), Color32::from_rgb(30, 30, 30))
     };
-    let normal_bg = if is_dark {
-        theme::palette::background(ui.ctx(), Color32::from_rgb(30, 30, 30))
-    } else {
-        Color32::from_rgb(230, 230, 230)
-    };
+    let normal_bg = theme::palette::tab_strip(
+        ui.ctx(),
+        if is_dark {
+            Color32::from_rgb(30, 30, 30)
+        } else {
+            Color32::from_rgb(230, 230, 230)
+        },
+    );
     let hover_bg = if is_dark {
         theme::color_dark_hover()
     } else {

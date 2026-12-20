@@ -9,6 +9,8 @@ fn organizer_disabled_toggles_keep_their_positions_with_neutral_colors_in_every_
         ThemeMode::Dark,
         ThemeMode::DarkDeep,
         ThemeMode::GitHubDark,
+        ThemeMode::SoftGraphite,
+        ThemeMode::WarmIvory,
     ] {
         let ctx = egui::Context::default();
         theme::apply_theme_visuals(&ctx, mode);
@@ -120,6 +122,8 @@ fn segmented_selections_match_the_appearance_selector_colors_in_every_theme() {
         ThemeMode::Dark,
         ThemeMode::DarkDeep,
         ThemeMode::GitHubDark,
+        ThemeMode::SoftGraphite,
+        ThemeMode::WarmIvory,
     ] {
         let ctx = egui::Context::default();
         theme::apply_theme_visuals(&ctx, mode);

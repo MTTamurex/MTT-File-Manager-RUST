@@ -47,11 +47,17 @@ pub(crate) struct Colors {
 
 pub(crate) fn colors(ctx: &egui::Context) -> Colors {
     let c = theme::settings_colors(ctx);
+    // The panel shares the sidebar surface. Dark palettes raise tiles with a
+    // lighter hover tone; light palettes need their lightest tone for that.
+    let tile = match theme::current_palette(ctx) {
+        Some(p) if !ctx.global_style().visuals.dark_mode => p.panel,
+        _ => c.icon_tile,
+    };
     Colors {
         text: c.text,
         secondary: c.secondary,
         accent: c.accent,
-        tile: c.icon_tile,
+        tile,
         hover: c.control_hover,
         well: c.content,
         border: c.card_border,
@@ -83,6 +89,35 @@ pub(crate) fn divider(ui: &mut egui::Ui) {
 #[cfg(test)]
 mod tests {
     use super::field;
+    use crate::app::navigation_state::ThemeMode;
+    use crate::ui::theme;
+    use eframe::egui::{self, Color32};
+
+    fn distance(a: Color32, b: Color32) -> u32 {
+        [(a.r(), b.r()), (a.g(), b.g()), (a.b(), b.b())]
+            .iter()
+            .map(|&(x, y)| u32::from(x.abs_diff(y)))
+            .sum()
+    }
+
+    #[test]
+    fn tiles_previews_and_capacity_tracks_stand_out_from_the_details_panel() {
+        for mode in [
+            ThemeMode::DarkDeep,
+            ThemeMode::GitHubDark,
+            ThemeMode::SoftGraphite,
+            ThemeMode::WarmIvory,
+        ] {
+            let ctx = egui::Context::default();
+            theme::apply_theme_visuals(&ctx, mode);
+            let panel = theme::palette::surface(&ctx, Color32::TRANSPARENT);
+            let colors = super::colors(&ctx);
+            let track = theme::drive_usage_background_color(&ctx);
+            assert!(distance(colors.tile, panel) >= 15, "{mode:?} tile");
+            assert!(distance(colors.well, panel) >= 15, "{mode:?} well");
+            assert!(distance(track, panel) >= 15, "{mode:?} track");
+        }
+    }
 
     #[test]
     fn field_names_drop_their_trailing_colon() {

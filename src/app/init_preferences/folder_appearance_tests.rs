@@ -11,7 +11,15 @@ fn folder_appearance_loads_saved_choice_independently_of_theme() {
         FolderAppearance::Original
     );
 
-    for theme in ["light", "dark", "dark_deep", "github_dark", "system"] {
+    for theme in [
+        "light",
+        "dark",
+        "dark_deep",
+        "github_dark",
+        "soft_graphite",
+        "warm_ivory",
+        "system",
+    ] {
         db.set_preference("theme_mode", theme).unwrap();
         for appearance in FolderAppearance::ALL {
             db.set_preference(FolderAppearance::PREFERENCE_KEY, appearance.preference())

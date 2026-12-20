@@ -1025,6 +1025,8 @@ settings:
   theme_dark: "Dark"
   theme_dark_deep: "Dark Deep"
   theme_github_dark: "Midnight"
+  theme_soft_graphite: "Soft Graphite"
+  theme_warm_ivory: "Warm Ivory"
   theme_system: "System"
   theme_apply_immediately: "Theme changes are applied immediately."
   interface_scale: "Text and interface size"

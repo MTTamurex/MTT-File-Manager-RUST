@@ -40,19 +40,25 @@ pub(crate) fn render_secondary_toolbar_layer(app: &mut ImageViewerApp, root_ui: 
         return;
     };
     let dark_mode = root_ui.visuals().dark_mode;
-    let separator_color = if dark_mode {
-        theme::palette::border(root_ui.ctx(), egui::Color32::from_rgb(80, 80, 80))
-    } else {
-        egui::Color32::from_rgb(210, 210, 210)
-    };
+    let separator_color = theme::palette::border(
+        root_ui.ctx(),
+        if dark_mode {
+            egui::Color32::from_rgb(80, 80, 80)
+        } else {
+            egui::Color32::from_rgb(210, 210, 210)
+        },
+    );
 
     panel
         .frame(egui::Frame {
-            fill: if dark_mode {
-                theme::palette::surface(root_ui.ctx(), egui::Color32::from_rgb(45, 45, 45))
-            } else {
-                egui::Color32::WHITE
-            },
+            fill: theme::palette::surface(
+                root_ui.ctx(),
+                if dark_mode {
+                    egui::Color32::from_rgb(45, 45, 45)
+                } else {
+                    egui::Color32::WHITE
+                },
+            ),
             inner_margin: egui::Margin {
                 left: 8,
                 right: 8,

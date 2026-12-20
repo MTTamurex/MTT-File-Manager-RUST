@@ -1025,6 +1025,8 @@ settings:
   theme_dark: "深色"
   theme_dark_deep: "深邃黑"
   theme_github_dark: "午夜"
+  theme_soft_graphite: "柔和石墨"
+  theme_warm_ivory: "暖象牙"
   theme_system: "跟随系统"
   theme_apply_immediately: "主题更改立即生效。"
   interface_scale: "文本和界面大小"

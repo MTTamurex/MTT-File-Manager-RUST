@@ -69,14 +69,14 @@ pub(super) fn render_preview_panel_layout(
             .clamp(super::RIGHT_SIDEBAR_MIN, super::RIGHT_SIDEBAR_MAX);
 
         let panel_frame = egui::Frame {
-            fill: if dark_mode {
-                crate::ui::theme::palette::surface(
-                    root_ui.ctx(),
-                    egui::Color32::from_rgb(45, 45, 45),
-                )
-            } else {
-                egui::Color32::WHITE
-            },
+            fill: crate::ui::theme::palette::surface(
+                root_ui.ctx(),
+                if dark_mode {
+                    egui::Color32::from_rgb(45, 45, 45)
+                } else {
+                    egui::Color32::WHITE
+                },
+            ),
             inner_margin: egui::Margin {
                 left: 12,
                 right: 12,
@@ -756,14 +756,16 @@ fn render_physical_panel_content(
 pub(super) fn render_central_panel_layout(app: &mut ImageViewerApp, root_ui: &mut egui::Ui) {
     let dark_mode = root_ui.visuals().dark_mode;
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(if dark_mode {
-            crate::ui::theme::palette::background(
+        .frame(
+            egui::Frame::NONE.fill(crate::ui::theme::palette::background(
                 root_ui.ctx(),
-                egui::Color32::from_rgb(45, 45, 45),
-            )
-        } else {
-            egui::Color32::WHITE
-        }))
+                if dark_mode {
+                    egui::Color32::from_rgb(45, 45, 45)
+                } else {
+                    egui::Color32::WHITE
+                },
+            )),
+        )
         .show(root_ui, |ui| {
             // CLIP FIX: Ensure central panel content cannot overflow into sidebars.
             ui.set_clip_rect(ui.max_rect());
@@ -822,11 +824,14 @@ fn render_dual_panel(app: &mut ImageViewerApp, ui: &mut egui::Ui) {
     ui.painter().rect_filled(
         sep_rect,
         0.0,
-        if ui.visuals().dark_mode {
-            crate::ui::theme::palette::border(ui.ctx(), egui::Color32::from_rgb(60, 60, 60))
-        } else {
-            egui::Color32::from_rgb(200, 200, 200)
-        },
+        crate::ui::theme::palette::border(
+            ui.ctx(),
+            if ui.visuals().dark_mode {
+                egui::Color32::from_rgb(60, 60, 60)
+            } else {
+                egui::Color32::from_rgb(200, 200, 200)
+            },
+        ),
     );
 
     // ── Draggable separator ──
@@ -854,12 +859,14 @@ fn render_dual_panel(app: &mut ImageViewerApp, ui: &mut egui::Ui) {
     let focus_stroke_width = 2.0;
     let focus_stroke_margin = 1.0;
     let focus_border_reserved = focus_stroke_width + focus_stroke_margin;
-    let focus_color = if ui.visuals().dark_mode {
-        crate::ui::theme::current_palette(ui.ctx())
-            .map_or(egui::Color32::from_rgb(80, 160, 255), |p| p.accent)
-    } else {
-        egui::Color32::from_rgb(0, 100, 220)
-    };
+    let focus_color = crate::ui::theme::current_palette(ui.ctx()).map_or(
+        if ui.visuals().dark_mode {
+            egui::Color32::from_rgb(80, 160, 255)
+        } else {
+            egui::Color32::from_rgb(0, 100, 220)
+        },
+        |p| p.accent,
+    );
 
     let dark = ui.visuals().dark_mode;
     let tab_title = |path: &str| -> String {
@@ -906,11 +913,14 @@ fn render_dual_panel(app: &mut ImageViewerApp, ui: &mut egui::Ui) {
     );
     // The lower strip meets the file area; the tab bar paints its own inactive
     // surface above this so gaps between neighboring tabs stay inactive-colored.
-    let tab_strip_bg = if dark {
-        crate::ui::theme::palette::surface(ui.ctx(), egui::Color32::from_rgb(45, 45, 45))
-    } else {
-        egui::Color32::WHITE
-    };
+    let tab_strip_bg = crate::ui::theme::palette::surface(
+        ui.ctx(),
+        if dark {
+            egui::Color32::from_rgb(45, 45, 45)
+        } else {
+            egui::Color32::WHITE
+        },
+    );
     ui.painter()
         .rect_filled(left_tab_strip_rect, 0.0, tab_strip_bg);
     ui.painter()

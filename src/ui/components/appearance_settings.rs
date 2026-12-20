@@ -60,11 +60,13 @@ pub fn render_appearance_page(ui: &mut egui::Ui, app: &mut crate::app::ImageView
 }
 
 fn render_theme_settings(ui: &mut egui::Ui, theme_mode: &mut ThemeMode) -> bool {
-    let modes: [(ThemeMode, &str); 5] = [
+    let modes: [(ThemeMode, &str); 7] = [
         (ThemeMode::Light, &t!("settings.theme_light")),
         (ThemeMode::Dark, &t!("settings.theme_dark")),
         (ThemeMode::DarkDeep, &t!("settings.theme_dark_deep")),
         (ThemeMode::GitHubDark, &t!("settings.theme_github_dark")),
+        (ThemeMode::SoftGraphite, &t!("settings.theme_soft_graphite")),
+        (ThemeMode::WarmIvory, &t!("settings.theme_warm_ivory")),
         (ThemeMode::System, &t!("settings.theme_system")),
     ];
     SettingRow::new(&t!("settings.themes"))
