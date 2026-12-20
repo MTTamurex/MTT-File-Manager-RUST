@@ -226,13 +226,26 @@ pub(super) fn invalidate_all_inactive_panel_tab_listings(app: &mut ImageViewerAp
 
 fn invalidate_cached_panel_tab_listings_matching(
     app: &mut ImageViewerApp,
-    mut path_matches: impl FnMut(&str) -> bool,
+    path_matches: impl FnMut(&str) -> bool,
 ) {
-    let active_workspace_id = app.tab_manager.active().id;
-    let dual_panel_enabled = app.dual_panel_enabled;
-    let focused_panel = app.dual_panel_active;
+    visit_cached_panel_tabs(
+        &mut app.tab_manager,
+        app.dual_panel_enabled,
+        app.dual_panel_active,
+        path_matches,
+        invalidate_snapshot_listing,
+    );
+}
 
-    for outer_tab in &mut app.tab_manager.tabs {
+pub(super) fn visit_cached_panel_tabs(
+    tabs: &mut crate::tabs::TabManager,
+    dual_panel_enabled: bool,
+    focused_panel: crate::app::dual_panel::ActivePanel,
+    mut path_matches: impl FnMut(&str) -> bool,
+    mut visit: impl FnMut(&mut PanelSnapshot),
+) {
+    let active_workspace_id = tabs.active().id;
+    for outer_tab in &mut tabs.tabs {
         let is_active_workspace = outer_tab.id == active_workspace_id;
         if let Some(snapshot) = outer_tab.dual_panel_inactive_state.as_mut() {
             let is_live_snapshot = is_active_workspace && dual_panel_enabled;
@@ -241,7 +254,7 @@ fn invalidate_cached_panel_tab_listings_matching(
                 is_live_snapshot,
                 &mut path_matches,
             ) {
-                invalidate_snapshot_listing(snapshot);
+                visit(snapshot);
             }
         }
 
@@ -270,7 +283,7 @@ fn invalidate_cached_panel_tab_listings_matching(
                         is_live_tab,
                         &mut path_matches,
                     ) {
-                        invalidate_snapshot_listing(&mut panel_tab.snapshot);
+                        visit(&mut panel_tab.snapshot);
                     }
                 }
             }

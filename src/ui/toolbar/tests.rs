@@ -19,6 +19,7 @@ fn network_server_breadcrumb_preserves_the_unc_navigation_target() {
 
 struct ToolbarTestState {
     ctx: egui::Context,
+    tab_id: usize,
     path_input: String,
     is_editing_path: bool,
     show_address_history_menu: bool,
@@ -38,6 +39,7 @@ impl Default for ToolbarTestState {
     fn default() -> Self {
         Self {
             ctx: crate::ui::components::settings_ui::context_with_icon_font(),
+            tab_id: 0,
             path_input: String::new(),
             is_editing_path: false,
             show_address_history_menu: false,
@@ -57,8 +59,13 @@ impl Default for ToolbarTestState {
 
 impl ToolbarTestState {
     fn render(&mut self, events: Vec<Event>) -> Option<ToolbarAction> {
+        self.render_at(r"C:\", events)
+    }
+
+    fn render_at(&mut self, current: &str, events: Vec<Event>) -> Option<ToolbarAction> {
         let Self {
             ctx,
+            tab_id,
             path_input,
             is_editing_path,
             show_address_history_menu,
@@ -84,11 +91,12 @@ impl ToolbarTestState {
                 let mut thumbnail_size = 100.0;
                 action = render_toolbar(
                     ui,
-                    "C:\\",
+                    current,
                     &[],
                     &[],
                     None,
                     AddressBar {
+                        owner: egui::Id::new(*tab_id),
                         input: path_input,
                         editing: *is_editing_path,
                         show_history: show_address_history_menu,

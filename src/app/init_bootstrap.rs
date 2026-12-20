@@ -48,7 +48,7 @@ pub(in crate::app) struct AppBootstrap {
     pub(in crate::app) directory_cache: Arc<DirectoryCache>,
     pub(in crate::app) startup_preferences: StartupPreferences,
 
-    pub(in crate::app) cover_req_tx: mpsc::Sender<PathBuf>,
+    pub(in crate::app) cover_req_tx: super::init_workers::CoverRequests,
     pub(in crate::app) cover_res_rx: mpsc::Receiver<(PathBuf, Option<PathBuf>)>,
     #[cfg(feature = "notify-watcher")]
     pub(in crate::app) fs_tx: crossbeam_channel::Sender<crate::app::state::TimestampedNotifyEvent>,
@@ -478,7 +478,7 @@ pub(in crate::app) fn bootstrap_app(ctx: &egui::Context) -> AppBootstrap {
     log_bootstrap_step!("visual_and_size_workers");
     let (global_search_tx, global_search_res_rx) = spawn_global_search_worker(ctx);
     let disk_cache_invalidation_tx =
-        spawn_disk_cache_invalidation_worker(disk_cache.clone(), app_state_db.clone());
+        spawn_disk_cache_invalidation_worker(disk_cache.clone(), app_state_db.clone(), ctx.clone());
     let (consistency_probe_tx, consistency_probe_rx) = spawn_consistency_probe_worker(ctx.clone());
     log_bootstrap_step!("pipeline_and_search_workers");
 

@@ -1,7 +1,88 @@
 use super::init_preferences::StartupPreferences;
+use super::operations::preferences::writer::PreferenceWriter;
+use super::sidebar_mode::SidebarMode;
 use super::startup_location::StartupLocation;
 use crate::domain::date_format::DateFormat;
 use crate::infrastructure::app_state_db::AppStateDb;
+use std::sync::Arc;
+use std::time::Duration;
+
+#[test]
+fn changing_the_command_bar_keeps_sidebar_changes_from_another_window() {
+    let db = Arc::new(AppStateDb::new_in_memory().unwrap());
+    let mut window = StartupPreferences::load(&db).explorer_preferences;
+    db.set_preferences_batch(&[SidebarMode::Compact.preference()])
+        .unwrap();
+    let mut writer = PreferenceWriter::new(db.clone()).unwrap();
+    for hidden in [true, false] {
+        // Force rapid clicks to share the pending write slot.
+        let guard = db.test_hold_writer();
+        for choice in [hidden, !hidden, hidden] {
+            window.hide_command_bar = choice;
+            writer
+                .submit(vec![window.command_bar_preference()])
+                .unwrap();
+        }
+        let last = writer
+            .submit(vec![("upload_budget_ms", "5".into())])
+            .unwrap();
+        drop(guard);
+        assert!(writer.wait(last, Duration::from_secs(2)));
+        let restored = StartupPreferences::load(&db).explorer_preferences;
+        assert_eq!(restored.hide_command_bar, hidden);
+        assert_eq!(restored.sidebar_mode, SidebarMode::Compact);
+    }
+}
+
+#[test]
+fn retrying_the_command_bar_after_a_database_error_keeps_other_window_edits() {
+    let db = Arc::new(AppStateDb::new_in_memory().unwrap());
+    let mut window = StartupPreferences::load(&db).explorer_preferences;
+    let mut writer = PreferenceWriter::new(db.clone()).unwrap();
+    window.hide_command_bar = true;
+    db.test_hold_writer()
+        .execute_batch("PRAGMA query_only = ON")
+        .unwrap();
+    let failed = writer
+        .submit(vec![window.command_bar_preference()])
+        .unwrap();
+    assert!(!writer.wait(failed, Duration::from_secs(2)));
+    assert!(writer.has_pending());
+    db.test_hold_writer()
+        .execute_batch("PRAGMA query_only = OFF")
+        .unwrap();
+    db.set_preferences_batch(&[SidebarMode::Compact.preference()])
+        .unwrap();
+    assert!(writer.take_failure());
+    let retry = writer.retry_failed().unwrap();
+    assert!(writer.wait(retry, Duration::from_secs(2)));
+    assert!(!writer.has_pending());
+    assert!(writer.retry_failed().is_none());
+    let restored = StartupPreferences::load(&db).explorer_preferences;
+    assert!(restored.hide_command_bar);
+    assert_eq!(restored.sidebar_mode, SidebarMode::Compact);
+}
+
+#[test]
+fn saving_an_older_window_preserves_the_last_command_bar_choice() {
+    let db = AppStateDb::new_in_memory().unwrap();
+    for hidden in [true, false] {
+        let older_window = StartupPreferences::load(&db).explorer_preferences;
+        assert_ne!(older_window.hide_command_bar, hidden);
+        let mut edited_window = older_window;
+        edited_window.hide_command_bar = hidden;
+        db.set_preferences_batch(&edited_window.preferences(true).collect::<Vec<_>>())
+            .unwrap();
+        db.set_preferences_batch(&older_window.preferences(false).collect::<Vec<_>>())
+            .unwrap();
+        assert_eq!(
+            StartupPreferences::load(&db)
+                .explorer_preferences
+                .hide_command_bar,
+            hidden
+        );
+    }
+}
 
 fn saved_workspace_preferences() -> StartupPreferences {
     let db = AppStateDb::new_in_memory().unwrap();

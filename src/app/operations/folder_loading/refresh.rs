@@ -41,19 +41,36 @@ impl ImageViewerApp {
             // manual refresh. This avoids reusing stale in-memory values for
             // folders whose contents changed while the app was offline or when
             // watcher invalidation was missed.
-            let visible_folder_paths: Vec<_> = self
-                .all_items
-                .iter()
-                .filter(|item| item.is_dir)
-                .map(|item| item.path.clone())
-                .collect();
+            let rediscover = self.show_folder_previews
+                && !crate::infrastructure::windows::is_windows_system_path(
+                    &self.navigation_state.current_path,
+                );
+            let visible = self.visible_grid_paths_snapshot();
+            let mut rescan = Vec::new();
+            let mut folder_paths = Vec::new();
+            for item in self.all_items.iter().filter(|item| item.is_dir) {
+                if rediscover
+                    && visible.as_ref().map_or_else(
+                        || self.cache_manager.has_folder_preview(&item.path),
+                        |paths| paths.contains(&item.path),
+                    )
+                    && !item.is_archive()
+                {
+                    rescan.push(item.path.clone());
+                }
+                folder_paths.push(item.path.clone());
+            }
             self.folder_size_state.cancel_batch();
-            self.folder_size_state
-                .cancel_revalidations(&visible_folder_paths);
-            for folder_path in visible_folder_paths {
+            self.folder_size_state.cancel_revalidations(&folder_paths);
+            for folder_path in folder_paths {
                 self.invalidate_folder_size_cache_without_revalidation(&folder_path);
                 self.cache_manager.invalidate_folder_preview(&folder_path);
                 self.disk_cache.remove_folder_preview_cache(&folder_path);
+            }
+            // A resolver started here could finish before the replacement
+            // listing arrives, leaving its restored hint in charge again.
+            for path in rescan {
+                self.cache_manager.rediscover_cover_on_reload(path);
             }
 
             // Clear loaded_path to force reload even if path hasn't changed

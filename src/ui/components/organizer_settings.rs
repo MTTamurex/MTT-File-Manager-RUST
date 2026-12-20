@@ -242,7 +242,7 @@ fn render_rules(ui: &mut egui::Ui, app: &mut ImageViewerApp) -> bool {
                         })
                         .inner
                         .on_hover_text(t!("organizer.enabled").to_string());
-                    if toggle.clicked() {
+                    if toggle.changed() {
                         let message = if rule.enabled {
                             t!("organizer.enabled_message").to_string()
                         } else {

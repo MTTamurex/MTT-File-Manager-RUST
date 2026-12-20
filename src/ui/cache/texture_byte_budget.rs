@@ -30,8 +30,8 @@ fn texture_bytes(texture: &egui::TextureHandle) -> usize {
 
 /// Evicts least-recently-used entries outside `protected` until the cache
 /// fits its budget. Returns the evicted paths.
-fn enforce_budget(
-    cache: &mut LruCache<PathBuf, egui::TextureHandle>,
+fn enforce_budget<T: std::borrow::Borrow<egui::TextureHandle>>(
+    cache: &mut LruCache<PathBuf, T>,
     budget_bytes: usize,
     protected: Option<&FxHashSet<PathBuf>>,
 ) -> Vec<PathBuf> {
@@ -39,7 +39,7 @@ fn enforce_budget(
     let mut total_bytes = 0usize;
     let mut protected_bytes = 0usize;
     for (path, texture) in cache.iter() {
-        let bytes = texture_bytes(texture);
+        let bytes = texture_bytes(texture.borrow());
         total_bytes = total_bytes.saturating_add(bytes);
         if is_protected(path) {
             protected_bytes = protected_bytes.saturating_add(bytes);
@@ -57,7 +57,7 @@ fn enforce_budget(
             skipped.push((path, texture));
             continue;
         }
-        total_bytes = total_bytes.saturating_sub(texture_bytes(&texture));
+        total_bytes = total_bytes.saturating_sub(texture_bytes(texture.borrow()));
         evicted.push(path);
     }
     // Reinsert oldest first so the protected entries keep their relative order.

@@ -18,6 +18,7 @@ use windows::{
 
 pub use super::mpeg_ts::is_mpeg_ts_file;
 
+mod missing_folder;
 mod video_extensions;
 pub use video_extensions::video_extensions;
 
@@ -253,6 +254,15 @@ const MAX_FILES_CHECK: usize = 30;
 const SLOW_FOLDER_SCAN_THRESHOLD_MS: u128 = 20;
 
 pub fn find_folder_preview_item(folder_path: &Path) -> Option<PathBuf> {
+    try_find_folder_preview_item(folder_path).ok().flatten()
+}
+
+/// Only a completed scan may replace a saved cover with an empty folder.
+pub(crate) fn try_find_folder_preview_item(folder_path: &Path) -> std::io::Result<Option<PathBuf>> {
+    missing_folder::settle(folder_path, scan_folder_preview_item(folder_path))
+}
+
+fn scan_folder_preview_item(folder_path: &Path) -> std::io::Result<Option<PathBuf>> {
     use crate::infrastructure::onedrive::{
         is_cloud_sync_path, onedrive_read_directory, IoTimeoutResult,
     };
@@ -262,74 +272,27 @@ pub fn find_folder_preview_item(folder_path: &Path) -> Option<PathBuf> {
     if is_cloud_sync_path(folder_path) {
         match onedrive_read_directory(folder_path) {
             IoTimeoutResult::Ok(entries) => {
-                let mut files_checked = 0usize;
-                for (idx, (filename, attrs, _, _, _)) in entries.into_iter().enumerate() {
-                    if idx >= MAX_ENTRIES_SCAN {
-                        break;
-                    }
-                    // Skip directories — don't count against budget
-                    let is_dir = (attrs & 0x10) != 0; // FILE_ATTRIBUTE_DIRECTORY
-                    if is_dir {
-                        continue;
-                    }
-                    files_checked += 1;
-                    if files_checked > MAX_FILES_CHECK {
-                        break;
-                    }
-                    let path = folder_path.join(&filename);
-                    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-                        let ptype = get_perceived_type(ext);
-                        if (ptype == PerceivedType::Image || ptype == PerceivedType::Video)
-                            && is_valid_media_candidate(&path, ptype)
-                        {
-                            return Some(path);
-                        }
-                    }
-                }
-                return None;
+                return first_visual_file(entries.into_iter().map(|(name, attrs, _, _, _)| {
+                    // FILE_ATTRIBUTE_DIRECTORY
+                    Ok((attrs & 0x10 == 0).then(|| folder_path.join(name)))
+                }));
             }
             IoTimeoutResult::Timeout => {
                 log::warn!("[COVER] OneDrive folder scan timed out: {:?}", folder_path);
-                return None;
+                return Err(std::io::ErrorKind::TimedOut.into());
             }
-            IoTimeoutResult::Err(_) => return None,
+            IoTimeoutResult::Err(kind) => return Err(kind.into()),
         }
     }
 
     // Standard path (non-OneDrive) - use regular fs::read_dir
     let scan_start = std::time::Instant::now();
-    let found = (|| {
-        let entries = fs::read_dir(folder_path).ok()?;
-        let mut files_checked = 0usize;
-        for (idx, entry) in entries.flatten().enumerate() {
-            if idx >= MAX_ENTRIES_SCAN {
-                break;
-            }
-            let file_type = match entry.file_type() {
-                Ok(ft) => ft,
-                Err(_) => continue,
-            };
-            // Skip directories — don't count against budget
-            if !file_type.is_file() {
-                continue;
-            }
-            files_checked += 1;
-            if files_checked > MAX_FILES_CHECK {
-                break;
-            }
-            let path = entry.path();
-            if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-                // For folder preview, we only want images or videos
-                let ptype = get_perceived_type(ext);
-                if (ptype == PerceivedType::Image || ptype == PerceivedType::Video)
-                    && is_valid_media_candidate(&path, ptype)
-                {
-                    return Some(path);
-                }
-            }
-        }
-        None
-    })();
+    let found = fs::read_dir(folder_path).and_then(|entries| {
+        first_visual_file(entries.map(|entry| {
+            let entry = entry?;
+            Ok(entry.file_type()?.is_file().then(|| entry.path()))
+        }))
+    });
 
     // Callers run this per visible folder (cover discovery, composition and the
     // consistency probe); on HDD/virtual drives each call is a real directory
@@ -346,16 +309,40 @@ pub fn find_folder_preview_item(folder_path: &Path) -> Option<PathBuf> {
     found
 }
 
-fn is_valid_media_candidate(path: &Path, ptype: PerceivedType) -> bool {
-    if ptype != PerceivedType::Video {
-        return true;
+fn first_visual_file(
+    entries: impl Iterator<Item = std::io::Result<Option<PathBuf>>>,
+) -> std::io::Result<Option<PathBuf>> {
+    let mut probe_error = None;
+    for path in entries
+        .take(MAX_ENTRIES_SCAN)
+        .filter_map(Result::transpose)
+        .take(MAX_FILES_CHECK)
+    {
+        let path = path?;
+        match is_valid_media_candidate(&path) {
+            Ok(true) => return Ok(Some(path)),
+            Ok(false) => {}
+            // An unreadable .ts may be a text file. Keep looking, but avoid
+            // declaring the folder empty if no other candidate is usable.
+            Err(error) => probe_error = Some(error),
+        }
     }
+    probe_error.map_or(Ok(None), Err)
+}
 
+fn is_valid_media_candidate(path: &Path) -> std::io::Result<bool> {
     if super::mpeg_ts::has_ts_extension(path) {
-        return is_mpeg_ts_file(path);
+        return super::mpeg_ts::probe(path);
     }
-
-    true
+    Ok(path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                get_perceived_type(ext),
+                PerceivedType::Image | PerceivedType::Video
+            )
+        }))
 }
 
 #[cfg(test)]
@@ -375,5 +362,31 @@ mod tests {
     fn test_common_image_extensions() {
         assert_eq!(get_perceived_type("jpg"), PerceivedType::Image);
         assert_eq!(get_perceived_type("png"), PerceivedType::Image);
+    }
+
+    #[test]
+    fn folder_preview_locked_ts_does_not_hide_a_readable_image() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let stream = dir.path().join("a.ts");
+        let image = dir.path().join("b.png");
+        fs::write(&stream, b"pending").unwrap();
+        let _lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&stream)
+            .unwrap();
+        assert!(try_find_folder_preview_item(dir.path()).is_err());
+        fs::write(&image, b"image").unwrap();
+        let candidates = [Ok(Some(stream)), Ok(Some(image.clone()))];
+        assert_eq!(
+            first_visual_file(candidates.into_iter()).unwrap(),
+            Some(image.clone())
+        );
+        assert_eq!(
+            try_find_folder_preview_item(dir.path()).unwrap(),
+            Some(image)
+        );
     }
 }

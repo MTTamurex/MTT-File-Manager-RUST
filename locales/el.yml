@@ -1052,6 +1052,7 @@ settings:
   quick_access_position_sidebar: "Πλαϊνή γραμμή (κάθετη)"
   quick_access_position_horizontal: "Οριζόντια γραμμή"
   show_recycle_bin: "Εμφάνιση του Κάδου Απορριμάτων στη γρήγορη πρόσβαση"
+  hide_command_bar: "Απόκρυψη γραμμής εντολών"
   minimize_to_tray: "Ελαχιστοποίηση στο δίσκο συστήματος κατά το κλείσιμο"
   allow_multiple_instances: "Να επιτρέπονται πολλαπλές εκτελέσεις"
   existing_instances_remain_open: "Εφαρμόζεται αμέσως. Οι ήδη ανοιχτές εκτελέσεις θα παραμείνουν ανοιχτές μέχρι να τις κλείσετε."

@@ -1052,6 +1052,7 @@ settings:
   quick_access_position_sidebar: "Боковая панель (вертикально)"
   quick_access_position_horizontal: "Горизонтальная панель"
   show_recycle_bin: "Показывать корзину в быстром доступе"
+  hide_command_bar: "Скрыть панель команд"
   minimize_to_tray: "Сворачивать в область уведомлений при закрытии"
   allow_multiple_instances: "Разрешить несколько экземпляров"
   existing_instances_remain_open: "Применяется немедленно. Уже открытые экземпляры продолжат работу, пока вы их не закроете."

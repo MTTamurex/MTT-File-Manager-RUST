@@ -1,18 +1,17 @@
 use super::FolderPreviewData;
 use crate::domain::folder_appearance::FolderAppearance;
 use crate::infrastructure::disk_cache::FolderPreviewSource;
+use eframe::egui::ColorImage;
 use std::path::Path;
 use std::sync::Arc;
 
 impl FolderPreviewData {
     pub fn cached_preview(&self) -> Option<CachedFolderPreview> {
-        if !self.premultiplied || self.retry_after_source_change || self.rgba_data.is_empty() {
+        if self.retry_after_source_change {
             return None;
         }
         Some(CachedFolderPreview {
-            pixels: Arc::clone(&self.rgba_data),
-            width: self.width,
-            height: self.height,
+            image: Arc::clone(self.image.as_ref()?),
             appearance: self.appearance,
             source: self.cache_source.clone()?,
         })
@@ -22,9 +21,7 @@ impl FolderPreviewData {
 /// Premultiplied pixels with the exact source identity that produced them.
 #[derive(Clone, Debug)]
 pub struct CachedFolderPreview {
-    pub pixels: Arc<Vec<u8>>,
-    pub width: u32,
-    pub height: u32,
+    pub image: Arc<ColorImage>,
     pub appearance: FolderAppearance,
     pub source: FolderPreviewSource,
 }
@@ -38,7 +35,7 @@ impl CachedFolderPreview {
         appearance: FolderAppearance,
     ) -> bool {
         self.source.matches_paths(folder, cover)
-            && self.width.max(self.height) >= bucket
+            && self.image.width() >= bucket as usize
             && self.appearance == appearance
     }
 }
@@ -58,9 +55,7 @@ mod tests {
         std::fs::write(&other, b"image").unwrap();
         let source = FolderPreviewSource::capture(dir.path(), Some(&cover)).unwrap();
         let preview = CachedFolderPreview {
-            pixels: Arc::new(vec![255; 16 * 16 * 4]),
-            width: 16,
-            height: 16,
+            image: FolderPreviewData::prepare_image(&[255; 16 * 16 * 4], 16, 16).unwrap(),
             appearance: FolderAppearance::Original,
             source: source.clone(),
         };
@@ -90,26 +85,45 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut data = FolderPreviewData {
             validation_pending: false,
-            replace_existing: false,
+            mode: super::super::FolderPreviewRequestMode::Load,
+            placeholder: true,
             cache_source: None,
             retry_after_source_change: false,
             cover_path: None,
             validity: Default::default(),
             appearance: FolderAppearance::Original,
             path: dir.path().to_path_buf(),
-            rgba_data: Arc::new(vec![255; 16 * 16 * 4]),
-            width: 16,
-            height: 16,
-            premultiplied: true,
+            image: FolderPreviewData::prepare_image(&[255; 16 * 16 * 4], 16, 16),
         };
         // Unsafe/unavailable-cover placeholders have pixels, but no cache source.
         assert!(data.cached_preview().is_none());
+        assert!(data.should_keep_texture([16, 16]));
+        data.placeholder = false;
+        data.mode = super::super::FolderPreviewRequestMode::Refresh;
+        data.cover_path = Some(dir.path().join("cover.jpg"));
+        // A failed write to SQLite does not turn valid pixels into a placeholder.
+        assert!(!data.should_keep_texture([16, 16]));
+        assert!(data.cached_preview().is_none());
+        data.cover_path = None;
         data.cache_source = FolderPreviewSource::capture(dir.path(), None);
         assert!(data.cached_preview().is_some());
         data.retry_after_source_change = true;
         assert!(data.cached_preview().is_none());
         data.retry_after_source_change = false;
-        data.premultiplied = false;
+        data.image = None;
         assert!(data.cached_preview().is_none());
+    }
+
+    #[test]
+    fn folder_preview_preparation_validates_dimensions_and_converts_alpha_once() {
+        let pixels = [10, 20, 30, 255, 100, 80, 60, 128, 1, 2, 3, 0];
+        let image = FolderPreviewData::prepare_image(&pixels, 3, 1).unwrap();
+        assert_eq!(
+            image.as_raw(),
+            &[10, 20, 30, 255, 50, 40, 30, 128, 0, 0, 0, 0]
+        );
+        assert!(FolderPreviewData::prepare_image(&pixels, 2, 1).is_none());
+        assert!(FolderPreviewData::prepare_image(&pixels, u32::MAX, u32::MAX).is_none());
+        assert!(FolderPreviewData::prepare_image(&[], 0, 0).is_none());
     }
 }

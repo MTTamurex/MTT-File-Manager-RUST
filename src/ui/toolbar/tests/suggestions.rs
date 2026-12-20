@@ -1,5 +1,10 @@
 use super::*;
 
+mod input;
+mod pointer;
+mod refresh;
+mod undo;
+
 fn editing() -> ToolbarTestState {
     let mut state = ToolbarTestState {
         path_input: r"C:\".into(),
@@ -178,6 +183,41 @@ fn releasing_on_a_replacement_row_does_not_open_it() {
 }
 
 #[test]
+fn moving_back_over_a_row_after_releasing_outside_does_not_open_it() {
+    let mut state = editing();
+    state.render(vec![Event::Text(r"C:\T".into())]);
+    let row = press_popup_row(&mut state, "Test");
+    let other = visible_row(&state, "Tools").unwrap();
+    let action = state.render(vec![button(other, false), Event::PointerMoved(row)]);
+    assert!(action.is_none(), "{action:?}");
+    assert!(state.ctx.text_edit_focused());
+}
+
+#[test]
+fn enter_after_clicking_the_search_field_cannot_open_the_address_selection() {
+    for released in [true, false] {
+        let mut state = editing();
+        state.search_query = "query".into();
+        state.render(vec![Event::Text(r"C:\Te".into())]);
+        state.render(vec![press(egui::Key::ArrowDown)]);
+        let pos = visible_row(&state, "query").unwrap();
+        state.render(vec![Event::PointerMoved(pos)]);
+        let mut events = vec![button(pos, true)];
+        if released {
+            events.push(button(pos, false));
+        }
+        events.push(press(egui::Key::Enter));
+        let action = state.render(events);
+        assert!(
+            matches!(action, Some(ToolbarAction::SubmitSearch)),
+            "released={released}: {action:?}"
+        );
+        assert_eq!(state.search_query, "query");
+        assert!(!state.ctx.input(|i| i.key_pressed(egui::Key::Enter)));
+    }
+}
+
+#[test]
 fn tab_uses_the_prefix_typed_earlier_in_the_same_frame() {
     let mut state = editing();
     state.render(vec![Event::Text(r"C:\T".into())]);
@@ -233,7 +273,7 @@ fn interleaved_typing_and_tab_resume_at_the_completed_caret() {
     ]);
     state.render(vec![]);
     assert_eq!(state.path_input, r"C:\Text.txt2");
-    assert_eq!(state.suggestions.completed_file, None);
+    assert!(state.suggestions.completed.is_none());
 }
 
 #[test]
@@ -286,6 +326,8 @@ fn enter_after_tab_does_not_open_a_file_removed_from_the_listing() {
     assert_eq!(state.path_input, r"C:\Text.txt");
     state.current_items = Arc::default();
     state.items_revision += 1;
+    assert!(state.render(vec![press(egui::Key::Enter)]).is_none());
+    assert!(state.ctx.text_edit_focused());
     assert!(matches!(state.render(vec![press(egui::Key::Enter)]),
         Some(ToolbarAction::CommitPathInput(path)) if path == r"C:\Text.txt"));
 }

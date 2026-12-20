@@ -18,7 +18,9 @@ pub(super) use background_jobs::{
     spawn_organizer_history_retention_worker,
 };
 pub(super) use consistency_probe_worker::spawn_consistency_probe_worker;
-pub(super) use cover_worker::spawn_cover_worker;
+pub(super) use cover_worker::{
+    can_restore_folder_cover, spawn_cover_worker, CoverRequests, CoverScan,
+};
 pub(crate) use filesystem_workers::CacheInvalidationEntry;
 pub(super) use filesystem_workers::{
     spawn_disk_cache_invalidation_worker, spawn_folder_preview_workers,

@@ -19,6 +19,8 @@ fn clear_listing(
 
 impl ImageViewerApp {
     pub(crate) fn clear_listing_for_navigation(&mut self) {
+        // A partially streamed reload belongs to the listing being left.
+        self.stale_items_snapshot = None;
         clear_listing(
             &mut self.items,
             &mut self.all_items,

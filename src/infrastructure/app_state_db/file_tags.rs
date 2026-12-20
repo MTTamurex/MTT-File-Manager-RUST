@@ -4,6 +4,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
 mod auto_heal;
+mod moves;
 
 #[cfg(test)]
 mod color_tests;
@@ -297,12 +298,22 @@ impl AppStateDb {
         let rows = stmt.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
         })?;
+        // The NOCASE index groups aliases together, but each tag row can
+        // retain different casing. Keep the whole chain under one path.
+        let mut current: Option<(String, &mut Vec<i64>)> = None;
         for row in rows {
             let (path, tag_id) = row?;
-            results
+            if let Some((previous, ids)) = &mut current {
+                if previous.eq_ignore_ascii_case(&path) {
+                    ids.push(tag_id);
+                    continue;
+                }
+            }
+            let ids = results
                 .entry(PathBuf::from(normalize_path_text(&path)))
-                .or_default()
-                .push(tag_id);
+                .or_default();
+            ids.push(tag_id);
+            current = Some((path, ids));
         }
         Ok(results)
     }
@@ -591,63 +602,6 @@ impl AppStateDb {
                 None
             }
         }
-    }
-
-    /// Move exact assignment rows in a single transaction. [WRITER]
-    pub fn move_tag_assignments(&self, moved_assignments: &[(PathBuf, PathBuf, i64)]) -> bool {
-        if moved_assignments.is_empty() {
-            return true;
-        }
-
-        let remapped_rows: Vec<(String, String, i64)> = moved_assignments
-            .iter()
-            .filter_map(|(old_path, new_path, tag_id)| {
-                let old_path = storage_path_text(old_path)?;
-                let new_path = storage_path_text(new_path)?;
-                (old_path != new_path).then_some((old_path, new_path, *tag_id))
-            })
-            .collect();
-        if remapped_rows.is_empty() {
-            return true;
-        }
-
-        let mut db = match self.writer.lock() {
-            Ok(db) => db,
-            Err(e) => {
-                log::error!(
-                    "[TAGS] Failed to acquire writer lock for move_tag_assignments: {:?}",
-                    e
-                );
-                return false;
-            }
-        };
-
-        let result = (|| -> rusqlite::Result<()> {
-            let tx = db.transaction()?;
-            {
-                let mut insert_stmt = tx.prepare(
-                    "INSERT OR IGNORE INTO file_tag_assignments (file_path, tag_id)
-                     SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM file_tags WHERE id = ?2)",
-                )?;
-                let mut delete_stmt = tx.prepare(
-                    "DELETE FROM file_tag_assignments WHERE file_path = ?1 AND tag_id = ?2",
-                )?;
-                // All sources refer to the pre-move snapshot, including swaps.
-                for (old_file_path, _, tag_id) in &remapped_rows {
-                    delete_stmt.execute(params![old_file_path, tag_id])?;
-                }
-                for (_, new_file_path, tag_id) in &remapped_rows {
-                    insert_stmt.execute(params![new_file_path, tag_id])?;
-                }
-            }
-            tx.commit()
-        })();
-
-        if let Err(error) = result {
-            log::warn!("[TAGS] Failed to move tag assignments: {:?}", error);
-            return false;
-        }
-        true
     }
 
     /// Counts assignments per tag. [READER]

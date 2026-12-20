@@ -4,6 +4,7 @@ use crate::app::ImageViewerApp;
 use crate::domain::file_entry::{FileEntry, SyncStatus};
 use crate::domain::special_paths::{COMPUTER_VIEW_ID, RECYCLE_BIN_VIEW_ID};
 use crate::infrastructure::windows as windows_infra;
+use crate::ui::components::tag_chips;
 use eframe::egui;
 use rust_i18n::t;
 use std::cell::RefCell;
@@ -268,9 +269,19 @@ pub(super) fn render_preview_panel_layout(
                                 large_enough || best_effort
                             });
 
+                        let item_tags = if app.multi_selection.len() > 1 {
+                            Vec::new()
+                        } else {
+                            tag_chips::for_item(
+                                &file,
+                                &app.tag_assignments_normalized,
+                                &app.tag_definitions,
+                            )
+                        };
                         let action = render_preview_panel(
                             ui,
                             &file,
+                            &item_tags,
                             app.multi_selection.len(),
                             multi_selection_size,
                             app.selected_thumbnail.as_ref(),
@@ -369,28 +380,22 @@ pub(super) fn render_preview_panel_layout(
                                         // a manual refresh must not race the worker and re-use the old SQLite blob.
                                         app.disk_cache.remove_cache_for_path(&path);
                                         log::debug!("[REFRESH THUMBNAIL] Disk cache cleared");
-                                        let was_loading =
-                                            app.cache_manager.loading_set.contains(&path);
-                                        let queued_removed = app
-                                            .thumbnail_queue
+                                        // The previous result can already be in the channel
+                                        // even when the queue and loading set look empty.
+                                        app.bump_thumbnail_request_epoch(&path);
+                                        app.thumbnail_queue
                                             .remove_paths(std::slice::from_ref(&path));
+                                        crate::workers::thumbnail::remove_from_unsafe_registry(
+                                            &path,
+                                        );
                                         app.cache_manager.texture_cache.pop(&path);
                                         app.selected_thumbnail = None;
+                                        app.cache_manager.failed_thumbnails.pop(&path);
                                         app.cache_manager.forget_attempted_thumbnail_bucket(&path);
                                         app.cache_manager.forget_thumbnail_request_cooldown(&path);
                                         log::debug!("[REFRESH THUMBNAIL] Texture cache cleared");
-                                        app.cache_manager.loading_set.remove(&path);
                                         app.cache_manager.finish_pending_upload(&path);
                                         app.pending_thumbnails.retain(|thumb| thumb.path != path);
-                                        // A TS cache read can still be in flight outside the
-                                        // extraction queue when the format becomes known.
-                                        if was_loading
-                                            || queued_removed > 0
-                                            || windows_infra::mpeg_ts::has_ts_extension(&path)
-                                        {
-                                            app.bump_thumbnail_request_epoch(&path);
-                                        }
-                                        log::debug!("[REFRESH THUMBNAIL] Loading set cleared");
                                         // CRITICAL: Also clear RAM cache (rgba_data_cache) or
                                         // request_thumbnail_load will return early without re-extracting
                                         app.cache_manager.pop_rgba_data(&path);
@@ -398,7 +403,7 @@ pub(super) fn render_preview_panel_layout(
                                         // Clear failure cache so it will be retried
                                         crate::workers::thumbnail::clear_failure_cache(&path);
                                         log::debug!("[REFRESH THUMBNAIL] Failure cache cleared");
-                                        // Force regeneration by passing modified=0 (will trigger new extraction)
+                                        app.cache_manager.loading_set.insert(path.clone());
                                         app.request_thumbnail_load_with_modified(
                                             path.clone(),
                                             512,
@@ -467,7 +472,7 @@ pub(super) fn render_preview_panel_layout(
         };
         match overlay {
             Some(rect) => super::autohide::show_overlay(
-                &ctx,
+                root_ui,
                 "preview_panel_overlay",
                 super::autohide::OverlaySide::Right,
                 rect,

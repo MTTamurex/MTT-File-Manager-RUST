@@ -1,8 +1,12 @@
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::file_tag::{normalize_tag_path_key, FileTag};
-use super::tag_tree::tags_to_assign;
+use super::file_tag::{normalize_tag_path_key, normalize_tag_path_text, FileTag};
+use super::tag_tree::ancestor_chain;
+
+mod order;
+pub(crate) use order::{merge_rule_tags, AutoTagOrder};
 
 /// A folder-to-tag rule: items that appear inside `folder_path` automatically
 /// receive `tag_id`. With `include_subfolders` the rule also covers anything
@@ -22,11 +26,31 @@ pub struct AutoTagRule {
 /// Case-insensitive, like every tag path key. Disabled rules never match;
 /// Duplicate tags collapse, preferring recursive coverage when scopes overlap.
 pub fn matching_rules<'a>(rules: &'a [AutoTagRule], path: &Path) -> Vec<&'a AutoTagRule> {
+    matching_in_scope(rules, path, true)
+}
+
+/// A change to the watched folder can trigger a scan, but only its contents
+/// receive the tag. Exclude roots before collapsing overlapping rules.
+pub(crate) fn matching_item_rules<'a>(
+    rules: &'a [AutoTagRule],
+    path: &Path,
+) -> Vec<&'a AutoTagRule> {
+    matching_in_scope(rules, path, false)
+}
+
+fn matching_in_scope<'a>(
+    rules: &'a [AutoTagRule],
+    path: &Path,
+    include_root: bool,
+) -> Vec<&'a AutoTagRule> {
     let key = normalize_tag_path_key(path);
     let mut indices = FxHashMap::default();
     let mut matched: Vec<&AutoTagRule> = Vec::new();
     for rule in rules.iter().filter(|rule| rule.enabled) {
-        if !rule_matches_path(&key, rule) {
+        let folder = normalize_tag_path_key(&rule.folder_path);
+        if !(include_root && key == folder
+            || matches_descendant(&key, &folder, rule.include_subfolders))
+        {
             continue;
         }
         if let Some(&index) = indices.get(&rule.tag_id) {
@@ -41,37 +65,73 @@ pub fn matching_rules<'a>(rules: &'a [AutoTagRule], path: &Path) -> Vec<&'a Auto
     matched
 }
 
-fn rule_matches_path(item_key: &str, rule: &AutoTagRule) -> bool {
-    let folder_key = normalize_tag_path_key(&rule.folder_path);
-    if item_key == folder_key {
-        return true;
-    }
+fn matches_descendant(item_key: &str, folder_key: &str, include_subfolders: bool) -> bool {
     let folder_key = folder_key.trim_end_matches('\\');
-    let Some(suffix) = item_key.strip_prefix(folder_key) else {
+    let Some(suffix) = item_key
+        .strip_prefix(folder_key)
+        .and_then(|suffix| suffix.strip_prefix('\\'))
+    else {
         return false;
     };
-    if !suffix.starts_with('\\') {
-        return false; // sibling name ("C:\fotos2" is not inside "C:\fotos")
-    }
-    if rule.include_subfolders {
-        return true;
-    }
-    // Non-recursive: only direct children — the item's parent must be the
-    // watched folder itself.
-    suffix[1..].find('\\').is_none()
+    !suffix.is_empty() && (include_subfolders || !suffix.contains('\\'))
 }
 
-/// Tag IDs (with their implicit ancestor chains) to write when the given
-/// rule tags reach a file that currently carries `existing`.
+/// Apply a rule from the root down to its target, regardless of tag creation order.
+pub(crate) fn ordered_rule_tags(defs: &FxHashMap<i64, FileTag>, tag_id: i64) -> Vec<i64> {
+    let mut chain = ancestor_chain(defs, tag_id);
+    chain.reverse();
+    chain
+}
+
+/// Only the links missing from `existing`, in application order.
 pub fn chain_for_rule_tag(
-    defs: &rustc_hash::FxHashMap<i64, FileTag>,
+    defs: &FxHashMap<i64, FileTag>,
     tag_id: i64,
     existing: &FxHashSet<i64>,
 ) -> Vec<i64> {
-    tags_to_assign(defs, tag_id)
-        .into_iter()
-        .filter(|id| !existing.contains(id))
-        .collect()
+    let mut chain = ordered_rule_tags(defs, tag_id);
+    chain.retain(|id| !existing.contains(id));
+    chain
+}
+
+/// Match rules and assigned items against the same pre-move paths. Folding
+/// case is only for matching: the watcher needs the actual destination name.
+pub(crate) struct TagPathMoves(BTreeMap<PathBuf, PathBuf>);
+
+impl TagPathMoves {
+    pub(crate) fn new(pairs: &[(PathBuf, PathBuf)]) -> Self {
+        Self(
+            pairs
+                .iter()
+                .map(|(old, new)| (PathBuf::from(normalize_tag_path_key(old)), new.clone()))
+                .collect(),
+        )
+    }
+
+    pub(crate) fn remap(&self, path: &Path) -> Option<PathBuf> {
+        let key = PathBuf::from(normalize_tag_path_key(path));
+        for ancestor in key.ancestors() {
+            if let Some(target) = self.0.get(ancestor) {
+                if ancestor == key {
+                    return Some(target.clone());
+                }
+                let original = PathBuf::from(normalize_tag_path_text(&path.to_string_lossy()));
+                let suffix: PathBuf = original
+                    .components()
+                    .skip(ancestor.components().count())
+                    .collect();
+                return Some(target.join(suffix));
+            }
+        }
+        None
+    }
+
+    pub(crate) fn rule_remaps(&self, rules: &[AutoTagRule]) -> Vec<(i64, PathBuf)> {
+        rules
+            .iter()
+            .filter_map(|rule| Some((rule.id, self.remap(&rule.folder_path)?)))
+            .collect()
+    }
 }
 
 /// Folder rewrites needed when a watched folder (or one of its ancestors) is
@@ -81,22 +141,7 @@ pub fn remap_rule_folders(
     old_root: &Path,
     new_root: &Path,
 ) -> Vec<(i64, PathBuf)> {
-    let old_key = normalize_tag_path_key(old_root);
-    let mut remaps = Vec::new();
-    for rule in rules {
-        let folder_key = normalize_tag_path_key(&rule.folder_path);
-        if folder_key == old_key {
-            remaps.push((rule.id, new_root.to_path_buf()));
-        } else if let Some(suffix) = folder_key.strip_prefix(&old_key) {
-            if suffix.starts_with('\\') {
-                remaps.push((
-                    rule.id,
-                    PathBuf::from(format!("{}{}", normalize_tag_path_key(new_root), suffix)),
-                ));
-            }
-        }
-    }
-    remaps
+    TagPathMoves::new(&[(old_root.to_owned(), new_root.to_owned())]).rule_remaps(rules)
 }
 
 #[cfg(test)]
@@ -214,6 +259,18 @@ mod tests {
     }
 
     #[test]
+    fn a_nested_rule_root_can_still_be_tagged_by_the_outer_rule() {
+        let outer = rule(1, r"C:\Data", 7, true);
+        let inner = rule(2, r"C:\Data\Folder", 7, true);
+        let path = inner.folder_path.clone();
+        for rules in [[outer.clone(), inner.clone()], [inner, outer]] {
+            let matched = matching_item_rules(&rules, &path);
+            assert_eq!(matched.len(), 1);
+            assert_eq!(matched[0].id, 1);
+        }
+    }
+
+    #[test]
     fn drive_and_unc_roots_match_children_with_or_without_trailing_separator() {
         for root in [r"C:\", r"\\server\share\", r"\\server\share"] {
             let child = PathBuf::from(format!("{}\\file.txt", root.trim_end_matches('\\')));
@@ -229,7 +286,7 @@ mod tests {
     }
 
     #[test]
-    fn chain_for_rule_tag_completes_ancestors_already_missing() {
+    fn chain_for_rule_tag_assigns_missing_parents_before_the_child() {
         let defs: FxHashMap<i64, FileTag> = [
             (
                 1,
@@ -256,10 +313,13 @@ mod tests {
         .collect();
 
         let empty = FxHashSet::default();
-        assert_eq!(chain_for_rule_tag(&defs, 2, &empty), vec![2, 1]);
+        assert_eq!(chain_for_rule_tag(&defs, 2, &empty), vec![1, 2]);
 
         let with_parent: FxHashSet<i64> = [1].into_iter().collect();
         assert_eq!(chain_for_rule_tag(&defs, 2, &with_parent), vec![2]);
+
+        let with_child: FxHashSet<i64> = [2].into_iter().collect();
+        assert_eq!(chain_for_rule_tag(&defs, 2, &with_child), vec![1]);
     }
 
     #[test]
@@ -278,14 +338,24 @@ mod tests {
             remaps,
             vec![
                 (1, PathBuf::from(r"D:\Acervo")),
-                (
-                    2,
-                    PathBuf::from(format!(
-                        "{}\\2025",
-                        normalize_tag_path_key(Path::new(r"D:\Acervo"))
-                    ))
-                ),
+                (2, PathBuf::from(r"D:\Acervo\2025")),
             ]
         );
+    }
+
+    #[test]
+    fn remap_preserves_the_original_suffix_and_handles_drive_and_share_roots() {
+        let target = Path::new(r"D:\Target\Árvore");
+        for (old, folder) in [
+            (r"C:\", r"C:\Data\Subfolder"),
+            (r"\\server\share\", r"\\server\share\Data\Subfolder"),
+            (r"C:\folder", r"\\?\C:\Folder\Data\Subfolder"),
+        ] {
+            let rules = [rule(1, folder, 7, true)];
+            assert_eq!(
+                remap_rule_folders(&rules, Path::new(old), target),
+                [(1, target.join(r"Data\Subfolder"))]
+            );
+        }
     }
 }

@@ -8,6 +8,7 @@ use crate::workers::thumbnail::ThumbnailPriority;
 use std::path::{Path, PathBuf};
 
 mod cached_upload;
+mod folder_cover;
 
 impl ImageViewerApp {
     pub(crate) fn bump_thumbnail_request_epoch(&mut self, path: &Path) -> u64 {
@@ -17,21 +18,6 @@ impl ImageViewerApp {
             .or_insert(0);
         *epoch = epoch.wrapping_add(1).max(1);
         *epoch
-    }
-
-    pub(crate) fn folder_preview_cover_for_known_item(
-        &self,
-        path: &Path,
-    ) -> Option<Option<PathBuf>> {
-        self.items
-            .iter()
-            .find(|item| item.is_dir && !item.is_archive() && item.path.as_path() == path)
-            .or_else(|| {
-                self.all_items
-                    .iter()
-                    .find(|item| item.is_dir && !item.is_archive() && item.path.as_path() == path)
-            })
-            .map(|item| item.folder_cover.clone())
     }
 
     pub fn request_thumbnail_load(&mut self, path: PathBuf, size_px: u32) {
@@ -254,21 +240,7 @@ impl ImageViewerApp {
             .folder_preview_trace
             .record_request_path(&path);
 
-        let cover_path = match self.folder_preview_cover_for_known_item(&path) {
-            Some(Some(cover_path)) => Some(cover_path),
-            Some(None) => return,
-            None => None,
-        };
-
         let desired_bucket = crate::workers::thumbnail::processing::get_bucket_size(size_px);
-        let is_bucket_upgrade = self
-            .cache_manager
-            .folder_preview_cache
-            .peek(&path)
-            .is_some_and(|texture| {
-                let size = texture.size();
-                (size[0].max(size[1]) as u32) < desired_bucket
-            });
 
         // Already in flight: dedup without poisoning the debounce timestamp.
         if self.cache_manager.is_folder_preview_loading(&path) {
@@ -282,10 +254,9 @@ impl ImageViewerApp {
         // cap is smaller than the directory's folder set. Without this, an
         // evicted preview is re-requested every frame and each upload leaks
         // GPU staging memory.
-        if !is_bucket_upgrade
-            && self
-                .cache_manager
-                .should_throttle_folder_preview_request(&path)
+        if self
+            .cache_manager
+            .should_throttle_folder_preview_request(&path, desired_bucket)
         {
             self.cache_manager
                 .folder_preview_trace
@@ -293,41 +264,13 @@ impl ImageViewerApp {
             return;
         }
 
-        if !self
-            .cache_manager
-            .start_folder_preview_loading(path.clone())
-        {
-            // Loading-set rejection (full or duplicate). Don't poison the
-            // cooldown — the renderer must be able to retry next frame.
-            return;
-        }
-
-        // Retained pixels can be displayed before background source validation.
-        let cached_preview = self.cache_manager.get_folder_preview_rgba(&path).cloned();
-        let require_validation = self.cache_manager.folder_preview_requires_validation(&path);
-        let request = crate::workers::folder_preview_worker::FolderPreviewRequest::new(
-            path.clone(),
-            size_px,
-            cover_path,
-        )
-        .with_validity(self.cache_manager.folder_preview_requests.begin(&path))
-        .with_cached_preview(cached_preview)
-        .require_validation(require_validation);
-        match self.folder_preview_sender.try_send(request) {
-            Ok(()) => {
-                // Only NOW the request is committed to the worker pipeline —
-                // record the cooldown to suppress redundant per-frame requests
-                // until the upload completes (or the cooldown window expires).
-                self.cache_manager.note_folder_preview_request_sent(&path);
-            }
-            Err(err) => {
-                let request = err.into_inner();
-                self.cache_manager
-                    .finish_folder_preview_loading(&request.path);
-                // Channel full — leave the cooldown untouched so the next
-                // frame can retry as soon as a worker drains the queue.
-            }
-        }
+        // Duplicate and throttled requests need no listing scan.
+        let cover_path = match self.folder_preview_listing(&path).cover {
+            Some(Some(cover_path)) => Some(cover_path.to_path_buf()),
+            Some(None) => return,
+            None => None,
+        };
+        let _ = self.queue_folder_preview(&path, size_px, cover_path);
     }
 
     pub fn request_folder_preview_refresh_preserving_current(&mut self, path: PathBuf) {
@@ -339,49 +282,31 @@ impl ImageViewerApp {
             .folder_preview_trace
             .record_request_path(&path);
 
-        let cover_path = match self.folder_preview_cover_for_known_item(&path) {
-            Some(Some(cover_path)) => Some(cover_path),
-            Some(None) => return,
+        let cover_path = match self.folder_preview_listing(&path).cover {
+            Some(Some(cover_path)) => Some(cover_path.to_path_buf()),
+            Some(None) => {
+                // A resolver is about to run. A retained full-size texture
+                // would otherwise suppress the first load for its new hint.
+                self.cache_manager.invalidate_folder_preview(&path);
+                return;
+            }
             None => None,
         };
 
-        if self.cache_manager.is_folder_preview_loading(&path) {
-            self.suppress_next_folder_preview_invalidation.insert(path);
-            return;
-        }
-
-        if !self
-            .cache_manager
-            .start_folder_preview_loading(path.clone())
-        {
-            return;
-        }
-
-        // Cancel speculative/background results before an explicit refresh,
-        // without dropping the texture currently shown to the user.
-        self.cache_manager.require_folder_preview_validation(&path);
-        self.pending_folder_preview_replace.insert(path.clone());
-        self.suppress_next_folder_preview_invalidation
-            .insert(path.clone());
-
-        let request = crate::workers::folder_preview_worker::FolderPreviewRequest::new(
-            path.clone(),
-            self.effective_folder_preview_request_size_px(),
-            cover_path,
-        )
-        .require_validation(true)
-        .with_validity(self.cache_manager.folder_preview_requests.begin(&path));
-        match self.folder_preview_sender.try_send(request) {
+        // A change can arrive during an ordinary load. Supersede that job
+        // even when the resolver is going to return the same cover path.
+        self.cache_manager
+            .invalidate_folder_preview_preserving_texture(&path);
+        let bucket = self.current_folder_preview_bucket_size();
+        match self.queue_folder_preview(&path, bucket, cover_path) {
             Ok(()) => {
-                self.cache_manager.note_folder_preview_request_sent(&path);
+                self.suppress_next_folder_preview_invalidation.insert(path);
             }
             Err(err) => {
-                let request = err.into_inner();
-                self.pending_folder_preview_replace.remove(&request.path);
-                self.suppress_next_folder_preview_invalidation
-                    .remove(&request.path);
-                self.cache_manager
-                    .finish_folder_preview_loading(&request.path);
+                self.suppress_next_folder_preview_invalidation.remove(&path);
+                if err.is_full() {
+                    self.retry_folder_cover_refresh(&path);
+                }
             }
         }
     }
@@ -453,6 +378,3 @@ impl ImageViewerApp {
         IconRequestOutcome::Enqueued
     }
 }
-
-#[cfg(test)]
-mod tests {}

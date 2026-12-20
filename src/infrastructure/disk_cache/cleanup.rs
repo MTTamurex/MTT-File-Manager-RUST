@@ -23,16 +23,28 @@ impl ThumbnailDiskCache {
     /// Never waits for a running clear: the removal is then applied after it.
     /// [WRITER]
     pub fn remove_cache_for_path(&self, path: &Path) {
+        // A manual regeneration must not pick up an older extraction still
+        // waiting on WebP compression or the asynchronous writer queue.
+        self.cover_changes.lock().cancel_extractions_under(path);
         self.write_or_defer(DeferredWrite::RemovePath(path.to_path_buf()));
     }
 
     /// Deletes the rows of `path` and of everything below it. Runs inside the
     /// caller's transaction; a failed statement leaves the others to run.
     pub(super) fn delete_path_rows(db: &Connection, path: &Path) {
-        let path_str = normalize_cache_path(path);
+        // Writers store the original spelling. Older renamed entries can
+        // also use the spelling without the Windows verbatim prefix.
+        let original = path.to_string_lossy();
+        Self::delete_stored_path(db, &original);
+        if let Some(normalized) = original.strip_prefix(r"\\?\") {
+            Self::delete_stored_path(db, normalized);
+        }
+    }
+
+    fn delete_stored_path(db: &Connection, path_str: &str) {
         let pattern = format!("{}\\%", escape_like(path_str.trim_end_matches('\\')));
 
-        let _ = db.execute("DELETE FROM thumbnails WHERE path = ?", [&path_str]);
+        let _ = db.execute("DELETE FROM thumbnails WHERE path = ?", [path_str]);
         let deleted = db
             .execute(
                 "DELETE FROM thumbnails WHERE path LIKE ? ESCAPE '|'",
@@ -46,7 +58,7 @@ impl ThumbnailDiskCache {
         ] {
             let _ = db.execute(
                 &format!("DELETE FROM {table} WHERE folder_path = ?"),
-                [&path_str],
+                [path_str],
             );
             let _ = db.execute(
                 &format!("DELETE FROM {table} WHERE folder_path LIKE ? ESCAPE '|'"),
@@ -61,35 +73,52 @@ impl ThumbnailDiskCache {
         }
     }
 
-    /// Rename a thumbnail cache entry from `old_path` to `new_path`.
-    /// This preserves the cached thumbnail when a file is renamed, avoiding
-    /// re-extraction on the next scroll-in.  Only the `thumbnails` table is
-    /// updated; folder-preview entries are not affected (they are keyed on the
-    /// folder path, not individual files).
-    /// [WRITER]
+    /// Replacing a file at an existing cover path also replaces the pixels
+    /// used by that folder, even if both files have identical timestamps.
     pub fn rename_cache_entry(&self, old_path: &Path, new_path: &Path) {
-        let old_id = Self::hash_path(old_path);
-        let new_id = Self::hash_path(new_path);
-        let new_path_str = normalize_cache_path(new_path);
-
-        let db = self.write_lock();
-        // If a stale entry already exists under new_id (e.g. from a
-        // previous run with the same name), remove it first to avoid a
-        // UNIQUE constraint violation.
-        let _ = db.execute("DELETE FROM thumbnails WHERE id = ?", [&new_id]);
-        let updated = db
-            .execute(
-                "UPDATE thumbnails SET id = ?, path = ? WHERE id = ?",
-                rusqlite::params![new_id, new_path_str, old_id],
-            )
-            .unwrap_or(0);
-        if updated > 0 {
-            log::debug!(
-                "[Cache] Renamed disk cache entry {:?} -> {:?}",
-                old_path.file_name().unwrap_or_default(),
-                new_path.file_name().unwrap_or_default()
-            );
+        if old_path == new_path {
+            return;
         }
+        self.cover_changes.lock().cancel_extractions_under(old_path);
+        if let Err(error) = self.try_rename_thumbnail(old_path, new_path) {
+            log::debug!("[Cache] Thumbnail rename failed: {error}");
+        }
+    }
+
+    fn try_rename_thumbnail(&self, old: &Path, new: &Path) -> rusqlite::Result<()> {
+        let mut db = self.write_lock();
+        let tx = self.begin_update(&mut db)?;
+        let new_id = Self::hash_path(new);
+        // A stale destination must also be retired if the source was uncached.
+        tx.execute("DELETE FROM thumbnails WHERE id = ?", [&new_id])?;
+        let updated = tx.execute(
+            "UPDATE thumbnails SET id = ?, path = ? WHERE id = ?",
+            rusqlite::params![new_id, new.to_string_lossy(), Self::hash_path(old)],
+        )?;
+        let stored = Self::has_stored_cover(&tx, new)?;
+        let hash = if updated > 0 && (stored || self.cover_changes.lock().tracks_cover(new)) {
+            Self::stored_thumbnail_hash(&tx, new)?
+        } else {
+            None
+        };
+        let changed = if stored {
+            Self::update_cover_version(&tx, new, hash.as_ref())?
+        } else {
+            Vec::new()
+        };
+        tx.commit()?;
+        let mut changes = self.cover_changes.lock();
+        // The first extraction for the previous occupant may still be
+        // encoding. Its absence from both tables does not make it valid.
+        changes.cancel_extractions_under(new);
+        if updated > 0 {
+            changes.record(changed, new, hash, None);
+        } else {
+            // A temporary placeholder can predate both SQLite rows. Wake it
+            // now and keep it subscribed until real pixels are committed.
+            changes.notify_dependents(changed, new, None);
+        }
+        Ok(())
     }
 }
 

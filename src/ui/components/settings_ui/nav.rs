@@ -1,10 +1,11 @@
 //! Navigation entries of the settings sidebar.
 
 use super::icon::{paint_icon, SettingsIcon};
+use super::interaction::Control;
 use super::style::{NAV_ICON_SIZE, NAV_TEXT_SIZE, SPACE_MD};
 use super::{accent_tint, hover_fill, paint_focus_outline};
 use crate::ui::theme;
-use eframe::egui::{self, Pos2, Rect, RichText, Sense, Vec2, WidgetInfo, WidgetType};
+use eframe::egui::{self, Pos2, Rect, RichText, Vec2, WidgetInfo, WidgetType};
 
 const NAV_ITEM_HEIGHT: f32 = 36.0;
 const NAV_ITEM_RADIUS: f32 = 8.0;
@@ -12,10 +13,8 @@ const NAV_ITEM_RADIUS: f32 = 8.0;
 /// Sidebar entry with an icon, rounded hover/selection and an accent indicator.
 /// Returns true when clicked.
 pub fn nav_item(ui: &mut egui::Ui, icon: SettingsIcon, label: &str, selected: bool) -> bool {
-    let (rect, response) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), NAV_ITEM_HEIGHT),
-        Sense::click(),
-    );
+    let size = Vec2::new(ui.available_width(), NAV_ITEM_HEIGHT);
+    let (rect, response) = Control::SidebarItem.allocate(ui, size);
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
 
     if ui.is_rect_visible(rect) {
@@ -57,7 +56,8 @@ pub fn nav_item(ui: &mut egui::Ui, icon: SettingsIcon, label: &str, selected: bo
         }
     }
 
-    response
-        .widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), selected, label));
+    response.widget_info(|| {
+        WidgetInfo::selected(WidgetType::Button, response.enabled(), selected, label)
+    });
     response.clicked()
 }

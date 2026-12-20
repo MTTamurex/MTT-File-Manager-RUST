@@ -1,119 +1,91 @@
 use crate::domain::file_entry::FileEntry;
 use crate::ui::cache::FxHashSet;
-use std::collections::HashSet;
-use std::path::PathBuf;
+use rustc_hash::FxHashMap;
+use std::path::{Path, PathBuf};
 
-pub(super) struct FolderCoverThumbnailUploadIndex {
-    item_paths: FxHashSet<PathBuf>,
-    cover_paths: FxHashSet<PathBuf>,
+pub(super) struct FolderCoverThumbnailUploadIndex<'a> {
+    unlisted_covers: FxHashSet<&'a Path>,
 }
 
-impl FolderCoverThumbnailUploadIndex {
+impl<'a> FolderCoverThumbnailUploadIndex<'a> {
     pub(super) fn new(
         active_items: &[FileEntry],
-        all_active_items: &[FileEntry],
-        inactive_items: Option<&[FileEntry]>,
+        all_active_items: &'a [FileEntry],
+        inactive_items: &'a [FileEntry],
     ) -> Self {
-        let mut item_paths = FxHashSet::default();
-        item_paths.reserve(
-            active_items.len()
-                + all_active_items.len()
-                + inactive_items.map_or(0, <[FileEntry]>::len),
-        );
-        item_paths.extend(active_items.iter().map(|item| item.path.clone()));
-        item_paths.extend(all_active_items.iter().map(|item| item.path.clone()));
-
-        let mut cover_paths = FxHashSet::default();
-        cover_paths.extend(all_active_items.iter().filter_map(|item| {
-            item.is_dir
-                .then_some(item.folder_cover.as_ref())
-                .flatten()
-                .cloned()
-        }));
-
-        if let Some(inactive_items) = inactive_items {
-            item_paths.extend(inactive_items.iter().map(|item| item.path.clone()));
-            cover_paths.extend(inactive_items.iter().filter_map(|item| {
-                item.is_dir
-                    .then_some(item.folder_cover.as_ref())
-                    .flatten()
-                    .cloned()
-            }));
+        // Only covers absent from both file listings can skip a texture.
+        // A directory of ordinary files needs no path allocations at all.
+        let mut unlisted_covers: FxHashSet<_> = all_active_items
+            .iter()
+            .chain(inactive_items)
+            .filter(|item| item.is_dir)
+            .filter_map(|item| item.folder_cover.as_deref())
+            .collect();
+        for item in active_items
+            .iter()
+            .chain(all_active_items)
+            .chain(inactive_items)
+        {
+            if unlisted_covers.is_empty() {
+                break;
+            }
+            unlisted_covers.remove(item.path.as_path());
         }
-
-        Self {
-            item_paths,
-            cover_paths,
-        }
+        Self { unlisted_covers }
     }
 
     pub(super) fn should_skip(&self, path: &PathBuf, selected_path: Option<&PathBuf>) -> bool {
-        selected_path != Some(path)
-            && !self.item_paths.contains(path)
-            && self.cover_paths.contains(path)
-    }
-}
-
-pub(super) struct FolderCoverFollowupIndex {
-    uncovered_folders: FxHashSet<PathBuf>,
-    covered_folders: Vec<(PathBuf, PathBuf)>,
-}
-
-impl FolderCoverFollowupIndex {
-    pub(super) fn new(all_active_items: &[FileEntry]) -> Self {
-        let mut uncovered_folders = FxHashSet::default();
-        let mut covered_folders = Vec::new();
-
-        for item in all_active_items.iter().filter(|item| item.is_dir) {
-            if let Some(cover_path) = item.folder_cover.as_ref() {
-                covered_folders.push((item.path.clone(), cover_path.clone()));
-            } else {
-                uncovered_folders.insert(item.path.clone());
-            }
-        }
-
-        Self {
-            uncovered_folders,
-            covered_folders,
-        }
+        selected_path != Some(path) && self.unlisted_covers.contains(path.as_path())
     }
 }
 
 pub(super) struct FolderCoverFollowups {
     pub(super) folders_to_scan: Vec<PathBuf>,
-    pub(super) previews_to_recompose: Vec<(PathBuf, PathBuf)>,
+    pub(super) previews_to_load: Vec<PathBuf>,
 }
 
 pub(super) fn folder_cover_followups(
     successful_thumb_paths: &[PathBuf],
-    index: &FolderCoverFollowupIndex,
+    all_active_items: &[FileEntry],
+    inactive_items: &[FileEntry],
 ) -> FolderCoverFollowups {
-    let successful_set: HashSet<&PathBuf> = successful_thumb_paths.iter().collect();
-    let mut seen_scan_folders = FxHashSet::default();
+    let successful_set: FxHashSet<_> = successful_thumb_paths.iter().collect();
+    // Track only the parents in this bounded batch. A known hint in either
+    // panel takes precedence over an empty one while the other pane reloads.
+    let mut parents: FxHashMap<_, _> = successful_thumb_paths
+        .iter()
+        .filter_map(|path| Some((path.parent()?, false)))
+        .collect();
+    let mut seen = FxHashSet::default();
+    let mut previews_to_load = Vec::new();
+    for item in all_active_items
+        .iter()
+        .chain(inactive_items)
+        .filter(|item| item.is_dir)
+    {
+        if let Some(cover) = &item.folder_cover {
+            parents.remove(item.path.as_path());
+            if successful_set.contains(cover) && seen.insert(&item.path) {
+                previews_to_load.push(item.path.clone());
+            }
+        } else if let Some(listed) = parents.get_mut(item.path.as_path()) {
+            *listed = true;
+        }
+    }
     let mut folders_to_scan = Vec::new();
 
     for thumb_path in successful_thumb_paths {
         let Some(parent) = thumb_path.parent() else {
             continue;
         };
-        if index.uncovered_folders.contains(parent) {
-            let parent = parent.to_path_buf();
-            if seen_scan_folders.insert(parent.clone()) {
-                folders_to_scan.push(parent);
-            }
+        if parents.remove(parent) == Some(true) {
+            folders_to_scan.push(parent.to_path_buf());
         }
     }
 
-    let previews_to_recompose = index
-        .covered_folders
-        .iter()
-        .filter(|(_, cover_path)| successful_set.contains(cover_path))
-        .cloned()
-        .collect();
-
     FolderCoverFollowups {
         folders_to_scan,
-        previews_to_recompose,
+        previews_to_load,
     }
 }
 
@@ -149,11 +121,8 @@ mod tests {
             entry("inactive/visible.jpg", false, None),
             entry("inactive/folder", true, Some("inactive/folder/cover.jpg")),
         ];
-        let index = FolderCoverThumbnailUploadIndex::new(
-            &active_items,
-            &all_active_items,
-            Some(&inactive_items),
-        );
+        let index =
+            FolderCoverThumbnailUploadIndex::new(&active_items, &all_active_items, &inactive_items);
 
         for item_path in [
             "active/visible.jpg",
@@ -171,6 +140,52 @@ mod tests {
     }
 
     #[test]
+    fn folder_preview_cover_in_one_pane_can_be_an_ordinary_file_in_the_other() {
+        let cover = "folder/image.jpg";
+        let folder = entry("folder", true, Some(cover));
+        let file = entry(cover, false, None);
+        let path = file.path.clone();
+        let active = [folder];
+        let inactive = [file];
+        for (a, b) in [(&active, &inactive), (&inactive, &active)] {
+            let index = FolderCoverThumbnailUploadIndex::new(a, a, b);
+            assert!(!index.should_skip(&path, None));
+        }
+    }
+
+    #[test]
+    fn folder_preview_first_file_in_an_inactive_folder_triggers_one_scan_across_panels() {
+        let active = [
+            entry("root/shared", true, None),
+            entry("root/reloading", true, None),
+            entry("root/known", true, Some("root/known/cover.jpg")),
+        ];
+        let inactive = [
+            entry("root/other", true, None),
+            entry("root/shared", true, None),
+            entry("root/reloading", true, Some("root/reloading/cover.jpg")),
+            entry("root/known", true, Some("root/known/cover.jpg")),
+        ];
+        let successful = [
+            "root/shared/cover.jpg",
+            "root/other/first.jpg",
+            "root/other/second.jpg",
+            "root/reloading/cover.jpg",
+            "root/known/cover.jpg",
+        ]
+        .map(PathBuf::from);
+        let followups = folder_cover_followups(&successful, &active, &inactive);
+        assert_eq!(
+            followups.folders_to_scan,
+            ["root/shared", "root/other"].map(PathBuf::from)
+        );
+        assert_eq!(
+            followups.previews_to_load,
+            ["root/known", "root/reloading"].map(PathBuf::from)
+        );
+    }
+
+    #[test]
     fn followups_preserve_success_and_all_items_order() {
         let all_active_items = [
             entry("root/folder-b", true, Some("root/folder-b/cover.jpg")),
@@ -184,25 +199,17 @@ mod tests {
             PathBuf::from("root/folder-b/cover.jpg"),
             PathBuf::from("root/uncovered/second.jpg"),
         ];
-        let index = FolderCoverFollowupIndex::new(&all_active_items);
-
-        let followups = folder_cover_followups(&successful, &index);
+        let followups = folder_cover_followups(&successful, &all_active_items, &[]);
 
         assert_eq!(
             followups.folders_to_scan,
             vec![PathBuf::from("root/uncovered")]
         );
         assert_eq!(
-            followups.previews_to_recompose,
+            followups.previews_to_load,
             vec![
-                (
-                    PathBuf::from("root/folder-b"),
-                    PathBuf::from("root/folder-b/cover.jpg")
-                ),
-                (
-                    PathBuf::from("root/folder-a"),
-                    PathBuf::from("root/folder-a/cover.jpg")
-                ),
+                PathBuf::from("root/folder-b"),
+                PathBuf::from("root/folder-a")
             ]
         );
     }

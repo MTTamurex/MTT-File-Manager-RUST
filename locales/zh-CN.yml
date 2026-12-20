@@ -1052,6 +1052,7 @@ settings:
   quick_access_position_sidebar: "侧边栏（垂直）"
   quick_access_position_horizontal: "水平栏"
   show_recycle_bin: "在快速访问中显示回收站"
+  hide_command_bar: "隐藏命令栏"
   minimize_to_tray: "关闭时最小化到系统托盘"
   allow_multiple_instances: "允许多个实例"
   existing_instances_remain_open: "立即生效。已打开的实例将保持运行，直到您将其关闭。"

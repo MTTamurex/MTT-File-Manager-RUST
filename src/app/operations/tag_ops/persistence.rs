@@ -187,7 +187,10 @@ fn execute(db: &AppStateDb, operation: TagWrite) -> (bool, bool) {
             Some(rows) => (true, rows != expected_rows),
             None => (false, true),
         },
-        TagWrite::Move(moves) => (db.move_tag_assignments(&moves), false),
+        TagWrite::Move(moves) => match db.move_tag_assignments_checked(&moves) {
+            Some(all_present) => (true, !all_present),
+            None => (false, true),
+        },
         TagWrite::Reload => (true, true),
     }
 }
@@ -291,6 +294,35 @@ mod tests {
         let snapshot = db.try_get_all_tag_assignments().unwrap();
         assert!(!snapshot.contains_key(&first));
         assert_eq!(snapshot.get(&target), Some(&vec![tag]));
+    }
+
+    #[test]
+    fn a_move_queued_after_a_stale_auto_tag_cannot_restore_the_removed_child() {
+        let db = AppStateDb::new_in_memory().unwrap();
+        let parent = db.create_tag("Parent", TagColor::Green, None).unwrap();
+        let child = db
+            .create_tag("Child", TagColor::Blue, Some(parent))
+            .unwrap();
+        let source = PathBuf::from(r"C:\Data\file.txt");
+        let target = PathBuf::from(r"D:\Target\file.txt");
+        assert!(db.assign_tags_batch(std::slice::from_ref(&source), &[parent, child]));
+        assert!(db.unassign_tags_batch(std::slice::from_ref(&source), &[child]));
+        let event = TagWrite::HealAuto {
+            paths: vec![source.clone()],
+            rule_tag: child,
+            ids: vec![parent, child],
+        };
+        assert_eq!(execute(&db, event), (true, true));
+
+        // The move was projected before the UI received the recovery snapshot.
+        let movement = TagWrite::Move(vec![
+            (source.clone(), target.clone(), parent),
+            (source.clone(), target.clone(), child),
+        ]);
+        assert_eq!(execute(&db, movement), (true, true));
+        let snapshot = db.try_get_all_tag_assignments().unwrap();
+        assert!(!snapshot.contains_key(&source));
+        assert_eq!(snapshot[&target], [parent]);
     }
 
     #[test]

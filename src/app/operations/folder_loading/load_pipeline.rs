@@ -3,6 +3,7 @@ use crate::domain::file_entry::FileEntry;
 use crate::infrastructure::adaptive_batch::{AdaptiveBatchConfig, AdaptiveBatchTracker};
 use crate::infrastructure::io_priority;
 use crate::infrastructure::onedrive;
+mod cached_covers;
 mod fast_paths;
 mod network_server;
 mod optimized_tiers;

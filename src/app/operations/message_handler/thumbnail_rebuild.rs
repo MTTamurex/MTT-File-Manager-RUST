@@ -1,10 +1,10 @@
 use crate::app::dual_panel::ActivePanel;
+use crate::app::init_workers::CoverScan;
 use crate::app::state::{
     ImageViewerApp, InactiveItemsRebuildRegistry, InactiveItemsRebuildResult, ItemsRebuildResult,
 };
 use crate::application::sorting;
 use eframe::egui;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -42,81 +42,6 @@ pub(super) fn should_spawn_inactive_items_rebuild(
 }
 
 impl ImageViewerApp {
-    fn has_relevant_stale_visual_state(&self, path: &PathBuf) -> bool {
-        self.cache_manager.has_thumbnail(path)
-            || self.cache_manager.has_rgba_data(path)
-            || self.cache_manager.is_failed(path)
-            || self.cache_manager.has_folder_preview(path)
-            || self.item_icon_loader.has_cached_file_icon(path)
-            || self.loading_icons.contains_path(path)
-            || self.failed_icons.contains_path(path)
-    }
-
-    pub(super) fn capture_stale_items_snapshot(&mut self) {
-        if self.stale_items_snapshot.is_some() {
-            return;
-        }
-
-        let snapshot: HashMap<PathBuf, (u64, u64)> = self
-            .all_items
-            .iter()
-            .filter_map(|item| {
-                self.has_relevant_stale_visual_state(&item.path)
-                    .then_some((item.path.clone(), (item.modified, item.size)))
-            })
-            .collect();
-
-        if !snapshot.is_empty() {
-            self.stale_items_snapshot = Some(snapshot);
-        }
-    }
-
-    pub(super) fn reconcile_stale_visual_caches(&mut self) {
-        let Some(old_snapshot) = self.stale_items_snapshot.take() else {
-            return;
-        };
-
-        let new_paths: std::collections::HashSet<&std::path::PathBuf> =
-            self.all_items.iter().map(|item| &item.path).collect();
-
-        for item in self.all_items.iter() {
-            if let Some(&(old_modified, old_size)) = old_snapshot.get(&item.path) {
-                if item.modified != old_modified || item.size != old_size {
-                    self.cache_manager.texture_cache.pop(&item.path);
-                    self.cache_manager.pop_rgba_data(&item.path);
-                    self.cache_manager.failed_thumbnails.pop(&item.path);
-                    self.cache_manager
-                        .forget_attempted_thumbnail_bucket(&item.path);
-                    self.cache_manager.loading_set.remove(&item.path);
-                    self.cache_manager.finish_pending_upload(&item.path);
-                    self.pending_thumbnails.retain(|t| t.path != item.path);
-                    crate::workers::thumbnail::clear_failure_cache(&item.path);
-                    self.item_icon_loader.invalidate_file_icons(&item.path);
-                    self.loading_icons.remove_path(&item.path);
-                    self.failed_icons.remove_path(&item.path);
-                }
-            }
-        }
-
-        for old_path in old_snapshot.keys() {
-            if !new_paths.contains(old_path) {
-                self.cache_manager.texture_cache.pop(old_path);
-                self.cache_manager.pop_rgba_data(old_path);
-                self.cache_manager.failed_thumbnails.pop(old_path);
-                self.cache_manager
-                    .forget_attempted_thumbnail_bucket(old_path);
-                self.cache_manager.loading_set.remove(old_path);
-                self.cache_manager.finish_pending_upload(old_path);
-                self.pending_thumbnails.retain(|t| t.path != *old_path);
-                self.cache_manager.invalidate_folder_preview(old_path);
-                crate::workers::thumbnail::clear_failure_cache(old_path);
-                self.item_icon_loader.invalidate_file_icons(old_path);
-                self.loading_icons.remove_path(old_path);
-                self.failed_icons.remove_path(old_path);
-            }
-        }
-    }
-
     pub(super) fn should_run_pending_items_rebuild(&self) -> bool {
         let elapsed = self.last_items_rebuild.elapsed();
         elapsed > Duration::from_millis(REBUILD_THROTTLE_MS)
@@ -392,7 +317,9 @@ impl ImageViewerApp {
             .map(|item| item.path.clone())
             .take(MAX_EAGER_NON_USN_FOLDER_COVER_REVALIDATIONS)
         {
-            let _ = self.cover_worker_sender.send(folder_path);
+            let _ = self
+                .cover_worker_sender
+                .send(folder_path, CoverScan::Validate);
             queued += 1;
         }
 

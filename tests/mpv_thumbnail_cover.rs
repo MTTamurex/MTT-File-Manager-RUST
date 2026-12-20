@@ -66,9 +66,19 @@ fn real_helper_prefers_embedded_jpeg_cover_and_releases_source() {
                 .unwrap();
             assert!(status.success());
             let video = video.canonicalize().unwrap();
-            for _ in 0..3 {
-                let frame = extractor.extract(&video, 256, &|| false).unwrap();
-                assert_eq!((frame.width, frame.height), (171, 256));
+            for attempt in 1..=3 {
+                let start = std::time::Instant::now();
+                let frame = extractor
+                    .extract(&video, 256, &|| false)
+                    .unwrap_or_else(|e| {
+                        panic!("Synthetic cover: {codec}, {name}, capture {attempt}: {e:?}")
+                    });
+                assert_eq!(
+                    (frame.width, frame.height),
+                    (171, 256),
+                    "Synthetic cover: {codec}, {name}, capture {attempt} took {:?}",
+                    start.elapsed()
+                );
                 assert_eq!(frame.rgba.len(), (frame.width * frame.height * 4) as usize);
                 for pixel in frame.rgba.as_chunks::<4>().0 {
                     assert!(pixel[0] > 200 && pixel[2] < 30 && pixel[3] == 255);

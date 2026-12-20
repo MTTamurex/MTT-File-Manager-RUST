@@ -35,6 +35,23 @@ pub(crate) fn initialize_variant_table(conn: &rusqlite::Connection) {
         log::warn!("[FOLDER PREVIEW CACHE] Failed to create cover table: {error}");
         0
     });
+    // Each color remembers the thumbnail it used. The cover row tracks the
+    // latest thumbnail, even across a manual removal followed by regeneration.
+    // Existing NULL/NULL pairs remain readable without rebuilding the cache.
+    let _ = conn.execute(
+        "ALTER TABLE folder_preview_variants ADD COLUMN cover_hash BLOB",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE folder_preview_covers ADD COLUMN cover_hash BLOB",
+        [],
+    );
+    if let Err(error) = conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_preview_cover_path ON folder_preview_covers(cover_path)",
+        [],
+    ) {
+        log::warn!("[FOLDER PREVIEW CACHE] Failed to index cover paths: {error}");
+    }
 }
 
 #[cfg(test)]

@@ -1,8 +1,8 @@
+use super::cover_updates::{self, CoverUpdate};
 use crate::app::folder_size_state::FolderContentSummary;
 use crate::app::state::ImageViewerApp;
 use eframe::egui;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn icon_size_suffix(size: crate::domain::file_entry::IconSize) -> &'static str {
@@ -37,51 +37,6 @@ fn upsert_folder_content_summary(
     } else {
         cache.put(folder_path, summary);
     }
-}
-
-fn apply_folder_cover_updates_to_items(
-    items: &mut [crate::domain::file_entry::FileEntry],
-    cover_updates: &std::collections::HashMap<PathBuf, Option<PathBuf>>,
-    covers_changed: &mut Vec<PathBuf>,
-) -> bool {
-    let mut folder_updates = false;
-    for item in items.iter_mut() {
-        if let Some(cover_opt) = cover_updates.get(&item.path) {
-            if item.folder_cover != *cover_opt {
-                // Only invalidate composed previews when the cover path genuinely
-                // changed. None -> Some just fills metadata needed to request the
-                // first preview and should not evict an existing composed preview.
-                let cover_path_changed = match (&item.folder_cover, cover_opt) {
-                    (Some(old), Some(new)) => old != new,
-                    (Some(_), None) => true,
-                    _ => false,
-                };
-                item.folder_cover = cover_opt.clone();
-                folder_updates = true;
-                if cover_path_changed && !covers_changed.iter().any(|path| path == &item.path) {
-                    covers_changed.push(item.path.clone());
-                }
-            }
-        }
-    }
-    folder_updates
-}
-
-fn apply_folder_cover_updates_to_snapshot_items(
-    items: &mut Arc<Vec<crate::domain::file_entry::FileEntry>>,
-    items_revision: &mut u64,
-    cover_updates: &std::collections::HashMap<PathBuf, Option<PathBuf>>,
-    covers_changed: &mut Vec<PathBuf>,
-) -> bool {
-    let changed = apply_folder_cover_updates_to_items(
-        Arc::make_mut(items).as_mut_slice(),
-        cover_updates,
-        covers_changed,
-    );
-    if changed {
-        *items_revision = items_revision.wrapping_add(1);
-    }
-    changed
 }
 
 impl ImageViewerApp {
@@ -158,69 +113,36 @@ impl ImageViewerApp {
             return;
         }
 
-        let mut folder_updates = false;
-        let mut covers_changed: Vec<std::path::PathBuf> = Vec::new();
-        // Apply updates in-place without building temporary full-directory path indexes.
-        folder_updates |= apply_folder_cover_updates_to_items(
-            self.all_items_mut().as_mut_slice(),
-            &cover_updates,
-            &mut covers_changed,
-        );
+        let mut covers_changed = crate::ui::cache::FxHashSet::default();
+        let folder_updates = CoverUpdate::Resolved(&cover_updates).apply(self, |item| {
+            covers_changed.insert(item.path.clone());
+        });
 
         let t_all_items = Instant::now();
 
-        // Apply the same updates to the rendered snapshot without a second path index.
-        let items = std::sync::Arc::make_mut(&mut self.items);
-        folder_updates |= apply_folder_cover_updates_to_items(
-            items.as_mut_slice(),
-            &cover_updates,
-            &mut covers_changed,
-        );
-
-        // The cover worker is shared by both visible panes. When the unfocused
-        // pane is a tag view, its FileEntry values are stored only in the
-        // inactive snapshot; without updating it here, folder previews never get
-        // requested until a focused regular folder populates the cover cache.
-        if let Some(snapshot) = self.dual_panel_inactive_state.as_mut() {
-            folder_updates |= apply_folder_cover_updates_to_snapshot_items(
-                &mut snapshot.all_items,
-                &mut snapshot.items_revision,
-                &cover_updates,
-                &mut covers_changed,
-            );
-
-            if !snapshot.items_snapshot_compact {
-                let inactive_items = std::sync::Arc::make_mut(&mut snapshot.items);
-                folder_updates |= apply_folder_cover_updates_to_items(
-                    inactive_items.as_mut_slice(),
-                    &cover_updates,
-                    &mut covers_changed,
-                );
+        for (folder_path, cover) in &cover_updates {
+            // A successful hint lives in the row. A later batch without it
+            // must be allowed to ask again, even if the texture was evicted.
+            if cover.is_some() {
+                self.scanned_folders.pop(folder_path);
+                self.cache_manager.resume_folder_preview_source(folder_path);
             }
-        }
-
-        // When a folder's cover changes, the composed preview is stale —
-        // invalidate it so the next frame triggers a fresh composition.
-        for folder_path in &covers_changed {
+            if !cover_updates::needs_invalidation(
+                &self.cache_manager,
+                folder_path,
+                cover.as_deref(),
+                covers_changed.contains(folder_path),
+            ) {
+                continue;
+            }
             let preserve_texture = self
                 .suppress_next_folder_preview_invalidation
                 .remove(folder_path)
-                && self
-                    .folder_preview_cover_for_known_item(folder_path)
-                    .flatten()
-                    .is_some();
-            self.cache_manager
-                .folder_preview_requests
-                .invalidate(folder_path);
+                && cover.is_some();
             // The preview worker validates cover identity and exact source
             // metadata before cache reuse. Keep disk I/O off the UI thread;
             // a changed source will miss and replace its cached preview there.
             if preserve_texture {
-                // Keep the displayed texture, but restart work with the new cover.
-                self.cache_manager
-                    .finish_folder_preview_loading(folder_path);
-                self.cache_manager
-                    .forget_folder_preview_request_cooldown(folder_path);
                 self.request_folder_preview_refresh_preserving_current(folder_path.clone());
             } else {
                 self.cache_manager.invalidate_folder_preview(folder_path);
@@ -244,7 +166,7 @@ impl ImageViewerApp {
                         let cover_path = cover_opt.as_ref()?;
                         if self.cache_manager.has_folder_preview(folder_path)
                             || self.cache_manager.is_folder_preview_loading(folder_path)
-                            || !self.is_folder_preview_result_relevant(folder_path)
+                            || !self.folder_preview_listing(folder_path).relevant
                         {
                             return None;
                         }
@@ -253,38 +175,9 @@ impl ImageViewerApp {
                     .collect()
             };
 
+        let bucket = self.current_folder_preview_bucket_size();
         for (folder_path, cover_path) in preview_requests {
-            if !self
-                .cache_manager
-                .start_folder_preview_loading(folder_path.clone())
-            {
-                continue;
-            }
-
-            let request = crate::workers::folder_preview_worker::FolderPreviewRequest::new(
-                folder_path.clone(),
-                self.effective_folder_preview_request_size_px(),
-                Some(cover_path),
-            )
-            .require_validation(
-                self.cache_manager
-                    .folder_preview_requires_validation(&folder_path),
-            )
-            .with_validity(
-                self.cache_manager
-                    .folder_preview_requests
-                    .begin(&folder_path),
-            );
-            match self.folder_preview_sender.try_send(request) {
-                Ok(()) => self
-                    .cache_manager
-                    .note_folder_preview_request_sent(&folder_path),
-                Err(err) => {
-                    let request = err.into_inner();
-                    self.cache_manager
-                        .finish_folder_preview_loading(&request.path);
-                }
-            }
+            let _ = self.queue_folder_preview(&folder_path, bucket, Some(cover_path));
         }
 
         let t_items = Instant::now();
@@ -1110,57 +1003,5 @@ impl ImageViewerApp {
         received_any |= self.update_folder_size_sorting();
 
         received_any || has_more
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::apply_folder_cover_updates_to_snapshot_items;
-    use crate::domain::file_entry::{FileEntry, SyncStatus};
-    use std::collections::HashMap;
-    use std::path::PathBuf;
-    use std::sync::Arc;
-
-    fn folder(cover: Option<&str>) -> FileEntry {
-        FileEntry {
-            path: PathBuf::from("folder"),
-            name: "folder".into(),
-            is_dir: true,
-            size: 0,
-            modified: 0,
-            created: None,
-            folder_cover: cover.map(PathBuf::from),
-            drive_info: None,
-            sync_status: SyncStatus::None,
-            is_hidden: false,
-            recycle_bin: None,
-        }
-    }
-
-    #[test]
-    fn inactive_cover_update_increments_revision_only_when_all_items_changes() {
-        let mut items = Arc::new(vec![folder(None)]);
-        let mut revision = 4;
-        let mut changed_paths = Vec::new();
-        let updates = HashMap::from([(
-            PathBuf::from("folder"),
-            Some(PathBuf::from("folder/cover.jpg")),
-        )]);
-
-        assert!(apply_folder_cover_updates_to_snapshot_items(
-            &mut items,
-            &mut revision,
-            &updates,
-            &mut changed_paths,
-        ));
-        assert_eq!(revision, 5);
-
-        assert!(!apply_folder_cover_updates_to_snapshot_items(
-            &mut items,
-            &mut revision,
-            &updates,
-            &mut changed_paths,
-        ));
-        assert_eq!(revision, 5);
     }
 }

@@ -1,14 +1,15 @@
 //! One directory per address edit. Only the final component changes while typing.
-use crate::domain::file_entry::{is_archive_extension, FileEntry};
+use crate::domain::file_entry::FileEntry;
 use crate::infrastructure::directory_dirty_registry::DirectoryDirtyRegistry;
-use crate::infrastructure::onedrive;
-use crate::infrastructure::windows::{
-    directory_entry_filter::should_include_directory_entry, environment::expand_environment_strings,
-};
 use eframe::egui;
-use std::path::{Component, Path, PathBuf, Prefix};
+use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
-use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+
+mod listing;
+mod path;
+use listing::ListingKey;
+use path::{can_list, last_component, same_folder};
+pub(crate) use path::{AddressEdit, EditOrigin};
 
 #[derive(Debug)]
 pub(crate) struct Candidate {
@@ -20,10 +21,20 @@ pub(crate) struct Candidate {
 impl Candidate {
     fn new(name: String, is_dir: bool) -> Self {
         Self {
-            folded: name.to_lowercase(),
-            is_dir: is_dir || is_archive_extension(&name),
+            folded: fold_prefix(&name),
+            is_dir,
             name,
         }
+    }
+}
+
+fn fold_prefix(text: &str) -> String {
+    // A final Greek sigma can become medial as the user extends the prefix.
+    let folded = text.to_lowercase();
+    if folded.contains('ς') {
+        folded.replace('ς', "σ")
+    } else {
+        folded
     }
 }
 
@@ -35,52 +46,48 @@ pub struct SuggestionSource<'a> {
     pub show_hidden: bool,
 }
 
-#[derive(Default, PartialEq)]
-struct ListingKey {
-    items_revision: Option<u64>,
-    directory_version: Option<u64>,
-    show_hidden: bool,
-}
-
-impl<'a> SuggestionSource<'a> {
-    fn listing(
-        self,
-        parent: &Path,
-        current: &str,
-    ) -> (Option<&'a Arc<Vec<FileEntry>>>, ListingKey) {
-        let items = self.current_items.filter(|_| same_folder(parent, current));
-        let key = ListingKey {
-            items_revision: items.map(|_| self.items_revision),
-            // A disk listing can also be invalidated by operations in another panel.
-            directory_version: if items.is_none() {
-                self.directory_changes.version(parent)
-            } else {
-                None
-            },
-            show_hidden: self.show_hidden,
-        };
-        (items, key)
+impl SuggestionSource<'_> {
+    fn for_folder(mut self, parent: &Path, current: &str) -> Self {
+        self.current_items = self.current_items.filter(|_| same_folder(parent, current));
+        self
     }
 }
 
+pub(crate) struct CompletedPath {
+    pub path: PathBuf,
+    pub is_dir: bool,
+}
+
 enum RefreshTarget {
-    Selected { name: String, is_dir: bool },
-    CompletedFile(PathBuf),
+    Selected {
+        row: usize,
+        name: String,
+        is_dir: bool,
+    },
+    Completed(CompletedPath),
 }
 
 #[derive(Default)]
 pub struct AddressSuggestions {
     parent: PathBuf,
-    listing: ListingKey,
+    listing: Arc<ListingKey>,
     input: String,
+    // A refresh can invalidate the target without changing the edit history.
+    input_origin: EditOrigin,
+    // Bytes of the input already resolved by Tab.
+    literal_len: usize,
     entries: Vec<Candidate>,
     matches: Vec<usize>,
-    pending: Option<mpsc::Receiver<Vec<Candidate>>>,
+    pending: Option<mpsc::Receiver<Option<Vec<Candidate>>>>,
+    next_listing: Option<ListingKey>,
+    read_failed: bool,
     refresh_target: Option<RefreshTarget>,
     pub(crate) selected: Option<usize>,
-    pub(crate) completed_file: Option<PathBuf>,
-    pub(crate) pending_tab: bool,
+    pub(crate) completed: Option<CompletedPath>,
+    pub(crate) pending_keys: Vec<egui::Key>,
     pub(crate) deferred_input: Vec<egui::Event>,
+    pub(crate) popup_pressed: bool,
+    pub(crate) reset_scroll: bool,
 }
 
 impl AddressSuggestions {
@@ -92,58 +99,68 @@ impl AddressSuggestions {
         current: &str,
         source: SuggestionSource<'_>,
     ) -> bool {
-        self.completed_file = None;
-        self.pending_tab = false;
+        self.completed = None;
+        self.pending_keys.clear();
         self.refresh_target = None;
-        let Some((parent, prefix)) = split_path(input, current) else {
-            *self = Self::default();
+        let Some((parent, prefix)) = self.split_path(input, current) else {
+            self.reset_for_input(input, current);
             return false;
         };
-        let (items, listing) = source.listing(&parent, current);
-        if self.parent != parent || self.listing != listing {
-            *self = Self::default();
-            if prefix.is_empty() {
-                return true;
-            }
-            self.parent = parent;
-            self.load(ctx, items, listing);
-        }
-        let refining = !self.matches.is_empty() && input.starts_with(&self.input);
+        let literal_len = self.literal_prefix(input).len();
+        self.prepare_listing(ctx, parent, current, source, !prefix.is_empty());
+        // A separator can start a new component without changing the parent
+        // directory (for example, after a single dot).
+        let refining = !self.matches.is_empty() && prefix.starts_with(last_component(&self.input));
         input.clone_into(&mut self.input);
+        self.input_origin = EditOrigin::Typed;
+        self.literal_len = literal_len;
         self.filter(prefix, refining);
+        self.reset_scroll = true;
         true
     }
 
-    fn load(
+    /// Revalidate the exact destination before accepting a restored Tab.
+    fn restore_completion(
         &mut self,
         ctx: &egui::Context,
-        items: Option<&Arc<Vec<FileEntry>>>,
-        listing: ListingKey,
+        input: &str,
+        current: &str,
+        source: SuggestionSource<'_>,
     ) {
-        // Drop the old receiver and rows before accepting another click or key.
-        self.pending = None;
-        self.selected = None;
-        self.entries.clear();
-        self.matches.clear();
-        let show_hidden = listing.show_hidden;
-        self.listing = listing;
-        // Keep small, already loaded folders responsive even on the first keystroke.
-        if let Some(items) = items.filter(|items| items.len() <= 1024) {
-            self.entries = candidates(Some(items), &self.parent, show_hidden);
+        let path = Path::new(input.trim_end_matches('\\'));
+        let Some(parent) = path.parent().filter(|dir| can_list(dir, current)) else {
+            self.reset_for_input(input, input);
             return;
+        };
+        self.prepare_listing(ctx, parent.to_owned(), current, source, true);
+        self.set_completed_input(input);
+        self.pending_keys.clear();
+        self.matches.clear();
+        self.selected = None;
+        self.completed = None;
+        self.refresh_target = Some(RefreshTarget::Completed(CompletedPath {
+            path: path.to_owned(),
+            is_dir: input.ends_with('\\'),
+        }));
+        if self.pending.is_none() {
+            self.restore_target("");
         }
+    }
 
-        let (tx, rx) = mpsc::channel();
-        let items = items.cloned();
-        let parent = self.parent.clone();
-        let ctx = ctx.clone();
-        self.pending = Some(rx);
-        rayon::spawn(move || {
-            let entries = candidates(items.as_deref().map(Vec::as_slice), &parent, show_hidden);
-            if tx.send(entries).is_ok() {
-                ctx.request_repaint();
-            }
-        });
+    pub(crate) fn tracks_input(&self, input: &str) -> bool {
+        self.input == input
+    }
+
+    pub(crate) fn dismiss(&mut self) {
+        // Keep the editor and any typing that followed Escape in the same pass.
+        *self = Self {
+            input: std::mem::take(&mut self.input),
+            input_origin: self.input_origin,
+            literal_len: self.literal_len,
+            deferred_input: std::mem::take(&mut self.deferred_input),
+            popup_pressed: self.popup_pressed,
+            ..Default::default()
+        };
     }
 
     pub(crate) fn poll(
@@ -153,64 +170,95 @@ impl AddressSuggestions {
         current: &str,
         source: SuggestionSource<'_>,
     ) -> bool {
-        if self.input.is_empty() {
-            return false;
-        }
         // Navigation or a tab change can replace the text outside TextEdit.
-        if self.input != input {
+        if !self.tracks_input(input) {
             *self = Self::default();
+            self.reset_for_input(input, current);
             return false;
         }
-        if input.ends_with(['\\', '/']) {
+        // Changing panes can leave the text untouched while the open share changes.
+        if !self.parent.as_os_str().is_empty() && !can_list(&self.parent, current) {
+            self.deferred_input.clear();
+            self.dismiss();
             return false;
         }
-        let (items, listing) = source.listing(&self.parent, current);
-        let refresh = self.listing != listing;
-        if refresh {
-            // A revision can insert rows or only change metadata. Preserve the
-            // target by identity, never by its old position, even on async loads.
-            if let Some(row) = self.selected {
-                let entry = self.get(row);
-                self.refresh_target = Some(RefreshTarget::Selected {
-                    name: entry.name.clone(),
-                    is_dir: entry.is_dir,
-                });
-            } else if let Some(path) = self.completed_file.take() {
-                self.refresh_target = Some(RefreshTarget::CompletedFile(path));
+        if !self.has_active_query() {
+            return false;
+        }
+        let source = source.for_folder(&self.parent, current);
+        if self.next_listing.is_some() || !self.listing.is_current(source) {
+            self.remember_target();
+            self.load(ctx, current, source);
+            if self.pending.is_some() {
+                return false;
             }
-            self.load(ctx, items, listing);
-        }
-        if let Some(rx) = &self.pending {
+        } else if let Some(rx) = &self.pending {
             match rx.try_recv() {
-                Ok(entries) => self.entries = entries,
+                Ok(Some(entries)) => self.entries = entries,
                 Err(mpsc::TryRecvError::Empty) => return false,
-                Err(mpsc::TryRecvError::Disconnected) => {}
+                Ok(None) | Err(mpsc::TryRecvError::Disconnected) => {
+                    // Retry on the next edit or source change. Keep observing
+                    // the folder without starting a new read on every frame.
+                    self.read_failed = true;
+                }
             }
             self.pending = None;
-        } else if !refresh {
+        } else {
             return false;
         }
-        let prefix = input.rsplit(['\\', '/']).next().unwrap_or_default();
-        self.filter(prefix, false);
-        self.restore_target();
+        self.restore_target(last_component(input));
         true
     }
 
-    fn restore_target(&mut self) {
-        match self.refresh_target.take() {
-            Some(RefreshTarget::Selected { name, is_dir }) => {
-                self.selected = (0..self.len()).find(|&row| {
-                    let entry = self.get(row);
-                    entry.name == name && entry.is_dir == is_dir
-                });
+    // The old row is only for comparing the popup position across frames.
+    // Always restore the destination by name and type.
+    pub(crate) fn selection_before_refresh(&self) -> Option<usize> {
+        match self.refresh_target {
+            Some(RefreshTarget::Selected { row, .. }) => Some(row),
+            _ => self.selected,
+        }
+    }
+
+    fn remember_target(&mut self) {
+        if let Some(row) = self.selected.take() {
+            let entry = self.get(row);
+            self.refresh_target = Some(RefreshTarget::Selected {
+                row,
+                name: entry.name.clone(),
+                is_dir: entry.is_dir,
+            });
+        } else if let Some(target) = self.completed.take() {
+            self.refresh_target = Some(RefreshTarget::Completed(target));
+        }
+    }
+
+    fn restore_target(&mut self, prefix: &str) {
+        let target = self.refresh_target.take();
+        if let Some(RefreshTarget::Completed(completed)) = target {
+            // A completed folder ends in a separator, so it has no typed
+            // prefix. Revalidate the original entry without reopening the list.
+            let name = completed.path.file_name().and_then(|n| n.to_str());
+            if self
+                .entries
+                .iter()
+                .any(|entry| entry.is_dir == completed.is_dir && Some(entry.name.as_str()) == name)
+            {
+                self.completed = Some(completed);
             }
-            Some(RefreshTarget::CompletedFile(path)) => {
-                if (0..self.len()).any(|row| !self.get(row).is_dir && self.path(row) == path) {
-                    self.completed_file = Some(path);
-                }
-                self.matches.clear();
+            return;
+        }
+
+        self.filter(prefix, false);
+        if let Some(RefreshTarget::Selected { name, is_dir, .. }) = target {
+            self.selected = (0..self.len()).find(|&row| {
+                let entry = self.get(row);
+                entry.name == name && entry.is_dir == is_dir
+            });
+            if self.selected.is_none() {
+                // Queued navigation started at this row. Replaying it
+                // from the top could complete an unrelated destination.
+                self.pending_keys.clear();
             }
-            None => {}
         }
     }
 
@@ -220,7 +268,7 @@ impl AddressSuggestions {
             self.matches.clear();
             return;
         }
-        let prefix = prefix.to_lowercase();
+        let prefix = fold_prefix(prefix);
         if refining {
             self.matches
                 .retain(|&i| self.entries[i].folded.starts_with(&prefix));
@@ -241,7 +289,29 @@ impl AddressSuggestions {
     }
 
     pub(crate) fn is_loading(&self) -> bool {
-        self.pending.is_some() && !self.input.ends_with(['\\', '/'])
+        self.pending.is_some() && self.has_active_query()
+    }
+
+    pub(crate) fn is_suggesting(&self) -> bool {
+        !self.matches.is_empty() || self.is_loading()
+    }
+
+    pub(crate) fn awaiting_target(&self) -> bool {
+        self.is_loading() && (self.refresh_target.is_some() || !self.pending_keys.is_empty())
+    }
+
+    /// A pane switch can invalidate a choice without loading a new listing.
+    /// A different address supplied by navigation has no prior choice.
+    pub(crate) fn has_choice_for(&self, input: &str) -> bool {
+        self.input == input
+            && (self.selected.is_some() || self.completed.is_some() || self.awaiting_target())
+    }
+
+    fn has_active_query(&self) -> bool {
+        !self.parent.as_os_str().is_empty()
+            && (!self.input.ends_with(['\\', '/'])
+                || self.completed.is_some()
+                || self.refresh_target.is_some())
     }
 
     pub(crate) fn get(&self, row: usize) -> &Candidate {
@@ -252,17 +322,22 @@ impl AddressSuggestions {
         self.parent.join(&self.get(row).name)
     }
 
+    fn set_completed_input(&mut self, input: &str) {
+        input.clone_into(&mut self.input);
+        self.input_origin = EditOrigin::Completion;
+        self.literal_len = if input.contains('%') { input.len() } else { 0 };
+    }
+
     pub(crate) fn complete(&mut self, input: &mut String) {
         let row = self.selected.unwrap_or(0);
         let path = self.path(row);
+        let is_dir = self.get(row).is_dir;
         *input = path.to_string_lossy().into_owned();
-        if self.get(row).is_dir {
+        if is_dir {
             input.push('\\');
-        } else {
-            // Enter after Tab should open this file, never navigate into it.
-            self.completed_file = Some(path);
         }
-        self.input.clone_from(input);
+        self.completed = Some(CompletedPath { path, is_dir });
+        self.set_completed_input(input);
         self.selected = None;
         self.matches.clear();
     }
@@ -278,64 +353,6 @@ impl AddressSuggestions {
             });
         }
     }
-}
-
-fn same_folder(parent: &Path, current: &str) -> bool {
-    parent == Path::new(current)
-        || parent
-            .to_string_lossy()
-            .trim_end_matches('\\')
-            .eq_ignore_ascii_case(current.trim_end_matches('\\'))
-}
-
-fn split_path<'a>(input: &'a str, current: &str) -> Option<(PathBuf, &'a str)> {
-    let (base, prefix) = input.split_at(input.rfind(['\\', '/'])? + 1);
-    let base = expand_environment_strings(base).replace('/', "\\");
-    let parent = PathBuf::from(base);
-    if !parent.is_absolute() || input.contains(['\0', '*', '?', '"', '<', '>', '|']) {
-        return None;
-    }
-    let Component::Prefix(p) = parent.components().next()? else {
-        return None;
-    };
-    match p.kind() {
-        Prefix::Disk(_) => {}
-        // Typing or pasting a path must not connect to a new network share.
-        Prefix::UNC(_, share)
-            if !share.is_empty() && Path::new(current).starts_with(p.as_os_str()) => {}
-        _ => return None,
-    }
-    Some((parent, prefix))
-}
-
-fn candidates(items: Option<&[FileEntry]>, parent: &Path, show_hidden: bool) -> Vec<Candidate> {
-    let mut entries: Vec<_> = if let Some(items) = items {
-        items
-            .iter()
-            .filter(|item| show_hidden || !item.is_hidden)
-            .map(|item| Candidate::new(item.name.clone(), item.is_dir))
-            .collect()
-    } else {
-        // This helper uses a single Win32 enumeration pass, with a timeout on cloud roots.
-        let onedrive::IoTimeoutResult::Ok(items) = onedrive::onedrive_read_directory(parent) else {
-            return Vec::new();
-        };
-        items
-            .into_iter()
-            .filter(|(name, attributes, ..)| {
-                should_include_directory_entry(name, *attributes, show_hidden)
-            })
-            .map(|(name, attributes, ..)| {
-                Candidate::new(name, attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0)
-            })
-            .collect()
-    };
-    entries.sort_unstable_by(|a, b| {
-        b.is_dir
-            .cmp(&a.is_dir)
-            .then_with(|| natord::compare(&a.folded, &b.folded))
-    });
-    entries
 }
 
 #[cfg(test)]

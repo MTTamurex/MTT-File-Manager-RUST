@@ -15,32 +15,37 @@
 //! replacing a complete snapshot rebuilds the mirror and ordered path index.
 
 use crate::app::state::ImageViewerApp;
-use crate::domain::file_tag::normalize_tag_path_key;
+use crate::domain::auto_tag_rule::{AutoTagOrder, AutoTagRule};
+use crate::domain::file_tag::{normalize_tag_path_key, FileTag};
 use rustc_hash::FxHashMap;
 use std::collections::hash_map::Entry;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// Builds the normalized-key view of a `PathBuf -> Vec<i64>` assignments map.
-///
-/// Entries whose normalized keys collide (e.g. the same path stored twice with
-/// different casing) are merged by extending the tag ID list; duplicates are
-/// deduplicated to keep `path_has_tag` checks consistent.
+/// Restore rule order and build the UI mirror using the same normalized keys.
 pub(crate) fn build_tag_assignments_normalized(
-    source: &FxHashMap<PathBuf, Vec<i64>>,
+    source: &mut FxHashMap<PathBuf, Vec<i64>>,
+    rules: &[AutoTagRule],
+    defs: &FxHashMap<i64, FileTag>,
 ) -> FxHashMap<String, Vec<i64>> {
+    let mut order = AutoTagOrder::new(rules, defs);
+    // A sibling can predate its parent even if the rule chain is sorted.
+    let numeric_order_is_valid = defs
+        .values()
+        .all(|tag| tag.parent_id.is_none_or(|parent| parent < tag.id));
     let mut out: FxHashMap<String, Vec<i64>> =
         FxHashMap::with_capacity_and_hasher(source.len(), Default::default());
     for (path, ids) in source {
         let key = normalize_tag_path_key(path);
+        if !numeric_order_is_valid || !ids.is_sorted() {
+            order.restore(&key, ids);
+        }
         match out.entry(key) {
             Entry::Occupied(mut occ) => {
-                let existing = occ.get_mut();
-                for id in ids {
-                    if !existing.contains(id) {
-                        existing.push(*id);
-                    }
-                }
+                // SQLite NOCASE folds ASCII only. A Unicode alias can carry
+                // the other half of this chain.
+                let key = occ.key().clone();
+                order.merge_existing(&key, occ.get_mut(), ids);
             }
             Entry::Vacant(vac) => {
                 vac.insert(ids.clone());
@@ -54,9 +59,10 @@ impl ImageViewerApp {
     /// Replaces `tag_assignments` and rebuilds the normalized mirror in one
     /// step. Prefer this over assigning `tag_assignments` directly so the two
     /// maps cannot drift.
-    pub(crate) fn set_tag_assignments(&mut self, new: FxHashMap<PathBuf, Vec<i64>>) {
+    pub(crate) fn set_tag_assignments(&mut self, mut new: FxHashMap<PathBuf, Vec<i64>>) {
+        let normalized =
+            build_tag_assignments_normalized(&mut new, &self.auto_tag_rules, &self.tag_definitions);
         self.tag_path_index = super::path_index::TagPathIndex::build(&new);
-        let normalized = build_tag_assignments_normalized(&new);
         self.tag_assignments = Arc::new(new);
         self.tag_assignments_normalized = Arc::new(normalized);
         self.mark_tag_assignments_changed();
@@ -66,7 +72,11 @@ impl ImageViewerApp {
     /// Normal path edits use `replace_tag_paths` to avoid a global rebuild.
     pub(crate) fn sync_tag_assignments_normalized(&mut self) {
         self.tag_path_index = super::path_index::TagPathIndex::build(&self.tag_assignments);
-        let normalized = build_tag_assignments_normalized(self.tag_assignments.as_ref());
+        let normalized = build_tag_assignments_normalized(
+            Arc::make_mut(&mut self.tag_assignments),
+            &self.auto_tag_rules,
+            &self.tag_definitions,
+        );
         self.tag_assignments_normalized = Arc::new(normalized);
         self.mark_tag_assignments_changed();
     }
@@ -94,12 +104,12 @@ mod tests {
 
     #[test]
     fn normalized_map_lowercases_and_merges_duplicate_casings() {
-        let source = assignments_from(&[
+        let mut source = assignments_from(&[
             (r"C:\Users\Foo.txt", vec![1]),
             (r"c:\users\foo.txt", vec![2]),
             (r"C:/Users/Bar.txt/", vec![3]),
         ]);
-        let normalized = build_tag_assignments_normalized(&source);
+        let normalized = build_tag_assignments_normalized(&mut source, &[], &FxHashMap::default());
 
         // Normalized keys are lowercased, separator-normalized, no trailing `/`.
         let canonical = |p: &str| {
@@ -117,8 +127,8 @@ mod tests {
 
     #[test]
     fn path_has_tag_uses_normalized_lookup() {
-        let source = assignments_from(&[(r"C:\Path\With\Tag.txt", vec![7])]);
-        let normalized = build_tag_assignments_normalized(&source);
+        let mut source = assignments_from(&[(r"C:\Path\With\Tag.txt", vec![7])]);
+        let normalized = build_tag_assignments_normalized(&mut source, &[], &FxHashMap::default());
         assert!(path_has_tag(
             &normalized,
             Path::new(r"c:\path\with\tag.txt"),

@@ -1,6 +1,10 @@
+mod changed_covers;
+mod folder_budget;
 mod folder_cover_drain;
+#[cfg(test)]
+mod preview_tests;
 
-use crate::app::state::ImageViewerApp;
+use crate::app::state::{visible_items_for_snapshot, ImageViewerApp};
 use crate::domain::file_entry::{FileEntry, ViewMode};
 use crate::domain::thumbnail::ThumbnailData;
 use crate::infrastructure::diagnostic_logger::{
@@ -12,14 +16,11 @@ use crate::ui::cache::{
 };
 use eframe::egui;
 use rustc_hash::FxHashMap;
-use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use folder_cover_drain::{
-    folder_cover_followups, FolderCoverFollowupIndex, FolderCoverThumbnailUploadIndex,
-};
+use folder_cover_drain::{folder_cover_followups, FolderCoverThumbnailUploadIndex};
 
 const MAX_INCOMING_THUMBNAIL_MSGS_PER_FRAME: usize = 96;
 const CRITICAL_FRAME_TIME_MS: f32 = 33.33;
@@ -262,6 +263,7 @@ fn next_thumbnail_upload_index(
 
 impl ImageViewerApp {
     pub(super) fn process_thumbnail_upload_pipeline(&mut self, ctx: &egui::Context) -> bool {
+        self.process_changed_cover_thumbnails();
         let mut received_any = false;
         // Lazily-built, drain-scoped set of inactive-panel paths. Built only on
         // the first result whose generation diverges and reused for the rest of
@@ -296,7 +298,7 @@ impl ImageViewerApp {
         let incoming_start = Instant::now();
         let mut not_found_failures: Vec<PathBuf> = Vec::new();
         let mut successful_thumb_paths: Vec<PathBuf> = Vec::new();
-        let mut folder_cover_upload_index: Option<FolderCoverThumbnailUploadIndex> = None;
+        let mut folder_cover_upload_index = None;
 
         let eviction_visible = self.visible_grid_paths_snapshot();
         let visible_texture_keep = self.current_dynamic_texture_keep_count();
@@ -378,6 +380,20 @@ impl ImageViewerApp {
             };
 
             incoming_count += 1;
+            if self
+                .thumbnail_request_epochs
+                .get(&thumbnail_data.path)
+                .is_some_and(|epoch| thumbnail_data.request_epoch < *epoch)
+            {
+                // Invalidation already retired this job. The current marker
+                // belongs to a newer request, possibly a manual regeneration.
+                log::debug!(
+                    "[THUMB-UPLOAD] Rejected stale in-flight thumbnail for {:?} (request epoch)",
+                    thumbnail_data.path.file_name().unwrap_or_default()
+                );
+                continue;
+            }
+
             if thumbnail_data.generation != self.generation
                 && !inactive_panel_paths
                     .get_or_insert_with(|| self.collect_inactive_panel_paths())
@@ -390,26 +406,17 @@ impl ImageViewerApp {
                 continue;
             }
 
-            if self
-                .thumbnail_request_epochs
-                .get(&thumbnail_data.path)
-                .is_some_and(|epoch| thumbnail_data.request_epoch < *epoch)
-            {
-                self.cache_manager.finish_loading(&thumbnail_data.path);
-                log::debug!(
-                    "[THUMB-UPLOAD] Rejected stale in-flight thumbnail for {:?} (request epoch)",
-                    thumbnail_data.path.file_name().unwrap_or_default()
-                );
-                continue;
-            }
-
             self.cache_manager.finish_loading(&thumbnail_data.path);
 
             if thumbnail_data.image_data.is_empty() {
-                if thumbnail_data.not_found {
+                if thumbnail_data.not_found
+                    || crate::workers::thumbnail::is_permanent_failure(&thumbnail_data.path)
+                {
                     self.cache_manager
                         .mark_as_failed(thumbnail_data.path.clone());
-                    not_found_failures.push(thumbnail_data.path.clone());
+                    if thumbnail_data.not_found {
+                        not_found_failures.push(thumbnail_data.path);
+                    }
                 } else {
                     log::debug!(
                         "[THUMB-UPLOAD] transient thumbnail miss for {:?}; allowing automatic retry",
@@ -425,26 +432,19 @@ impl ImageViewerApp {
                 .pop(&thumbnail_data.path);
             crate::workers::thumbnail::clear_failure_cache(&thumbnail_data.path);
 
-            if folder_cover_upload_index.is_none() {
-                let inactive_items = self.dual_panel_inactive_state.as_ref().map(|snapshot| {
-                    if snapshot.items_snapshot_compact {
-                        snapshot.all_items.as_ref().as_slice()
-                    } else {
-                        snapshot.items.as_ref().as_slice()
-                    }
-                });
-                folder_cover_upload_index = Some(FolderCoverThumbnailUploadIndex::new(
-                    self.items.as_ref().as_slice(),
-                    self.all_items.as_ref().as_slice(),
-                    inactive_items,
-                ));
-            }
-            if folder_cover_upload_index.as_ref().is_some_and(|index| {
-                index.should_skip(
-                    &thumbnail_data.path,
-                    self.selected_file.as_ref().map(|selected| &selected.path),
+            let index = folder_cover_upload_index.get_or_insert_with(|| {
+                FolderCoverThumbnailUploadIndex::new(
+                    &self.items,
+                    &self.all_items,
+                    self.dual_panel_inactive_state
+                        .as_ref()
+                        .map_or(&[], visible_items_for_snapshot),
                 )
-            }) {
+            });
+            if index.should_skip(
+                &thumbnail_data.path,
+                self.selected_file.as_ref().map(|selected| &selected.path),
+            ) {
                 successful_thumb_paths.push(thumbnail_data.path.clone());
                 received_any = true;
                 continue;
@@ -507,47 +507,27 @@ impl ImageViewerApp {
             received_any = true;
         }
 
-        // When a successfully-loaded thumbnail belongs to a file that is
-        // currently set as a folder_cover AND the folder has no SQLite-cached
-        // preview, the visible preview is a stale compose_empty placeholder
-        // (our MediaUnsafe fix skips SQLite persistence for those).
-        //
-        // Re-queue the folder for composition WITHOUT invalidating the GPU
-        // cache — the old placeholder stays visible until the worker produces
-        // the new preview, avoiding any visible flicker.
+        // File results include ordinary cache hits and can arrive before the
+        // writer commits. Discover missing covers here; refresh existing
+        // textures only on a confirmed change from process_changed_cover_thumbnails.
         if self.show_folder_previews && !successful_thumb_paths.is_empty() {
-            let followup_index = FolderCoverFollowupIndex::new(self.all_items.as_ref().as_slice());
-            let followups = folder_cover_followups(&successful_thumb_paths, &followup_index);
+            let followups = folder_cover_followups(
+                &successful_thumb_paths,
+                &self.all_items,
+                self.dual_panel_inactive_state
+                    .as_ref()
+                    .map_or(&[], visible_items_for_snapshot),
+            );
 
             if !followups.folders_to_scan.is_empty() {
                 self.request_folder_scans_batch(followups.folders_to_scan);
             }
 
-            for (folder_path, cover_path) in followups.previews_to_recompose {
-                if self.cache_manager.has_folder_preview(&folder_path) {
-                    continue;
+            for folder_path in followups.previews_to_load {
+                if !self.cache_manager.has_folder_preview(&folder_path) {
+                    // An existing disk or RAM hit can go straight to the grid.
+                    self.request_folder_preview_load(folder_path);
                 }
-
-                if self
-                    .cache_manager
-                    .start_folder_preview_loading(folder_path.clone())
-                {
-                    let request = crate::workers::folder_preview_worker::FolderPreviewRequest::recompose_if_cache_miss(
-                        folder_path.clone(),
-                        self.effective_folder_preview_request_size_px(),
-                        Some(cover_path.clone()),
-                    ).with_validity(self.cache_manager.folder_preview_requests.begin(&folder_path));
-                    if let Err(err) = self.folder_preview_sender.try_send(request) {
-                        let request = err.into_inner();
-                        self.cache_manager
-                            .finish_folder_preview_loading(&request.path);
-                    }
-                }
-                log::debug!(
-                    "[FOLDER PREVIEW] Checking re-compose for {:?} (cover {:?} now available)",
-                    folder_path.file_name().unwrap_or_default(),
-                    cover_path.file_name().unwrap_or_default(),
-                );
             }
         }
 
@@ -1127,74 +1107,35 @@ impl ImageViewerApp {
             );
         }
 
-        let folder_previews_uploaded = self.process_folder_preview_uploads(
-            ctx,
-            is_performance_critical,
-            is_video_playing,
-            is_burst,
-            is_scrolling,
-            eviction_visible.as_ref(),
-        );
+        let conservative = self.uses_conservative_folder_preview_policy();
+        let folder_budget = folder_budget::Frame {
+            conservative,
+            critical: is_performance_critical,
+            scrolling: is_scrolling,
+            playing: is_video_playing,
+            burst: is_burst,
+            file_backlog: !self.pending_thumbnails.is_empty() || has_more_incoming,
+            spare_uploads: max_uploads_per_frame.saturating_sub(uploads_this_frame),
+            spare_time: upload_budget.saturating_sub(upload_start.elapsed()),
+        };
+        let (folder_previews_uploaded, more) = folder_budget.drain(|| {
+            let data = self.folder_preview_receiver.try_recv().ok()?;
+            Some(self.upload_folder_preview_data(
+                ctx,
+                data,
+                conservative,
+                is_scrolling,
+                eviction_visible.as_ref(),
+            ))
+        });
+        if more {
+            ctx.request_repaint();
+        }
         if received_any || folder_previews_uploaded {
             self.cache_manager
                 .enforce_texture_byte_budgets(eviction_visible.as_ref());
         }
-        received_any
-    }
-
-    fn handle_missing_cover_sources(&mut self, missing_paths: Vec<PathBuf>) -> bool {
-        if missing_paths.is_empty() {
-            return false;
-        }
-
-        let failed_paths: HashSet<PathBuf> = missing_paths.into_iter().collect();
-        if failed_paths.is_empty() {
-            return false;
-        }
-
-        let mut updated_any = false;
-        let mut remaining_master = failed_paths.len();
-        let mut removed_folder_covers: Vec<PathBuf> = Vec::new();
-
-        for item in self.all_items_mut().iter_mut() {
-            if remaining_master == 0 {
-                break;
-            }
-            if item
-                .folder_cover
-                .as_ref()
-                .is_some_and(|cover| failed_paths.contains(cover))
-            {
-                let folder_path = item.path.clone();
-                item.folder_cover = None;
-                removed_folder_covers.push(folder_path.clone());
-                updated_any = true;
-                remaining_master = remaining_master.saturating_sub(1);
-            }
-        }
-
-        for folder_path in &removed_folder_covers {
-            self.remove_folder_cover_without_blocking(folder_path, true);
-        }
-
-        let items = std::sync::Arc::make_mut(&mut self.items);
-        let mut remaining_visible = failed_paths.len();
-        for item in items.iter_mut() {
-            if remaining_visible == 0 {
-                break;
-            }
-            if item
-                .folder_cover
-                .as_ref()
-                .is_some_and(|cover| failed_paths.contains(cover))
-            {
-                item.folder_cover = None;
-                updated_any = true;
-                remaining_visible = remaining_visible.saturating_sub(1);
-            }
-        }
-
-        updated_any
+        received_any || folder_previews_uploaded
     }
 
     /// Uploads cached artwork immediately; revalidated corrections replace it
@@ -1212,74 +1153,76 @@ impl ImageViewerApp {
         }
         // Background validation must not finish a newer foreground load (e.g.
         // a larger bucket requested after the cached image was displayed).
-        if !data.replace_existing {
+        if !data.is_background_validation() {
             self.cache_manager.finish_folder_preview_loading(&data.path);
         }
-        let requested_replace =
-            !data.validation_pending && self.pending_folder_preview_replace.remove(&data.path);
-        let force_replace = data.replace_existing || requested_replace;
 
-        if !self.is_folder_preview_result_relevant(&data.path) {
+        let listing = self.folder_preview_listing(&data.path);
+        if !listing.relevant {
+            if data.replaces_texture() && (data.retry_after_source_change || data.image.is_some()) {
+                // In dual-panel mode this folder can leave the visible listing
+                // without the remaining panel's texture cache being released.
+                self.cache_manager.invalidate_folder_preview(&data.path);
+            }
             return false;
         }
-        if data.retry_after_source_change
-            || self
-                .folder_preview_cover_for_known_item(&data.path)
-                .is_some_and(|cover| cover != data.cover_path)
-        {
+        let hint_changed = listing
+            .cover
+            .is_some_and(|cover| cover != data.cover_path.as_deref());
+        if !hint_changed && data.placeholder && data.image.is_none() {
+            if self
+                .cache_manager
+                .retry_missing_folder_preview_source(&data.path)
+            {
+                self.retry_folder_cover_refresh(&data.path);
+            }
+            return false;
+        }
+        if data.retry_after_source_change || hint_changed {
             // Reuse the existing debounced refresh path; a changing media
             // file must not cause either a stale texture or a busy retry loop.
-            self.schedule_folder_cover_refresh(&data.path);
-            return false;
+            self.retry_folder_cover_refresh(&data.path);
+            // A transient read failure can still display an empty folder until
+            // the retry. Never display pixels from a different cover.
+            if hint_changed || data.image.is_none() || !data.validity.is_current() {
+                return false;
+            }
         }
-        if !data.validation_pending && data.cache_source.is_some() {
-            self.cache_manager.mark_folder_preview_validated(&data.path);
-        }
-
         let offscreen_during_scroll_lod = use_conservative_policy
             && is_scrolling
-            && !force_replace
+            && !data.replaces_texture()
             && visible_paths.is_some_and(|visible| !visible.contains(&data.path));
         if offscreen_during_scroll_lod {
             return false;
         }
 
-        if data.rgba_data.is_empty() {
+        let Some(image) = &data.image else {
+            if data.replaces_texture() && data.cache_source.is_some() {
+                self.cache_manager.mark_folder_preview_validated(&data.path);
+            }
             return false;
-        }
-        // Validate the composed folder-preview buffer before upload.
-        if !crate::domain::thumbnail::is_valid_rgba_buffer(
-            data.width,
-            data.height,
-            crate::domain::thumbnail::MAX_FOLDER_PREVIEW_SIDE,
-            data.rgba_data.len(),
-        ) {
-            log::warn!(
-                "[FOLDER PREVIEW] Rejected invalid RGBA buffer for {:?} (w={} h={} len={})",
-                data.path.file_name().unwrap_or_default(),
-                data.width,
-                data.height,
-                data.rgba_data.len()
-            );
-            return false;
-        }
+        };
 
         let cached_size = self
             .cache_manager
             .folder_preview_cache
             .peek(&data.path)
             .map(|existing| existing.size());
-        if data.replace_existing
-            && cached_size
-                .is_some_and(|size| size[0] > data.width as usize || size[1] > data.height as usize)
+        if data.placeholder {
+            // A smaller retained texture would otherwise request an upgrade
+            // every cooldown, bypassing the worker's bounded retries.
+            self.cache_manager
+                .mark_folder_preview_unavailable(&data.path);
+        } else if data.replaces_texture()
+            && cached_size.is_some_and(|size| size[0] > image.width() || size[1] > image.height())
         {
             // A low-resolution validation must not downgrade a newer LOD load.
             // Refresh at the current display size instead.
-            self.schedule_folder_cover_refresh(&data.path);
+            self.retry_folder_cover_refresh(&data.path);
             return false;
         }
         match cached_size {
-            Some(size) if data.should_keep_texture(size, force_replace) => {
+            Some(size) if data.should_keep_texture(size) => {
                 return false;
             }
             Some(_) => {
@@ -1294,33 +1237,38 @@ impl ImageViewerApp {
             }
         }
 
+        if data.validation_pending {
+            self.cache_manager.mark_folder_preview_pending(&data.path);
+        } else if !data.placeholder {
+            self.cache_manager.mark_folder_preview_validated(&data.path);
+        }
         let mut texture_name = String::from("folder_preview_");
         texture_name.push_str(data.path.to_string_lossy().as_ref());
         self.cache_manager.folder_preview_trace.record_upload();
-        let color_image = if data.premultiplied {
-            egui::ColorImage::from_rgba_premultiplied(
-                [data.width as usize, data.height as usize],
-                &data.rgba_data,
-            )
-        } else {
-            egui::ColorImage::from_rgba_unmultiplied(
-                [data.width as usize, data.height as usize],
-                &data.rgba_data,
-            )
-        };
         let texture_upload_start = Instant::now();
-        let texture = ctx.load_texture(texture_name, color_image, egui::TextureOptions::LINEAR);
+        let texture = ctx.load_texture(texture_name, image.clone(), egui::TextureOptions::LINEAR);
         log_slow_texture_upload(
             "folder_preview",
             texture_upload_start.elapsed(),
-            data.width,
-            data.height,
+            image.width() as u32,
+            image.height() as u32,
             self.is_opengl_backend(),
             self.is_vulkan_backend(),
         );
 
-        if let Some(visible_paths) = visible_paths {
-            self.cache_manager.promote_visible(visible_paths);
+        // The frame already promoted the visible grid. Only revisit the
+        // folder LRU when this insertion would actually evict a visible tile.
+        let folders = &mut self.cache_manager.folder_preview_cache;
+        if let Some(visible) = visible_paths.filter(|visible| {
+            cached_size.is_none()
+                && folders.len() == folders.cap().get()
+                && folders
+                    .peek_lru()
+                    .is_some_and(|(path, _)| visible.contains(path))
+        }) {
+            for path in visible {
+                folders.promote(path);
+            }
         }
         // Keep the composed pixels in RAM so a later texture eviction re-uploads
         // without a SQLite read + WebP decode round-trip.
@@ -1330,131 +1278,13 @@ impl ImageViewerApp {
         } else {
             self.cache_manager.remove_folder_preview_rgba(&data.path);
         }
-        self.cache_manager.put_folder_preview(data.path, texture);
+        self.cache_manager.put_folder_preview_for_cover(
+            data.path,
+            texture,
+            data.cover_path,
+            data.cache_source,
+        );
         true
-    }
-
-    fn process_folder_preview_uploads(
-        &mut self,
-        ctx: &egui::Context,
-        is_performance_critical: bool,
-        is_video_playing: bool,
-        is_burst: bool,
-        is_scrolling: bool,
-        visible_paths: Option<&crate::ui::cache::FxHashSet<PathBuf>>,
-    ) -> bool {
-        let use_conservative_policy = self.uses_conservative_folder_preview_policy();
-
-        // When no file-thumbnail uploads are pending (cold folder navigation),
-        // folder previews may use a larger share of the per-frame upload cap;
-        // with a backlog the existing file-first policy applies unchanged.
-        // The time budget below remains the real latency guard either way.
-        let file_upload_backlog = !self.pending_thumbnails.is_empty();
-        let max_folder_uploads: usize = if is_burst && use_conservative_policy && is_scrolling {
-            1
-        } else if is_burst && use_conservative_policy {
-            2
-        } else if is_performance_critical {
-            if use_conservative_policy {
-                1
-            } else if file_upload_backlog {
-                2
-            } else {
-                6
-            }
-        } else if use_conservative_policy && is_scrolling {
-            1
-        } else if is_video_playing {
-            if use_conservative_policy {
-                1
-            } else if file_upload_backlog {
-                6
-            } else {
-                12
-            }
-        } else if use_conservative_policy {
-            2
-        } else {
-            20
-        };
-
-        // Time-budget folder preview uploads to avoid frame spikes.
-        // Each ctx.load_texture() can take 5-15ms, so uncapped uploads
-        // of 20 previews/frame could stall the UI for up to 300ms.
-        // Keep conservative backends on a tighter budget to avoid synchronous
-        // OpenGL stalls and excessive Vulkan staging/upload pressure.
-        let budget = Duration::from_millis(if is_performance_critical || use_conservative_policy {
-            2
-        } else {
-            8
-        });
-        let start = Instant::now();
-
-        let mut folder_uploads = 0;
-        let max_folder_results = if use_conservative_policy && is_scrolling {
-            max_folder_uploads.saturating_mul(8).max(8)
-        } else {
-            max_folder_uploads
-        };
-        let mut processed_results = 0usize;
-
-        while folder_uploads < max_folder_uploads && processed_results < max_folder_results {
-            if folder_uploads > 0 && start.elapsed() >= budget {
-                break;
-            }
-            match self.folder_preview_receiver.try_recv() {
-                Ok(data) => {
-                    processed_results += 1;
-                    if self.upload_folder_preview_data(
-                        ctx,
-                        data,
-                        use_conservative_policy,
-                        is_scrolling,
-                        visible_paths,
-                    ) {
-                        folder_uploads += 1;
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-
-        if folder_uploads >= max_folder_uploads
-            || processed_results >= max_folder_results
-            || (folder_uploads > 0 && start.elapsed() >= budget)
-        {
-            ctx.request_repaint();
-        }
-        folder_uploads > 0
-    }
-
-    pub(super) fn is_folder_preview_result_relevant(&self, path: &PathBuf) -> bool {
-        if self.items.iter().any(|item| &item.path == path) {
-            return true;
-        }
-
-        if self.all_items.iter().any(|item| &item.path == path) {
-            return true;
-        }
-
-        if self
-            .selected_file
-            .as_ref()
-            .is_some_and(|selected| &selected.path == path)
-        {
-            return true;
-        }
-
-        self.dual_panel_inactive_state
-            .as_ref()
-            .is_some_and(|snapshot| {
-                let items = if snapshot.items_snapshot_compact {
-                    snapshot.all_items.as_ref()
-                } else {
-                    snapshot.items.as_ref()
-                };
-                items.iter().any(|item| &item.path == path)
-            })
     }
 }
 

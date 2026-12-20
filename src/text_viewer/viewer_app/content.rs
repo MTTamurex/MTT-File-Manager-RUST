@@ -8,12 +8,12 @@ const GUTTER_LEFT_PADDING: f32 = 8.0;
 const GUTTER_GAP: f32 = 12.0;
 
 impl TextViewerApp {
+    pub(super) fn shows_formatted_markdown(&self) -> bool {
+        self.is_markdown && !self.goto_open && self.scroll_to_line.is_none()
+    }
+
     pub(super) fn show_content(&mut self, ui: &mut egui::Ui) {
-        if self.is_markdown
-            && !self.search_is_open()
-            && !self.goto_open
-            && self.scroll_to_line.is_none()
-        {
+        if self.shows_formatted_markdown() {
             self.show_markdown_content(ui);
             return;
         }

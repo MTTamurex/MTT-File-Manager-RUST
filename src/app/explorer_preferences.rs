@@ -36,6 +36,7 @@ impl ListColumnSizeMode {
 pub struct ExplorerPreferences {
     pub column_size_mode: ListColumnSizeMode,
     pub hover_preview: bool,
+    pub hide_command_bar: bool,
     pub sidebar_unified_scroll: bool,
     pub native_copy_engine: bool,
     pub auto_dismiss_successful_transfers: bool,
@@ -61,6 +62,7 @@ impl Default for ExplorerPreferences {
         Self {
             column_size_mode: ListColumnSizeMode::AutoFit,
             hover_preview: true,
+            hide_command_bar: false,
             sidebar_unified_scroll: false,
             native_copy_engine: false,
             auto_dismiss_successful_transfers: false,
@@ -100,6 +102,10 @@ impl ExplorerPreferences {
                 .get("hover_preview")
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(true),
+            hide_command_bar: prefs
+                .get("hide_command_bar")
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(false),
             sidebar_unified_scroll: prefs
                 .get("sidebar_unified_scroll")
                 .and_then(|value| value.parse().ok())
@@ -144,7 +150,14 @@ impl ExplorerPreferences {
         }
     }
 
-    pub(crate) fn preferences(self) -> [(&'static str, String); 13] {
+    pub(crate) fn command_bar_preference(self) -> (&'static str, String) {
+        ("hide_command_bar", self.hide_command_bar.to_string())
+    }
+
+    pub(crate) fn preferences(
+        self,
+        command_bar_changed: bool,
+    ) -> impl Iterator<Item = (&'static str, String)> {
         [
             (
                 "list_column_size_mode",
@@ -181,6 +194,9 @@ impl ExplorerPreferences {
                 self.autohide_preview_panel.to_string(),
             ),
         ]
+        .into_iter()
+        // A window saving its layout on exit may have an older visibility setting.
+        .chain(command_bar_changed.then(|| self.command_bar_preference()))
     }
 }
 
@@ -191,6 +207,7 @@ mod tests {
     #[test]
     fn missing_or_invalid_preferences_preserve_current_behavior() {
         assert!(!ExplorerPreferences::default().native_copy_engine);
+        assert!(!ExplorerPreferences::default().hide_command_bar);
         assert!(!ExplorerPreferences::default().sidebar_unified_scroll);
         assert_eq!(
             ExplorerPreferences::load(&HashMap::new()),
@@ -201,6 +218,7 @@ mod tests {
             ("auto_resize_columns".into(), "invalid".into()),
             ("remember_column_widths".into(), "invalid".into()),
             ("hover_preview".into(), "invalid".into()),
+            ("hide_command_bar".into(), "invalid".into()),
             ("sidebar_unified_scroll".into(), "invalid".into()),
             ("native_copy_engine".into(), "invalid".into()),
             ("auto_dismiss_successful_transfers".into(), "invalid".into()),
@@ -256,6 +274,7 @@ mod tests {
                         let options = ExplorerPreferences {
                             column_size_mode,
                             hover_preview,
+                            hide_command_bar: !sidebar_unified_scroll,
                             sidebar_unified_scroll,
                             native_copy_engine: false,
                             auto_dismiss_successful_transfers,
@@ -273,8 +292,7 @@ mod tests {
                             autohide_preview_panel: !hover_preview,
                         };
                         let prefs = options
-                            .preferences()
-                            .into_iter()
+                            .preferences(true)
                             .map(|(key, value)| (key.to_string(), value))
                             .collect();
                         assert_eq!(ExplorerPreferences::load(&prefs), options);
@@ -297,6 +315,7 @@ mod tests {
         let options = ExplorerPreferences {
             column_size_mode: ListColumnSizeMode::RememberPerFolder,
             hover_preview: false,
+            hide_command_bar: true,
             sidebar_unified_scroll: true,
             native_copy_engine: true,
             auto_dismiss_successful_transfers: true,
@@ -309,7 +328,7 @@ mod tests {
             sidebar_mode: SidebarMode::Compact,
             autohide_preview_panel: true,
         };
-        for (key, value) in options.preferences() {
+        for (key, value) in options.preferences(true) {
             db.set_preference(key, &value).unwrap();
         }
         assert_eq!(StartupPreferences::load(&db).explorer_preferences, options);
@@ -323,8 +342,7 @@ mod tests {
                 ..Default::default()
             };
             let preferences = options
-                .preferences()
-                .into_iter()
+                .preferences(false)
                 .map(|(key, value)| (key.to_string(), value))
                 .collect();
             assert_eq!(ExplorerPreferences::load(&preferences), options);
@@ -361,7 +379,7 @@ mod tests {
                 sidebar_unified_scroll: enabled,
                 ..Default::default()
             };
-            for (key, value) in options.preferences() {
+            for (key, value) in options.preferences(false) {
                 db.set_preference(key, &value).unwrap();
             }
             let loaded = StartupPreferences::load(&db);

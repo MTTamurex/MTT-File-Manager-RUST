@@ -2,7 +2,7 @@ use crate::domain::thumbnail::ThumbnailData;
 use crate::infrastructure::diagnostic_logger::{
     diag_info, diag_warn, field_duration_ms, field_label, field_u64,
 };
-use crate::infrastructure::disk_cache::{ThumbnailCacheEntry, ThumbnailDiskCache};
+use crate::infrastructure::disk_cache::{ThumbnailCacheEntry, ThumbnailDiskCache, ThumbnailSource};
 use crate::infrastructure::io_priority::IOPriority;
 use crate::infrastructure::onedrive::{self, IoTimeoutResult};
 use crate::infrastructure::windows::mpeg_ts::has_ts_extension;
@@ -99,7 +99,6 @@ pub(super) fn process_thumbnail_request(
         if can_retry_now {
             clear_failure_cache(path);
         } else {
-            let not_found = is_permanent_failure(path);
             send_thumbnail_result(
                 tx,
                 req_priority,
@@ -111,7 +110,8 @@ pub(super) fn process_thumbnail_request(
                     generation: req_gen,
                     request_epoch: req_epoch,
                     priority: req_priority,
-                    not_found,
+                    // A cached decode failure is not evidence of a missing cover.
+                    not_found: false,
                     premultiplied: false,
                 },
             );
@@ -186,73 +186,34 @@ pub(super) fn process_thumbnail_request(
     }
 
     // --- CACHE MISS PATH: now we need to access the source file ---
+    let extraction = disk_cache.begin_thumbnail_extraction(path);
     let mut cache_write_request = None;
     let mut generated_thumbnail_perf = None;
 
-    // EARLY EXIT 2: skip files that no longer exist.
-    if onedrive::is_cloud_sync_path(path) {
-        match onedrive::onedrive_exists(path) {
-            IoTimeoutResult::Ok(false) => {
-                mark_as_failed(path.clone());
-                send_thumbnail_result(
-                    tx,
-                    req_priority,
-                    ThumbnailData {
-                        path: path.clone(),
-                        image_data: std::sync::Arc::new(Vec::new()),
-                        width: 0,
-                        height: 0,
-                        generation: req_gen,
-                        request_epoch: req_epoch,
-                        priority: req_priority,
-                        not_found: true,
-                        premultiplied: false,
-                    },
-                );
-                throttle_repaint_with_priority(ctx, last_repaint, req_priority);
-                log_slow_worker_request(path, req_priority, request_start, "missing");
-                return;
-            }
-            IoTimeoutResult::Timeout => {
-                mark_as_transient_failure(path.clone());
-                log::warn!("[THUMB WORKER] exists() timeout during cloud-file availability check");
-                diag_warn(
-                    "thumbnail_worker",
-                    "exists_timeout",
-                    &[field_label("provider", "cloud_files")],
-                );
-            }
-            IoTimeoutResult::Ok(true) => {}
-            IoTimeoutResult::Err(_) => {
-                mark_as_transient_failure(path.clone());
-                send_thumbnail_result(
-                    tx,
-                    req_priority,
-                    ThumbnailData {
-                        path: path.clone(),
-                        image_data: std::sync::Arc::new(Vec::new()),
-                        width: 0,
-                        height: 0,
-                        generation: req_gen,
-                        request_epoch: req_epoch,
-                        priority: req_priority,
-                        not_found: false,
-                        premultiplied: false,
-                    },
-                );
-                throttle_repaint_with_priority(ctx, last_repaint, req_priority);
-                log_slow_worker_request(path, req_priority, request_start, "cloud_files_error");
-                return;
-            }
+    // One metadata lookup on a miss checks existence and retains sub-second
+    // precision for folder covers. The listing only carries whole seconds.
+    // Cloud providers use the timeout-protected lookup even for placeholders.
+    let listed = SystemTime::UNIX_EPOCH + Duration::from_secs(req_modified);
+    let source = match onedrive::onedrive_metadata(path) {
+        IoTimeoutResult::Ok(metadata) => {
+            ThumbnailSource::from_metadata(&metadata, metadata.modified().unwrap_or(listed))
         }
-
-        // NOTE: Do NOT skip cloud-only provider files here.
-        // Windows Explorer can still obtain thumbnails for placeholders via Shell/
-        // thumbnail cache providers. We should attempt extraction and let the pipeline decide.
-    } else {
-        // Non-cloud: use fast_path_exists (GetFileAttributesW).
-        if !onedrive::fast_path_exists(path) {
-            mark_as_failed(path.clone());
+        IoTimeoutResult::Timeout => {
+            mark_as_transient_failure(path.clone());
+            diag_warn(
+                "thumbnail_worker",
+                "metadata_timeout",
+                &[field_label("provider", "cloud_files")],
+            );
+            listed.into()
+        }
+        IoTimeoutResult::Err(kind) => {
+            let not_found = kind == std::io::ErrorKind::NotFound;
+            if not_found {
+                mark_as_failed(path.clone());
+            } else {
+                mark_as_transient_failure(path.clone());
+            }
             send_thumbnail_result(
                 tx,
                 req_priority,
@@ -264,41 +225,17 @@ pub(super) fn process_thumbnail_request(
                     generation: req_gen,
                     request_epoch: req_epoch,
                     priority: req_priority,
-                    not_found: true,
+                    not_found,
                     premultiplied: false,
                 },
             );
             throttle_repaint_with_priority(ctx, last_repaint, req_priority);
-            log_slow_worker_request(path, req_priority, request_start, "missing");
+            log_slow_worker_request(path, req_priority, request_start, "metadata_error");
             return;
         }
-    }
+    };
 
     let mut request_outcome = "empty";
-
-    // Use modification time from folder enumeration when available.
-    let modified = if req_modified > 0 {
-        SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(req_modified)
-    } else {
-        // Timeout-protected metadata for Cloud Files providers.
-        match onedrive::onedrive_metadata(path) {
-            IoTimeoutResult::Ok(metadata) => metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-            IoTimeoutResult::Timeout => {
-                mark_as_transient_failure(path.clone());
-                log::warn!("[THUMB WORKER] metadata() timeout during cloud-file metadata lookup");
-                diag_warn(
-                    "thumbnail_worker",
-                    "metadata_timeout",
-                    &[field_label("provider", "cloud_files")],
-                );
-                SystemTime::UNIX_EPOCH
-            }
-            IoTimeoutResult::Err(_) => {
-                mark_as_transient_failure(path.clone());
-                SystemTime::UNIX_EPOCH
-            }
-        }
-    };
 
     // STEP 0+1: acquire semaphore, then check cache + extract under concurrency limit.
     // This prevents N simultaneous WebP decodes (~4 MB each) from spiking RAM when
@@ -331,12 +268,8 @@ pub(super) fn process_thumbnail_request(
 
         // Re-check disk cache under semaphore (another worker may have filled it
         // while we waited, avoiding redundant extraction).
-        if let Some(entry) = disk_cache.get(path, modified) {
+        if let Some(entry) = disk_cache.get_thumbnail_for_source(path, source) {
             final_result = decode_cache_entry(entry, req_size);
-        } else if let Some(decoded) =
-            try_decode_latest_cache_entry(disk_cache, path, req_modified, req_size)
-        {
-            final_result = Some(decoded);
         }
 
         if final_result.is_some() {
@@ -353,14 +286,17 @@ pub(super) fn process_thumbnail_request(
             // every later request straight from the DB.
             let extract_bucket = upload_bucket.max(crate::ui::theme::MIN_GRID_THUMBNAIL_BUCKET);
             let extract_start = std::time::Instant::now();
+            // A manual refresh or a rename can retire this extraction
+            // without changing either visible panel's generation.
+            let superseded = || cancelled() || !extraction.is_current();
             let outcome = generate_thumbnail_hybrid_cancellable(
                 path,
                 req_priority,
                 pending_deletions,
                 Some(extract_bucket),
-                cancelled,
+                &superseded,
             );
-            let outcome = if cancelled() {
+            let outcome = if superseded() {
                 ThumbnailExtractionOutcome::Cancelled
             } else {
                 outcome
@@ -369,18 +305,19 @@ pub(super) fn process_thumbnail_request(
                 ThumbnailExtractionOutcome::Success((raw_data, w, h)) => {
                     let extract_ms = extract_start.elapsed().as_millis();
                     let resize_start = std::time::Instant::now();
-                    let (source, resized) = resize_preserving_source(raw_data, w, h, upload_bucket);
-                    let source = Arc::new(source);
+                    let (pixels, resized) = resize_preserving_source(raw_data, w, h, upload_bucket);
+                    let pixels = Arc::new(pixels);
                     let upload = match resized {
                         Some((pixels, width, height)) => (Arc::new(pixels), width, height),
-                        None => (Arc::clone(&source), w, h),
+                        None => (Arc::clone(&pixels), w, h),
                     };
                     let resize_ms = resize_start.elapsed().as_millis();
                     cache_write_request = Some(ThumbnailCacheWriteRequest {
                         path: path.clone(),
-                        modified,
+                        extraction,
+                        source,
                         requested_size: extract_bucket,
-                        data: source,
+                        data: pixels,
                         width: w,
                         height: h,
                     });
@@ -422,6 +359,7 @@ pub(super) fn process_thumbnail_request(
                             req_priority,
                             req_modified,
                             req_generation: req_gen,
+                            req_epoch,
                             inserted_at: std::time::Instant::now(),
                         },
                     );
@@ -467,15 +405,15 @@ pub(super) fn process_thumbnail_request(
             generation: req_gen,
             request_epoch: req_epoch,
             priority: req_priority,
-            not_found: permanently_failed,
+            not_found: false,
             premultiplied: false,
         },
     );
     throttle_repaint_with_priority(ctx, last_repaint, req_priority);
 
-    if cancelled() {
-        cache_write_request = None;
-    }
+    // Navigation can change the generation while the bounded send waits.
+    // Once the pixels have been published, the writer must still update
+    // dependent folders. Explicit removals invalidate the extraction token.
     if let Some(request) = cache_write_request {
         let width = request.width;
         let height = request.height;
@@ -499,14 +437,17 @@ pub(super) fn process_thumbnail_request(
             }
         }
 
-        if matches!(
-            enqueue_result,
-            Err(crossbeam_channel::TrySendError::Full(_))
-        ) {
-            log::debug!(
-                "[THUMB-CACHE-WRITER] queue full, skipped cache persist for {:?}",
-                path.file_name()
-            );
+        if let Err(error) = enqueue_result {
+            if disk_cache.is_folder_cover(path) {
+                // The file result is already on its way to the UI. A known
+                // cover still needs a commit to wake its dependent previews.
+                super::persist_thumbnail(disk_cache, ctx, error.into_inner());
+            } else {
+                log::debug!(
+                    "[THUMB-CACHE-WRITER] queue unavailable, skipped cache persist for {:?}",
+                    path.file_name()
+                );
+            }
         }
     }
 

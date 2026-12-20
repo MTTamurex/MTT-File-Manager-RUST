@@ -6,7 +6,7 @@
 //! worker thread blocking on cloud-only files.
 
 use crate::domain::thumbnail::ThumbnailData;
-use crate::infrastructure::disk_cache::ThumbnailDiskCache;
+use crate::infrastructure::disk_cache::{ThumbnailDiskCache, ThumbnailSource};
 use crate::infrastructure::io_priority::{self, IOPriority};
 use crate::workers::thumbnail::queue::PriorityThumbnailQueue;
 use crate::workers::thumbnail::types::ThumbnailRequestSource;
@@ -17,7 +17,7 @@ use parking_lot::{Condvar, Mutex};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 use windows::Win32::Media::MediaFoundation::{MFShutdown, MFStartup, MFSTARTUP_NOSOCKET};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
@@ -31,7 +31,8 @@ const CACHE_WRITE_QUEUE_CAP: usize = 1024;
 
 pub(super) struct ThumbnailCacheWriteRequest {
     path: PathBuf,
-    modified: SystemTime,
+    extraction: crate::infrastructure::disk_cache::ThumbnailExtraction,
+    source: ThumbnailSource,
     requested_size: u32,
     data: Arc<Vec<u8>>,
     width: u32,
@@ -146,10 +147,11 @@ pub fn spawn_thumbnail_workers(
         crossbeam_channel::bounded::<ThumbnailCacheWriteRequest>(CACHE_WRITE_QUEUE_CAP);
     {
         let disk_cache = disk_cache.clone();
+        let writer_ctx = ctx.clone();
         let spawn_result = std::thread::Builder::new()
             .name("thumb-cache-writer".to_string())
             .stack_size(256 * 1024)
-            .spawn(move || thumbnail_cache_writer_loop(disk_cache, cache_write_rx));
+            .spawn(move || thumbnail_cache_writer_loop(disk_cache, cache_write_rx, writer_ctx));
 
         if let Err(e) = spawn_result {
             log::warn!("[THUMB-PIPELINE] Failed to spawn cache writer thread: {e}");
@@ -232,44 +234,57 @@ pub fn spawn_thumbnail_workers(
 fn thumbnail_cache_writer_loop(
     disk_cache: Arc<ThumbnailDiskCache>,
     cache_write_rx: crossbeam_channel::Receiver<ThumbnailCacheWriteRequest>,
+    ctx: egui::Context,
 ) {
     let _priority_guard = io_priority::ThreadPriorityGuard::new(IOPriority::Background);
 
     while let Ok(request) = cache_write_rx.recv() {
-        let cache_start = std::time::Instant::now();
-        if let Err(e) = disk_cache.put(
-            &request.path,
-            request.modified,
-            request.requested_size,
-            &request.data,
-            request.width,
-            request.height,
-        ) {
-            if crate::infrastructure::disk_cache::is_busy_write_error(e.as_ref()) {
-                // Expected while another app window clears the cache.
-                log::debug!(
-                    "[Thumbnail-CACHE] PUT skipped for {:?}: cache file busy",
-                    request.path.file_name()
-                );
-            } else {
-                log::error!(
-                    "[Thumbnail-CACHE] PUT FAILED for {:?}: {:?}",
-                    request.path.file_name(),
-                    e
-                );
-            }
-        }
+        persist_thumbnail(&disk_cache, &ctx, request);
+    }
+}
 
-        let cache_ms = cache_start.elapsed().as_millis();
-        if cache_ms >= 25 {
-            log::info!(
-                "[THUMB-CACHE-WRITER] put={:.1}ms {:?} {}x{}",
-                cache_ms as f64,
+fn persist_thumbnail(
+    disk_cache: &ThumbnailDiskCache,
+    ctx: &egui::Context,
+    request: ThumbnailCacheWriteRequest,
+) {
+    let cache_start = Instant::now();
+    if let Err(e) = disk_cache.put_versioned(
+        &request.path,
+        request.source,
+        request.requested_size,
+        &request.data,
+        [request.width, request.height],
+        Some(&request.extraction),
+    ) {
+        if crate::infrastructure::disk_cache::is_busy_write_error(e.as_ref()) {
+            // Expected while another app window clears the cache.
+            log::debug!(
+                "[Thumbnail-CACHE] PUT skipped for {:?}: cache file busy",
+                request.path.file_name()
+            );
+        } else {
+            log::error!(
+                "[Thumbnail-CACHE] PUT FAILED for {:?}: {:?}",
                 request.path.file_name(),
-                request.width,
-                request.height
+                e
             );
         }
+    } else if disk_cache.has_changed_covers() {
+        // The UI receives file pixels before they are written. Only now
+        // can a dependent folder safely compose from the new thumbnail.
+        ctx.request_repaint();
+    }
+
+    let cache_ms = cache_start.elapsed().as_millis();
+    if cache_ms >= 25 {
+        log::info!(
+            "[THUMB-CACHE-WRITER] put={:.1}ms {:?} {}x{}",
+            cache_ms as f64,
+            request.path.file_name(),
+            request.width,
+            request.height
+        );
     }
 }
 
@@ -279,12 +294,12 @@ fn thumbnail_cache_writer_loop(
 ///
 /// Flow:
 ///   1. Sleep 1 s (5 s when deferred paths live on an HDD/virtual drive).
-///   2. Drain the `UNSAFE_REGISTRY`.
+///   2. Snapshot the `UNSAFE_REGISTRY` so refreshes can still retire a probe.
 ///   3. For each entry, call `classify_file_read_safety` (cheap; no write-lock
 ///      probe for actively-writing files after Phase 1).
 ///   4. If `Safe` → clear the transient backoff and re-push into the queue.
-///   5. If still unsafe AND not expired → re-insert into the registry.
-///   6. If expired (>30 min) → drop silently.
+///   5. Leave unsafe entries in the registry until they expire.
+///   6. Notify the UI of dropped entries that still belong to the request.
 ///
 /// A 4-permit semaphore limits concurrent re-classify probes to avoid an I/O
 /// spike on folders with many partial files.
@@ -297,8 +312,7 @@ fn deferred_retry_loop(
 ) {
     use crate::infrastructure::windows::file_flags::{classify_file_read_safety, FileReadSafety};
     use crate::workers::thumbnail::{
-        clear_transient_failure, defer_unsafe_thumbnail, deferred_entry_expired,
-        drain_unsafe_registry,
+        clear_transient_failure, deferred_entry_expired, deferred_thumbnail_snapshot,
     };
 
     // Notify the UI that a deferred request will never be retried, so the
@@ -308,13 +322,16 @@ fn deferred_retry_loop(
     // until a manual refresh.
     let notify_dropped_entry =
         |path: &PathBuf, entry: &crate::workers::thumbnail::DeferredThumbnailEntry| {
+            if !entry.take_if_current(path) {
+                return;
+            }
             let _ = tx.send(ThumbnailData {
                 path: path.clone(),
                 image_data: std::sync::Arc::new(Vec::new()),
                 width: 0,
                 height: 0,
                 generation: entry.req_generation,
-                request_epoch: 0,
+                request_epoch: entry.req_epoch,
                 priority: entry.req_priority,
                 not_found: false,
                 premultiplied: false,
@@ -345,7 +362,7 @@ fn deferred_retry_loop(
             break;
         }
 
-        let entries = drain_unsafe_registry();
+        let entries = deferred_thumbnail_snapshot();
         if entries.is_empty() {
             retry_interval_ms = RETRY_INTERVAL_MS;
             continue;
@@ -382,27 +399,13 @@ fn deferred_retry_loop(
             let _permit = probe_sem.acquire_guard();
             let safety = classify_file_read_safety(&path);
 
-            match safety {
-                FileReadSafety::Safe => {
-                    clear_transient_failure(&path);
-                    // Re-queue at the original priority so the UI sees the thumbnail
-                    // appear within one worker cycle (~tens of ms).
-                    queue.push(
-                        path.clone(),
-                        entry.req_generation,
-                        entry.req_size,
-                        entry.req_priority,
-                        entry.req_modified,
-                    );
-                    log::debug!(
-                        "[THUMB-RETRY] Re-queued after becoming safe: {:?}",
-                        path.file_name()
-                    );
-                }
-                _ => {
-                    // Still not safe — re-insert into the registry for the next tick.
-                    defer_unsafe_thumbnail(path, entry);
-                }
+            if matches!(safety, FileReadSafety::Safe) && entry.take_if_current(&path) {
+                clear_transient_failure(&path);
+                entry.requeue(&queue, path.clone());
+                log::debug!(
+                    "[THUMB-RETRY] Re-queued after becoming safe: {:?}",
+                    path.file_name()
+                );
             }
         }
 

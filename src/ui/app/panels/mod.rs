@@ -1,3 +1,5 @@
+use crate::app::layout_state::LayoutState;
+use crate::app::sidebar_mode::SidebarMode;
 use crate::app::ImageViewerApp;
 use eframe::egui;
 
@@ -21,11 +23,20 @@ pub(crate) use sidebar_layout::restore_drives_height as restore_sidebar_drives_h
 pub fn render_panels(app: &mut ImageViewerApp, root_ui: &mut egui::Ui, frame: &mut eframe::Frame) {
     let ctx = root_ui.ctx().clone();
     let t_panels_start = std::time::Instant::now();
-    let overlays = autohide::update(app, &ctx, root_ui.available_rect_before_wrap());
+    let panel_region = root_ui.available_rect_before_wrap();
+    let overlays = autohide::update(app, &ctx, panel_region);
 
-    // Resize handles render first so foreground windows stay on top.
+    // Apply resizing before laying out the docked panels.
     let t_resize = std::time::Instant::now();
-    render_resize_handles(app, &ctx);
+    if root_ui.is_enabled() && !app.navigation_state.show_settings_window {
+        render_resize_handles(
+            &ctx,
+            panel_region,
+            app.explorer_preferences.sidebar_mode,
+            app.show_preview_panel,
+            &mut app.layout,
+        );
+    }
     let resize_ms = t_resize.elapsed().as_millis();
 
     let t_sidebar = std::time::Instant::now();
@@ -101,68 +112,151 @@ pub fn render_panels(app: &mut ImageViewerApp, root_ui: &mut egui::Ui, frame: &m
     }
 }
 
-fn render_resize_handles(app: &mut ImageViewerApp, ctx: &egui::Context) {
-    // Prevent click-through while the settings modal is active.
-    if app.navigation_state.show_settings_window {
+fn render_resize_handles(
+    ctx: &egui::Context,
+    mut region: egui::Rect,
+    sidebar_mode: SidebarMode,
+    show_preview_panel: bool,
+    layout: &mut LayoutState,
+) {
+    if !region.is_positive() {
         return;
     }
-    let screen = ctx.viewport_rect();
-    let top_panels_height = 36.0
-        + 46.0
-        + if crate::ui::app::layers::quick_access_bar_visible(app) {
-            crate::ui::app::layers::QUICK_ACCESS_BAR_HEIGHT
-        } else {
-            0.0
-        }
-        + 46.0;
 
-    if app.explorer_preferences.sidebar_mode == crate::app::sidebar_mode::SidebarMode::Normal {
-        let left_width = app
-            .layout
+    if sidebar_mode == SidebarMode::Normal {
+        let mut width = layout
             .sidebar_left_width
             .clamp(LEFT_SIDEBAR_MIN, LEFT_SIDEBAR_MAX);
-        let left_handle_rect = egui::Rect::from_min_size(
-            egui::pos2(left_width - RESIZE_HANDLE_WIDTH / 2.0, top_panels_height),
-            egui::vec2(RESIZE_HANDLE_WIDTH, screen.height() - top_panels_height),
-        );
-        egui::Area::new(egui::Id::new("left_sidebar_resize"))
-            .fixed_pos(left_handle_rect.min)
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                let response = ui.allocate_rect(left_handle_rect, egui::Sense::drag());
-                if response.hovered() || response.dragged() {
-                    ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-                }
-                if response.dragged() {
-                    let delta = response.drag_delta().x;
-                    app.layout.sidebar_left_width = (app.layout.sidebar_left_width + delta)
-                        .clamp(LEFT_SIDEBAR_MIN, LEFT_SIDEBAR_MAX);
-                }
-            });
+        let edge = region.left() + width;
+        if let Some(x) = dragged_edge(ctx, "left_sidebar_resize", region, edge) {
+            width =
+                (x.min(region.right()) - region.left()).clamp(LEFT_SIDEBAR_MIN, LEFT_SIDEBAR_MAX);
+            layout.sidebar_left_width = width;
+        }
+        region.min.x += width;
+    } else if sidebar_mode == SidebarMode::Compact {
+        region.min.x += crate::ui::sidebar::COMPACT_WIDTH;
     }
-    if app.show_preview_panel {
-        let right_width = app
-            .layout
+
+    // egui clips the preview to the space left by the docked sidebar.
+    if show_preview_panel && region.width() > RIGHT_SIDEBAR_MIN {
+        let max_width = RIGHT_SIDEBAR_MAX.min(region.width());
+        let width = layout
             .sidebar_right_width
-            .clamp(RIGHT_SIDEBAR_MIN, RIGHT_SIDEBAR_MAX);
-        let right_handle_x = screen.width() - right_width - RESIZE_HANDLE_WIDTH / 2.0;
-        let right_handle_rect = egui::Rect::from_min_size(
-            egui::pos2(right_handle_x, top_panels_height),
-            egui::vec2(RESIZE_HANDLE_WIDTH, screen.height() - top_panels_height),
-        );
-        egui::Area::new(egui::Id::new("right_sidebar_resize"))
-            .fixed_pos(right_handle_rect.min)
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                let response = ui.allocate_rect(right_handle_rect, egui::Sense::drag());
-                if response.hovered() || response.dragged() {
-                    ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-                }
-                if response.dragged() {
-                    let delta = -response.drag_delta().x;
-                    app.layout.sidebar_right_width = (app.layout.sidebar_right_width + delta)
-                        .clamp(RIGHT_SIDEBAR_MIN, RIGHT_SIDEBAR_MAX);
-                }
-            });
+            .clamp(RIGHT_SIDEBAR_MIN, max_width);
+        let edge = region.right() - width;
+        if let Some(x) = dragged_edge(ctx, "right_sidebar_resize", region, edge) {
+            layout.sidebar_right_width = (region.right() - x).clamp(RIGHT_SIDEBAR_MIN, max_width);
+        }
     }
 }
+
+fn dragged_edge(ctx: &egui::Context, id: &str, region: egui::Rect, edge: f32) -> Option<f32> {
+    let response = resize_handle(ctx, id, region, edge)?;
+    // egui hit-tests the last pointer position. The first movement can cross
+    // the entire strip, in either direction, before the next frame.
+    let press = ctx.input(|input| {
+        if input.pointer.primary_down() {
+            primary_button_position(input, true)
+        } else {
+            None
+        }
+    });
+    if press.is_none() && !response.dragged() && !response.drag_stopped() {
+        return None;
+    }
+
+    // egui can retain a dragged widget while settings hides its divider.
+    // Carry the grab offset only across consecutive passes with this handle.
+    let grab = response.id.with("grab_offset");
+    let pass = ctx.cumulative_pass_nr();
+    let previous = ctx.data_mut(|data| data.remove_temp::<(u64, f32)>(grab));
+    let offset = if ctx.input(resize_interrupted) {
+        None
+    } else if let Some(origin) = press {
+        // An overlay above the divider owns any press that started on it.
+        (response.enabled()
+            && response.interact_rect.contains(origin)
+            && ctx.layer_id_at(origin) == Some(response.layer_id))
+        .then_some(origin.x - edge)
+    } else {
+        previous.and_then(|(due, offset)| (due == pass).then_some(offset))
+    };
+    let Some(offset) = offset else {
+        if response.dragged() {
+            ctx.stop_dragging();
+        }
+        return None;
+    };
+    let x = if press.is_some() || response.dragged_by(egui::PointerButton::Primary) {
+        if !response.dragged() {
+            // Claim a fast drag before the file view handles it.
+            ctx.set_dragged_id(response.id);
+            ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        ctx.data_mut(|data| data.insert_temp(grab, (pass + 1, offset)));
+        ctx.pointer_interact_pos()?.x - offset
+    } else {
+        // The pointer may have moved again after release in the same frame.
+        ctx.input(|input| primary_button_position(input, false))?.x - offset
+    };
+    (x != edge).then_some(x)
+}
+
+fn primary_button_position(input: &egui::InputState, pressed: bool) -> Option<egui::Pos2> {
+    input.events.iter().rev().find_map(|event| match event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: state,
+            ..
+        } if *state == pressed => Some(*pos),
+        _ => None,
+    })
+}
+
+fn resize_interrupted(input: &egui::InputState) -> bool {
+    !input.focused
+        || input.raw.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::WindowFocused(false)
+                    | egui::Event::Key {
+                        key: egui::Key::Escape,
+                        pressed: true,
+                        ..
+                    }
+            )
+        })
+}
+
+fn resize_handle(
+    ctx: &egui::Context,
+    id: &str,
+    region: egui::Rect,
+    edge: f32,
+) -> Option<egui::Response> {
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(edge - RESIZE_HANDLE_WIDTH / 2.0, region.top()),
+        egui::vec2(RESIZE_HANDLE_WIDTH, region.height()),
+    )
+    .intersect(region);
+    // An offscreen divider would otherwise move onto the panel when egui constrains the Area.
+    if !rect.is_positive() {
+        return None;
+    }
+    let response = egui::Area::new(egui::Id::new(id))
+        .fixed_pos(rect.min)
+        .default_size(rect.size())
+        .constrain_to(region)
+        // Above the root panel, below auto-hidden sidebars and popups.
+        .order(egui::Order::Background)
+        // This invisible strip only supports pointer input.
+        .show(ctx, |ui| ui.allocate_rect(rect, egui::Sense::DRAG))
+        .inner
+        .on_hover_and_drag_cursor(egui::CursorIcon::ResizeHorizontal);
+    Some(response)
+}
+
+#[cfg(test)]
+mod tests;

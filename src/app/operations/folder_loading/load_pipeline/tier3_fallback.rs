@@ -117,6 +117,7 @@ pub(super) fn run_tier3_fallback(
 
                         // Send adaptive batches to improve first paint.
                         if batch.len() >= *batch_size {
+                            super::cached_covers::attach(app_state_db, batch);
                             let batch_len = batch.len();
                             let _ = file_entry_sender.send((my_gen, std::mem::take(batch)));
                             batch_tracker.record_batch(batch_start.elapsed(), batch_len);
@@ -130,6 +131,7 @@ pub(super) fn run_tier3_fallback(
 
                 // Send remaining entries.
                 if !batch.is_empty() {
+                    super::cached_covers::attach(app_state_db, batch);
                     let batch_len = batch.len();
                     let _ = file_entry_sender.send((my_gen, std::mem::take(batch)));
                     batch_tracker.record_batch(batch_start.elapsed(), batch_len);
@@ -286,23 +288,7 @@ pub(super) fn run_tier3_fallback(
 
                             // If batch is full, send and clear.
                             if batch.len() >= *batch_size {
-                                let folders: Vec<PathBuf> = batch
-                                    .iter()
-                                    .filter(|e| e.is_dir)
-                                    .map(|e| e.path.clone())
-                                    .collect();
-
-                                if !folders.is_empty() {
-                                    let covers = app_state_db.get_folder_covers(&folders);
-                                    for item in batch.iter_mut() {
-                                        if item.is_dir {
-                                            if let Some(cover) = covers.get(&item.path) {
-                                                item.folder_cover = Some(cover.clone());
-                                            }
-                                        }
-                                    }
-                                }
-
+                                super::cached_covers::attach(app_state_db, batch);
                                 let batch_len = batch.len();
                                 let _ = file_entry_sender.send((my_gen, std::mem::take(batch)));
                                 batch_tracker.record_batch(batch_start.elapsed(), batch_len);
@@ -352,23 +338,7 @@ pub(super) fn run_tier3_fallback(
 
     // Send remaining (last batch) if generation is still valid.
     if !batch.is_empty() && gen_clone.load(AtomicOrdering::Relaxed) == my_gen {
-        let folders: Vec<PathBuf> = batch
-            .iter()
-            .filter(|e| e.is_dir)
-            .map(|e| e.path.clone())
-            .collect();
-
-        if !folders.is_empty() {
-            let covers = app_state_db.get_folder_covers(&folders);
-            for item in batch.iter_mut() {
-                if item.is_dir {
-                    if let Some(cover) = covers.get(&item.path) {
-                        item.folder_cover = Some(cover.clone());
-                    }
-                }
-            }
-        }
-
+        super::cached_covers::attach(app_state_db, batch);
         let batch_len = batch.len();
         let _ = file_entry_sender.send((my_gen, std::mem::take(batch)));
         batch_tracker.record_batch(batch_start.elapsed(), batch_len);

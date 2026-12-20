@@ -24,7 +24,7 @@ impl TextViewerApp {
                 let goto_rect = ui
                     .horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = ITEM_SPACING;
-                        if self.shows_source_controls() {
+                        if !self.shows_formatted_markdown() {
                             self.word_wrap_button(ui);
                             group_separator(ui);
                         }
@@ -45,15 +45,6 @@ impl TextViewerApp {
                 goto_rect
             })
             .inner
-    }
-
-    /// Word wrap applies to source rows only, so it is hidden while Markdown
-    /// is shown formatted.
-    fn shows_source_controls(&self) -> bool {
-        !self.is_markdown
-            || self.search_is_open()
-            || self.goto_open
-            || self.scroll_to_line.is_some()
     }
 
     fn word_wrap_button(&mut self, ui: &mut egui::Ui) {

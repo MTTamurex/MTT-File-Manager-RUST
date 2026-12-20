@@ -36,9 +36,7 @@ impl ImageViewerApp {
     /// Cancels queued and claimed folder previews before they are stored.
     pub(crate) fn stop_folder_preview_work(&mut self) {
         // Workers skip requests and drop results whose token was invalidated.
-        self.cache_manager.folder_preview_requests.invalidate_all();
-        self.cache_manager.clear_folder_preview_inflight_state();
-        self.pending_folder_preview_replace.clear();
+        self.cache_manager.cancel_folder_preview_jobs();
         self.suppress_next_folder_preview_invalidation.clear();
     }
 

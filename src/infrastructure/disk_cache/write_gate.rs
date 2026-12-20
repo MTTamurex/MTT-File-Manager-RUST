@@ -15,6 +15,8 @@ use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+mod updates;
+
 /// Shared by every cache instance: they may open the same database file.
 static CLEAR_GATE: RwLock<()> = parking_lot::const_rwlock(());
 

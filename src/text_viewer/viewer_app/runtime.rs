@@ -2,9 +2,25 @@ use super::TextViewerApp;
 use eframe::egui;
 
 impl eframe::App for TextViewerApp {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        // End the pre-jump gesture before egui combines its remaining
+        // movement with a new wheel event, possibly in the other direction.
+        if std::mem::take(&mut self.markdown_document.cancel_wheel_momentum) {
+            input.events.insert(
+                0,
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    phase: egui::TouchPhase::Cancel,
+                    delta: egui::Vec2::ZERO,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            );
+        }
+    }
+
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if crate::viewer_runtime::poll_viewer_fonts(ctx) {
-            self.markdown_document.invalidate_layout();
+            self.markdown_document.invalidate_after_font_change(ctx);
         }
         self.run_idle_working_set_trim(ctx);
 

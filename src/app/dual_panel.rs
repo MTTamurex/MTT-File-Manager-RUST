@@ -217,7 +217,7 @@ pub struct PanelSnapshot {
     pub inactive_final_items_rebuild_pending: bool,
     pub loading_started_at: Instant,
     pub last_items_rebuild: Instant,
-    pub stale_items_snapshot: Option<std::collections::HashMap<PathBuf, (u64, u64)>>,
+    pub stale_items_snapshot: Option<crate::app::state::StaleItemsSnapshot>,
 }
 
 impl PanelSnapshot {

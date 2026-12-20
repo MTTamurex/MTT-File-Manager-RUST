@@ -1,6 +1,6 @@
 //! Copy-destination rechecks run off the UI and skip unmatched paths before I/O.
 use super::{AutoTagContext, AutoTagEvent};
-use crate::domain::auto_tag_rule::{matching_rules, AutoTagRule};
+use crate::domain::auto_tag_rule::{matching_item_rules, ordered_rule_tags, AutoTagRule};
 use crate::domain::file_tag::FileTag;
 use rustc_hash::FxHashMap;
 use std::path::PathBuf;
@@ -18,7 +18,7 @@ pub(super) fn apply(
         }
         let mut by_tag: FxHashMap<i64, Vec<PathBuf>> = FxHashMap::default();
         for path in chunk {
-            let matching = matching_rules(rules, path);
+            let matching = matching_item_rules(rules, path);
             if matching.is_empty() {
                 continue;
             }
@@ -35,7 +35,7 @@ pub(super) fn apply(
         }
         let mut assignments = Vec::new();
         for (tag, paths) in by_tag {
-            let ids = crate::domain::tag_tree::tags_to_assign(defs, tag);
+            let ids = ordered_rule_tags(defs, tag);
             if context.app_state_db.assign_tags_batch(&paths, &ids) {
                 assignments.extend(paths.into_iter().map(|path| (path, tag)));
             }
@@ -62,6 +62,7 @@ pub(super) fn run_manual(
             super::AutoTagCommand::RulesUpdated {
                 rules: updated,
                 defs: updated_defs,
+                ..
             } => {
                 rules = updated;
                 defs = updated_defs.into_iter().map(|tag| (tag.id, tag)).collect();

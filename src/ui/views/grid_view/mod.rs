@@ -165,7 +165,7 @@ pub struct GridViewContext<'a> {
     pub computer_icon: Option<&'a egui::TextureHandle>,
     pub drive_icon_cache: &'a mut lru::LruCache<String, egui::TextureHandle>,
     pub item_icon_loader: &'a mut crate::ui::icon_loader::IconLoader,
-    pub folder_preview_cache: &'a mut lru::LruCache<PathBuf, egui::TextureHandle>,
+    pub folder_preview_cache: &'a mut crate::ui::cache::FolderPreviewCache,
     pub folder_preview_loading: &'a mut FxHashSet<PathBuf>,
     pub skip_folder_media_reads: bool,
     /// PERFORMANCE: Shared buffer for pending operations (reused across items)

@@ -5,6 +5,7 @@ use crate::domain::file_entry::FileEntry;
 use crate::domain::file_tag::FileTag;
 use crate::infrastructure::windows::{format_date, format_metadata_date, format_size};
 use crate::ui::components::settings_ui::SettingsIcon;
+use crate::ui::components::tag_chips;
 use eframe::egui;
 use rust_i18n::t;
 use rustc_hash::FxHashMap;
@@ -19,7 +20,7 @@ pub(crate) struct EntryCardInput<'a> {
     pub size: Option<u64>,
     /// Thumbnail chosen with [`super::tooltip_thumbnail`].
     pub thumbnail: Option<&'a egui::TextureHandle>,
-    pub tag_ids: Option<&'a [i64]>,
+    pub tag_assignments: &'a FxHashMap<String, Vec<i64>>,
     pub tag_definitions: &'a FxHashMap<i64, FileTag>,
 }
 
@@ -79,10 +80,7 @@ pub(crate) fn entry_card<'a>(input: EntryCardInput<'a>) -> HoverCard<'a> {
         thumbnail: input.thumbnail,
         location,
         rows,
-        tags: input
-            .tag_ids
-            .map(|ids| super::resolve_tags(ids, input.tag_definitions))
-            .unwrap_or_default(),
+        tags: tag_chips::for_item(item, input.tag_assignments, input.tag_definitions),
     }
 }
 

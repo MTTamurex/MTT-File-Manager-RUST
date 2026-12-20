@@ -1,17 +1,21 @@
-use crate::infrastructure::disk_cache::{ThumbnailCacheEntry, ThumbnailDiskCache};
+use crate::infrastructure::disk_cache::{ThumbnailCacheEntry, ThumbnailDiskCache, ThumbnailSource};
+use crate::workers::thumbnail::processing::resize::SizedRgba;
 use crate::workers::thumbnail::processing::resize_to_bucket;
 use image::ImageFormat;
 use std::path::Path;
-use std::time::SystemTime;
 
 pub(super) fn try_cached_content_thumbnail(
     disk_cache: &ThumbnailDiskCache,
     media_path: &Path,
-    media_modified: Option<SystemTime>,
+    source: ThumbnailSource,
     bucket_size: u32,
-) -> Option<(Vec<u8>, u32, u32)> {
-    let entry = disk_cache.get_folder_cover_thumbnail(media_path, media_modified?)?;
-    decode_content_thumbnail_cache_entry(entry, bucket_size)
+) -> Option<(SizedRgba, [u8; 32])> {
+    let entry = disk_cache.get_thumbnail_for_source(media_path, source)?;
+    let hash = *blake3::hash(&entry.data).as_bytes();
+    Some((
+        decode_content_thumbnail_cache_entry(entry, bucket_size)?,
+        hash,
+    ))
 }
 
 fn decode_content_thumbnail_cache_entry(
@@ -23,7 +27,7 @@ fn decode_content_thumbnail_cache_entry(
     }
 
     let img = image::load_from_memory_with_format(&entry.data, ImageFormat::WebP).ok()?;
-    let rgba = img.to_rgba8();
+    let rgba = img.into_rgba8();
     let (width, height) = (rgba.width(), rgba.height());
     Some(resize_to_bucket(
         rgba.into_raw(),
@@ -66,8 +70,8 @@ mod tests {
             )
             .expect("cache thumbnail");
 
-        let (data, width, height) =
-            try_cached_content_thumbnail(&cache, &media_path, Some(modified), 128)
+        let ((data, width, height), _) =
+            try_cached_content_thumbnail(&cache, &media_path, modified.into(), 128)
                 .expect("larger cached thumbnail should satisfy folder preview content");
 
         assert_eq!(width, 128);
@@ -76,7 +80,7 @@ mod tests {
     }
 
     #[test]
-    fn folder_cover_thumbnail_rejects_same_second_edits_and_unknown_metadata() {
+    fn folder_cover_thumbnail_rejects_same_second_edits() {
         let dir = tempdir().unwrap();
         let cache = ThumbnailDiskCache::new(dir.path().to_path_buf()).unwrap();
         let path = dir.path().join("cover.jpg");
@@ -85,8 +89,7 @@ mod tests {
         cache
             .put(&path, old, 32, &rgba(32, 32, [100, 120, 140, 255]), 32, 32)
             .unwrap();
-        assert!(try_cached_content_thumbnail(&cache, &path, Some(old), 32).is_some());
-        assert!(try_cached_content_thumbnail(&cache, &path, Some(changed), 32).is_none());
-        assert!(try_cached_content_thumbnail(&cache, &path, None, 32).is_none());
+        assert!(try_cached_content_thumbnail(&cache, &path, old.into(), 32).is_some());
+        assert!(try_cached_content_thumbnail(&cache, &path, changed.into(), 32).is_none());
     }
 }

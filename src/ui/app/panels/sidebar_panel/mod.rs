@@ -71,7 +71,7 @@ pub(super) fn render(
                 .inner
         }
         Some(rect) => super::autohide::show_overlay(
-            &ctx,
+            root_ui,
             "sidebar_overlay",
             super::autohide::OverlaySide::Left,
             rect,

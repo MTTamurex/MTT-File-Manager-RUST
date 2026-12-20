@@ -14,6 +14,11 @@ macro_rules! debug_log {
 }
 
 pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui::Ui) {
+    filter_address_enter_repeats(
+        root_ui.ctx(),
+        app.is_address_editing,
+        &mut app.suppress_next_enter_open,
+    );
     let dark_mode = root_ui.visuals().dark_mode;
     // When the horizontal Quick Access bar sits right below, it paints its own
     // light separator on this boundary; the native (darker) separator is off.
@@ -39,11 +44,16 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
             ..Default::default()
         })
         .show(root_ui, |ui| {
-            use crate::domain::file_entry::ViewMode;
+            use crate::domain::file_entry::{is_archive_extension, ViewMode};
             use crate::domain::special_paths::{
                 COMPUTER_VIEW_ID, RECYCLE_BIN_VIEW_ID, TAG_VIEW_PREFIX,
             };
             use crate::ui::toolbar::{render_toolbar, AddressBar, ToolbarAction};
+            // A debounced subfolder search navigates and replaces path_input.
+            // Keep it pending until the address editor releases the field.
+            if !app.is_address_editing {
+                app.poll_subtree_search();
+            }
             let current_path_display_override =
                 app.virtual_view_display_name_for_path(&app.navigation_state.current_path);
 
@@ -73,10 +83,17 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
             let can_go_back = app.can_go_back();
             let can_go_forward = app.can_go_forward();
             let can_go_up = app.can_go_up();
-            app.poll_subtree_search();
             let had_search_query = !app.search_query.is_empty();
             let computer_icon =
                 app.computer_icon_in(ui.ctx(), crate::domain::icon_area::IconArea::Buttons);
+            let tab = app.tab_manager.active();
+            let panel = app.dual_panel_enabled.then(|| {
+                let inner = tab
+                    .dual_panel_tabs
+                    .as_ref()
+                    .and_then(|tabs| tabs.panel(app.dual_panel_active).active());
+                (app.dual_panel_active, inner.map(|tab| tab.id))
+            });
             let action = render_toolbar(
                 ui,
                 &app.navigation_state.current_path,
@@ -84,6 +101,7 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                 &app.drive_state.disks,
                 current_path_display_override.as_deref(),
                 AddressBar {
+                    owner: egui::Id::new((tab.id, panel)),
                     input: &mut app.navigation_state.path_input,
                     editing: app.is_address_editing,
                     show_history: &mut app.show_address_history_menu,
@@ -117,19 +135,13 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
             );
 
             if let Some(act) = action {
-                if !matches!(
-                    act,
-                    ToolbarAction::Search(_)
-                        | ToolbarAction::SubmitSearch
-                        | ToolbarAction::ToggleSearchSubfolders
-                        | ToolbarAction::DropItemsTo(_)
-                        | ToolbarAction::ChangeSortMode(_)
-                        | ToolbarAction::ToggleSortDescending
-                        | ToolbarAction::ToggleViewMode
-                        | ToolbarAction::TogglePreviewPanel
-                        | ToolbarAction::TogglePreviewPanelAutoHide
-                ) {
+                // An address action already owns its destination. End the edit
+                // before dispatch so an outside button can act on the same click.
+                let suggestions = std::mem::take(&mut app.address_suggestions);
+                if app.is_address_editing {
+                    app.is_address_editing = false;
                     app.show_address_history_menu = false;
+                    app.navigation_state.path_input = app.navigation_state.current_path.clone();
                 }
 
                 match act {
@@ -220,13 +232,7 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                         app.show_address_history_menu = true;
                     }
                     ToolbarAction::CommitPathInput(path) => {
-                        // Enter used to commit path input must not trigger "open selected"
-                        // in list/grid handlers during the same frame.
-                        app.suppress_next_enter_open = true;
-                        let expanded_path =
-                            crate::infrastructure::windows::environment::expand_environment_strings(
-                                &path,
-                            );
+                        let expanded_path = suggestions.expand_input(&path);
 
                         // A mounted but locked BitLocker drive is not "existing" for the
                         // filesystem probe, yet it is listed as a logical drive.
@@ -250,39 +256,50 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                             )
                         {
                             app.navigate_to(&expanded_path);
-                            app.is_address_editing = false;
                         } else {
                             app.notifications
                                 .error(format!("{}", t!("operations.path_not_found", path = path)));
-                            app.navigation_state.path_input =
-                                app.navigation_state.current_path.clone();
-                            app.is_address_editing = false;
                         }
                     }
-                    ToolbarAction::CancelPathInput => {
-                        app.is_address_editing = false;
-                        app.navigation_state.path_input = app.navigation_state.current_path.clone();
-                    }
-                    ToolbarAction::SelectAddressHistoryPath(path) => {
-                        app.navigate_to(&path);
-                        app.is_address_editing = false;
-                    }
+                    ToolbarAction::SelectAddressHistoryPath(path) => app.navigate_to(&path),
                     ToolbarAction::OpenAddressSuggestion { path, is_dir } => {
-                        app.is_address_editing = false;
-                        app.navigation_state.path_input = app.navigation_state.current_path.clone();
-                        if is_dir {
-                            app.navigate_to(&path.to_string_lossy());
+                        // Archives complete as files but remain navigable in this tab.
+                        let destination = path.to_string_lossy();
+                        if is_dir || is_archive_extension(&destination) {
+                            app.navigate_to(&destination);
                         } else {
                             app.open_with_shell_guarded(&path);
                         }
                     }
                     _ => {}
                 }
-                if !app.is_address_editing {
-                    app.address_suggestions = Default::default();
-                }
             }
         });
+}
+
+fn filter_address_enter_repeats(ctx: &egui::Context, editing: bool, held: &mut bool) {
+    if !editing && !*held {
+        return;
+    }
+    // The editor consumes the confirmation itself. Only suppress repeats
+    // of that same press, even if the file view has since gained focus.
+    ctx.input_mut(|input| {
+        if *held {
+            input.events.retain(|event| {
+                !matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::Enter,
+                        pressed: true,
+                        repeat: true,
+                        ..
+                    }
+                )
+            });
+        }
+        *held =
+            input.key_down(egui::Key::Enter) && (editing || !input.key_pressed(egui::Key::Enter));
+    });
 }
 
 fn should_reveal_search_selection(
@@ -295,7 +312,35 @@ fn should_reveal_search_selection(
 
 #[cfg(test)]
 mod tests {
-    use super::should_reveal_search_selection;
+    use super::{egui, filter_address_enter_repeats, should_reveal_search_selection};
+
+    #[test]
+    fn releasing_address_enter_allows_the_next_file_view_press() {
+        let ctx = egui::Context::default();
+        let mut held = false;
+        let mut frame = |editing, pressed| {
+            let input = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| {
+                filter_address_enter_repeats(ui.ctx(), editing, &mut held);
+            });
+            ctx.input(|input| input.key_pressed(egui::Key::Enter))
+        };
+        assert!(frame(true, true));
+        assert!(!frame(true, true));
+        assert!(!frame(false, true));
+        assert!(!frame(false, false));
+        assert!(frame(false, true));
+        assert!(frame(false, true));
+    }
 
     #[test]
     fn clearing_local_search_reveals_selection_at_its_restored_index() {

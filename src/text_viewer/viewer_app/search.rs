@@ -1,118 +1,34 @@
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, VecDeque};
+use std::collections::BinaryHeap;
 use std::ops::Range;
 
 use eframe::egui;
 
 use super::TextViewerApp;
+use index::{find_occurrences, OccurrenceIndex};
 
+mod index;
+#[cfg(test)]
+mod markdown_tests;
 mod panel;
-
-const CHECKPOINT_STRIDE: usize = 256;
+pub(super) use panel::adjust_match_scroll;
 
 #[derive(Default)]
 pub(super) struct TextSearchState {
     pub open: bool,
     query: String,
     submitted_query: String,
-    normalized_query: Vec<char>,
     occurrences: OccurrenceIndex,
     current: usize,
     focus_request: bool,
-}
-
-#[derive(Default)]
-struct OccurrenceIndex {
-    deltas: Vec<u8>,
-    checkpoints: Vec<OccurrenceCheckpoint>,
-    count: usize,
-    previous_offset: u32,
-}
-
-#[derive(Clone, Copy)]
-struct OccurrenceCheckpoint {
-    match_index: usize,
-    encoded_offset: usize,
-    previous_offset: u32,
-}
-
-impl OccurrenceIndex {
-    fn push(&mut self, offset: u32) {
-        debug_assert!(self.count == 0 || offset >= self.previous_offset);
-        if self.count == self.checkpoints.len() * CHECKPOINT_STRIDE {
-            self.checkpoints.push(OccurrenceCheckpoint {
-                match_index: self.count,
-                encoded_offset: self.deltas.len(),
-                previous_offset: self.previous_offset,
-            });
-        }
-        encode_varint(offset - self.previous_offset, &mut self.deltas);
-        self.previous_offset = offset;
-        self.count += 1;
-    }
-
-    fn len(&self) -> usize {
-        self.count
-    }
-
-    fn get(&self, match_index: usize) -> Option<u32> {
-        if match_index >= self.count {
-            return None;
-        }
-        let checkpoint = self.checkpoints[match_index / CHECKPOINT_STRIDE];
-        let mut encoded_offset = checkpoint.encoded_offset;
-        let mut offset = checkpoint.previous_offset;
-        for _ in checkpoint.match_index..=match_index {
-            offset = offset.checked_add(decode_varint(&self.deltas, &mut encoded_offset)?)?;
-        }
-        Some(offset)
-    }
-
-    fn lower_bound(&self, target: u32) -> usize {
-        let mut first = 0;
-        let mut last = self.count;
-        while first < last {
-            let middle = first + (last - first) / 2;
-            if self.get(middle).expect("indexed occurrence") < target {
-                first = middle + 1;
-            } else {
-                last = middle;
-            }
-        }
-        first
-    }
-}
-
-fn encode_varint(mut value: u32, target: &mut Vec<u8>) {
-    while value >= 0x80 {
-        target.push((value as u8 & 0x7f) | 0x80);
-        value >>= 7;
-    }
-    target.push(value as u8);
-}
-
-fn decode_varint(bytes: &[u8], cursor: &mut usize) -> Option<u32> {
-    let mut value = 0u32;
-    let mut shift = 0;
-    loop {
-        let byte = *bytes.get(*cursor)?;
-        *cursor += 1;
-        value |= u32::from(byte & 0x7f).checked_shl(shift)?;
-        if byte & 0x80 == 0 {
-            return Some(value);
-        }
-        shift += 7;
-        if shift >= 32 {
-            return None;
-        }
-    }
+    pub(super) scroll_to_markdown_match: bool,
+    pub(super) visible_markdown_match: Option<egui::Rect>,
 }
 
 struct LineMatchSearch<'a> {
     line: &'a str,
     line_start: u32,
     occurrences: &'a OccurrenceIndex,
-    query: &'a [char],
     match_range: Range<usize>,
     current: usize,
 }
@@ -120,9 +36,10 @@ struct LineMatchSearch<'a> {
 impl TextSearchState {
     fn clear_results(&mut self) {
         self.submitted_query.clear();
-        self.normalized_query.clear();
         self.occurrences = OccurrenceIndex::default();
         self.current = 0;
+        self.scroll_to_markdown_match = false;
+        self.visible_markdown_match = None;
     }
 
     fn submit(&mut self, content: &str, line_offsets: &[u32]) -> Option<u32> {
@@ -131,11 +48,25 @@ impl TextSearchState {
         if query.is_empty() {
             return None;
         }
-        let (occurrences, normalized_query) = find_occurrences(content, line_offsets, &query);
+        self.occurrences = find_occurrences(content, line_offsets, &query);
         self.submitted_query = query;
-        self.normalized_query = normalized_query;
-        self.occurrences = occurrences;
-        self.occurrences.get(0)
+        self.current_offset()
+    }
+
+    pub(super) fn current_offset(&self) -> Option<u32> {
+        self.occurrences
+            .iter_from(self.current)
+            .next()
+            .map(|hit| hit.start)
+    }
+
+    pub(super) fn matches_in(
+        &self,
+        block: Range<usize>,
+    ) -> impl Iterator<Item = Range<usize>> + '_ {
+        self.occurrences
+            .in_range(block.start as u32..block.end as u32)
+            .map(|hit| hit.start as usize..hit.end as usize)
     }
 
     fn next_offset(&mut self) -> Option<u32> {
@@ -143,7 +74,7 @@ impl TextSearchState {
             return None;
         }
         self.current = (self.current + 1) % self.occurrences.len();
-        self.occurrences.get(self.current)
+        self.current_offset()
     }
 
     fn previous_offset(&mut self) -> Option<u32> {
@@ -155,98 +86,8 @@ impl TextSearchState {
         } else {
             self.current - 1
         };
-        self.occurrences.get(self.current)
+        self.current_offset()
     }
-}
-
-fn find_occurrences(
-    content: &str,
-    line_offsets: &[u32],
-    query: &str,
-) -> (OccurrenceIndex, Vec<char>) {
-    let normalized_query = query
-        .chars()
-        .flat_map(char::to_lowercase)
-        .collect::<Vec<_>>();
-    let mut occurrences = OccurrenceIndex::default();
-    if normalized_query.is_empty() {
-        return (occurrences, normalized_query);
-    }
-
-    let prefix = prefix_table(&normalized_query);
-    for (line_index, &line_start) in line_offsets.iter().enumerate() {
-        let line = line_at(content, line_offsets, line_index);
-        let mut matched = 0usize;
-        let mut source_starts = VecDeque::with_capacity(normalized_query.len().min(4096));
-        for (byte_index, character) in line.char_indices() {
-            let absolute_offset = line_start + byte_index as u32;
-            for normalized in character.to_lowercase() {
-                while matched > 0 && normalized_query[matched] != normalized {
-                    matched = prefix[matched - 1];
-                }
-                if normalized_query[matched] == normalized {
-                    matched += 1;
-                }
-                source_starts.push_back(absolute_offset);
-                if source_starts.len() > normalized_query.len() {
-                    source_starts.pop_front();
-                }
-                if matched == normalized_query.len() {
-                    occurrences.push(*source_starts.front().expect("matched source character"));
-                    matched = prefix[matched - 1];
-                }
-            }
-        }
-    }
-
-    (occurrences, normalized_query)
-}
-
-fn line_at<'a>(content: &'a str, line_offsets: &[u32], line_index: usize) -> &'a str {
-    let start = line_offsets[line_index] as usize;
-    let mut end = line_offsets
-        .get(line_index + 1)
-        .map(|offset| *offset as usize)
-        .unwrap_or(content.len());
-    if content.as_bytes().get(end.saturating_sub(1)) == Some(&b'\n') {
-        end -= 1;
-    }
-    if content.as_bytes().get(end.saturating_sub(1)) == Some(&b'\r') {
-        end -= 1;
-    }
-    &content[start..end]
-}
-
-fn prefix_table(query: &[char]) -> Vec<usize> {
-    let mut prefix = vec![0; query.len()];
-    let mut matched = 0usize;
-    for index in 1..query.len() {
-        while matched > 0 && query[index] != query[matched] {
-            matched = prefix[matched - 1];
-        }
-        if query[index] == query[matched] {
-            matched += 1;
-        }
-        prefix[index] = matched;
-    }
-    prefix
-}
-
-fn matched_range(line: &str, start: usize, query: &[char]) -> Option<Range<usize>> {
-    let text = line.get(start..)?;
-    let mut matched = 0;
-    for (relative_start, character) in text.char_indices() {
-        for normalized in character.to_lowercase() {
-            if query.get(matched).copied()? != normalized {
-                return None;
-            }
-            matched += 1;
-            if matched == query.len() {
-                return Some(start..start + relative_start + character.len_utf8());
-            }
-        }
-    }
-    None
 }
 
 impl TextViewerApp {
@@ -261,6 +102,9 @@ impl TextViewerApp {
             self.search.open = true;
             self.search.focus_request = true;
             self.goto_open = false;
+            if self.is_markdown {
+                self.scroll_to_line = None;
+            }
         }
     }
 
@@ -269,10 +113,15 @@ impl TextViewerApp {
         self.search.focus_request = false;
         self.search.query.clear();
         self.search.clear_results();
+        self.markdown_document.clear_search();
         self.scroll_to_line = None;
     }
 
     fn navigate_to_offset(&mut self, offset: u32) {
+        if self.is_markdown {
+            self.search.scroll_to_markdown_match = true;
+            return;
+        }
         if self.line_offsets.is_empty() {
             return;
         }
@@ -284,7 +133,12 @@ impl TextViewerApp {
     }
 
     fn execute_search(&mut self) {
-        let first = self.search.submit(&self.content, &self.line_offsets);
+        let (text, lines) = if self.is_markdown && !self.search.query.trim().is_empty() {
+            self.markdown_document.search_input(&self.content)
+        } else {
+            (self.content.as_str(), self.line_offsets.as_slice())
+        };
+        let first = self.search.submit(text, lines);
         if let Some(offset) = first {
             self.navigate_to_offset(offset);
         } else {
@@ -305,61 +159,41 @@ impl TextViewerApp {
     }
 
     pub(super) fn handle_search_shortcuts(&mut self, ctx: &egui::Context) {
-        let toggle = ctx.input_mut(|input| {
-            if input.modifiers.ctrl && !input.modifiers.shift && input.key_pressed(egui::Key::F) {
-                if let Some(position) = input.events.iter().position(|event| {
-                    matches!(
-                        event,
-                        egui::Event::Key {
-                            key: egui::Key::F,
-                            ..
+        use egui::{Key, Modifiers};
+
+        // A modifier can be released before the next frame. Use the state at
+        // each key press and leave unrelated events for the focused editor.
+        ctx.input_mut(|input| {
+            input.events.retain(|event| {
+                let egui::Event::Key {
+                    key,
+                    modifiers,
+                    pressed: true,
+                    repeat,
+                    ..
+                } = event
+                else {
+                    return true;
+                };
+                match (*key, *modifiers) {
+                    (Key::F, mods) if mods.matches_exact(Modifiers::CTRL) => {
+                        if !repeat {
+                            self.toggle_search();
                         }
-                    )
-                }) {
-                    input.events.remove(position);
-                }
-                true
-            } else {
-                false
-            }
-        });
-        if toggle {
-            self.toggle_search();
-        }
-
-        if self.search.open
-            && ctx.input_mut(|input| {
-                if input.key_pressed(egui::Key::Escape) {
-                    if let Some(position) = input.events.iter().position(|event| {
-                        matches!(
-                            event,
-                            egui::Event::Key {
-                                key: egui::Key::Escape,
-                                ..
-                            }
-                        )
-                    }) {
-                        input.events.remove(position);
                     }
-                    true
-                } else {
-                    false
+                    _ if !self.search.open => return true,
+                    (Key::Escape, Modifiers::NONE) => self.close_search(),
+                    // Submitting with Enter releases the single-line editor's
+                    // focus. Navigation must still work while the panel is open.
+                    (Key::Enter | Key::F3, Modifiers::SHIFT) => {
+                        self.previous_search_match();
+                    }
+                    (Key::F3, Modifiers::NONE) => self.next_search_match(),
+                    _ => return true,
                 }
-            })
-        {
-            self.close_search();
-            return;
-        }
-
-        if self.search.open
-            && ctx.input(|input| input.key_pressed(egui::Key::F3) && !input.modifiers.ctrl)
-        {
-            if ctx.input(|input| input.modifiers.shift) {
-                self.previous_search_match();
-            } else {
-                self.next_search_match();
-            }
-        }
+                false
+            });
+        });
     }
 
     pub(super) fn show_searchable_line(&self, ui: &mut egui::Ui, line_index: usize, line: &str) {
@@ -387,7 +221,6 @@ impl TextViewerApp {
                     line,
                     line_start,
                     occurrences: &self.search.occurrences,
-                    query: &self.search.normalized_query,
                     match_range: first..last,
                     current: self.search.current,
                 },
@@ -418,17 +251,10 @@ fn highlighted_line_job(
     let mut active_matches = 0usize;
     let mut active_current = 0usize;
 
-    for match_index in search.match_range {
-        let Some(offset) = search.occurrences.get(match_index) else {
-            continue;
-        };
-        let Some(range) = matched_range(
-            search.line,
-            (offset - search.line_start) as usize,
-            search.query,
-        ) else {
-            continue;
-        };
+    let hits = search.occurrences.iter_from(search.match_range.start);
+    for (match_index, hit) in search.match_range.zip(hits) {
+        let range =
+            (hit.start - search.line_start) as usize..(hit.end - search.line_start) as usize;
 
         while let Some(Reverse((end, current))) = pending_ends.peek().copied() {
             if end > range.start {
@@ -500,6 +326,14 @@ enum SegmentHighlight {
     Current,
 }
 
+pub(super) fn match_color(current: bool) -> egui::Color32 {
+    if current {
+        egui::Color32::from_rgba_unmultiplied(255, 190, 40, 72)
+    } else {
+        egui::Color32::from_rgba_unmultiplied(70, 170, 255, 48)
+    }
+}
+
 fn segment_highlight(matches: usize, current: usize) -> SegmentHighlight {
     if current > 0 {
         SegmentHighlight::Current
@@ -524,8 +358,8 @@ fn append_line_segment(
     let mut format = egui::TextFormat::simple(egui::FontId::monospace(font_size), text_color);
     format.background = match highlight {
         SegmentHighlight::None => egui::Color32::TRANSPARENT,
-        SegmentHighlight::Match => egui::Color32::from_rgba_unmultiplied(70, 170, 255, 48),
-        SegmentHighlight::Current => egui::Color32::from_rgba_unmultiplied(255, 190, 40, 72),
+        SegmentHighlight::Match => match_color(false),
+        SegmentHighlight::Current => match_color(true),
     };
     let previous_sections = job.sections.len();
     let previous_text_len = job.text.len();
@@ -544,198 +378,4 @@ fn append_line_segment(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stores_overlapping_occurrences_compactly() {
-        let offsets = super::super::build_line_offsets("banana");
-        let (occurrences, _) = find_occurrences("banana", &offsets, "ana");
-
-        assert_eq!(occurrences.len(), 2);
-        assert_eq!(occurrences.get(0), Some(1));
-        assert_eq!(occurrences.get(1), Some(3));
-        assert!(occurrences.deltas.len() < occurrences.len() * 4);
-    }
-
-    #[test]
-    fn maps_case_insensitive_unicode_matches_to_original_utf8_ranges() {
-        let content = "猫Café\n";
-        let offsets = super::super::build_line_offsets(content);
-        let (occurrences, normalized_query) = find_occurrences(content, &offsets, "CAFÉ");
-
-        assert_eq!(occurrences.get(0), Some(3));
-        assert_eq!(matched_range("猫Café", 3, &normalized_query), Some(3..8));
-    }
-
-    #[test]
-    fn matches_dotted_i_without_returning_an_invalid_utf8_range() {
-        let content = "İ";
-        let offsets = super::super::build_line_offsets(content);
-        let (occurrences, normalized_query) = find_occurrences(content, &offsets, "i");
-
-        assert_eq!(occurrences.get(0), Some(0));
-        assert_eq!(matched_range(content, 0, &normalized_query), Some(0..2));
-    }
-
-    #[test]
-    fn occurrence_checkpoints_support_random_access() {
-        let mut occurrences = OccurrenceIndex::default();
-        for offset in 0..1024u32 {
-            occurrences.push(offset * 2);
-        }
-
-        assert_eq!(occurrences.len(), 1024);
-        assert_eq!(occurrences.get(0), Some(0));
-        assert_eq!(occurrences.get(255), Some(510));
-        assert_eq!(occurrences.get(256), Some(512));
-        assert_eq!(occurrences.get(1023), Some(2046));
-        assert_eq!(occurrences.lower_bound(513), 257);
-    }
-
-    #[test]
-    fn search_state_submits_once_and_wraps_navigation() {
-        let content = "banana";
-        let offsets = super::super::build_line_offsets(content);
-        let mut state = TextSearchState {
-            query: "ana".to_owned(),
-            ..Default::default()
-        };
-
-        assert_eq!(state.occurrences.len(), 0);
-        assert_eq!(state.submit(content, &offsets), Some(1));
-        assert_eq!(state.next_offset(), Some(3));
-        assert_eq!(state.next_offset(), Some(1));
-        assert_eq!(state.previous_offset(), Some(3));
-    }
-
-    #[test]
-    fn searches_each_line_independently() {
-        let content = "sea\nurch";
-        let offsets = super::super::build_line_offsets(content);
-        let (occurrences, _) = find_occurrences(content, &offsets, "search");
-
-        assert_eq!(occurrences.len(), 0);
-    }
-
-    #[test]
-    fn highlighted_ranges_prioritize_the_current_overlapping_match() {
-        let mut occurrences = OccurrenceIndex::default();
-        occurrences.push(1);
-        occurrences.push(3);
-        let query = "ana".chars().collect::<Vec<_>>();
-        let job = highlighted_line_job(
-            LineMatchSearch {
-                line: "banana",
-                line_start: 0,
-                occurrences: &occurrences,
-                query: &query,
-                match_range: 0..2,
-                current: 1,
-            },
-            14.0,
-            egui::Color32::WHITE,
-        );
-
-        assert_eq!(job.text, "banana");
-        assert_eq!(job.sections.len(), 3);
-        assert_eq!(
-            job.sections[0].format.background,
-            egui::Color32::TRANSPARENT
-        );
-        assert_eq!(
-            job.sections[1].format.background,
-            egui::Color32::from_rgba_unmultiplied(70, 170, 255, 48)
-        );
-        assert_eq!(
-            job.sections[2].format.background,
-            egui::Color32::from_rgba_unmultiplied(255, 190, 40, 72)
-        );
-    }
-
-    #[test]
-    fn syntax_colors_and_search_backgrounds_are_composed() {
-        let line = "let needle = 42;";
-        let occurrences = {
-            let mut occurrences = OccurrenceIndex::default();
-            occurrences.push(4);
-            occurrences
-        };
-        let query = "needle".chars().collect::<Vec<_>>();
-        let syntax_job = crate::ui::preview_panel::text_syntax::build_highlight_job(
-            std::path::Path::new("source.rs"),
-            line,
-            true,
-        )
-        .unwrap();
-        let syntax_line =
-            crate::ui::preview_panel::text_syntax::slice_layout_job(&syntax_job, 0..line.len())
-                .unwrap();
-        let mut job = highlighted_line_job(
-            LineMatchSearch {
-                line,
-                line_start: 0,
-                occurrences: &occurrences,
-                query: &query,
-                match_range: 0..1,
-                current: 0,
-            },
-            14.0,
-            egui::Color32::WHITE,
-        );
-        crate::ui::preview_panel::text_syntax::apply_syntax_colors(&mut job, &syntax_line);
-
-        assert_eq!(job.text, line);
-        assert!(job.sections.iter().any(|section| {
-            section.format.background == egui::Color32::from_rgba_unmultiplied(255, 190, 40, 72)
-        }));
-        assert!(job
-            .sections
-            .iter()
-            .any(|section| { section.byte_range.start.0 <= 4 && section.byte_range.end.0 >= 10 }));
-        let mut colors = Vec::new();
-        for section in &job.sections {
-            if !colors.contains(&section.format.color) {
-                colors.push(section.format.color);
-            }
-        }
-        assert!(colors.len() > 1);
-    }
-
-    #[test]
-    fn coalesces_dense_match_highlights() {
-        let mut occurrences = OccurrenceIndex::default();
-        for offset in 0..4 {
-            occurrences.push(offset);
-        }
-        let query = vec!['a'];
-        let job = highlighted_line_job(
-            LineMatchSearch {
-                line: "aaaa",
-                line_start: 0,
-                occurrences: &occurrences,
-                query: &query,
-                match_range: 0..4,
-                current: 2,
-            },
-            14.0,
-            egui::Color32::WHITE,
-        );
-
-        assert_eq!(job.sections.len(), 3);
-        assert_eq!(job.text, "aaaa");
-    }
-
-    #[test]
-    fn view_can_keep_search_state_separate_from_query_editing() {
-        let mut state = TextSearchState {
-            query: "needle".to_owned(),
-            ..Default::default()
-        };
-        state.clear_results();
-
-        assert_eq!(state.query, "needle");
-        assert!(state.submitted_query.is_empty());
-        assert_eq!(state.occurrences.len(), 0);
-    }
-}
+mod tests;

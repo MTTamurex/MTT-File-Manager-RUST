@@ -215,13 +215,38 @@ pub fn clear_all_failures() {
 // ---------------------------------------------------------------------------
 
 /// Metadata stored per deferred path so the retry thread can recreate the request.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct DeferredThumbnailEntry {
     pub req_size: u32,
     pub req_priority: IOPriority,
     pub req_modified: u64,
     pub req_generation: usize,
+    pub req_epoch: u64,
     pub inserted_at: Instant,
+}
+
+impl DeferredThumbnailEntry {
+    /// Probes run without holding the registry lock. Only the exact request
+    /// that was probed can be claimed, and a refresh can cancel it meanwhile.
+    fn take_if_current(&self, path: &PathBuf) -> bool {
+        let mut registry = get_unsafe_registry().lock();
+        if registry.peek(path) != Some(self) {
+            return false;
+        }
+        registry.pop(path);
+        true
+    }
+
+    fn requeue(&self, queue: &PriorityThumbnailQueue, path: PathBuf) {
+        queue.push_with_epoch(
+            path,
+            self.req_generation,
+            self.req_size,
+            self.req_priority,
+            self.req_modified,
+            self.req_epoch,
+        );
+    }
 }
 
 static UNSAFE_REGISTRY: std::sync::OnceLock<Mutex<LruCache<PathBuf, DeferredThumbnailEntry>>> =
@@ -237,17 +262,27 @@ fn get_unsafe_registry() -> &'static Mutex<LruCache<PathBuf, DeferredThumbnailEn
 
 /// Register a file as deferred so the retry thread re-queues it once it is safe.
 pub fn defer_unsafe_thumbnail(path: PathBuf, entry: DeferredThumbnailEntry) {
-    get_unsafe_registry().lock().put(path, entry);
+    let mut registry = get_unsafe_registry().lock();
+    // A worker can finish an older attempt after a newer refresh was deferred.
+    if registry.peek(&path).is_some_and(|current| {
+        if current.req_generation == entry.req_generation && current.req_epoch != entry.req_epoch {
+            current.req_epoch > entry.req_epoch
+        } else {
+            current.inserted_at > entry.inserted_at
+        }
+    }) {
+        return;
+    }
+    registry.put(path, entry);
 }
 
-/// Drain all entries from the registry, returning them as a `Vec`.
-/// Caller is responsible for re-inserting any that are still not safe.
-pub fn drain_unsafe_registry() -> Vec<(PathBuf, DeferredThumbnailEntry)> {
-    let mut cache = get_unsafe_registry().lock();
-    let entries: Vec<(PathBuf, DeferredThumbnailEntry)> =
-        cache.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    cache.clear();
-    entries
+/// Keep entries cancellable for the duration of the filesystem probe.
+fn deferred_thumbnail_snapshot() -> Vec<(PathBuf, DeferredThumbnailEntry)> {
+    get_unsafe_registry()
+        .lock()
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
 }
 
 /// Remove a single path from the deferred registry (e.g. on successful extraction).
@@ -264,4 +299,47 @@ pub fn unsafe_registry_len() -> usize {
 /// Expiry helper: is this entry older than `UNSAFE_REGISTRY_MAX_AGE`?
 pub fn deferred_entry_expired(entry: &DeferredThumbnailEntry) -> bool {
     entry.inserted_at.elapsed() >= UNSAFE_REGISTRY_MAX_AGE
+}
+
+#[test]
+fn folder_preview_deferred_probe_cannot_displace_a_more_recent_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("image.png");
+    let probing = DeferredThumbnailEntry {
+        req_size: 128,
+        req_priority: IOPriority::Prefetch,
+        req_modified: 42,
+        req_generation: 1,
+        req_epoch: 1,
+        inserted_at: Instant::now() - Duration::from_secs(1),
+    };
+    let refresh = DeferredThumbnailEntry {
+        req_size: 512,
+        req_priority: IOPriority::Interactive,
+        req_modified: 0,
+        req_generation: 2,
+        req_epoch: 3,
+        inserted_at: Instant::now(),
+    };
+    defer_unsafe_thumbnail(path.clone(), probing.clone());
+    remove_from_unsafe_registry(&path);
+    assert!(!probing.take_if_current(&path));
+    defer_unsafe_thumbnail(path.clone(), refresh.clone());
+    assert!(!probing.take_if_current(&path));
+    defer_unsafe_thumbnail(path.clone(), probing.clone());
+    defer_unsafe_thumbnail(
+        path.clone(),
+        DeferredThumbnailEntry {
+            req_generation: 2,
+            inserted_at: Instant::now(),
+            ..probing
+        },
+    );
+    assert!(refresh.take_if_current(&path));
+    assert!(!refresh.take_if_current(&path));
+    let queue = PriorityThumbnailQueue::new();
+    refresh.requeue(&queue, path);
+    let (_, generation, size, epoch, priority, modified, ..) = queue.pop().unwrap();
+    assert_eq!((generation, size, epoch), (2, 512, 3));
+    assert_eq!((priority, modified), (IOPriority::Interactive, 0));
 }

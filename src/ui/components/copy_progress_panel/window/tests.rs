@@ -14,6 +14,7 @@ mod keyboard;
 mod layers;
 mod placement;
 mod presentation;
+mod settings;
 mod transitions;
 
 struct Text {

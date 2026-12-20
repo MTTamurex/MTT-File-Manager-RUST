@@ -1,4 +1,5 @@
 use crate::app::navigation_state::ThemeMode;
+use crate::app::operations::preferences::PREFERENCES_FLUSH_INTERVAL;
 use crate::app::ImageViewerApp;
 use crate::infrastructure::windows::window_subclass::{
     is_in_size_move, layout_phase, WindowLayoutPhase,
@@ -9,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const FILE_OP_REPAINT_INTERVAL: Duration = Duration::from_millis(100);
-const PREFERENCES_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 const CLIPBOARD_CLEANUP_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 // Volume arrival/removal has an immediate WM_DEVICECHANGE path. Keep polling
 // only as a low-frequency fallback for missed notifications and network mounts.
@@ -125,7 +125,7 @@ impl ImageViewerApp {
                 .pending_clipboard_cleanup_sequence
                 .is_some(),
             preferences_save_elapsed: self
-                .preferences_dirty
+                .preferences_pending()
                 .then(|| self.preferences_last_save.elapsed()),
             drive_bitmask_check_elapsed: self
                 .was_focused
@@ -271,6 +271,7 @@ impl ImageViewerApp {
 
 impl eframe::App for ImageViewerApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        crate::ui::components::settings_window::cancel_pending_scroll(ctx, input);
         crate::ui::components::copy_progress_panel::filter_held_keys(ctx, input);
     }
 
@@ -673,8 +674,20 @@ impl eframe::App for ImageViewerApp {
             self.reset_external_drop_state();
         }
 
-        // 6. Layout: Status Bar (Bottom) - lightweight, always render
+        use crate::ui::components::settings_window;
+        let mut settings_input = self
+            .navigation_state
+            .show_settings_window
+            .then(|| settings_window::disable_background(ui));
+
+        // 6. Layout: Status Bar (Bottom) - its button can also open settings.
         app::layers::render_status_bar_layer(self, ui);
+        if self.navigation_state.show_settings_window {
+            settings_input.get_or_insert_with(|| settings_window::disable_background(ui));
+            if self.external_drop_active {
+                self.reset_external_drop_state();
+            }
+        }
 
         // 7. Layout: Tab Bar (Top 1) - lightweight, always render
         app::layers::render_tab_bar_layer(self, ui, frame);
@@ -684,7 +697,7 @@ impl eframe::App for ImageViewerApp {
 
         app::layers::render_quick_access_bar_layer(self, ui);
 
-        // 8b. Layout: Secondary Toolbar (Top 3) - lightweight, always render
+        // 8b. Layout: Command bar
         app::layers::render_secondary_toolbar_layer(self, ui);
 
         // Include copy/cut shortcuts and toolbar actions in this frame's feedback.
@@ -693,11 +706,8 @@ impl eframe::App for ImageViewerApp {
         }
 
         // 8c. Settings backdrop (rendered BEFORE panels to block their input)
-        let settings_close_from_backdrop = if self.navigation_state.show_settings_window {
-            crate::ui::components::settings_window::render_settings_backdrop(ctx)
-        } else {
-            false
-        };
+        let settings_close_from_backdrop =
+            settings_input.is_some() && settings_window::render_settings_backdrop(ctx);
 
         diagnostic_frame.checkpoint("frame_toolbars_and_input");
         // 9. Layout: Main Panels (Sidebar, Preview, Central)
@@ -725,17 +735,11 @@ impl eframe::App for ImageViewerApp {
         // 12. Settings window
         self.sync_indexing_settings_status_tracking();
         self.sync_folder_size_availability();
-        if self.navigation_state.show_settings_window {
-            let output = crate::ui::components::settings_window::render_settings_window(
-                ctx,
-                self,
-                settings_close_from_backdrop,
-            );
+        if let Some(input) = settings_input {
+            input.restore(ctx);
+            let output =
+                settings_window::render_settings_window(ctx, self, settings_close_from_backdrop);
             self.navigation_state.show_settings_window = output.keep_open;
-            if !output.keep_open {
-                self.shortcut_editor.clear();
-                crate::ui::fonts::selection::cancel_preview(ctx);
-            }
             if output.theme_changed {
                 self.system_theme_dark = self.theme_mode.resolve_dark();
                 self.last_system_theme_poll = std::time::Instant::now();
@@ -786,6 +790,11 @@ impl eframe::App for ImageViewerApp {
             }
             if output.open_diagnostic_folder {
                 self.open_diagnostic_log_folder();
+            }
+            if !self.navigation_state.show_settings_window {
+                settings_window::finish_input(ctx);
+                self.shortcut_editor.clear();
+                crate::ui::fonts::selection::cancel_preview(ctx);
             }
             if let Some(enable) = output.default_file_manager_action {
                 self.start_default_file_manager_action(enable);

@@ -6,6 +6,9 @@ pub(crate) struct FolderPreviewSnapshot {
     pub height: u32,
     pub created_at: i64,
     pub fingerprint: Option<String>,
+    pub cover_hash: Option<[u8; 32]>,
+    /// Recovered from SQLite only when the caller didn't supply a cover.
+    pub stored_cover: Option<std::path::PathBuf>,
 }
 
 impl FolderPreviewSnapshot {

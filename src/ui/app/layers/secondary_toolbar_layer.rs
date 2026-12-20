@@ -1,3 +1,4 @@
+use crate::app::explorer_preferences::ExplorerPreferences;
 use crate::app::operations::folder_lock_ops::is_lockable_view_path;
 use crate::app::ImageViewerApp;
 use crate::domain::folder_lock::FolderLockScope;
@@ -21,7 +22,23 @@ fn menu_popup_style(style: &mut egui::Style) {
     scroll.floating_allocated_width = scroll.bar_width + 4.0;
 }
 
+fn command_bar_panel(ui: &mut egui::Ui, prefs: &ExplorerPreferences) -> Option<egui::Panel> {
+    if prefs.hide_command_bar {
+        // Match the child UI allocated by Panel::show so subsequent widgets keep their IDs.
+        ui.skip_ahead_auto_ids(1);
+        return None;
+    }
+    Some(
+        egui::Panel::top("secondary_nav_bar")
+            .show_separator_line(false)
+            .exact_size(46.0),
+    )
+}
+
 pub(crate) fn render_secondary_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui::Ui) {
+    let Some(panel) = command_bar_panel(root_ui, &app.explorer_preferences) else {
+        return;
+    };
     let dark_mode = root_ui.visuals().dark_mode;
     let separator_color = if dark_mode {
         theme::palette::border(root_ui.ctx(), egui::Color32::from_rgb(80, 80, 80))
@@ -29,9 +46,7 @@ pub(crate) fn render_secondary_toolbar_layer(app: &mut ImageViewerApp, root_ui: 
         egui::Color32::from_rgb(210, 210, 210)
     };
 
-    egui::Panel::top("secondary_nav_bar")
-        .show_separator_line(false)
-        .exact_size(46.0)
+    panel
         .frame(egui::Frame {
             fill: if dark_mode {
                 theme::palette::surface(root_ui.ctx(), egui::Color32::from_rgb(45, 45, 45))
@@ -251,5 +266,80 @@ fn render_lock_button(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
     if changed {
         app.filter_items();
         app.sort_items();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hiding_and_restoring_the_command_bar_reclaims_only_its_row() {
+        let mut prefs = ExplorerPreferences::default();
+        for (quick_access, scale) in [(false, 1.0), (true, 1.25), (false, 2.0), (true, 2.0)] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(scale);
+            for hidden in [false, true, false] {
+                prefs.hide_command_bar = hidden;
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 520.0) / scale,
+                    )),
+                    ..Default::default()
+                };
+                let _ = ctx.run_ui(input, |ui| {
+                    egui::Panel::bottom("status")
+                        .exact_size(24.0)
+                        .show(ui, |_| {});
+                    egui::Panel::top("tabs").exact_size(36.0).show(ui, |_| {});
+                    egui::Panel::top("address")
+                        .exact_size(46.0)
+                        .show(ui, |_| {});
+                    if quick_access {
+                        egui::Panel::top("quick_access")
+                            .exact_size(34.0)
+                            .show(ui, |_| {});
+                    }
+                    let mut expected = ui.available_rect_before_wrap();
+                    if !hidden {
+                        expected.min.y += 46.0;
+                    }
+                    if let Some(panel) = command_bar_panel(ui, &prefs) {
+                        panel.show(ui, |_| {});
+                    }
+                    assert_eq!(ui.available_rect_before_wrap(), expected);
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn toggling_the_command_bar_keeps_focus_on_the_same_sidebar_row() {
+        let ctx = egui::Context::default();
+        for (frame, hidden) in [false, true, false].into_iter().enumerate() {
+            let prefs = ExplorerPreferences {
+                hide_command_bar: hidden,
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(Default::default(), |ui| {
+                if let Some(panel) = command_bar_panel(ui, &prefs) {
+                    panel.show(ui, |_| {});
+                }
+                egui::Panel::left("sidebar").show(ui, |ui| {
+                    let (_, row) = crate::ui::sidebar::allocate_sidebar_viewport_row(
+                        ui,
+                        200.0,
+                        32.0,
+                        egui::Sense::click(),
+                    );
+                    if frame == 0 {
+                        row.request_focus();
+                    } else {
+                        assert!(row.has_focus(), "hidden: {hidden}");
+                    }
+                });
+            });
+        }
     }
 }

@@ -8,18 +8,18 @@
 mod entry;
 mod header;
 mod metadata;
-mod tags;
 mod thumbnail;
 
 pub(crate) use entry::{cached_media_thumbnail, entry_card, EntryCardInput};
 pub(crate) use metadata::{MetaIcon, MetaRow};
-pub(crate) use tags::resolve as resolve_tags;
+pub(crate) use tag_chips::resolve as resolve_tags;
 pub(crate) use thumbnail::tooltip_thumbnail;
 
 use crate::domain::file_entry::DriveInfo;
 use crate::domain::file_tag::FileTag;
 use crate::infrastructure::windows::format_size;
 use crate::ui::components::settings_ui::SettingsIcon;
+use crate::ui::components::tag_chips;
 use crate::ui::theme;
 use eframe::egui;
 use rust_i18n::t;
@@ -108,7 +108,7 @@ fn body(ui: &mut egui::Ui, card: &HoverCard) {
     }
     if !card.tags.is_empty() {
         separator(ui);
-        tags::render(ui, &card.tags);
+        tag_chips::render(ui, &card.tags);
     }
 }
 

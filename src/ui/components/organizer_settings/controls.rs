@@ -24,7 +24,7 @@ pub(super) fn render_global_toggle(ui: &mut egui::Ui, app: &mut ImageViewerApp) 
                             )
                         })
                         .inner
-                        .clicked()
+                        .changed()
                     },
                     |ui| {
                         if pending {

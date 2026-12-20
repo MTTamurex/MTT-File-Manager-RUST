@@ -1,5 +1,5 @@
 //! Ordered normalized paths: misses and subtree queries never scan all assignments.
-use crate::domain::file_tag::normalize_tag_path_key;
+use crate::domain::file_tag::{normalize_tag_path_key, normalize_tag_path_text};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -47,6 +47,30 @@ impl TagPathIndex {
         paths.get(path).or_else(|| paths.first()).cloned()
     }
 
+    /// SQLite NOCASE folds only ASCII. Unicode aliases share a display entry
+    /// but may have separate assignments that must remain addressable.
+    pub(super) fn storage_alias(&self, path: &Path) -> Option<&PathBuf> {
+        let paths = self.paths.get(&normalize_tag_path_key(path))?;
+        paths.get(path).or_else(|| {
+            let text = normalize_tag_path_text(path.to_str()?);
+            paths.iter().find(|alias| {
+                alias
+                    .to_str()
+                    .is_some_and(|other| normalize_tag_path_text(other).eq_ignore_ascii_case(&text))
+            })
+        })
+    }
+
+    pub(super) fn descendants(
+        &self,
+        root_key: &str,
+    ) -> impl Iterator<Item = (&String, &BTreeSet<PathBuf>)> {
+        let prefix = format!("{}\\", root_key.trim_end_matches('\\'));
+        self.paths
+            .range(prefix.clone()..)
+            .take_while(move |(key, _)| key.starts_with(&prefix))
+    }
+
     pub fn under_roots(&self, roots: &[PathBuf]) -> Vec<PathBuf> {
         let mut found = FxHashSet::default();
         for root in roots {
@@ -54,11 +78,7 @@ impl TagPathIndex {
             if let Some(paths) = self.paths.get(&key) {
                 found.extend(paths.iter().cloned());
             }
-            let prefix = format!("{}\\", key.trim_end_matches('\\'));
-            for (key, paths) in self.paths.range(prefix.clone()..) {
-                if !key.starts_with(&prefix) {
-                    break;
-                }
+            for (_, paths) in self.descendants(&key) {
                 found.extend(paths.iter().cloned());
             }
         }

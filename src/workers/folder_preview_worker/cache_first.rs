@@ -26,23 +26,32 @@ fn cached_result(
         )
     }) {
         result.cache_source = Some(cached.source);
-        result.rgba_data = cached.pixels;
-        result.width = cached.width;
-        result.height = cached.height;
+        result.image = Some(cached.image);
     } else {
-        let snapshot = disk_cache.get_folder_preview_snapshot(&request.path, bucket, appearance)?;
+        let snapshot = disk_cache.get_folder_preview_snapshot(
+            &request.path,
+            bucket,
+            appearance,
+            request.cover_path.as_deref(),
+        )?;
+        // Identify these pixels without turning a stored path into an
+        // instruction to read it. The validator still discovers the cover.
+        if result.cover_path.is_none() {
+            result.cover_path = snapshot.stored_cover;
+        }
         result.cache_source = snapshot.fingerprint.map(|fingerprint| {
             FolderPreviewSource::from_cached_fingerprint(
                 &request.path,
-                request.cover_path.as_deref(),
+                result.cover_path.as_deref(),
                 fingerprint,
+                snapshot.cover_hash,
             )
         });
-        let mut pixels = snapshot.pixels;
-        crate::domain::thumbnail::premultiply_rgba_in_place(&mut pixels);
-        result.rgba_data = Arc::new(pixels);
-        result.width = snapshot.width;
-        result.height = snapshot.height;
+        result.image = Some(FolderPreviewData::prepare_image(
+            &snapshot.pixels,
+            snapshot.width,
+            snapshot.height,
+        )?);
     }
     result.validation_pending = true;
     request.validation_source = result.cache_source.clone();
@@ -77,10 +86,7 @@ pub fn spawn_folder_preview_cache_worker(
                 if let Err(error) = slow_requests.try_send(request) {
                     let request = error.into_inner();
                     let mut completion = request.empty_result(appearance);
-                    completion.replace_existing =
-                        request.mode == FolderPreviewRequestMode::ValidateCached;
-                    completion.retry_after_source_change =
-                        request.mode == FolderPreviewRequestMode::ValidateCached;
+                    completion.retry_after_source_change = completion.replaces_texture();
                     if results.send(completion).is_err() {
                         break;
                     }

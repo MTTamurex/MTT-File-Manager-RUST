@@ -212,9 +212,9 @@ fn spawn_consistency_probe_worker_with_priority(
                         .iter()
                         .filter_map(|(folder_path, current_cover)| {
                             let discovered_cover =
-                                crate::infrastructure::windows::find_folder_preview_item(
+                                crate::infrastructure::windows::try_find_folder_preview_item(
                                     folder_path,
-                                );
+                                ).ok()?;
                             if discovered_cover != *current_cover {
                                 Some(folder_path.clone())
                             } else {

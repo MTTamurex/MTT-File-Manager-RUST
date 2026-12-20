@@ -2,6 +2,7 @@ use super::probe_paths::{is_filesystem_probe_target, next_filesystem_probe_resul
 use crate::app::init_workers::consistency_probe_worker::{
     ConsistencyProbeMode, ConsistencyProbeRequest, ConsistencyProbeResult,
 };
+use crate::app::init_workers::CoverScan;
 use crate::app::state::ImageViewerApp;
 use crate::domain::file_entry::FileEntry;
 use std::collections::hash_map::DefaultHasher;
@@ -291,12 +292,7 @@ impl ImageViewerApp {
         let timestamp_targets = self.folder_timestamp_targets();
         self.queue_folder_timestamp_changes(&changed_dates, &timestamp_targets);
 
-        for folder_path in &result.changed_folder_covers {
-            let folder_path = folder_path.to_path_buf();
-            self.invalidate_folder_size_cache(&folder_path);
-            self.cache_manager.invalidate_folder_preview(&folder_path);
-            self.scanned_folders.pop(&folder_path);
-        }
+        self.refresh_probed_folder_covers(result.changed_folder_covers);
 
         for folder_path in &result.changed_folder_contents {
             self.invalidate_directory_listing_caches(folder_path);
@@ -327,6 +323,19 @@ impl ImageViewerApp {
             app.reload_folder_for_inactive();
         });
         self.ui_ctx.request_repaint();
+    }
+
+    fn refresh_probed_folder_covers(&mut self, folders: Vec<PathBuf>) {
+        // The probe found a different first media file. An ordinary lookup
+        // would accept the previous hint as long as that file still exists.
+        for folder in folders.into_iter().collect::<HashSet<_>>() {
+            self.invalidate_folder_size_cache(&folder);
+            if self.cache_manager.has_folder_preview(&folder) {
+                self.suppress_next_folder_preview_invalidation
+                    .insert(folder.clone());
+            }
+            let _ = self.cover_worker_sender.send(folder, CoverScan::Discover);
+        }
     }
 
     /// Verifies that the current folder still exists using the consistency
@@ -563,18 +572,7 @@ impl ImageViewerApp {
                     result.changed_folder_covers.len(),
                     result.path.file_name().unwrap_or_default()
                 );
-                let changed_set: HashSet<PathBuf> =
-                    result.changed_folder_covers.into_iter().collect();
-                for folder_path in &changed_set {
-                    // On non-NTFS fallback paths, cover changes can be the only
-                    // signal that a subfolder's contents changed. Invalidate the
-                    // folder-size caches alongside the cover so list rows and the
-                    // details panel both re-read the updated size.
-                    self.invalidate_folder_size_cache(folder_path);
-                    pending_disk_cache_invalidations.push(folder_path.clone());
-                    self.schedule_folder_cover_refresh(folder_path);
-                }
-                self.pending_items_rebuild = true;
+                self.refresh_probed_folder_covers(result.changed_folder_covers);
             }
 
             if !result.changed_folder_contents.is_empty() {

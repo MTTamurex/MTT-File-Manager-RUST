@@ -21,9 +21,12 @@ mod folder_previews;
 pub use folder_previews::{FolderPreviewPixels, FolderPreviewSource};
 #[cfg(test)]
 mod compatibility_tests;
+mod cover_changes;
+pub(crate) use cover_changes::ThumbnailExtraction;
 mod gc;
 mod sizes;
 mod thumbnail_freshness;
+pub(crate) use thumbnail_freshness::ThumbnailSource;
 mod thumbnails_repo;
 mod write_gate;
 pub(crate) use write_gate::is_busy_write_error;
@@ -104,6 +107,7 @@ pub struct ThumbnailDiskCache {
     on_primary_path: bool,
     /// On-disk file the writer uses (primary or temp fallback); None in memory.
     active_db_path: Option<PathBuf>,
+    cover_changes: Mutex<cover_changes::CoverChanges>,
 }
 
 impl ThumbnailDiskCache {
@@ -246,6 +250,7 @@ impl ThumbnailDiskCache {
             cache_dir,
             on_primary_path,
             active_db_path,
+            cover_changes: Default::default(),
         })
     }
 
@@ -272,6 +277,7 @@ impl ThumbnailDiskCache {
             cache_dir,
             on_primary_path: false,
             active_db_path: None,
+            cover_changes: Default::default(),
         })
     }
 
@@ -383,6 +389,11 @@ impl ThumbnailDiskCache {
             [],
         );
         let _ = conn.execute("ALTER TABLE thumbnails ADD COLUMN modified_nanos TEXT", []);
+        let _ = conn.execute("ALTER TABLE thumbnails ADD COLUMN source_size INTEGER", []);
+        let _ = conn.execute(
+            "ALTER TABLE thumbnails ADD COLUMN source_created_nanos TEXT",
+            [],
+        );
 
         Self::cleanup_oversized_thumbnails_once(conn, cache_dir);
 

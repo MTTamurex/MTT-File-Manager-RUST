@@ -81,6 +81,127 @@ fn indexing_has_its_own_settings_navigation_entry() {
 }
 
 #[test]
+fn opening_settings_blocks_the_focused_command_or_file_immediately() {
+    for hidden in [false, true] {
+        let ctx = egui::Context::default();
+        background_control(&ctx, hidden, false, vec![]).request_focus();
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let response = background_control(&ctx, hidden, true, vec![enter]);
+        assert!(!response.clicked(), "hidden: {hidden}");
+        assert!(!response.has_focus());
+    }
+}
+
+#[test]
+fn settings_block_accessible_clicks_on_commands_and_files_until_closed() {
+    for hidden in [false, true] {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let control = background_control(&ctx, hidden, false, vec![]);
+        let click = egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: control.id.accesskit_id(),
+            data: None,
+        });
+        background_control(&ctx, hidden, true, vec![]);
+        let covered = background_control(&ctx, hidden, true, vec![click.clone()]);
+        assert!(!covered.clicked(), "hidden: {hidden}");
+        assert!(!covered.enabled());
+        background_control(&ctx, hidden, false, vec![]);
+        assert!(background_control(&ctx, hidden, false, vec![click]).clicked());
+    }
+}
+
+fn background_control(
+    ctx: &egui::Context,
+    hidden: bool,
+    settings_open: bool,
+    events: Vec<egui::Event>,
+) -> egui::Response {
+    let mut control = None;
+    let input = egui::RawInput {
+        events,
+        ..Default::default()
+    };
+    let _ = ctx.run_ui(input, |ui| {
+        let opacity = ui.opacity();
+        let pending = settings_open.then(|| disable_background(ui));
+        assert_eq!(ui.opacity(), opacity);
+        if !hidden {
+            egui::Panel::top("secondary_nav_bar").show(ui, |ui| {
+                control = Some(ui.button("Command"));
+            });
+        }
+        if settings_open {
+            assert!(!render_settings_backdrop(ui.ctx()));
+        }
+        if hidden {
+            control = Some(ui.button("File"));
+        }
+        if let Some(input) = pending {
+            input.restore(ui.ctx());
+        }
+    });
+    control.unwrap()
+}
+
+#[test]
+fn tab_and_space_reach_the_settings_switch_without_triggering_background_actions() {
+    use crate::ui::components::settings_ui::toggle_switch;
+
+    for initially_hidden in [false, true] {
+        let ctx = egui::Context::default();
+        let mut hidden = initially_hidden;
+        let mut editor = ShortcutEditorState::default();
+        for key in [
+            None,
+            None,
+            Some(egui::Key::Tab),
+            Some(egui::Key::Space),
+            Some(egui::Key::Escape),
+        ] {
+            let mut input = egui::RawInput::default();
+            if let Some(key) = key {
+                input.events.push(egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let _ = ctx.run_ui(input, |ui| {
+                let pending = disable_background(ui);
+                if !hidden {
+                    assert!(!ui.button("Command").clicked());
+                }
+                assert!(!render_settings_backdrop(ui.ctx()));
+                assert!(!ui.button("File").clicked());
+                pending.restore(ui.ctx());
+                assert_eq!(
+                    settings_escape_closes_window(ui.ctx(), &mut editor),
+                    key == Some(egui::Key::Escape)
+                );
+                egui::Area::new(egui::Id::new("settings_controls"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(egui::pos2(80.0, 80.0))
+                    .show(ui.ctx(), |ui| {
+                        toggle_switch(ui, &mut hidden, "Hide command bar");
+                    });
+            });
+        }
+        assert_eq!(hidden, !initially_hidden);
+    }
+}
+
+#[test]
 fn escape_cancels_capture_before_closing_settings_and_ignores_repeats() {
     let ctx = egui::Context::default();
     let mut editor = ShortcutEditorState::default();
@@ -155,6 +276,7 @@ fn escape_dismisses_a_creation_modal_without_closing_settings() {
                 ..Default::default()
             },
             |ui| {
+                assert!(!render_settings_backdrop(ui.ctx()));
                 assert!(!settings_escape_closes_window(ui.ctx(), &mut editor));
                 let modal = egui::Modal::new(egui::Id::new("test_creation")).show(ui.ctx(), |ui| {
                     ui.label("Create item");

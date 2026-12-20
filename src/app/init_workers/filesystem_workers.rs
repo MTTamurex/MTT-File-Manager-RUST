@@ -26,27 +26,33 @@ pub struct CacheInvalidationEntry {
 fn merge_cache_invalidation_entries(
     entries: Vec<CacheInvalidationEntry>,
 ) -> Vec<CacheInvalidationEntry> {
-    let mut merged = Vec::<CacheInvalidationEntry>::with_capacity(entries.len());
+    let mut merged = Vec::<Option<CacheInvalidationEntry>>::with_capacity(entries.len());
     let mut indexes = std::collections::HashMap::<PathBuf, usize>::with_capacity(entries.len());
 
-    for entry in entries {
-        if let Some(&index) = indexes.get(&entry.path) {
-            let current = &mut merged[index];
-            current.force |= entry.force;
-            current.preserve_folder_cover_metadata &= entry.preserve_folder_cover_metadata;
-            // Generic watcher invalidations must not erase a queued rename.
-            // A later rename replaces the destination; a forced invalidation
-            // represents an explicit delete/refresh and cancels it.
-            if entry.rename_to.is_some() || entry.force {
-                current.rename_to = entry.rename_to;
-            }
-        } else {
-            indexes.insert(entry.path.clone(), merged.len());
-            merged.push(entry);
+    for mut entry in entries {
+        // After a rename, another operation on the destination refers to
+        // its new occupant. It cannot merge into an earlier operation.
+        if let Some(destination) = &entry.rename_to {
+            indexes.remove(destination);
         }
+        if let Some(&index) = indexes.get(&entry.path) {
+            let current = merged[index].as_mut().expect("indexed invalidation");
+            if !entry.force && entry.rename_to.is_none() {
+                // A watcher event must neither erase nor reorder a queued rename.
+                current.preserve_folder_cover_metadata &= entry.preserve_folder_cover_metadata;
+                continue;
+            }
+            // Keep the latest explicit operation at its actual position. A
+            // different source may have replaced the same cover in between.
+            entry.force |= current.force;
+            entry.preserve_folder_cover_metadata &= current.preserve_folder_cover_metadata;
+            merged[index] = None;
+        }
+        indexes.insert(entry.path.clone(), merged.len());
+        merged.push(Some(entry));
     }
 
-    merged
+    merged.into_iter().flatten().collect()
 }
 
 fn should_skip_exists_guard(path: &std::path::Path) -> bool {
@@ -125,6 +131,7 @@ fn query_cloud_sync_folder_size_with_timeout(
 pub(in crate::app) fn spawn_disk_cache_invalidation_worker(
     disk_cache: Arc<ThumbnailDiskCache>,
     app_state_db: Arc<AppStateDb>,
+    ctx: egui::Context,
 ) -> mpsc::Sender<Vec<CacheInvalidationEntry>> {
     let (disk_cache_invalidation_tx, disk_cache_invalidation_rx) =
         mpsc::channel::<Vec<CacheInvalidationEntry>>();
@@ -147,6 +154,9 @@ pub(in crate::app) fn spawn_disk_cache_invalidation_worker(
                         // so thumbnails survive rename without re-extraction.
                         disk_cache_for_invalidation
                             .rename_cache_entry(&entry.path, &new_path);
+                        if disk_cache_for_invalidation.has_changed_covers() {
+                            ctx.request_repaint();
+                        }
                     } else if entry.force {
                         // App-initiated delete/refresh: unconditionally remove
                         // all cache rows. The Shell may not have finished yet,
@@ -249,8 +259,12 @@ pub(in crate::app) fn spawn_folder_preview_workers(
         use crate::workers::folder_preview_worker::{
             spawn_folder_preview_cache_worker, spawn_folder_preview_worker,
         };
-        // Cache hits never share workers with filesystem validation/composition.
-        for _ in 0..2 {
+        // Cache hits now prepare the upload pixels too. Match the file
+        // thumbnail decode limit (up to four), without adding source I/O.
+        let cpu_count = crate::workers::thumbnail::available_cpu_count();
+        let worker_count =
+            crate::workers::thumbnail::compute_thumbnail_worker_count(cpu_count).max(2);
+        for _ in 0..worker_count {
             spawn_folder_preview_cache_worker(
                 folder_preview_rx.clone(),
                 source_tx.clone(),
@@ -264,9 +278,6 @@ pub(in crate::app) fn spawn_folder_preview_workers(
         // mirrors the thumbnail workers but never below 2, so compose work stays
         // concurrent while keeping the committed stack footprint low (each OS
         // thread commits ~1 MB by default).
-        let cpu_count = crate::workers::thumbnail::available_cpu_count();
-        let worker_count =
-            crate::workers::thumbnail::compute_thumbnail_worker_count(cpu_count).max(2);
         log::info!(
             "[FolderPreview] worker_count={} cpu_count={}",
             worker_count,
@@ -936,6 +947,45 @@ mod tests {
         assert_eq!(merged.len(), 1);
         assert!(merged[0].force);
         assert!(!merged[0].preserve_folder_cover_metadata);
+    }
+
+    #[test]
+    fn folder_preview_cache_invalidation_keeps_renames_ordered_when_names_are_reused() {
+        let entries = vec![
+            invalidation("a.png", false, true, Some("b.png")),
+            invalidation("replacement.png", false, true, Some("a.png")),
+            invalidation("a.png", false, true, Some("cover.png")),
+        ];
+        let merged = merge_cache_invalidation_entries(entries);
+        let moves: Vec<_> = merged
+            .iter()
+            .map(|entry| (entry.path.as_path(), entry.rename_to.as_deref()))
+            .collect();
+        use std::path::Path;
+        assert_eq!(
+            moves,
+            [
+                (Path::new("a.png"), Some(Path::new("b.png"))),
+                (Path::new("replacement.png"), Some(Path::new("a.png"))),
+                (Path::new("a.png"), Some(Path::new("cover.png"))),
+            ]
+        );
+    }
+
+    #[test]
+    fn folder_preview_watcher_invalidation_cannot_reorder_replacements_of_one_cover() {
+        let merged = merge_cache_invalidation_entries(vec![
+            invalidation("last.png", false, true, None),
+            invalidation("first.png", false, true, Some("cover.png")),
+            invalidation("last.png", false, true, Some("cover.png")),
+            invalidation("first.png", false, true, None),
+        ]);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].path, PathBuf::from("first.png"));
+        assert_eq!(merged[1].path, PathBuf::from("last.png"));
+        assert!(merged
+            .iter()
+            .all(|entry| entry.rename_to.as_deref() == Some(std::path::Path::new("cover.png"))));
     }
 
     #[test]

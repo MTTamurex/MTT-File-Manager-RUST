@@ -1,12 +1,15 @@
 use super::{address_popup::Rows, ToolbarAction};
-use crate::app::address_suggestions::{AddressSuggestions, SuggestionSource};
+use crate::app::address_suggestions::{AddressSuggestions, EditOrigin, SuggestionSource};
+use crate::app::shortcuts::{ShortcutAction, ShortcutBindings};
 use crate::ui::theme;
 use eframe::egui;
 use rust_i18n::t;
 
+mod editor;
 mod keyboard;
 
 pub struct AddressBar<'a> {
+    pub owner: egui::Id,
     pub input: &'a mut String,
     pub editing: bool,
     pub show_history: &'a mut bool,
@@ -17,25 +20,55 @@ pub struct AddressBar<'a> {
 }
 
 impl AddressBar<'_> {
+    /// Transfer focus before the search field can process a simultaneous paste.
+    pub(super) fn prepare_focus(
+        &mut self,
+        ui: &egui::Ui,
+        id: egui::Id,
+        shortcuts: &ShortcutBindings,
+    ) {
+        if ui.memory(|m| m.has_focus(id))
+            && shortcuts.consume_pressed(ShortcutAction::FocusAddressBar, ui.ctx())
+        {
+            *self.focus_request = true;
+            *self.show_history = false;
+        }
+        if *self.focus_request {
+            ui.memory_mut(|m| m.request_focus(id));
+        }
+    }
+
     pub(super) fn render(
         &mut self,
         ui: &mut egui::Ui,
         bar: egui::Rect,
         current: &str,
+        id: egui::Id,
     ) -> Option<ToolbarAction> {
-        let id = ui.make_persistent_id("address_edit");
         let activating = std::mem::take(self.focus_request);
-        if activating {
-            *self.suggestions = Default::default();
-        }
+        let was_choosing = !activating && self.suggestions.has_choice_for(self.input);
+        let mut history = self.prepare_editor(ui.ctx(), id, current, activating);
+        let popup_pressed =
+            self.suggestions.popup_pressed || super::address_popup::pressed(ui.ctx());
+        let previous_selection = self.suggestions.selection_before_refresh();
+        let was_suggesting = self.suggestions.is_suggesting();
         let loaded = self
             .suggestions
             .poll(ui.ctx(), self.input, current, self.source);
         if loaded && self.suggestions.len() > 0 {
             *self.show_history = false;
         }
-        let keys = self.take_completion_keys(ui, id);
-        self.apply_keys(ui, id, keys.before_edit);
+        let keys = self.take_completion_keys(ui, id, popup_pressed);
+        history.feed(ui.ctx());
+        let before = self.apply_keys(ui, id, &mut history, keys.before_edit);
+        // Undo can start another read. A later caret move must also cancel
+        // a Tab queued against that restored prefix in this same pass.
+        if keys.cancel_pending {
+            self.suggestions.pending_keys.clear();
+        }
+        // TextEdit releases focus on Enter. Only an editor that owned the
+        // keyboard before that release can confirm the address.
+        let had_focus = ui.memory(|memory| memory.has_focus(id));
         let (text_rect, close_rect) = edit_rects(
             bar,
             *self.show_history && !self.recent_paths.is_empty(),
@@ -53,7 +86,11 @@ impl AddressBar<'_> {
         let menu = crate::ui::components::inline_rename::add_text_context_menu(
             ui, &response, self.input, false,
         );
-        let changed = response.changed() || menu.text_changed;
+        // TextEdit reports a deletion even at the end of the buffer. Pasting
+        // the same spelling over a selection is still an explicit replacement.
+        let changed = menu.text_changed
+            || (response.changed()
+                && (keys.inserted_text || !self.suggestions.tracks_input(self.input)));
         if changed {
             if self
                 .suggestions
@@ -61,96 +98,135 @@ impl AddressBar<'_> {
             {
                 *self.show_history = false;
             }
-        } else if response.clicked() && self.suggestions.len() == 0 && !self.recent_paths.is_empty()
+        } else if response.clicked()
+            && !self.suggestions.is_suggesting()
+            && !self.recent_paths.is_empty()
         {
             *self.show_history = true;
         }
-        self.apply_keys(ui, id, keys.after_edit);
+        self.record_edit(ui.ctx(), id, &mut history, changed);
+        let after = self.apply_keys(ui, id, &mut history, keys.after_edit);
+        ui.data_mut(|data| data.insert_temp(id, history));
+        let restored = after.or(before.filter(|_| !changed));
+        let changed = changed || restored.is_some();
         if !keys.deferred.is_empty() {
             self.suggestions.deferred_input = keys.deferred;
             ui.ctx().request_repaint();
         }
-        let moved = (keys.moved || loaded) && self.suggestions.selected.is_some();
+        let moved = keys.moved || self.suggestions.selected != previous_selection;
+        // The press belongs to the popup until release, even if typing or
+        // Escape removes the last match in the meantime.
+        let (down, released) = ui.input(|i| (i.pointer.any_down(), i.pointer.any_released()));
+        self.suggestions.popup_pressed = popup_pressed && down;
 
-        if activating {
-            response.request_focus();
-            set_cursor(ui.ctx(), id, self.input, true);
-        }
-        if let Some(rect) = close_rect {
-            if render_centered_clear_button(
+        let close_clicked = close_rect.is_some_and(|rect| {
+            render_centered_clear_button(
                 ui,
                 rect,
                 "close_address_history",
                 &t!("toolbar.close_history"),
             )
             .clicked()
-            {
-                *self.show_history = false;
-                response.request_focus();
-                return None;
-            }
-        }
+        });
         if menu.menu_active {
             return None;
         }
 
-        if response.has_focus() || response.lost_focus() {
-            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-                if self.suggestions.len() > 0 {
-                    *self.suggestions = Default::default();
-                    response.request_focus();
-                    return None;
-                }
+        let owns_keys = had_focus || response.has_focus();
+        if owns_keys {
+            keyboard::consume_cursor_keys(ui);
+        }
+        let escape =
+            owns_keys && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let enter =
+            owns_keys && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        // A click only wins if its release preceded the key and the row
+        // still represents the destination that was pressed.
+        if (!enter && !escape) || keys.released_before_finish {
+            if close_clicked {
+                *self.show_history = false;
+                response.request_focus();
+                return None;
+            }
+            if let Some(action) = self.popup(ui.ctx(), bar, changed || activating, moved) {
+                response.surrender_focus();
+                return Some(action);
+            }
+            // A click on another control already ended this edit. Consume
+            // the later key without overriding the action of that control.
+            if !activating && !popup_pressed && response.clicked_elsewhere() {
+                *self.show_history = false;
                 return Some(ToolbarAction::CancelPathInput);
             }
-            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
-                if let Some(row) = self.suggestions.selected {
-                    return Some(self.open(row));
-                }
-                if let Some(path) = self.suggestions.completed_file.take() {
-                    return Some(ToolbarAction::OpenAddressSuggestion {
-                        path,
-                        is_dir: false,
-                    });
-                }
-                return Some(ToolbarAction::CommitPathInput(self.input.clone()));
-            }
         }
-
-        let rows = if self.suggestions.len() > 0 {
-            Some(Rows::Suggestions(self.suggestions))
-        } else if *self.show_history && !self.recent_paths.is_empty() {
-            Some(Rows::History(self.recent_paths))
-        } else {
-            None
-        };
-        if let Some(rows) = rows {
-            let (popup, clicked) = rows.show(ui.ctx(), bar, changed || loaded || activating, moved);
-            if let Some(index) = clicked {
-                *self.show_history = false;
-                return Some(match rows {
-                    Rows::Suggestions(_) => self.open(index),
-                    Rows::History(paths) => {
-                        ToolbarAction::SelectAddressHistoryPath(paths[index].1.clone())
-                    }
-                });
-            }
-            if ui.input(|i| {
-                i.pointer.press_origin().is_some_and(|p| popup.contains(p))
-                    || (i.pointer.any_released()
-                        && i.pointer.interact_pos().is_some_and(|p| popup.contains(p)))
-            }) {
+        if escape {
+            if was_suggesting || self.suggestions.is_suggesting() {
+                self.suggestions.dismiss();
                 if !response.has_focus() {
                     response.request_focus();
                 }
                 return None;
             }
+            response.surrender_focus();
+            return Some(ToolbarAction::CancelPathInput);
         }
-        if !activating && (response.clicked_elsewhere() || response.lost_focus()) {
+        if enter {
+            if let Some(row) = self.suggestions.selected {
+                return Some(self.open(row));
+            }
+            if let Some(completed) = self.suggestions.completed.take() {
+                return Some(ToolbarAction::OpenAddressSuggestion {
+                    path: completed.path,
+                    is_dir: completed.is_dir,
+                });
+            }
+            // A replacement at the same path can even have a different type.
+            // Let the user see the new state before accepting another Enter.
+            let lost_choice =
+                (was_choosing && !changed) || restored == Some(EditOrigin::Completion);
+            if lost_choice || self.suggestions.awaiting_target() {
+                response.request_focus();
+                return None;
+            }
+            return Some(ToolbarAction::CommitPathInput(self.input.clone()));
+        }
+
+        if popup_pressed && (down || released) {
+            if !response.has_focus() {
+                response.request_focus();
+            }
+            return None;
+        }
+        if !activating && response.lost_focus() {
             *self.show_history = false;
             return Some(ToolbarAction::CancelPathInput);
         }
         None
+    }
+
+    fn popup(
+        &mut self,
+        ctx: &egui::Context,
+        bar: egui::Rect,
+        mut reset_scroll: bool,
+        moved: bool,
+    ) -> Option<ToolbarAction> {
+        let rows = if self.suggestions.len() > 0 {
+            // The first results for a new prefix can arrive several frames
+            // later. Metadata refreshes should leave the scroll position alone.
+            reset_scroll |= std::mem::take(&mut self.suggestions.reset_scroll);
+            Rows::Suggestions(self.suggestions)
+        } else if *self.show_history && !self.recent_paths.is_empty() {
+            Rows::History(self.recent_paths)
+        } else {
+            return None;
+        };
+        let index = rows.show(ctx, bar, reset_scroll, moved)?;
+        *self.show_history = false;
+        Some(match rows {
+            Rows::Suggestions(_) => self.open(index),
+            Rows::History(paths) => ToolbarAction::SelectAddressHistoryPath(paths[index].1.clone()),
+        })
     }
 
     fn open(&self, row: usize) -> ToolbarAction {
@@ -159,18 +235,6 @@ impl AddressBar<'_> {
             is_dir: self.suggestions.get(row).is_dir,
         }
     }
-}
-
-fn set_cursor(ctx: &egui::Context, id: egui::Id, text: &str, select_all: bool) {
-    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
-    let end = egui::text::CCursor::new(text.chars().count());
-    state.cursor.set_char_range(Some(if select_all {
-        egui::text::CCursorRange::two(egui::text::CCursor::new(0), end)
-    } else {
-        egui::text::CCursorRange::one(end)
-    }));
-    state.store(ctx, id);
-    ctx.request_repaint();
 }
 
 pub(super) fn edit_rects(

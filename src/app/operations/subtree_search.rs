@@ -162,7 +162,6 @@ impl ImageViewerApp {
         self.search_query = query.clone();
         self.clear_listing_for_navigation();
         self.total_items = 0;
-        self.stale_items_snapshot = None;
         self.is_loading_folder = true;
         self.folder_load_error = None;
         self.pending_all_items_clear = false;

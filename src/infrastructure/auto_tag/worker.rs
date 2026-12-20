@@ -1,7 +1,8 @@
 use super::{AutoTagCommand, AutoTagContext, AutoTagEvent, AutoTagRuleStatus};
-use crate::domain::auto_tag_rule::{matching_rules, AutoTagRule};
+use crate::domain::auto_tag_rule::{
+    matching_item_rules, matching_rules, ordered_rule_tags, AutoTagRule,
+};
 use crate::domain::file_tag::FileTag;
-use crate::domain::tag_tree::tags_to_assign;
 use crate::infrastructure::removal_aware_watcher::RemovalAwareWatcher;
 use notify::RecursiveMode;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -121,10 +122,11 @@ pub(crate) fn run_auto_tag(
             Some(AutoTagCommand::RulesUpdated {
                 rules: new_rules,
                 defs: new_defs,
+                moved_folders,
             }) => {
                 rules = new_rules;
                 defs_by_id = new_defs.into_iter().map(|tag| (tag.id, tag)).collect();
-                pending.retain(|path, _| !matching_rules(&rules, path).is_empty());
+                scan::update_pending_paths(&mut pending, &rules, &moved_folders);
                 next_health_check = Instant::now();
             }
             Some(AutoTagCommand::ApplyExisting { rule_id }) => {
@@ -415,13 +417,10 @@ fn process_stable_files(
             continue; // vanished while pending; the GC cleans stale rows
         };
         let is_dir = metadata.is_dir();
-        for matched in matching_rules(rules, &path) {
+        for matched in matching_item_rules(rules, &path) {
             // Rules that exclude subfolders tag files only — a folder is
             // never an arrival they cover.
-            if (!matched.include_subfolders && is_dir)
-                || crate::domain::file_tag::normalize_tag_path_key(&path)
-                    == crate::domain::file_tag::normalize_tag_path_key(&matched.folder_path)
-            {
+            if !matched.include_subfolders && is_dir {
                 continue;
             }
             paths_by_tag
@@ -434,7 +433,7 @@ fn process_stable_files(
         if !defs_by_id.contains_key(tag_id) {
             continue;
         }
-        let chain = tags_to_assign(defs_by_id, *tag_id);
+        let chain = ordered_rule_tags(defs_by_id, *tag_id);
         if !context.app_state_db.assign_tags_batch(paths, &chain) {
             log::warn!(
                 "[AUTO-TAG] Failed to assign tag {tag_id} to {} path(s)",

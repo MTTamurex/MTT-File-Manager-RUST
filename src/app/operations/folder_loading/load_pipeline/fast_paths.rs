@@ -177,7 +177,8 @@ pub(super) fn try_handle_fast_paths(
                             }
                             *batch_start = std::time::Instant::now();
                             let end = (offset + *batch_size).min(entries_to_send.len());
-                            let chunk = entries_to_send[offset..end].to_vec();
+                            let mut chunk = entries_to_send[offset..end].to_vec();
+                            super::cached_covers::attach(app_state_db, &mut chunk);
                             let _ = file_entry_sender.send((my_gen, chunk));
                             ctx.request_repaint();
                             batch_tracker.record_batch(batch_start.elapsed(), end - offset);
@@ -209,7 +210,8 @@ pub(super) fn try_handle_fast_paths(
                         }
                         *batch_start = std::time::Instant::now();
                         let end = (offset + *batch_size).min(entries_to_send.len());
-                        let chunk = entries_to_send[offset..end].to_vec();
+                        let mut chunk = entries_to_send[offset..end].to_vec();
+                        super::cached_covers::attach(app_state_db, &mut chunk);
                         let _ = file_entry_sender.send((my_gen, chunk));
                         ctx.request_repaint();
                         batch_tracker.record_batch(batch_start.elapsed(), end - offset);
@@ -363,24 +365,7 @@ pub(super) fn try_handle_fast_paths(
                             "[FOLDER-LOADING] Using DirectoryIndex (pre-built index) for {:?}",
                             base
                         );
-                        let mut entries = pre_entries;
-
-                        let folders: Vec<PathBuf> = entries
-                            .iter()
-                            .filter(|e| e.is_dir)
-                            .map(|e| e.path.clone())
-                            .collect();
-                        if !folders.is_empty() {
-                            let covers = app_state_db.get_folder_covers(&folders);
-                            for entry in entries.iter_mut() {
-                                if entry.is_dir {
-                                    if let Some(cover) = covers.get(&entry.path) {
-                                        entry.folder_cover = Some(cover.clone());
-                                    }
-                                }
-                            }
-                        }
-
+                        let entries = pre_entries;
                         directory_cache.put(base.clone(), entries.clone());
                         directory_dirty_registry.clear_dirty_if_version(&base, dirty_version);
 
@@ -390,7 +375,8 @@ pub(super) fn try_handle_fast_paths(
                                 return true;
                             }
                             let end = (offset + *batch_size).min(entries.len());
-                            let chunk = entries[offset..end].to_vec();
+                            let mut chunk = entries[offset..end].to_vec();
+                            super::cached_covers::attach(app_state_db, &mut chunk);
                             let _ = file_entry_sender.send((my_gen, chunk));
                             ctx.request_repaint();
                             batch_tracker.record_batch(batch_start.elapsed(), end - offset);
@@ -496,7 +482,8 @@ pub(super) fn try_handle_fast_paths(
                     }
                     *batch_start = std::time::Instant::now();
                     let end = (offset + *batch_size).min(cached_entries.len());
-                    let chunk = cached_entries[offset..end].to_vec();
+                    let mut chunk = cached_entries[offset..end].to_vec();
+                    super::cached_covers::attach(app_state_db, &mut chunk);
                     let _ = file_entry_sender.send((my_gen, chunk));
                     ctx.request_repaint();
                     batch_tracker.record_batch(batch_start.elapsed(), end - offset);

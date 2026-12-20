@@ -102,6 +102,12 @@ pub(super) fn show_with(
     if jobs.is_empty() {
         return WindowOutput::default();
     }
+    // A new decision requests focus even when its window is behind settings.
+    // Leave it pending and restore Cancel for an already visible decision.
+    if crate::ui::components::settings_window::backdrop_visible(ctx) {
+        panel.refocus_decision = panel.revealed_decision.is_some();
+        return WindowOutput::default();
+    }
     let search_layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new(WINDOW_ID));
     // The previous modal layer can clear focus as the same widgets register
     // again in the normal window. Reclaim Cancel once on that transition.

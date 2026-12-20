@@ -68,4 +68,7 @@ pub(super) fn render_settings_sidebar(ui: &mut egui::Ui, active_section: &mut Se
             *active_section = section;
         }
     }
+    if let Some(rect) = super::body_scroll::clipped_focus_target(ui, ui.clip_rect().size()) {
+        ui.scroll_to_rect(rect, None);
+    }
 }

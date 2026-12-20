@@ -13,7 +13,7 @@ mod summary;
 mod window;
 mod work;
 
-pub(crate) use presentation::filter_held_keys;
+pub(crate) use presentation::{filter_held_keys, key_reserved};
 pub(crate) use window::owns_tab;
 #[cfg(test)]
 pub(crate) use window::show as show_for_test;

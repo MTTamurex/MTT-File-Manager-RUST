@@ -17,9 +17,10 @@ pub mod video_preview;
 mod visual;
 
 use crate::domain::file_entry::FileEntry;
+use crate::domain::file_tag::FileTag;
 use crate::infrastructure::windows::MediaMetadata;
 use crate::ui::components::settings_ui::SettingsIcon;
-use crate::ui::components::MediaPreview;
+use crate::ui::components::{tag_chips, MediaPreview};
 use crate::ui::icon_loader::IconLoader;
 use crate::ui::svg_icons::SvgIconManager;
 use eframe::egui;
@@ -34,6 +35,7 @@ pub use actions::{preview_height_limit, PreviewPanelAction};
 pub fn render_preview_panel(
     ui: &mut egui::Ui,
     file: &FileEntry,
+    item_tags: &[&FileTag],
     multi_selection_count: usize,
     multi_selection_size: crate::app::folder_size_state::SelectionSizeSummary,
     selected_thumbnail: Option<&egui::TextureHandle>,
@@ -196,6 +198,10 @@ pub fn render_preview_panel(
     // A media file's size, duration and resolution stay with the preview.
     let summary_pinned = details::render_pinned_summary(ui, &mut blocks, &body, &mut live);
     let mut render_rest = |ui: &mut egui::Ui| {
+        if !item_tags.is_empty() {
+            blocks.start(ui);
+            tag_chips::render(ui, item_tags);
+        }
         let mut action = details::render_body(ui, &mut blocks, &body, &mut live, summary_pinned);
         if crate::app::file_hash::can_hash_file(file) {
             blocks.start(ui);
@@ -253,85 +259,4 @@ fn floating_bar_reserve(scroll: &egui::style::ScrollStyle) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use eframe::egui::style::ScrollStyle;
-
-    #[test]
-    fn pending_ts_paints_the_selected_or_cached_texture_without_metadata() {
-        let ctx = crate::ui::components::settings_ui::context_with_icon_font();
-        let file = FileEntry::from_path("clip.ts".into(), false);
-        let texture = ctx.load_texture(
-            "thumbnail",
-            egui::ColorImage::filled([512, 288], egui::Color32::BLACK),
-            egui::TextureOptions::LINEAR,
-        );
-        let mut icons = IconLoader::new();
-        let mut svg = SvgIconManager::new();
-        let (sender, _receiver) = std::sync::mpsc::channel();
-        for (selected, enabled) in [(false, true), (true, true), (true, false)] {
-            crate::ui::media_previews::remember(&ctx, enabled, true);
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(340.0, 720.0),
-                )),
-                ..Default::default()
-            };
-            let output = ctx.run_ui(input, |ui| {
-                render_preview_panel(
-                    ui,
-                    &file,
-                    1,
-                    Default::default(),
-                    selected.then_some(&texture),
-                    None,
-                    None,
-                    None,
-                    (!selected).then(|| texture.clone()),
-                    true,
-                    None,
-                    false,
-                    false,
-                    false,
-                    &mut lru::LruCache::unbounded(),
-                    &mut Default::default(),
-                    &sender,
-                    None,
-                    false,
-                    false,
-                    &mut icons,
-                    &mut svg,
-                    None,
-                    false,
-                    false,
-                    None,
-                    None,
-                    None,
-                    None,
-                );
-            });
-            let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
-            let painted = primitives.iter().any(|shape| {
-                matches!(&shape.primitive, egui::epaint::Primitive::Mesh(mesh) if mesh.texture_id == texture.id())
-            });
-            assert_eq!(
-                ts_preview::status(&ctx, &file),
-                Some(ts_preview::Status::Loading)
-            );
-            assert_eq!(painted, enabled);
-        }
-    }
-
-    #[test]
-    fn floating_bars_keep_their_full_width_and_gap_free() {
-        let floating = ScrollStyle::floating();
-        assert_eq!(
-            floating_bar_reserve(&floating),
-            floating.bar_inner_margin + floating.bar_width + floating.bar_outer_margin
-        );
-        assert!(floating_bar_reserve(&floating) > floating.bar_width);
-        // Solid bars already take their own space in the layout.
-        assert_eq!(floating_bar_reserve(&ScrollStyle::solid()), 0.0);
-    }
-}
+mod tests;

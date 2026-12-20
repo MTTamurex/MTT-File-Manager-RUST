@@ -159,6 +159,13 @@ impl ImageViewerApp {
                 current = self.tag_definitions.get(&id).and_then(|t| t.parent_id);
             }
         }
+        // A moved branch may now need to follow an ancestor shared with
+        // another rule, even if that rule's target did not move.
+        self.refresh_auto_tag_order(|rule, defs| {
+            tag_tree::ancestor_chain(defs, rule.tag_id)
+                .iter()
+                .any(|id| affected.contains(id))
+        });
         self.invalidate_cached_tag_views_for_tags(&affected);
         self.reload_visible_tag_views();
         self.ui_ctx.request_repaint();

@@ -2,6 +2,7 @@ use crate::app::shortcuts::{ShortcutAction, ShortcutBinding};
 use crate::app::ImageViewerApp;
 use crate::infrastructure::windows::is_virtual_key_down;
 use crate::ui::address_bar;
+use crate::ui::components::copy_progress_panel::key_reserved;
 use crate::workers::idle_warmup::IdleWarmupMessage;
 use eframe::egui;
 
@@ -40,6 +41,11 @@ fn close_current_tab(app: &mut ImageViewerApp, _ctx: &egui::Context) {
     app.close_main_tab(app.tab_manager.active_tab);
 }
 
+// GetAsyncKeyState also sees keys held through the dismissal of a dialog.
+fn action_key_down(ctx: &egui::Context, vk: i32, key: egui::Key) -> bool {
+    is_virtual_key_down(vk) && !key_reserved(ctx, key)
+}
+
 fn handle_paste_shortcut(
     app: &mut ImageViewerApp,
     ctx: &egui::Context,
@@ -54,7 +60,7 @@ fn handle_paste_shortcut(
         }
 
         let ctrl_down = is_virtual_key_down(0x11);
-        let v_down = is_virtual_key_down(0x56);
+        let v_down = action_key_down(ctx, 0x56, egui::Key::V);
 
         if ctrl_down && v_down && !app.paste_key_debounce && !text_input_active {
             app.paste_key_debounce = true;
@@ -85,7 +91,7 @@ fn handle_delete_permanently_shortcut(
         }
 
         let shift_down = is_virtual_key_down(0x10);
-        let del_down = is_virtual_key_down(0x2E);
+        let del_down = action_key_down(ctx, 0x2E, egui::Key::Delete);
 
         if shift_down && del_down && !app.delete_key_debounce && !text_input_active {
             app.delete_key_debounce = true;
@@ -106,14 +112,11 @@ fn handle_delete_permanently_shortcut(
 }
 
 pub fn handle_input(app: &mut ImageViewerApp, ctx: &egui::Context) {
-    if app.command_palette.active {
+    // Settings owns Space and the arrows even when the player polls the
+    // hardware keys directly, before egui processes the focused control.
+    if app.command_palette.active || app.navigation_state.show_settings_window {
         if ctx.input(|input| !input.events.is_empty()) {
-            app.last_user_activity = std::time::Instant::now();
-            app.refresh_working_set_trim_blocker(false);
-            let _ = app
-                .file_operation_state
-                .idle_warmup_sender
-                .send(IdleWarmupMessage::UserActive);
+            record_user_activity(app);
         }
         return;
     }
@@ -208,23 +211,22 @@ pub fn handle_input(app: &mut ImageViewerApp, ctx: &egui::Context) {
             return;
         }
 
-        // While the settings window is open, keep input inside the modal.
-        // Prevents arrow keys/shortcuts from reaching the main file views.
-        if app.navigation_state.show_settings_window {
-            if !user_active {
-                user_active = ctx.input(|i| {
-                    i.pointer.any_pressed() || i.pointer.any_click() || !i.events.is_empty()
-                });
-            }
-
-            if user_active {
-                app.last_user_activity = std::time::Instant::now();
-                app.refresh_working_set_trim_blocker(false);
-                let _ = app
-                    .file_operation_state
-                    .idle_warmup_sender
-                    .send(IdleWarmupMessage::UserActive);
-            }
+        // The editor is rendered later. A paste, Tab or navigation key in this
+        // same frame already belongs to it, even if the file view had focus.
+        if app
+            .shortcuts
+            .consume_pressed(ShortcutAction::FocusAddressBar, ctx)
+        {
+            let display_override =
+                app.virtual_view_display_name_for_path(&app.navigation_state.current_path);
+            app.navigation_state.path_input = address_bar::editable_path(
+                &app.navigation_state.current_path,
+                display_override.as_deref(),
+            );
+            app.is_address_editing = true;
+            app.show_address_history_menu = false;
+            app.address_bar_focus_request = true;
+            record_user_activity(app);
             return;
         }
         let text_input_active = ctx.egui_wants_keyboard_input();
@@ -377,23 +379,7 @@ pub fn handle_input(app: &mut ImageViewerApp, ctx: &egui::Context) {
             user_active = true;
         }
 
-        if app
-            .shortcuts
-            .is_triggered(ShortcutAction::FocusAddressBar, ctx)
-        {
-            let display_override =
-                app.virtual_view_display_name_for_path(&app.navigation_state.current_path);
-            app.navigation_state.path_input = address_bar::editable_path(
-                &app.navigation_state.current_path,
-                display_override.as_deref(),
-            );
-            app.is_address_editing = true;
-            app.show_address_history_menu = false;
-            app.address_bar_focus_request = true;
-            user_active = true;
-        }
-
-        if !text_input_active && !app.navigation_state.show_settings_window && app_has_focus {
+        if !text_input_active && app_has_focus {
             user_active |= super::view_mode_input::handle_view_mode_input(app, ctx);
         }
 
@@ -472,13 +458,17 @@ pub fn handle_input(app: &mut ImageViewerApp, ctx: &egui::Context) {
         user_active = true;
     }
     if user_active {
-        app.last_user_activity = std::time::Instant::now();
-        app.refresh_working_set_trim_blocker(false);
-        let _ = app
-            .file_operation_state
-            .idle_warmup_sender
-            .send(IdleWarmupMessage::UserActive);
+        record_user_activity(app);
     }
+}
+
+fn record_user_activity(app: &mut ImageViewerApp) {
+    app.last_user_activity = std::time::Instant::now();
+    app.refresh_working_set_trim_blocker(false);
+    let _ = app
+        .file_operation_state
+        .idle_warmup_sender
+        .send(IdleWarmupMessage::UserActive);
 }
 
 fn handle_media_hardware_input(app: &mut ImageViewerApp, ctx: &egui::Context) -> bool {
@@ -511,8 +501,8 @@ fn handle_media_hardware_input(app: &mut ImageViewerApp, ctx: &egui::Context) ->
     // VK_CTRL = 0x11, VK_SHIFT = 0x10, VK_U = 0x55, VK_A = 0x41
     let ctrl_down = is_virtual_key_down(0x11);
     let shift_down = is_virtual_key_down(0x10);
-    let u_down = is_virtual_key_down(0x55);
-    let a_down = is_virtual_key_down(0x41);
+    let u_down = action_key_down(ctx, 0x55, egui::Key::U);
+    let a_down = action_key_down(ctx, 0x41, egui::Key::A);
 
     if ctrl_down && shift_down && u_down && preview.is_rtx_supported() {
         match preview.toggle_vsr() {
@@ -540,10 +530,10 @@ fn handle_media_hardware_input(app: &mut ImageViewerApp, ctx: &egui::Context) ->
         };
         preview.show_osd(msg, 2000);
         consumed = true;
-    } else if is_virtual_key_down(0x20) {
+    } else if action_key_down(ctx, 0x20, egui::Key::Space) {
         preview.toggle_play();
         consumed = true;
-    } else if is_virtual_key_down(0x26) {
+    } else if action_key_down(ctx, 0x26, egui::Key::ArrowUp) {
         let vol = preview.get_video_state().map(|s| s.volume).unwrap_or(1.0);
         let new_vol = (vol + 0.05).min(1.0);
         preview.set_volume(new_vol);
@@ -551,7 +541,7 @@ fn handle_media_hardware_input(app: &mut ImageViewerApp, ctx: &egui::Context) ->
         let msg = format!("Volume: {}%", (new_vol * 100.0).round() as i32);
         preview.show_osd(&msg, 2000);
         consumed = true;
-    } else if is_virtual_key_down(0x28) {
+    } else if action_key_down(ctx, 0x28, egui::Key::ArrowDown) {
         let vol = preview.get_video_state().map(|s| s.volume).unwrap_or(1.0);
         let new_vol = (vol - 0.05).max(0.0);
         preview.set_volume(new_vol);
@@ -559,7 +549,7 @@ fn handle_media_hardware_input(app: &mut ImageViewerApp, ctx: &egui::Context) ->
         let msg = format!("Volume: {}%", (new_vol * 100.0).round() as i32);
         preview.show_osd(&msg, 2000);
         consumed = true;
-    } else if is_virtual_key_down(0x27) {
+    } else if action_key_down(ctx, 0x27, egui::Key::ArrowRight) {
         let state = preview.get_video_state();
         let current = state.as_ref().map(|s| s.current_time).unwrap_or(0.0);
         let duration = state.as_ref().map(|s| s.duration).unwrap_or(0.0);
@@ -580,7 +570,7 @@ fn handle_media_hardware_input(app: &mut ImageViewerApp, ctx: &egui::Context) ->
         };
         preview.show_osd(&msg, 2000);
         consumed = true;
-    } else if is_virtual_key_down(0x25) {
+    } else if action_key_down(ctx, 0x25, egui::Key::ArrowLeft) {
         let state = preview.get_video_state();
         let current = state.as_ref().map(|s| s.current_time).unwrap_or(0.0);
         let duration = state.as_ref().map(|s| s.duration).unwrap_or(0.0);

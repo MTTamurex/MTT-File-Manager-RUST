@@ -115,7 +115,10 @@ fn attach_folder_cover(
     covers: Option<&std::collections::HashMap<PathBuf, PathBuf>>,
 ) {
     if entry.is_dir {
-        if let Some(cover) = covers.and_then(|covers| covers.get(&entry.path)) {
+        if let Some(cover) = covers
+            .and_then(|covers| covers.get(&entry.path))
+            .filter(|cover| crate::app::init_workers::can_restore_folder_cover(&entry.path, cover))
+        {
             entry.folder_cover = Some(cover.clone());
         }
     }
@@ -664,6 +667,17 @@ mod tests {
             cache.insert(PathBuf::from(format!("file-{index}")), now);
         }
         assert_eq!(cache.len(), 20);
+    }
+
+    #[test]
+    fn folder_preview_tag_listing_leaves_ambiguous_or_moved_covers_for_discovery() {
+        let mut folder = entry("folder", true);
+        for hint in ["folder/video.TS", "other/image.png"] {
+            let covers =
+                std::collections::HashMap::from([(folder.path.clone(), PathBuf::from(hint))]);
+            attach_folder_cover(&mut folder, Some(&covers));
+            assert!(folder.folder_cover.is_none());
+        }
     }
 
     #[test]

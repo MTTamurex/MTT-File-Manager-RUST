@@ -7,12 +7,15 @@ const BACKDROP_ALPHA: u8 = 72;
 const SIDEBAR_WIDTH: f32 = 220.0;
 const WINDOW_RADIUS: f32 = 10.0;
 
+mod background;
 mod body_scroll;
 mod content_scroll;
 mod geometry;
 mod keyboard;
 mod sidebar;
 mod title_bar;
+pub(crate) use background::{cancel_pending_scroll, disable_background, finish_input};
+#[cfg(test)]
 use keyboard::settings_escape_closes_window;
 use sidebar::render_settings_sidebar;
 use title_bar::render_settings_title_bar;
@@ -38,21 +41,58 @@ pub struct SettingsWindowOutput {
     pub win_e_action: Option<bool>,
 }
 
+fn backdrop_layer() -> egui::LayerId {
+    egui::LayerId::new(
+        egui::Order::Middle,
+        egui::Id::new("settings_window_backdrop"),
+    )
+}
+
+fn dismiss_popup(ctx: &egui::Context) {
+    if !egui::Popup::is_any_open(ctx) {
+        return;
+    }
+    // Popup::close_all would also dismiss menus in other native windows.
+    let window = geometry::window_layer();
+    let layers = ctx.memory(|memory| {
+        memory
+            .layer_ids()
+            .skip_while(|layer| *layer != window)
+            .skip(1)
+            .filter(|layer| layer.order == window.order && memory.areas().is_visible(layer))
+            .map(|layer| layer.id)
+            .collect::<Vec<_>>()
+    });
+    if let Some(id) = layers
+        .into_iter()
+        .find(|&id| egui::Popup::is_id_open(ctx, id))
+    {
+        egui::Popup::close_id(ctx, id);
+    }
+}
+
+pub(super) fn backdrop_visible(ctx: &egui::Context) -> bool {
+    // egui renders the backdrop now but applies its modal focus limit next pass.
+    ctx.memory(|memory| memory.areas().is_visible(&backdrop_layer()))
+}
+
 /// Render the modal backdrop BEFORE panels to block their input.
 /// Returns true if the backdrop was clicked (should close the window).
 pub fn render_settings_backdrop(ctx: &egui::Context) -> bool {
     let screen_rect = ctx.viewport_rect();
     let mut close_from_backdrop = false;
-    egui::Area::new(egui::Id::from("settings_window_backdrop"))
+    let layer = backdrop_layer();
+    ctx.memory_mut(|memory| memory.set_modal_layer(layer));
+    egui::Area::new(layer.id)
         .fixed_pos(screen_rect.min)
-        .order(egui::Order::Middle)
+        .order(layer.order)
         .show(ctx, |ui| {
             ui.set_min_size(screen_rect.size());
             let backdrop_rect = ui.max_rect();
             let backdrop_resp = ui.interact(
                 backdrop_rect,
                 ui.id().with("settings_window_backdrop_interact"),
-                egui::Sense::click(),
+                egui::Sense::CLICK | egui::Sense::DRAG,
             );
             ui.painter().rect_filled(
                 backdrop_rect,
@@ -64,6 +104,22 @@ pub fn render_settings_backdrop(ctx: &egui::Context) -> bool {
             }
         });
     close_from_backdrop
+}
+
+fn show_body<R>(ui: &mut egui::Ui, keep_open: bool, contents: impl FnOnce(&mut egui::Ui) -> R) {
+    geometry::block_content_drag(ui);
+    // egui hit-tests before we trim the event list. Hide a discarded click
+    // while the body and its popups process edits made before dismissal.
+    let pointer = ui.input_mut(|input| {
+        (!keep_open
+            && input.pointer.primary_clicked()
+            && keyboard::primary_release(&input.events).is_none())
+        .then(|| std::mem::take(&mut input.pointer))
+    });
+    body_scroll::show(ui, contents);
+    if let Some(pointer) = pointer {
+        ui.input_mut(|input| input.pointer = pointer);
+    }
 }
 
 pub fn render_settings_window(
@@ -88,11 +144,7 @@ pub fn render_settings_window(
     let mut default_file_manager_action = None;
     let mut win_e_action = None;
 
-    if close_from_backdrop {
-        keep_open = false;
-    }
-
-    if settings_escape_closes_window(ctx, &mut app.shortcut_editor) {
+    if keyboard::dismissal_requested(ctx, &mut app.shortcut_editor, close_from_backdrop) {
         keep_open = false;
     }
 
@@ -127,14 +179,12 @@ pub fn render_settings_window(
                 original_style.visuals.widgets.active.bg_stroke;
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
 
-            render_settings_title_bar(ui, app, dark_mode, &mut keep_open);
+            render_settings_title_bar(ui, &mut app.svg_icon_manager, dark_mode, &mut keep_open);
             let (divider, _) =
                 ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
             ui.painter()
                 .hline(divider.x_range(), divider.center().y, (1.0, colors.card_border));
-            geometry::block_content_drag(ui);
-
-            body_scroll::show(ui, |ui| ui.horizontal_top(|ui| {
+            show_body(ui, keep_open, |ui| ui.horizontal_top(|ui| {
                 let panel_height = ui.available_height();
                 ui.allocate_ui_with_layout(
                     egui::vec2(SIDEBAR_WIDTH, panel_height),

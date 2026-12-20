@@ -1052,6 +1052,7 @@ settings:
   quick_access_position_sidebar: "Sidebar (vertical)"
   quick_access_position_horizontal: "Horizontal bar"
   show_recycle_bin: "Show Recycle Bin in Quick Access"
+  hide_command_bar: "Hide command bar"
   minimize_to_tray: "Minimize to system tray on close"
   allow_multiple_instances: "Allow multiple instances"
   existing_instances_remain_open: "Applies immediately. Instances already open will remain open until you close them."

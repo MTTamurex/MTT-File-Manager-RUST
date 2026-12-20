@@ -23,17 +23,35 @@ impl FolderPreviewValidity {
 pub struct FolderPreviewRequests(HashMap<PathBuf, Weak<AtomicBool>>);
 
 impl FolderPreviewRequests {
+    pub(crate) fn has_live_request(&self, path: &Path) -> bool {
+        self.0
+            .get(path)
+            .is_some_and(|token| token.strong_count() > 0)
+    }
+
     pub fn begin(&mut self, path: &Path) -> FolderPreviewValidity {
         if let Some(token) = self.0.get(path).and_then(Weak::upgrade) {
             return FolderPreviewValidity(token);
         }
+        let token = FolderPreviewValidity::default();
+        self.replace(path, &token);
+        token
+    }
+
+    /// A newly dispatched UI request owns its validation, including when a
+    /// lower-resolution snapshot for the same folder is still being checked.
+    pub(crate) fn replace(&mut self, path: &Path, token: &FolderPreviewValidity) {
         // Only live jobs/results retain strong references; inactive folders do not accumulate.
         if self.0.len() >= 1024 {
             self.0.retain(|_, token| token.strong_count() > 0);
         }
-        let token = FolderPreviewValidity::default();
-        self.0.insert(path.to_path_buf(), Arc::downgrade(&token.0));
-        token
+        if let Some(previous) = self
+            .0
+            .insert(path.to_path_buf(), Arc::downgrade(&token.0))
+            .and_then(|weak| weak.upgrade())
+        {
+            previous.store(false, Ordering::Release);
+        }
     }
 
     pub fn invalidate(&mut self, path: &Path) {
@@ -43,11 +61,19 @@ impl FolderPreviewRequests {
     }
 
     pub fn invalidate_all(&mut self) {
-        for (_, token) in self.0.drain() {
+        self.retain(|_| false);
+    }
+
+    pub(crate) fn retain(&mut self, keep: impl Fn(&Path) -> bool) {
+        self.0.retain(|path, token| {
+            if keep(path) {
+                return token.strong_count() > 0;
+            }
             if let Some(token) = token.upgrade() {
                 token.store(false, Ordering::Release);
             }
-        }
+            false
+        });
     }
 }
 

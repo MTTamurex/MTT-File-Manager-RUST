@@ -344,7 +344,9 @@ fn visible_count_from_range(
     (min_idx <= max_idx).then(|| max_idx.saturating_sub(min_idx).saturating_add(1))
 }
 
-fn visible_items_for_snapshot(snapshot: &crate::app::dual_panel::PanelSnapshot) -> &[FileEntry] {
+pub(crate) fn visible_items_for_snapshot(
+    snapshot: &crate::app::dual_panel::PanelSnapshot,
+) -> &[FileEntry] {
     if snapshot.items_snapshot_compact && snapshot.items.is_empty() {
         snapshot.all_items.as_ref().as_slice()
     } else {
@@ -1604,8 +1606,10 @@ impl ImageViewerApp {
                 .finish_pending_upload(&thumbnail_data.path);
         }
         while let Ok(preview_data) = self.folder_preview_receiver.try_recv() {
-            self.cache_manager
-                .finish_folder_preview_loading(&preview_data.path);
+            if preview_data.validity.is_current() && !preview_data.is_background_validation() {
+                self.cache_manager
+                    .finish_folder_preview_loading(&preview_data.path);
+            }
         }
         self.pending_thumbnails.clear();
         self.cache_manager.pending_upload_set.clear();
@@ -1673,10 +1677,8 @@ impl ImageViewerApp {
         }
 
         self.cache_manager.loading_set.clear();
-        self.cache_manager.folder_preview_loading.clear();
         self.cache_manager.pending_upload_set.clear();
         self.cache_manager.attempted_thumbnail_bucket.clear();
-        self.pending_folder_preview_replace.clear();
         self.suppress_next_folder_preview_invalidation.clear();
         self.pending_thumbnails.clear();
         self.pending_thumbnails.shrink_to_fit();
@@ -1698,6 +1700,7 @@ impl ImageViewerApp {
                     0,
                 )
             } else {
+                self.cache_manager.cancel_folder_preview_jobs();
                 self.cache_manager
                     .retune_texture_cache_capacity(MIN_DYNAMIC_TEXTURE_CACHE_ITEMS);
                 self.cache_manager
@@ -1799,27 +1802,12 @@ impl ImageViewerApp {
             pending_upload_before.saturating_sub(self.cache_manager.pending_upload_set.len());
 
         let folder_loading_before = self.cache_manager.folder_preview_loading.len();
-        self.cache_manager
-            .folder_preview_loading
-            .retain(|path| visible_paths.contains(path));
+        self.retain_folder_preview_jobs(&visible_paths);
         let folder_loading_removed =
             folder_loading_before.saturating_sub(self.cache_manager.folder_preview_loading.len());
 
-        self.pending_folder_preview_replace
-            .retain(|path| visible_paths.contains(path));
-        self.suppress_next_folder_preview_invalidation
-            .retain(|path| visible_paths.contains(path));
         self.thumbnail_request_epochs
             .retain(|path, _| visible_paths.contains(path));
-        #[allow(clippy::filter_map_bool_then)]
-        let scanned_paths_to_remove: Vec<_> = self
-            .scanned_folders
-            .iter()
-            .filter_map(|(path, _)| (!visible_paths.contains(path)).then(|| path.clone()))
-            .collect();
-        for path in scanned_paths_to_remove {
-            self.scanned_folders.pop(&path);
-        }
         self.loading_icons
             .retain(|path| visible_paths.contains(path));
         self.loading_extensions.clear();
@@ -1861,7 +1849,9 @@ impl ImageViewerApp {
         }
     }
 
-    fn inactive_panel_visible_paths_snapshot(&self) -> Option<FxHashSet<std::path::PathBuf>> {
+    pub(super) fn inactive_panel_visible_paths_snapshot(
+        &self,
+    ) -> Option<FxHashSet<std::path::PathBuf>> {
         let snapshot = self.dual_panel_inactive_state.as_ref()?;
         let mut visible_paths = FxHashSet::default();
 
@@ -1919,8 +1909,10 @@ impl ImageViewerApp {
         let mut folder_preview_receiver_drained = 0usize;
         let mut folder_preview_rgba_bytes = 0usize;
         while let Ok(preview_data) = self.folder_preview_receiver.try_recv() {
-            folder_preview_rgba_bytes =
-                folder_preview_rgba_bytes.saturating_add(preview_data.rgba_data.len());
+            if let Some(image) = preview_data.image {
+                folder_preview_rgba_bytes =
+                    folder_preview_rgba_bytes.saturating_add(image.as_raw().len());
+            }
             self.cache_manager
                 .finish_folder_preview_loading(&preview_data.path);
             folder_preview_receiver_drained += 1;
@@ -1933,8 +1925,6 @@ impl ImageViewerApp {
 
         self.thumbnail_request_epochs.clear();
         self.thumbnail_request_epochs.shrink_to_fit();
-        self.pending_folder_preview_replace.clear();
-        self.pending_folder_preview_replace.shrink_to_fit();
         self.suppress_next_folder_preview_invalidation.clear();
         self.suppress_next_folder_preview_invalidation
             .shrink_to_fit();

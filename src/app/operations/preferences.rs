@@ -11,7 +11,7 @@ use crate::app::state::ImageViewerApp;
 use crate::domain::file_entry::{FoldersPosition, ViewMode};
 use crate::domain::special_paths::{is_tag_view_path, is_virtual_path, COMPUTER_VIEW_ID};
 use crate::infrastructure::diagnostic_logger;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 pub(crate) mod writer;
 
@@ -19,9 +19,9 @@ fn view_mode_preference_value(view_mode: ViewMode) -> &'static str {
     view_mode.preference_value()
 }
 
-/// Minimum interval between debounced snapshot submissions.
-const PREFERENCES_FLUSH_INTERVAL_MS: u64 = 1000;
-const FINAL_PREFERENCES_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
+/// Shared by the background wakeup and the preference flush/retry check.
+pub(crate) const PREFERENCES_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
+const FINAL_PREFERENCES_FLUSH_TIMEOUT: Duration = Duration::from_millis(250);
 
 impl ImageViewerApp {
     /// Marks preferences as dirty (deferred write).
@@ -30,40 +30,43 @@ impl ImageViewerApp {
         self.preferences_dirty = true;
     }
 
-    fn discard_stopped_preference_writer(&mut self) {
-        if self
-            .preference_writer
-            .as_ref()
-            .is_some_and(|writer| !writer.is_running())
-        {
-            self.preference_writer = None;
-            // A budget-only update can restart the writer before the next flush.
-            // The stopped worker may still have held a full snapshot.
-            self.preferences_dirty = true;
-        }
+    pub(crate) fn preferences_pending(&self) -> bool {
+        self.preferences_dirty
+            || self.command_bar_visibility_dirty
+            || self
+                .preference_writer
+                .as_ref()
+                .is_some_and(writer::PreferenceWriter::has_pending)
     }
 
     /// Flushes dirty preferences to SQLite if enough time has passed.
     /// Called once per frame from the update loop.
     pub fn flush_preferences_if_needed(&mut self) {
         self.columns.folder_widths.poll_pending();
-        self.discard_stopped_preference_writer();
         if self
             .preference_writer
             .as_ref()
             .is_some_and(|writer| writer.take_failure())
         {
-            self.preferences_dirty = true;
-            log::warn!("[PREFERENCES] Background write failed; retrying latest state");
+            log::warn!("[PREFERENCES] Background write failed; retrying pending changes");
         }
-        if !self.preferences_dirty {
-            return;
-        }
-        if self.preferences_last_save.elapsed().as_millis() < PREFERENCES_FLUSH_INTERVAL_MS as u128
+        if !self.preferences_pending()
+            || self.preferences_last_save.elapsed() < PREFERENCES_FLUSH_INTERVAL
         {
             return;
         }
-        self.enqueue_preferences();
+        if self.preferences_dirty {
+            self.enqueue_preferences();
+        } else if self.command_bar_visibility_dirty {
+            self.save_command_bar_preference();
+        } else if self
+            .preference_writer
+            .as_mut()
+            .is_some_and(|writer| writer.retry_failed().is_some() || writer.is_stopped())
+        {
+            // Also throttle retries when the replacement thread could not start.
+            self.preferences_last_save = std::time::Instant::now();
+        }
     }
 
     /// Submits final preferences and waits at most 250 ms (for exit).
@@ -94,6 +97,16 @@ impl ImageViewerApp {
         self.enqueue_preferences();
     }
 
+    pub(crate) fn save_command_bar_preference(&mut self) {
+        // Other windows may have saved newer settings since this window opened.
+        let update = vec![self.explorer_preferences.command_bar_preference()];
+        self.command_bar_visibility_dirty = self.submit_preferences(update).is_none();
+        if self.command_bar_visibility_dirty && !self.preferences_dirty {
+            // Retry just this edit if the writer could not be started.
+            self.preferences_last_save = std::time::Instant::now();
+        }
+    }
+
     pub(crate) fn save_folder_size_policy_preference(&mut self) {
         self.folder_size_policy_dirty = true;
         self.save_preferences_async();
@@ -112,7 +125,6 @@ impl ImageViewerApp {
     }
 
     fn submit_preferences(&mut self, entries: Vec<(&'static str, String)>) -> Option<u64> {
-        self.discard_stopped_preference_writer();
         if self.preference_writer.is_none() {
             self.preference_writer = writer::PreferenceWriter::new(self.app_state_db.clone()).ok();
         }
@@ -141,6 +153,7 @@ impl ImageViewerApp {
         }
         let id = self.submit_preferences(snapshot)?;
         self.preferences_dirty = false;
+        self.command_bar_visibility_dirty = false;
         self.upload_budget_persist_pending = false;
         self.global_search_engine_dirty = false;
         self.folder_size_policy_dirty = false;
@@ -263,7 +276,10 @@ impl ImageViewerApp {
             }
             .to_string(),
         ));
-        prefs.extend(self.explorer_preferences.preferences());
+        prefs.extend(
+            self.explorer_preferences
+                .preferences(self.command_bar_visibility_dirty),
+        );
         prefs.push((
             "quick_access_placement",
             match self.quick_access_placement {

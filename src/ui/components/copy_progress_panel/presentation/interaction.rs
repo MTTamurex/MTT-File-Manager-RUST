@@ -5,17 +5,35 @@ fn held_id(viewport: egui::ViewportId) -> Id {
     Id::new(("mtt_operation_keys", viewport))
 }
 
-fn reserve_until_release(ctx: &Context, key: Key) {
-    // A press and its release can arrive together in a single frame.
-    if ctx.input(|input| input.key_down(key)) {
-        let id = held_id(ctx.viewport_id());
-        ctx.data_mut(|data| {
-            let held = data.get_temp_mut_or_default::<Vec<Key>>(id);
+pub(in crate::ui::components) fn reserve_held_keys(
+    ctx: &Context,
+    keys: impl IntoIterator<Item = Key>,
+) {
+    let id = held_id(ctx.viewport_id());
+    ctx.data_mut(|data| {
+        let held = data.get_temp_mut_or_default::<Vec<Key>>(id);
+        for key in keys {
             if !held.contains(&key) {
                 held.push(key);
             }
-        });
+        }
+    });
+}
+
+fn reserve_until_release(ctx: &Context, key: Key) {
+    // A press and its release can arrive together in a single frame.
+    if ctx.input(|input| input.key_down(key)) {
+        reserve_held_keys(ctx, [key]);
     }
+}
+
+/// Native key polling bypasses the event filter used by egui widgets.
+pub(crate) fn key_reserved(ctx: &Context, key: Key) -> bool {
+    let id = held_id(ctx.viewport_id());
+    ctx.data(|data| {
+        data.get_temp::<Vec<Key>>(id)
+            .is_some_and(|keys| keys.contains(&key))
+    })
 }
 
 pub(in crate::ui::components) fn reserve_activation_keys(ctx: &Context) {
@@ -25,7 +43,7 @@ pub(in crate::ui::components) fn reserve_activation_keys(ctx: &Context) {
 }
 
 /// Run before egui processes focus changes, even after the window disappears.
-/// winit sends a separate text event for each repeated Space.
+/// winit may send separate text events or replace a press with a clipboard action.
 pub(crate) fn filter_held_keys(ctx: &Context, input: &mut egui::RawInput) {
     if input.events.is_empty() && input.focused {
         return;
@@ -44,34 +62,54 @@ pub(crate) fn filter_held_keys(ctx: &Context, input: &mut egui::RawInput) {
         if !escaping && held.is_empty() {
             return;
         }
-        input.events.retain(|event| match event {
-            Event::Key {
-                key: key @ (Key::Enter | Key::Space),
-                pressed: true,
-                ..
-            } if escaping => {
-                if !held.contains(key) {
-                    held.push(*key);
+        let mut skip_text = false;
+        input.events.retain(|event| {
+            // egui-winit emits text immediately after a printable key. On a
+            // non-Latin layout the key can be physical and the text unrelated
+            // to its name. Never carry this suppression past the next event.
+            if std::mem::take(&mut skip_text) && matches!(event, Event::Text(_)) {
+                return false;
+            }
+            match event {
+                Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => {
+                    if escaping && matches!(key, Key::Enter | Key::Space) && !held.contains(key) {
+                        held.push(*key);
+                    }
+                    let blocked = held.contains(key);
+                    // Punctuation, digits and letters are contiguous in egui::Key.
+                    skip_text = blocked
+                        && !(modifiers.ctrl || modifiers.command || modifiers.mac_cmd)
+                        && ((Key::Colon..=Key::Z).contains(key) || *key == Key::IntlBackslash);
+                    !blocked
                 }
-                false
+                Event::Key {
+                    key,
+                    pressed: false,
+                    ..
+                } => {
+                    held.retain(|held_key| held_key != key);
+                    true
+                }
+                Event::Text(text) if text == " " && escaping => false,
+                Event::Text(text) if text.len() == 1 => {
+                    Key::from_name(text).is_none_or(|key| !held.contains(&key))
+                }
+                // Clipboard events carry no modifiers. The batch's final
+                // modifiers may have changed since the shortcut was pressed.
+                Event::Copy => !held.contains(&Key::C) && !held.contains(&Key::Insert),
+                Event::Paste(_) => !held.contains(&Key::V) && !held.contains(&Key::Insert),
+                Event::Cut => !held.contains(&Key::X) && !held.contains(&Key::Delete),
+                Event::WindowFocused(false) => {
+                    held.clear();
+                    true
+                }
+                _ => true,
             }
-            Event::Key {
-                key, pressed: true, ..
-            } => !held.contains(key),
-            Event::Key {
-                key,
-                pressed: false,
-                ..
-            } => {
-                held.retain(|held_key| held_key != key);
-                true
-            }
-            Event::Text(text) if text == " " => !escaping && !held.contains(&Key::Space),
-            Event::WindowFocused(false) => {
-                held.clear();
-                true
-            }
-            _ => true,
         });
         if !input.focused {
             held.clear();

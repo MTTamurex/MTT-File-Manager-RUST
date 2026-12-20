@@ -20,7 +20,6 @@ impl ImageViewerApp {
         self.cache_manager.folder_preview_requests.invalidate_all();
         self.cache_manager.folder_preview_cache.clear();
         self.cache_manager.clear_folder_preview_inflight_state();
-        self.pending_folder_preview_replace.clear();
         self.suppress_next_folder_preview_invalidation.clear();
         self.push_folder_icon(ctx);
         ctx.request_repaint();

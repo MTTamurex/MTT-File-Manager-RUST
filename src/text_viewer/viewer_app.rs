@@ -165,7 +165,7 @@ impl TextViewerApp {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
-        ctx.input(|i| {
+        ctx.input_mut(|i| {
             // Ctrl+G: toggle go-to-line
             if i.modifiers.ctrl && i.key_pressed(egui::Key::G) {
                 self.toggle_goto();
@@ -191,11 +191,22 @@ impl TextViewerApp {
                 self.font_size = (self.font_size + delta).clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
             }
             // Home / End
-            if i.modifiers.ctrl && i.key_pressed(egui::Key::Home) {
-                self.scroll_to_line = Some(0);
-            }
-            if i.modifiers.ctrl && i.key_pressed(egui::Key::End) {
-                self.scroll_to_line = Some(self.total_lines.saturating_sub(1));
+            let home = i.consume_key(egui::Modifiers::CTRL, egui::Key::Home);
+            let end = i.consume_key(egui::Modifiers::CTRL, egui::Key::End);
+            if home || end {
+                if self.shows_formatted_markdown() {
+                    self.markdown_document.scroll_edge = Some(if end {
+                        egui::Align::Max
+                    } else {
+                        egui::Align::Min
+                    });
+                } else {
+                    self.scroll_to_line = Some(if end {
+                        self.total_lines.saturating_sub(1)
+                    } else {
+                        0
+                    });
+                }
             }
         });
     }

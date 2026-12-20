@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod rename;
+
 /// Logged once when the disk-cache invalidation channel is first found
 /// disconnected. `SendError` on this channel means the receiver (cache worker)
 /// is gone — a permanent state — so logging every failed rename/move send would
@@ -618,21 +620,6 @@ impl ImageViewerApp {
         self.schedule_folder_cover_refresh(folder);
     }
 
-    fn update_renamed_item_in_place(
-        items: &mut [crate::domain::file_entry::FileEntry],
-        old_path: &Path,
-        old_path_norm: &str,
-        new_path: &Path,
-        new_name: &str,
-    ) {
-        if let Some(item) = items.iter_mut().find(|item| {
-            item.path == old_path || Self::normalize_for_match(&item.path) == old_path_norm
-        }) {
-            item.path = new_path.to_path_buf();
-            item.name = new_name.to_string();
-        }
-    }
-
     fn apply_rename_completed_to_memory(
         &mut self,
         path: &Path,
@@ -645,8 +632,7 @@ impl ImageViewerApp {
 
         if let Some(selected) = &mut self.selected_file {
             if Self::normalize_for_match(&selected.path) == path_str {
-                selected.path = new_path.clone();
-                selected.name = new_name.to_string();
+                rename::apply_to_entry(selected, &new_path, new_name);
             }
         }
 
@@ -670,36 +656,17 @@ impl ImageViewerApp {
         let items_diverged = !Arc::ptr_eq(&self.items, &self.all_items);
         self.invalidate_and_schedule_items_rebuild();
         let all_items = self.all_items_mut();
-        Self::update_renamed_item_in_place(all_items, &old_path, &path_str, &new_path, new_name);
+        rename::apply_to_listing(all_items, &old_path, &path_str, &new_path, new_name);
         if items_diverged {
             let items = Arc::make_mut(&mut self.items);
-            Self::update_renamed_item_in_place(items, &old_path, &path_str, &new_path, new_name);
+            rename::apply_to_listing(items, &old_path, &path_str, &new_path, new_name);
         } else {
             self.items = Arc::clone(&self.all_items);
         }
         self.rebuild_group_projection();
         self.reconcile_visible_selection_index();
 
-        // Move thumbnail cache entries from old path to new path so existing
-        // thumbnails remain visible without needing re-extraction.
-        if let Some(texture) = self.cache_manager.texture_cache.pop(&old_path) {
-            self.cache_manager
-                .texture_cache
-                .put(new_path.clone(), texture);
-        }
-        if let Some((data, w, h)) = self.cache_manager.pop_rgba_data(&old_path) {
-            self.cache_manager
-                .put_rgba_data(new_path.clone(), data, w, h);
-        }
-        if let Some(bucket) = self.cache_manager.attempted_thumbnail_bucket.pop(&old_path) {
-            self.cache_manager
-                .attempted_thumbnail_bucket
-                .put(new_path.clone(), bucket);
-        }
-        self.cache_manager.loading_set.remove(&old_path);
-        self.cache_manager.failed_thumbnails.pop(&old_path);
-        // Clear any stale failure record under the new path.
-        self.cache_manager.failed_thumbnails.pop(&new_path);
+        self.remap_visual_caches_for_path(&old_path, &new_path);
 
         new_path
     }
@@ -712,65 +679,35 @@ impl ImageViewerApp {
         let old_path = old_path.to_path_buf();
         let new_path = new_path.to_path_buf();
 
-        if let Some(texture) = self.cache_manager.texture_cache.pop(&old_path) {
-            self.cache_manager
-                .texture_cache
-                .put(new_path.clone(), texture);
+        for path in [&old_path, &new_path] {
+            self.thumbnail_queue
+                .remove_paths(std::slice::from_ref(path));
+            // A deferred retry may have released its loading marker before
+            // the result was sent. Retire both names even in that interval.
+            self.bump_thumbnail_request_epoch(path);
+            self.cache_manager.finish_loading(path);
+            crate::workers::thumbnail::remove_from_unsafe_registry(path);
+            crate::workers::thumbnail::clear_failure_cache(path);
         }
-        if let Some((data, w, h)) = self.cache_manager.pop_rgba_data(&old_path) {
-            self.cache_manager
-                .put_rgba_data(new_path.clone(), data, w, h);
-        }
-        if let Some(bucket) = self.cache_manager.attempted_thumbnail_bucket.pop(&old_path) {
-            self.cache_manager
-                .attempted_thumbnail_bucket
-                .put(new_path.clone(), bucket);
-        }
+        rename::remap_thumbnail(
+            &mut self.cache_manager,
+            &mut self.pending_thumbnails,
+            &old_path,
+            &new_path,
+        );
 
-        if let Some(folder_preview) = self.cache_manager.folder_preview_cache.pop(&old_path) {
-            self.cache_manager
-                .folder_preview_cache
-                .put(new_path.clone(), folder_preview);
-        }
-
-        let had_pending_upload = self.cache_manager.pending_upload_set.remove(&old_path);
-        let mut remapped_pending_upload = false;
-        for thumbnail in self.pending_thumbnails.iter_mut() {
-            if thumbnail.path == old_path {
-                thumbnail.path = new_path.clone();
-                remapped_pending_upload = true;
-            }
-        }
-        if had_pending_upload && remapped_pending_upload {
-            self.cache_manager
-                .pending_upload_set
-                .insert(new_path.clone());
-        }
-
-        self.thumbnail_queue
-            .remove_paths(std::slice::from_ref(&old_path));
-        self.cache_manager.loading_set.remove(&old_path);
-        self.cache_manager.failed_thumbnails.pop(&old_path);
-        self.cache_manager.failed_thumbnails.pop(&new_path);
-        self.cache_manager
-            .forget_thumbnail_request_cooldown(&old_path);
-        self.cache_manager
-            .forget_thumbnail_request_cooldown(&new_path);
-
-        self.cache_manager.folder_preview_loading.remove(&old_path);
-        self.cache_manager
-            .forget_folder_preview_request_cooldown(&old_path);
-        self.cache_manager
-            .forget_folder_preview_request_cooldown(&new_path);
-        if self.pending_folder_preview_replace.remove(&old_path) {
-            self.pending_folder_preview_replace.insert(new_path.clone());
-        }
+        self.scanned_folders.pop(&old_path);
+        self.scanned_folders.pop(&new_path);
+        self.suppress_next_folder_preview_invalidation
+            .remove(&old_path);
+        self.suppress_next_folder_preview_invalidation
+            .remove(&new_path);
         if self
-            .suppress_next_folder_preview_invalidation
-            .remove(&old_path)
+            .cache_manager
+            .remap_folder_preview(&old_path, &new_path)
         {
-            self.suppress_next_folder_preview_invalidation
-                .insert(new_path);
+            // The destination may have a valid hint from a former occupant.
+            self.schedule_folder_cover_refresh(&new_path);
         }
     }
 
@@ -816,7 +753,6 @@ impl ImageViewerApp {
             self.apply_rename_completed_to_memory(&path, &new_name, parent_folder.as_path());
         self.sidebar_tree.remap_renamed_folder(&path, &new_path);
         self.move_tag_assignments_for_path(&path, &new_path);
-        self.remap_auto_tag_rule_folders(&path, &new_path);
 
         if self.global_search.active {
             if let Some(result) = self.global_search.results.iter_mut().find(|result| {
@@ -1146,7 +1082,6 @@ impl ImageViewerApp {
             );
             self.remap_visual_caches_for_path(&source_path, dest_path);
             self.move_tag_assignments_for_path(&source_path, dest_path);
-            self.remap_auto_tag_rule_folders(&source_path, dest_path);
             self.enqueue_thumbnail_cache_renames(&[(source_path.clone(), dest_path.clone())]);
             self.reload_visible_tag_views();
         }
@@ -1207,9 +1142,6 @@ impl ImageViewerApp {
             self.remap_visual_caches_for_path(source, dest);
         }
         self.move_tag_assignments_for_paths(&known_moved_pairs);
-        for (source, dest) in &known_moved_pairs {
-            self.remap_auto_tag_rule_folders(source, dest);
-        }
         self.enqueue_thumbnail_cache_renames(&known_moved_pairs);
         if !known_moved_pairs.is_empty() {
             self.reload_visible_tag_views();

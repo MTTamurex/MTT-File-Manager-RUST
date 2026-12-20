@@ -47,19 +47,13 @@ impl ImageViewerApp {
         if policy.reset_view {
             // New views need cover discovery; same-view reloads retain the shared
             // visual pipeline so the other pane does not lose in-flight previews.
-            self.scanned_folders.clear();
-            if self.uses_conservative_folder_preview_policy() {
-                self.cache_manager.clear_folder_preview_inflight_state();
-                self.pending_folder_preview_replace.clear();
-                self.suppress_next_folder_preview_invalidation.clear();
-            }
+            self.reset_folder_previews_for_navigation();
             self.reset_selection_and_search();
             self.apply_folder_settings_for_navigation();
         }
         if !policy.preserve_listing {
             self.clear_listing_for_navigation();
             self.total_items = 0;
-            self.stale_items_snapshot = None;
         }
 
         self.is_loading_folder = true;

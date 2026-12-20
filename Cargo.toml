@@ -96,8 +96,8 @@ sha1 = "0.11"               # Properties window hashes
 crc32fast = "1.5"           # Properties window hashes
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"], optional = true }
 semver = { version = "1", optional = true }
-# Keep image loaders and HTTP fetching disabled for the Markdown detail preview.
-egui_commonmark = { version = "0.24", default-features = false, features = ["pulldown_cmark"] }
+# Keep the renderer and search on the same patched alert parser, without image or HTTP loaders.
+egui_commonmark = { version = "=0.24.0", default-features = false, features = ["pulldown_cmark"] }
 encoding_rs = "0.8"
 chardetng = "0.1"
 syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "default-themes", "regex-onig"] }
@@ -201,6 +201,7 @@ betteroffice-xlsx-raster = { path = "vendor/betteroffice-xlsx-raster" }
 betteroffice-docx-edit = { path = "vendor/betteroffice-docx-edit" }
 winit = { path = "vendor/winit" }
 egui-wgpu = { path = "vendor/egui-wgpu" }
+egui_commonmark = { path = "vendor/egui_commonmark" }
 gpu-allocator = { path = "vendor/gpu-allocator" }
 
 [[bench]]

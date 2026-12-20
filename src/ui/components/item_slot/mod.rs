@@ -96,7 +96,7 @@ pub struct ItemSlotContext<'a> {
     /// Set of icons that failed (prevents infinite retry)
     pub failed_icons: &'a crate::ui::icon_loader::IconFailureTracker,
     /// Folder preview cache (Native Sandwich)
-    pub folder_preview_cache: &'a mut lru::LruCache<std::path::PathBuf, egui::TextureHandle>,
+    pub folder_preview_cache: &'a mut crate::ui::cache::FolderPreviewCache,
     /// Set of folders loading native preview
     pub folder_preview_loading: &'a mut FxHashSet<std::path::PathBuf>,
     /// Skip media discovery/cover scan for folder previews in special directories.

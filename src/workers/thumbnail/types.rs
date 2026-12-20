@@ -43,3 +43,16 @@ pub struct ThumbnailRequest {
     /// request order is kept.
     pub seq: u64,
 }
+
+impl ThumbnailRequest {
+    /// A replacement can have an older timestamp. Only combine timestamps
+    /// within one revision; a deferred probe may still carry the old value.
+    pub(super) fn merge_file_version(&mut self, epoch: u64, modified: u64) {
+        if epoch > self.request_epoch {
+            self.request_epoch = epoch;
+            self.modified = modified;
+        } else if epoch == self.request_epoch {
+            self.modified = self.modified.max(modified);
+        }
+    }
+}

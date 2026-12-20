@@ -15,7 +15,10 @@ use std::time::{Duration, Instant};
 pub use rustc_hash::FxHashSet;
 
 const DEFAULT_TEXTURE_CACHE_ITEMS: usize = 64;
+mod folder_preview_jobs;
 mod folder_preview_rgba;
+mod folder_preview_texture;
+pub use folder_preview_texture::FolderPreviewCache;
 #[cfg(test)]
 mod folder_preview_validity_tests;
 mod texture_byte_budget;
@@ -210,7 +213,7 @@ pub struct CacheManager {
     pub computer_icon: Option<egui::TextureHandle>,
     pub drive_icon_cache: LruCache<String, egui::TextureHandle>,
     /// Cache for folder preview thumbnails (sandwich effect)
-    pub folder_preview_cache: LruCache<PathBuf, egui::TextureHandle>,
+    pub folder_preview_cache: FolderPreviewCache,
     /// Set of folder paths currently being loaded
     pub folder_preview_loading: FxHashSet<PathBuf>,
     pub(crate) folder_preview_requests:
@@ -219,7 +222,7 @@ pub struct CacheManager {
     /// Per-path debounce so an evicted folder cannot be re-requested every
     /// frame by the renderer when the LRU cap is smaller than the directory's
     /// folder set. Bounded LRU keeps memory ceiling deterministic.
-    folder_preview_request_debounce: LruCache<PathBuf, Instant>,
+    folder_preview_request_debounce: LruCache<PathBuf, (Instant, u32)>,
     /// Per-path debounce for `request_thumbnail_load_internal` — pairs with
     /// `THUMBNAIL_REQUEST_COOLDOWN`. Bounded LRU keeps memory ceiling
     /// deterministic and behaves identically to `folder_preview_request_debounce`.
@@ -258,8 +261,7 @@ pub struct CacheManager {
         LruCache<PathBuf, crate::workers::folder_preview_worker::CachedFolderPreview>,
     folder_preview_rgba_bytes: usize,
     max_folder_preview_rgba_bytes: usize,
-    /// Explicit invalidations must not immediately redisplay stale disk artwork.
-    folder_preview_refresh_required: LruCache<PathBuf, ()>,
+    folder_preview_validation: LruCache<PathBuf, folder_preview_jobs::Validation>,
 
     config: TextureCacheConfig,
 }
@@ -327,9 +329,9 @@ impl CacheManager {
             )),
             folder_preview_rgba_bytes: 0,
             max_folder_preview_rgba_bytes: DEFAULT_FOLDER_PREVIEW_RGBA_BUDGET_BYTES,
-            folder_preview_refresh_required: LruCache::new(nz_cache_size(
+            folder_preview_validation: LruCache::new(nz_cache_size(
                 FOLDER_PREVIEW_DEBOUNCE_CAPACITY,
-                "folder_preview_refresh_required",
+                "folder_preview_validation",
             )),
 
             config: TextureCacheConfig::default(),
@@ -400,9 +402,9 @@ impl CacheManager {
             )),
             folder_preview_rgba_bytes: 0,
             max_folder_preview_rgba_bytes: DEFAULT_FOLDER_PREVIEW_RGBA_BUDGET_BYTES,
-            folder_preview_refresh_required: LruCache::new(nz_cache_size(
+            folder_preview_validation: LruCache::new(nz_cache_size(
                 FOLDER_PREVIEW_DEBOUNCE_CAPACITY,
-                "folder_preview_refresh_required",
+                "folder_preview_validation",
             )),
 
             config,
@@ -584,6 +586,14 @@ impl CacheManager {
     }
 
     pub fn retune_folder_preview_cache_capacity(&mut self, requested_items: usize) -> usize {
+        // Navigation and background release shrink both LRUs to one slot.
+        // Restore the decoded pixels too; the shared byte budget still applies.
+        if self.folder_preview_rgba_cache.cap().get() < DEFAULT_FOLDER_PREVIEW_RGBA_CACHE_ITEMS {
+            self.folder_preview_rgba_cache.resize(nz_cache_size(
+                DEFAULT_FOLDER_PREVIEW_RGBA_CACHE_ITEMS,
+                "folder_preview_rgba_cache(retune)",
+            ));
+        }
         let target_items = requested_items
             .clamp(
                 MIN_DYNAMIC_FOLDER_PREVIEW_ITEMS,
@@ -684,6 +694,7 @@ impl CacheManager {
     /// Clears all caches
     pub fn clear_all(&mut self) {
         self.folder_preview_requests.invalidate_all();
+        self.folder_preview_validation.clear();
         self.texture_cache.clear();
         self.icon_cache.clear();
         self.loading_set.clear();
@@ -734,6 +745,9 @@ impl CacheManager {
             folder_preview_capacity,
             "folder_preview_cache(idle)",
         ));
+        // Cancel work that could outlive the drained channel and reset the
+        // retry budget for folders revisited after the idle period.
+        self.cancel_folder_preview_jobs();
         self.rgba_data_cache = LruCache::new(nz_cache_size(rgba_capacity, "rgba_data_cache(idle)"));
         self.rgba_data_bytes = 0;
         self.max_rgba_data_bytes = rgba_budget_bytes;
@@ -745,9 +759,7 @@ impl CacheManager {
 
         self.loading_set.clear();
         self.loading_set.shrink_to_fit();
-        self.folder_preview_loading.clear();
         self.folder_preview_loading.shrink_to_fit();
-        self.folder_preview_loading_started.clear();
         self.pending_upload_set.clear();
         self.pending_upload_set.shrink_to_fit();
         self.attempted_thumbnail_bucket.clear();
@@ -931,52 +943,45 @@ impl CacheManager {
 
     // ========== Folder Preview Methods (Native Windows Shell) ==========
 
-    /// Gets folder preview from cache
-    pub fn get_folder_preview(&mut self, path: &PathBuf) -> Option<&egui::TextureHandle> {
-        self.folder_preview_cache.get(path)
-    }
-
-    /// Checks if folder preview is in cache
-    pub fn has_folder_preview(&self, path: &PathBuf) -> bool {
-        self.folder_preview_cache.contains(path)
-    }
-
-    /// Stores folder preview in cache
-    pub fn put_folder_preview(&mut self, path: PathBuf, texture: egui::TextureHandle) {
-        if self.folder_preview_cache.len() >= self.folder_preview_cache.cap().get()
-            && !self.folder_preview_cache.contains(&path)
-        {
-            self.folder_preview_trace.record_lru_eviction();
-        }
-        self.folder_preview_cache.put(path, texture);
-    }
-
     /// Checks if folder preview is currently being loaded
     pub fn is_folder_preview_loading(&self, path: &PathBuf) -> bool {
         self.folder_preview_loading.contains(path)
     }
 
-    /// Returns true if a request for `path` should be skipped because another
-    /// request was successfully enqueued within `FOLDER_PREVIEW_REQUEST_COOLDOWN`.
+    /// Allow an immediate upgrade after scrolling. Compare the requested
+    /// bucket, since an unavailable cover can leave a smaller texture on screen.
     /// IMPORTANT: this is a pure read — it does NOT poison the cooldown when
     /// the caller cannot enqueue (bounded worker channel full, loading set
     /// rejection, etc.). Callers MUST invoke [`note_folder_preview_request_sent`]
     /// after a request actually reaches the worker.
-    pub fn should_throttle_folder_preview_request(&mut self, path: &PathBuf) -> bool {
-        let now = Instant::now();
-        if let Some(last) = self.folder_preview_request_debounce.get(path) {
-            return now.duration_since(*last) < FOLDER_PREVIEW_REQUEST_COOLDOWN;
+    pub fn should_throttle_folder_preview_request(&self, path: &Path, bucket: u32) -> bool {
+        if self.waiting_for_folder_preview_source(path) {
+            return true;
         }
-        false
+        if matches!(
+            self.folder_preview_validation.peek(path),
+            Some(folder_preview_jobs::Validation::Unavailable)
+        ) && self.folder_preview_cache.contains(path)
+        {
+            return true;
+        }
+        self.folder_preview_request_debounce
+            .peek(path)
+            .is_some_and(|(last, attempted)| {
+                bucket <= *attempted && last.elapsed() < FOLDER_PREVIEW_REQUEST_COOLDOWN
+            })
     }
 
     /// Records the timestamp of a successfully-enqueued folder preview request.
     /// Pair with [`should_throttle_folder_preview_request`] — only call once the
     /// path is committed to the worker pipeline so transient failures (channel
-    /// full, loading-set rejection) don't lock the path out for 2s.
-    pub fn note_folder_preview_request_sent(&mut self, path: &Path) {
+    /// full, loading-set rejection) don't lock the path out.
+    pub fn note_folder_preview_request_sent(&mut self, path: &Path, bucket: u32) {
+        if let Some(texture) = self.folder_preview_cache.peek_mut(path) {
+            texture.recheck = false;
+        }
         self.folder_preview_request_debounce
-            .put(path.to_path_buf(), Instant::now());
+            .put(path.to_path_buf(), (Instant::now(), bucket));
     }
 
     /// Clears the folder-preview cooldown entry for `path`. Explicit
@@ -1066,6 +1071,12 @@ impl CacheManager {
 
         for path in &stale_paths {
             self.folder_preview_requests.invalidate(path);
+            if self.folder_preview_validation.contains(path) {
+                self.folder_preview_cache.pop(path);
+            } else if let Some(texture) = self.folder_preview_cache.peek_mut(path) {
+                // A timed-out recheck must remain eligible even at full size.
+                texture.recheck = true;
+            }
             self.folder_preview_loading.remove(path);
             self.folder_preview_loading_started.pop(path);
             self.forget_folder_preview_request_cooldown(path);
@@ -1077,12 +1088,17 @@ impl CacheManager {
     /// Invalidates a folder preview (removes from cache and loading set)
     /// Called when folder contents change to trigger reload
     pub fn invalidate_folder_preview(&mut self, path: &PathBuf) {
-        self.require_folder_preview_validation(path);
-        self.folder_preview_trace.record_invalidation();
+        self.invalidate_folder_preview_preserving_texture(path);
         self.folder_preview_cache.pop(path);
+    }
+
+    /// A regenerated cover can keep drawing the old texture until its replacement arrives.
+    pub(crate) fn invalidate_folder_preview_preserving_texture(&mut self, path: &PathBuf) {
+        self.require_folder_preview_validation(path);
+        self.detach_folder_preview_cover(path);
+        self.folder_preview_trace.record_invalidation();
         self.remove_folder_preview_rgba(path);
-        self.folder_preview_loading.remove(path);
-        self.folder_preview_loading_started.pop(path);
+        self.finish_folder_preview_loading(path);
         self.forget_folder_preview_request_cooldown(path);
     }
     /// Estimates VRAM usage in bytes

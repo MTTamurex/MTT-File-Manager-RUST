@@ -1,3 +1,4 @@
+use crate::app::init_workers::CoverScan;
 use crate::app::state::ImageViewerApp;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -22,37 +23,40 @@ enum DebounceQueueAction {
 }
 
 fn upsert_debounced_path(
-    entries: &mut Vec<(PathBuf, Instant)>,
+    entries: &mut Vec<(PathBuf, Instant, CoverScan)>,
     path: &Path,
     due_at: Instant,
     max_entries: usize,
+    scan: CoverScan,
 ) -> DebounceQueueAction {
     if let Some(existing) = entries
         .iter_mut()
-        .find(|(existing_path, _)| existing_path.as_path() == path)
+        .find(|(existing_path, _, _)| existing_path.as_path() == path)
     {
-        existing.1 = due_at;
+        // Actual writes restart the quiet period. A failed preview can be
+        // requested more often than the debounce delay; never let those
+        // repeated failures postpone cover discovery indefinitely.
+        if scan == CoverScan::Discover {
+            existing.1 = due_at;
+            existing.2 = scan;
+        }
         DebounceQueueAction::Updated
     } else if entries.len() >= max_entries {
         DebounceQueueAction::Dropped
     } else {
-        entries.push((path.to_path_buf(), due_at));
+        entries.push((path.to_path_buf(), due_at, scan));
         DebounceQueueAction::Inserted
     }
 }
 
-fn take_due_debounced_paths(entries: &mut Vec<(PathBuf, Instant)>, now: Instant) -> Vec<PathBuf> {
-    let due_entries: Vec<PathBuf> = entries
-        .iter()
-        .filter(|(_, refresh_at)| now >= *refresh_at)
-        .map(|(path, _)| path.clone())
-        .collect();
-
-    if !due_entries.is_empty() {
-        entries.retain(|(_, refresh_at)| now < *refresh_at);
-    }
-
-    due_entries
+fn take_due_debounced_paths(
+    entries: &mut Vec<(PathBuf, Instant, CoverScan)>,
+    now: Instant,
+) -> Vec<(PathBuf, CoverScan)> {
+    entries
+        .extract_if(.., |(_, refresh_at, _)| now >= *refresh_at)
+        .map(|(path, _, scan)| (path, scan))
+        .collect()
 }
 
 fn upsert_pending_folder_cover_removal(
@@ -128,7 +132,9 @@ where
 impl ImageViewerApp {
     fn finish_folder_cover_removal(&self, folder_path: &Path, rescan_after_remove: bool) {
         if rescan_after_remove {
-            let _ = self.cover_worker_sender.send(folder_path.to_path_buf());
+            let _ = self
+                .cover_worker_sender
+                .send(folder_path.to_path_buf(), CoverScan::Discover);
         }
     }
 
@@ -227,7 +233,8 @@ impl ImageViewerApp {
             {
                 FolderCoverRemoveOutcome::Removed => {
                     if rescan_after_remove {
-                        let _ = cover_worker_sender.send(folder_path.to_path_buf());
+                        let _ = cover_worker_sender
+                            .send(folder_path.to_path_buf(), CoverScan::Discover);
                     }
                     None
                 }
@@ -275,7 +282,8 @@ impl ImageViewerApp {
                 {
                     FolderCoverRemoveOutcome::Removed => {
                         if rescan_after_remove {
-                            let _ = cover_worker_sender.send(folder_path.to_path_buf());
+                            let _ = cover_worker_sender
+                                .send(folder_path.to_path_buf(), CoverScan::Discover);
                         }
                         None
                     }
@@ -372,6 +380,9 @@ impl ImageViewerApp {
         self.cache_manager.texture_cache.pop(&cleaned);
         self.cache_manager
             .forget_attempted_thumbnail_bucket(&cleaned);
+        self.cache_manager
+            .forget_thumbnail_request_cooldown(&cleaned);
+        crate::workers::thumbnail::remove_from_unsafe_registry(&cleaned);
         self.cache_manager.loading_set.remove(&cleaned);
         self.cache_manager.pop_rgba_data(&cleaned);
         self.cache_manager.failed_thumbnails.pop(&cleaned);
@@ -389,6 +400,9 @@ impl ImageViewerApp {
         // evict its own directory listing so a missing path cannot resurrect
         // stale contents from the in-memory or persistent index. Avoid doing
         // SQLite work for every deleted file in a watcher batch.
+        if is_known_directory || self.cache_manager.has_folder_preview_state(&cleaned) {
+            self.invalidate_listed_folder_preview(&cleaned);
+        }
         if is_known_directory {
             self.directory_cache.invalidate_children(&cleaned);
             if let Some(directory_index) = &self.directory_index {
@@ -467,30 +481,14 @@ impl ImageViewerApp {
     pub(super) fn invalidate_folder_cover_state(&mut self, folder: &Path) {
         let folder_path = folder.to_path_buf();
 
-        self.cache_manager.invalidate_folder_preview(&folder_path);
-        self.scanned_folders.pop(&folder_path);
+        self.invalidate_listed_folder_preview(&folder_path);
 
         let mut stale_cover_paths = std::collections::HashSet::new();
-        let mut updated_any = false;
-
-        for item in self.all_items_mut().iter_mut() {
-            if item.is_dir && item.path == folder_path {
-                if let Some(cover) = item.folder_cover.take() {
-                    stale_cover_paths.insert(cover);
-                }
-                updated_any = true;
+        super::cover_updates::CoverUpdate::Invalidated(folder).apply(self, |item| {
+            if let Some(cover) = &item.folder_cover {
+                stale_cover_paths.insert(cover.clone());
             }
-        }
-
-        let items = Arc::make_mut(&mut self.items);
-        for item in items.iter_mut() {
-            if item.is_dir && item.path == folder_path {
-                if let Some(cover) = item.folder_cover.take() {
-                    stale_cover_paths.insert(cover);
-                }
-                updated_any = true;
-            }
-        }
+        });
 
         for cover in stale_cover_paths {
             self.cache_manager.texture_cache.pop(&cover);
@@ -501,10 +499,6 @@ impl ImageViewerApp {
 
         self.enqueue_disk_cache_invalidations(vec![folder_path.clone()]);
         self.remove_folder_cover_without_blocking(&folder_path, true);
-
-        if updated_any {
-            self.pending_items_rebuild = true;
-        }
     }
 
     pub(super) fn invalidate_directory_caches(&mut self, path: &Path) {
@@ -716,6 +710,9 @@ impl ImageViewerApp {
         crate::workers::thumbnail::clear_failure_cache(&cleaned);
 
         let is_dir = crate::infrastructure::onedrive::fast_is_dir(&cleaned);
+        if is_dir {
+            self.invalidate_listed_folder_preview(&cleaned);
+        }
         let entry = crate::domain::file_entry::FileEntry::from_path(cleaned.clone(), is_dir);
 
         self.invalidate_and_schedule_items_rebuild();
@@ -1045,6 +1042,14 @@ impl ImageViewerApp {
     }
 
     pub(crate) fn schedule_folder_cover_refresh(&mut self, folder_path: &Path) {
+        self.queue_folder_cover_refresh(folder_path, CoverScan::Discover);
+    }
+
+    pub(crate) fn retry_folder_cover_refresh(&mut self, folder_path: &Path) {
+        self.queue_folder_cover_refresh(folder_path, CoverScan::Validate);
+    }
+
+    fn queue_folder_cover_refresh(&mut self, folder_path: &Path, scan: CoverScan) {
         let refresh_at = Instant::now() + FOLDER_COVER_REFRESH_DEBOUNCE;
 
         match upsert_debounced_path(
@@ -1052,7 +1057,9 @@ impl ImageViewerApp {
             folder_path,
             refresh_at,
             MAX_PENDING_FOLDER_COVER_REFRESHES,
+            scan,
         ) {
+            DebounceQueueAction::Updated if scan == CoverScan::Validate => return,
             DebounceQueueAction::Updated => {
                 log::debug!(
                     "[FOLDER-COVER-SCHED] Debounce push for folder: {:?}",
@@ -1067,6 +1074,15 @@ impl ImageViewerApp {
                 );
             }
             DebounceQueueAction::Dropped => {
+                // A retained full-size texture would suppress recovery after
+                // the queue drains. Retire only folders with work or pixels.
+                let folder = folder_path.to_path_buf();
+                if self.cache_manager.has_folder_preview_state(&folder) {
+                    self.invalidate_listed_folder_preview(&folder);
+                    if scan == CoverScan::Discover {
+                        let _ = self.cover_worker_sender.send(folder, scan);
+                    }
+                }
                 log::warn!(
                     "[FOLDER-COVER-SCHED] Pending cover refresh list full ({}), dropping: {:?}",
                     MAX_PENDING_FOLDER_COVER_REFRESHES,
@@ -1088,37 +1104,35 @@ impl ImageViewerApp {
         let now = Instant::now();
         let due_entries = take_due_debounced_paths(&mut self.pending_folder_cover_refresh, now);
 
-        if due_entries.is_empty() {
-            if let Some(earliest) = self
-                .pending_folder_cover_refresh
-                .iter()
-                .map(|(_, t)| *t)
-                .min()
-            {
-                if let Some(wait) = earliest.checked_duration_since(now) {
-                    self.ui_ctx
-                        .request_repaint_after(wait + Duration::from_millis(50));
-                }
-            }
-            return;
+        if !due_entries.is_empty() {
+            self.ui_ctx.request_repaint();
         }
 
-        for folder_path in &due_entries {
-            if self.cache_manager.has_folder_preview(folder_path) {
+        for (folder_path, scan) in due_entries {
+            // After a metadata failure wait for the resolver before composing.
+            // A real file change starts a fresh retry budget.
+            let waiting = self
+                .cache_manager
+                .waiting_for_folder_preview_source(&folder_path);
+            if waiting && scan == CoverScan::Discover {
+                self.cache_manager
+                    .require_folder_preview_validation(&folder_path);
+            }
+            if (!waiting || scan == CoverScan::Discover)
+                && self.cache_manager.has_folder_preview(&folder_path)
+            {
                 // Keep the current composed preview visible during the write burst.
                 // When the folder goes quiet, re-compose in the background and
                 // swap the texture only when the new pixels are ready.
                 self.request_folder_preview_refresh_preserving_current(folder_path.clone());
             }
-            let _ = self.cover_worker_sender.send(folder_path.clone());
+            let _ = self.cover_worker_sender.send(folder_path, scan);
         }
-
-        self.ui_ctx.request_repaint();
 
         if let Some(earliest) = self
             .pending_folder_cover_refresh
             .iter()
-            .map(|(_, t)| *t)
+            .map(|(_, t, _)| *t)
             .min()
         {
             if let Some(wait) = earliest.checked_duration_since(now) {
@@ -1231,7 +1245,7 @@ mod tests {
         let mut entries = Vec::new();
 
         assert_eq!(
-            upsert_debounced_path(&mut entries, &path, first_due, 8),
+            upsert_debounced_path(&mut entries, &path, first_due, 8, CoverScan::Discover),
             DebounceQueueAction::Inserted
         );
         assert_eq!(entries.len(), 1);
@@ -1241,7 +1255,7 @@ mod tests {
         let same_path = entries[0].0.clone();
 
         assert_eq!(
-            upsert_debounced_path(&mut entries, &same_path, second_due, 8),
+            upsert_debounced_path(&mut entries, &same_path, second_due, 8, CoverScan::Discover),
             DebounceQueueAction::Updated
         );
         assert_eq!(entries.len(), 1);
@@ -1249,21 +1263,65 @@ mod tests {
     }
 
     #[test]
+    fn folder_preview_retries_cannot_starve_cover_discovery() {
+        let mut entries = Vec::new();
+        let path = Path::new("folder");
+        let due = Instant::now() + FOLDER_COVER_REFRESH_DEBOUNCE;
+        for offset in 0..4 {
+            upsert_debounced_path(
+                &mut entries,
+                path,
+                due + Duration::from_millis(offset * 750),
+                1,
+                CoverScan::Validate,
+            );
+        }
+        assert_eq!(
+            take_due_debounced_paths(&mut entries, due),
+            [(path.to_owned(), CoverScan::Validate)]
+        );
+        assert!(entries.is_empty());
+    }
+
+    #[test]
+    fn folder_preview_file_change_upgrades_a_retry_and_survives_later_retries() {
+        let mut entries = Vec::new();
+        let path = Path::new("folder");
+        let now = Instant::now();
+        let due = now + FOLDER_COVER_REFRESH_DEBOUNCE;
+        upsert_debounced_path(&mut entries, path, now, 1, CoverScan::Validate);
+        upsert_debounced_path(&mut entries, path, due, 1, CoverScan::Discover);
+        upsert_debounced_path(
+            &mut entries,
+            path,
+            due + FOLDER_COVER_REFRESH_DEBOUNCE,
+            1,
+            CoverScan::Validate,
+        );
+        assert!(take_due_debounced_paths(&mut entries, now).is_empty());
+        assert_eq!(
+            take_due_debounced_paths(&mut entries, due),
+            [(path.to_owned(), CoverScan::Discover)]
+        );
+    }
+
+    #[test]
     fn folder_cover_refresh_upsert_drops_when_queue_is_full() {
         let now = Instant::now();
-        let mut entries = vec![(PathBuf::from(r"C:\Temp\One"), now)];
+        let mut entries = vec![(PathBuf::from("one"), now, CoverScan::Validate)];
 
         assert_eq!(
             upsert_debounced_path(
                 &mut entries,
-                Path::new(r"C:\Temp\Two"),
+                Path::new("two"),
                 now + Duration::from_secs(1),
                 1,
+                CoverScan::Discover,
             ),
             DebounceQueueAction::Dropped
         );
         assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].0, PathBuf::from(r"C:\Temp\One"));
+        assert_eq!(entries[0].0, PathBuf::from("one"));
     }
 
     #[test]
@@ -1273,13 +1331,17 @@ mod tests {
         let future_path = PathBuf::from(r"C:\Temp\Future");
         let future_due = now + Duration::from_secs(5);
         let mut entries = vec![
-            (due_path.clone(), now - Duration::from_millis(1)),
-            (future_path.clone(), future_due),
+            (
+                due_path.clone(),
+                now - Duration::from_millis(1),
+                CoverScan::Discover,
+            ),
+            (future_path.clone(), future_due, CoverScan::Validate),
         ];
 
         let due_entries = take_due_debounced_paths(&mut entries, now);
 
-        assert_eq!(due_entries, vec![due_path]);
+        assert_eq!(due_entries, vec![(due_path, CoverScan::Discover)]);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].0, future_path);
         assert_eq!(entries[0].1, future_due);

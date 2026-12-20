@@ -11,10 +11,27 @@ pub(super) fn show<R>(
         let scroll = &mut ui.spacing_mut().scroll;
         scroll.floating = true;
         scroll.floating_allocated_width = scroll.bar_width + CONTROL_SCROLLBAR_GAP;
-        egui::ScrollArea::vertical()
+        let body_size = ui.clip_rect().size();
+        let mut focus = None;
+        let output = egui::ScrollArea::vertical()
             .id_salt("settings_window_content")
             .auto_shrink([false, false])
-            .show(ui, add_contents)
+            .animated(false)
+            .show_viewport(ui, |ui, viewport| {
+                let result = add_contents(ui);
+                if let Some(rect) = super::body_scroll::clipped_focus_target(ui, body_size) {
+                    ui.scroll_to_rect(rect, None);
+                    focus = Some((rect, viewport.top()));
+                }
+                result
+            });
+        // The inner scroll area consumes both axes. Let the body reveal what
+        // remains clipped after the page has scrolled, including the right edge.
+        if let Some((rect, old_offset)) = focus {
+            let rect = rect.translate(egui::vec2(0.0, old_offset - output.state.offset.y));
+            ui.scroll_to_rect(rect, None);
+        }
+        output
     })
     .inner
 }

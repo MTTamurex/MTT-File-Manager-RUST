@@ -1,6 +1,7 @@
 use super::{AutoTagCommand, AutoTagEvent};
 use crate::domain::auto_tag_rule::AutoTagRule;
 use crate::domain::file_tag::FileTag;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -12,7 +13,7 @@ pub struct AutoTagManager {
     pub(crate) event_receiver: Receiver<AutoTagEvent>,
     shutdown: Arc<AtomicBool>,
     worker_handle: Option<std::thread::JoinHandle<Option<()>>>,
-    pending_applied: std::vec::IntoIter<(std::path::PathBuf, i64)>,
+    pending_applied: std::vec::IntoIter<(PathBuf, i64)>,
     ui_ctx: eframe::egui::Context,
 }
 
@@ -84,9 +85,20 @@ impl AutoTagManager {
     /// Pushes the current rules and tag definitions to the worker (any rule
     /// or tag hierarchy change).
     pub fn send_rules_updated(&self, rules: Vec<AutoTagRule>, defs: Vec<FileTag>) {
-        let _ = self
-            .command_sender
-            .send(AutoTagCommand::RulesUpdated { rules, defs });
+        self.send_rules_with_moves(rules, defs, Vec::new());
+    }
+
+    pub(crate) fn send_rules_with_moves(
+        &self,
+        rules: Vec<AutoTagRule>,
+        defs: Vec<FileTag>,
+        moved_folders: Vec<(PathBuf, PathBuf)>,
+    ) {
+        let _ = self.command_sender.send(AutoTagCommand::RulesUpdated {
+            rules,
+            defs,
+            moved_folders,
+        });
     }
 
     /// Re-scans a rule's folder and tags everything currently inside it.
@@ -96,7 +108,7 @@ impl AutoTagManager {
             .send(AutoTagCommand::ApplyExisting { rule_id });
     }
 
-    pub fn reapply_paths(&self, paths: Vec<std::path::PathBuf>) {
+    pub fn reapply_paths(&self, paths: Vec<PathBuf>) {
         let _ = self
             .command_sender
             .send(AutoTagCommand::ReapplyPaths(paths));
@@ -148,7 +160,6 @@ impl Drop for AutoTagManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     #[test]
     fn huge_applied_events_are_split_without_dropping_assignments_or_status() {

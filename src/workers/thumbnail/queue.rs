@@ -288,10 +288,7 @@ impl PriorityThumbnailQueue {
                 existing.size = existing.size.max(request_size);
                 existing.generation = existing.generation.max(gen);
                 existing.directory_index = Some(directory_index);
-                if modified > 0 && (existing.modified == 0 || modified > existing.modified) {
-                    existing.modified = modified;
-                }
-                existing.request_epoch = existing.request_epoch.max(request_epoch);
+                existing.merge_file_version(request_epoch, modified);
                 existing.source = ThumbnailRequestSource::Normal;
                 existing.track_bulk_progress = false;
                 existing.bulk_priority = None;
@@ -472,9 +469,7 @@ impl PriorityThumbnailQueue {
                     existing.generation = incoming.generation;
                 }
 
-                if incoming.request_epoch > existing.request_epoch {
-                    existing.request_epoch = incoming.request_epoch;
-                }
+                existing.merge_file_version(incoming.request_epoch, incoming.modified);
 
                 // Prefer lower directory index for earlier on-screen items.
                 if let Some(new_index) = incoming.directory_index {
@@ -486,13 +481,6 @@ impl PriorityThumbnailQueue {
                         existing.directory_index = Some(new_index);
                         key_changed = true;
                     }
-                }
-
-                // Prefer known/most recent modified timestamp when available.
-                if incoming.modified > 0
-                    && (existing.modified == 0 || incoming.modified > existing.modified)
-                {
-                    existing.modified = incoming.modified;
                 }
 
                 // If a path becomes visible to the user, treat it as a normal request
@@ -1071,6 +1059,32 @@ mod tests {
         assert_eq!(priority, IOPriority::Interactive);
         assert_eq!(modified, 123);
         assert_eq!(source, ThumbnailRequestSource::Normal);
+    }
+
+    #[test]
+    fn folder_preview_deferred_cover_timestamp_cannot_override_a_refresh() {
+        let path = PathBuf::from("folder/image.png");
+        for (first, second, expected) in [
+            ((1, 42), (2, 0), 0),
+            ((2, 0), (1, 42), 0),
+            ((1, 42), (2, 8), 8),
+            ((2, 80), (1, 42), 80),
+            ((2, 42), (2, 80), 80),
+        ] {
+            let queue = PriorityThumbnailQueue::new();
+            queue.push_with_epoch(path.clone(), 1, 128, IOPriority::Prefetch, first.1, first.0);
+            queue.push_with_epoch(
+                path.clone(),
+                1,
+                512,
+                IOPriority::Interactive,
+                second.1,
+                second.0,
+            );
+            assert!(queue.promote_pending_to_interactive(&path, 1, 512, 0, 55, 1));
+            let (_, _, size, epoch, _, modified, ..) = queue.pop().unwrap();
+            assert_eq!((size, epoch, modified), (512, 2, expected));
+        }
     }
 
     #[test]

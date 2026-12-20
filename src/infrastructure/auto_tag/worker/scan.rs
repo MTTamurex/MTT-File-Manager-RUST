@@ -1,7 +1,27 @@
 use super::*;
+use crate::domain::auto_tag_rule::TagPathMoves;
 use std::collections::VecDeque;
 
 const SCAN_MAX_DEPTH: usize = 32;
+
+/// An arrival can still be waiting for the stability delay when the watched
+/// folder moves. Keep the most recent timestamp if both names were observed.
+pub(super) fn update_pending_paths(
+    pending: &mut FxHashMap<PathBuf, Instant>,
+    rules: &[AutoTagRule],
+    moved_folders: &[(PathBuf, PathBuf)],
+) {
+    if !moved_folders.is_empty() && !pending.is_empty() {
+        let moves = TagPathMoves::new(moved_folders);
+        for (path, seen) in std::mem::take(pending) {
+            pending
+                .entry(moves.remap(&path).unwrap_or(path))
+                .and_modify(|last| *last = (*last).max(seen))
+                .or_insert(seen);
+        }
+    }
+    pending.retain(|path, _| !matching_rules(rules, path).is_empty());
+}
 
 /// Includes the starting paths, then their children without following reparse
 /// points. A shutdown request interrupts traversal, including explicit scans.
@@ -75,7 +95,7 @@ pub(super) fn scan_and_apply(
             continue;
         }
         let paths: Vec<_> = paths.into_iter().collect();
-        let chain = tags_to_assign(defs_by_id, tag_id);
+        let chain = ordered_rule_tags(defs_by_id, tag_id);
         if context.app_state_db.assign_tags_batch(&paths, &chain) {
             assignments.extend(paths.into_iter().map(|path| (path, tag_id)));
         } else {

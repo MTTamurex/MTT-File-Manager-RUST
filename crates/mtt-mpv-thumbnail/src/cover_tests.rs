@@ -211,6 +211,60 @@ fn missing_wrong_name_and_corrupt_covers_fall_back_to_video_and_release_source()
 
 #[test]
 #[ignore = "Requires the existing DLL, FFmpeg fixture generator, and a test directory"]
+fn timed_out_native_cover_still_uses_the_attachment_before_the_video_frame() {
+    let directory = directory();
+    let path = fixture(directory.path(), Some("cover.jpg"), "red", false);
+    let api = Api::load(&PathBuf::from(
+        std::env::var_os("MTT_MPV_TEST_DLL").expect("Set MTT_MPV_TEST_DLL"),
+    ))
+    .unwrap();
+    let mut session = Session::new(&api).unwrap();
+    let now = std::time::Instant::now();
+    let cover = session
+        .embedded_cover_until(&path, 256, now, now + Duration::from_secs(2))
+        .unwrap()
+        .unwrap();
+    assert!(cover.recovered);
+    assert_eq!(cover.screenshot.image.dimensions(), (171, 256));
+    assert!(cover.screenshot.image.get_pixel(80, 128)[0] > 200);
+    // As in capture_policy, release the native source before publishing pixels.
+    session.stop(now + Duration::from_secs(10)).unwrap();
+    let _exclusive = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&path)
+        .unwrap();
+}
+
+#[test]
+#[ignore = "Requires the existing DLL, FFmpeg fixture generator, and a test directory"]
+fn cover_recovery_does_not_wait_for_an_unresponsive_native_command() {
+    use std::ffi::{c_char, c_void};
+    // Simulate an accepted async load whose decoder cannot process further
+    // commands. A stop in the recovery path would also never get a reply.
+    unsafe extern "C" fn stalled(_: *mut c_void, _: u64, _: *const *const c_char) -> i32 {
+        0
+    }
+    let directory = directory();
+    let path = fixture_with_codec(directory.path(), Some("cover.jpeg"), "red", "png", false);
+    let mut api = Api::load(&PathBuf::from(
+        std::env::var_os("MTT_MPV_TEST_DLL").expect("Set MTT_MPV_TEST_DLL"),
+    ))
+    .unwrap();
+    api.command = stalled;
+    let mut session = Session::new(&api).unwrap();
+    let now = std::time::Instant::now();
+    let cover = session
+        .embedded_cover_until(&path, 256, now, now + Duration::from_secs(2))
+        .unwrap()
+        .unwrap();
+    assert!(cover.recovered);
+    assert_eq!(cover.screenshot.image.dimensions(), (171, 256));
+    assert!(cover.screenshot.image.get_pixel(80, 128)[0] > 200);
+}
+
+#[test]
+#[ignore = "Requires the existing DLL, FFmpeg fixture generator, and a test directory"]
 fn expired_cover_probe_can_be_stopped_before_reusing_the_session() {
     let directory = directory();
     let path = fixture(directory.path(), Some("cover.jpg"), "red", false);

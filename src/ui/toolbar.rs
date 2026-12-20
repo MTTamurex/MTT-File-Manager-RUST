@@ -10,6 +10,7 @@ mod address_popup;
 mod breadcrumb_view;
 mod breadcrumbs;
 mod navigation_buttons;
+mod search_input;
 pub use address_bar::AddressBar;
 use breadcrumbs::breadcrumb_segments;
 
@@ -73,6 +74,10 @@ pub fn render_toolbar(
     shortcuts: &crate::app::shortcuts::ShortcutBindings,
 ) -> Option<ToolbarAction> {
     let mut action = None;
+    let address_id = ui.make_persistent_id("address_edit");
+    if address.editing {
+        address.prepare_focus(ui, address_id, shortcuts);
+    }
 
     ui.horizontal(|ui| {
         ui.style_mut().spacing.item_spacing.x = 8.0;
@@ -216,38 +221,24 @@ pub fn render_toolbar(
 
             let hint = egui::RichText::new(t!("toolbar.search_placeholder"))
                 .color(egui::Color32::from_gray(120));
-            let mut text_resp = search_ui.add_sized(
+            let address_first = address.editing
+                && search_input::address_finishes_first(ui, address_id, search_rect);
+            let text_resp = search_ui.add_sized(
                 egui::vec2(text_available_w, input_height - 2.0),
                 egui::TextEdit::singleline(search_query)
+                    .interactive(!address_first)
                     .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
                     .hint_text(hint)
                     .text_color(theme::text_color(ui.ctx()))
                     .vertical_align(egui::Align::Center),
             );
-            let search_text_menu = crate::ui::components::inline_rename::add_text_context_menu(
+            if let Some(search_action) = search_input::action(
                 &mut search_ui,
                 &text_resp,
                 search_query,
-                false,
-            );
-            if search_text_menu.text_changed {
-                text_resp.mark_changed();
-            }
-
-            if text_resp.changed() {
-                action = Some(ToolbarAction::Search(search_query.clone()));
-            } else if text_resp.lost_focus() && search_ui.input(|i| i.key_pressed(egui::Key::Enter))
-            {
-                action = Some(ToolbarAction::SubmitSearch);
-            }
-
-            let search_escape_pressed = search_ui.input(|i| i.key_pressed(egui::Key::Escape));
-            if has_text
-                && search_escape_pressed
-                && (text_resp.has_focus() || text_resp.lost_focus())
-            {
-                search_query.clear();
-                action = Some(ToolbarAction::Search(String::new()));
+                *address.focus_request || address_first,
+            ) {
+                action = Some(search_action);
             }
 
             // Clear Button (X)
@@ -263,6 +254,7 @@ pub fn render_toolbar(
                     &t!("toolbar.clear_search"),
                 )
                 .clicked()
+                    && !address_first
                 {
                     search_query.clear();
                     action = Some(ToolbarAction::Search(String::new()));
@@ -270,7 +262,7 @@ pub fn render_toolbar(
             }
 
             // Focus input when clicking empty container
-            if search_resp.clicked() {
+            if search_resp.clicked() && !address_first {
                 text_resp.request_focus();
             }
 
@@ -301,8 +293,13 @@ pub fn render_toolbar(
             addr_ui.set_clip_rect(addr_rect);
 
             if address.editing {
-                if let Some(edit_action) = address.render(&mut addr_ui, addr_rect, current_path) {
-                    action = Some(edit_action);
+                if let Some(edit_action) =
+                    address.render(&mut addr_ui, addr_rect, current_path, address_id)
+                {
+                    // Clicking another toolbar control also dismisses the editor.
+                    if action.is_none() || !matches!(edit_action, ToolbarAction::CancelPathInput) {
+                        action = Some(edit_action);
+                    }
                 }
             } else {
                 addr_ui.spacing_mut().item_spacing.x = 2.0;

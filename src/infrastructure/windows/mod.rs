@@ -77,6 +77,7 @@ pub use device_change::*;
 pub use drives::*;
 pub use file_flags::*;
 pub use file_system::*;
+pub(crate) use file_type::try_find_folder_preview_item;
 pub use file_type::{
     find_folder_preview_item, get_perceived_type, is_audio_extension, is_image_extension,
     is_media_extension, is_mpeg_ts_file, is_video_extension, PerceivedType,

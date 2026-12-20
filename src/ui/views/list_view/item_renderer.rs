@@ -11,7 +11,9 @@ pub(crate) fn prepare_list_item_resources(
     ops: &mut dyn ListViewOperations,
 ) {
     // Switched-off previews are not prepared at all; rows draw type icons.
+    // Archives are navigable but have no folder cover, as in the grid.
     if item.is_dir
+        && !item.is_archive()
         && !ctx.is_computer_view
         && !ctx.is_recycle_bin_view
         && item.folder_cover.is_none()

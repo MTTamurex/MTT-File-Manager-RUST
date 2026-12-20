@@ -40,20 +40,36 @@ impl Session<'_> {
     ) -> Result<Option<Cover>> {
         // Do not consume the whole frame-extraction budget on a broken attachment.
         let now = Instant::now();
-        let budget = deadline.saturating_duration_since(now) / 2;
-        let probe_deadline = now + budget.min(Duration::from_secs(2));
-        let result = self.cover_track_capture(path, max_side, probe_deadline);
+        let budget = (deadline.saturating_duration_since(now) / 2).min(Duration::from_secs(2));
+        let cover_deadline = now + budget;
+        // A stalled track decoder otherwise consumes the entire cover budget,
+        // forcing a video frame even when the attachment is readable directly.
+        let native_deadline = cover_deadline - budget / 4;
+        self.embedded_cover_until(path, max_side, native_deadline, cover_deadline)
+    }
+
+    pub(crate) fn embedded_cover_until(
+        &mut self,
+        path: &Path,
+        max_side: u32,
+        native_deadline: Instant,
+        cover_deadline: Instant,
+    ) -> Result<Option<Cover>> {
+        let result = self.cover_track_capture(path, max_side, native_deadline);
         match result {
             Ok(value) => Ok(value.map(|screenshot| Cover {
                 screenshot,
                 recovered: false,
             })),
             Err(error) => {
-                if Instant::now() >= probe_deadline {
+                if Instant::now() >= cover_deadline {
                     return Err(error);
                 }
-                self.stop(probe_deadline)?;
-                crate::cover_recovery::capture(path, max_side, probe_deadline).map(|value| {
+                // Read through an independent file handle. Waiting for a stalled
+                // decoder to stop here can exhaust the recovery budget. As on a
+                // native hit, capture_policy stops it before returning or loading
+                // the main video, using the overall request deadline.
+                crate::cover_recovery::capture(path, max_side, cover_deadline).map(|value| {
                     value.map(|screenshot| Cover {
                         screenshot,
                         recovered: true,

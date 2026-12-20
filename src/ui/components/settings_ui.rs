@@ -17,10 +17,12 @@ mod choice_list;
 mod group;
 mod headers;
 mod icon;
+pub(super) mod interaction;
 mod nav;
 mod row;
 mod status_message;
 mod style;
+mod switches;
 mod tool_button;
 pub use badge::Badge;
 pub use choice_list::{choice_list, choice_list_with_details};
@@ -34,6 +36,7 @@ pub use nav::nav_item;
 pub use row::{hint, warning_hint, SettingRow};
 pub use status_message::{status_message, StatusVisual, Tone};
 pub(crate) use style::SPACE_MD;
+pub use switches::{toggle_row, toggle_switch};
 pub use tool_button::{tool_separator, ToolButton};
 
 pub(crate) fn accent_tint(ctx: &egui::Context) -> Color32 {
@@ -217,119 +220,6 @@ pub fn segmented_choice_with_tooltips(
         }
     }
     activated
-}
-
-/// Label + switch row (Windows 11 style). Returns true when toggled.
-pub fn toggle_row(ui: &mut egui::Ui, label: &str, value: &mut bool) -> bool {
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
-    let mut response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-
-    if ui.is_rect_visible(rect) {
-        let painter = ui.painter();
-        painter.text(
-            Pos2::new(rect.min.x, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            label,
-            egui::FontId::proportional(13.0),
-            theme::text_color(ui.ctx()),
-        );
-        let track = Rect::from_min_size(
-            Pos2::new(rect.max.x - 40.0, rect.center().y - 10.0),
-            Vec2::new(40.0, 20.0),
-        );
-        paint_switch(
-            ui,
-            track,
-            *value,
-            response.hovered() || response.has_focus(),
-        );
-        if response.has_focus() {
-            paint_focus_outline(ui, rect, 4.0);
-        }
-    }
-
-    if response.clicked() {
-        *value = !*value;
-        response.mark_changed();
-    }
-    response
-        .widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), *value, label));
-    response.changed()
-}
-
-/// Standalone switch control (40x20).
-pub fn toggle_switch(
-    ui: &mut egui::Ui,
-    value: &mut bool,
-    accessible_label: &str,
-) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(40.0, 20.0), Sense::click());
-    let mut response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if ui.is_rect_visible(rect) {
-        paint_switch(ui, rect, *value, response.hovered() || response.has_focus());
-        if response.has_focus() {
-            paint_focus_outline(ui, rect, 10.0);
-        }
-    }
-    if response.clicked() {
-        *value = !*value;
-        response.mark_changed();
-    }
-    response.widget_info(|| {
-        WidgetInfo::selected(
-            WidgetType::Checkbox,
-            ui.is_enabled(),
-            *value,
-            accessible_label,
-        )
-    });
-    response
-}
-
-fn paint_switch(ui: &mut egui::Ui, track: Rect, on: bool, hovered: bool) {
-    let dark_mode = ui.visuals().dark_mode;
-    let painter = ui.painter();
-    if !ui.is_enabled() {
-        let visuals = &ui.visuals().widgets.noninteractive;
-        painter.rect_filled(track, 10.0, visuals.bg_fill);
-        painter.rect_stroke(track, 10.0, visuals.bg_stroke, StrokeKind::Inside);
-        let x = if on {
-            track.max.x - 10.0
-        } else {
-            track.min.x + 10.0
-        };
-        painter.circle_filled(Pos2::new(x, track.center().y), 6.0, visuals.fg_stroke.color);
-        return;
-    }
-    if on {
-        painter.rect_filled(track, 10.0, theme::accent_color(ui.ctx()));
-        painter.circle_filled(
-            Pos2::new(track.max.x - 10.0, track.center().y),
-            6.0,
-            Color32::WHITE,
-        );
-    } else {
-        let border = if hovered {
-            theme::accent_color(ui.ctx())
-        } else if dark_mode {
-            Color32::from_gray(130)
-        } else {
-            Color32::from_gray(140)
-        };
-        painter.rect_filled(track, 10.0, theme::input_bg_color(ui.ctx()));
-        painter.rect_stroke(track, 10.0, Stroke::new(1.0, border), StrokeKind::Inside);
-        let knob_color = if dark_mode {
-            Color32::from_gray(190)
-        } else {
-            Color32::from_gray(90)
-        };
-        painter.circle_filled(
-            Pos2::new(track.min.x + 10.0, track.center().y),
-            5.0,
-            knob_color,
-        );
-    }
 }
 
 /// Text input styled for use inside cards (visible fill + border on any background).

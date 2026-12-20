@@ -334,12 +334,16 @@ impl ImageViewerApp {
             &sidebar_tag_order,
             &sorted_tag_ids,
         );
-        let tag_assignments = Arc::new(app_state_db.get_all_tag_assignments());
+        let auto_tag_rules = app_state_db.get_auto_tag_rules();
+        let mut tag_assignments = app_state_db.get_all_tag_assignments();
         let tag_assignments_normalized = Arc::new(
             crate::app::operations::tag_ops::normalized::build_tag_assignments_normalized(
-                tag_assignments.as_ref(),
+                &mut tag_assignments,
+                &auto_tag_rules,
+                &tag_definitions,
             ),
         );
+        let tag_assignments = Arc::new(tag_assignments);
         let tag_counts = app_state_db.get_tag_counts();
         let tag_path_index =
             crate::app::operations::tag_ops::path_index::TagPathIndex::build(&tag_assignments);
@@ -356,7 +360,6 @@ impl ImageViewerApp {
             organizer_rules,
             ctx.clone(),
         );
-        let auto_tag_rules = app_state_db.get_auto_tag_rules();
         let auto_tag_manager = crate::infrastructure::auto_tag::AutoTagManager::start(
             app_state_db.clone(),
             auto_tag_rules.clone(),
@@ -515,7 +518,6 @@ impl ImageViewerApp {
             // Folder Preview Worker (Native Windows Shell)
             folder_preview_sender: folder_preview_tx,
             folder_preview_receiver: folder_preview_res_rx,
-            pending_folder_preview_replace: FxHashSet::default(),
             suppress_next_folder_preview_invalidation: FxHashSet::default(),
             // Cache Manager (unifica texture_cache, icon_cache, loading_set, etc.)
             cache_manager: crate::ui::cache::CacheManager::new_with_folder_preview_trace(
@@ -906,6 +908,7 @@ impl ImageViewerApp {
 
             // PREFERENCES DEBOUNCE
             preferences_dirty: false,
+            command_bar_visibility_dirty: false,
             global_search_engine_dirty: false,
             folder_size_policy_dirty: false,
             folder_size_unavailable_drives: 0,

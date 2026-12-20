@@ -63,7 +63,7 @@ impl ThumbnailDiskCache {
         bucket_size: u32,
         appearance: crate::domain::folder_appearance::FolderAppearance,
     ) -> Option<(Vec<u8>, u32, u32, i64)> {
-        self.get_folder_preview_snapshot(folder_path, bucket_size, appearance)
+        self.get_folder_preview_snapshot(folder_path, bucket_size, appearance, None)
             .map(FolderPreviewSnapshot::into_pixels)
     }
 
@@ -73,8 +73,9 @@ impl ThumbnailDiskCache {
         folder_path: &Path,
         bucket_size: u32,
         appearance: crate::domain::folder_appearance::FolderAppearance,
+        expected_cover: Option<&Path>,
     ) -> Option<FolderPreviewSnapshot> {
-        self.get_folder_preview_inner(folder_path, bucket_size, appearance, None)
+        self.get_folder_preview_inner(folder_path, bucket_size, appearance, expected_cover, None)
     }
 
     pub fn get_folder_preview_for_source(
@@ -88,7 +89,8 @@ impl ThumbnailDiskCache {
             folder_path,
             bucket_size,
             appearance,
-            Some(source.fingerprint()),
+            source.cover(),
+            Some(source),
         )?;
         // Validate after the read/decode, not before it: the source may change
         // while waiting for SQLite or decoding. Callers need no second check.
@@ -100,7 +102,8 @@ impl ThumbnailDiskCache {
         folder_path: &Path,
         bucket_size: u32,
         appearance: crate::domain::folder_appearance::FolderAppearance,
-        source: Option<&str>,
+        expected_cover: Option<&Path>,
+        source: Option<&FolderPreviewSource>,
     ) -> Option<FolderPreviewSnapshot> {
         if self.folder_preview_removal_pending(folder_path) {
             return None;
@@ -113,35 +116,48 @@ impl ThumbnailDiskCache {
             created_at,
             format_version,
             fingerprint,
-        ): (Vec<u8>, u32, u32, u32, i64, i64, Option<String>) = {
+            cover_hash,
+            stored_cover,
+        ) = {
             // Only copy the row under the shared reader lock. WebP decoding
             // and resizing must run after both statement and guard are dropped,
             // just like file thumbnails, or all preview workers serialize here.
             let db = self.reader.lock();
             let mut stmt = db
                 .prepare_cached(
-                    "SELECT data, width, height, bucket_size, created_at, format_version, source_fingerprint
-                     FROM folder_preview_variants WHERE folder_path = ?1 AND format_version = ?2
+                    "SELECT CASE WHEN v.cover_hash IS c.cover_hash
+                                      AND (?3 IS NULL OR c.cover_path = ?3) THEN v.data END,
+                            v.width, v.height, v.bucket_size, v.created_at, v.format_version,
+                            v.source_fingerprint, v.cover_hash,
+                            CASE WHEN ?3 IS NULL THEN c.cover_path END
+                     FROM folder_preview_variants v
+                     LEFT JOIN folder_preview_covers c USING (folder_path)
+                     WHERE v.folder_path = ?1 AND v.format_version = ?2
                      UNION ALL
-                     SELECT data, width, height, bucket_size, created_at, format_version, NULL
+                     SELECT data, width, height, bucket_size, created_at, format_version, NULL, NULL, NULL
                      FROM folder_previews WHERE folder_path = ?1 AND format_version = ?2
+                                           AND ?3 IS NULL
                      LIMIT 1",
                 )
                 .ok()?;
             stmt.query_row(
                 params![
                     folder_path.to_string_lossy(),
-                    appearance.cache_version(FOLDER_PREVIEW_CACHE_FORMAT_VERSION)
+                    appearance.cache_version(FOLDER_PREVIEW_CACHE_FORMAT_VERSION),
+                    expected_cover.map(Path::to_string_lossy),
                 ],
                 |row| {
                     Ok((
-                        row.get::<_, Vec<u8>>(0)?,
+                        row.get::<_, Option<Vec<u8>>>(0)?,
                         row.get::<_, i64>(1)? as u32,
                         row.get::<_, i64>(2)? as u32,
                         row.get::<_, i64>(3)? as u32,
                         row.get::<_, i64>(4)?,
                         row.get::<_, i64>(5)?,
                         row.get::<_, Option<String>>(6)?,
+                        row.get::<_, Option<[u8; 32]>>(7)?,
+                        row.get::<_, Option<String>>(8)?
+                            .map(std::path::PathBuf::from),
                     ))
                 },
             )
@@ -151,7 +167,13 @@ impl ThumbnailDiskCache {
         if format_version != appearance.cache_version(FOLDER_PREVIEW_CACHE_FORMAT_VERSION) {
             return None;
         }
-        if source.is_some() && source != fingerprint.as_deref() {
+        // A changed thumbnail or cover path returns NULL before copying the
+        // blob. Legacy artwork without cover identity can only serve unhinted reads.
+        let webp_data = webp_data?;
+        if source.is_some_and(|source| {
+            fingerprint.as_deref() != Some(source.fingerprint())
+                || (source.cover_hash.is_some() && source.cover_hash != cover_hash)
+        }) {
             return None;
         }
 
@@ -192,12 +214,20 @@ impl ThumbnailDiskCache {
         let rgba = decoded.to_image().into_rgba8();
         drop(decoded);
         let (rgba_data, w, h) = resize_rgba_to_width(rgba.into_raw(), w, h, bucket_size)?;
+        let stored_cover = stored_cover.filter(|cover| cover.parent() == Some(folder_path));
+        if let Some(cover) = expected_cover.or(stored_cover.as_deref()) {
+            self.cover_changes
+                .lock()
+                .observe_cached_cover(folder_path, cover, cover_hash);
+        }
         Some(FolderPreviewSnapshot {
             pixels: rgba_data,
             width: w,
             height: h,
             created_at,
             fingerprint,
+            cover_hash,
+            stored_cover,
         })
     }
 

@@ -21,11 +21,84 @@ fn folder_preview_cache_first_displays_db_artwork_without_source_access() {
     put_snapshot(&cache, &path);
     let mut request = FolderPreviewRequest::new(path, 64, None);
     let result = cached_result(&mut request, FolderAppearance::Original, &cache).unwrap();
-    assert_eq!((result.width, result.height), (128, 128));
-    assert_eq!(result.rgba_data.len(), 128 * 128 * 4);
-    assert!(result.premultiplied && result.validation_pending);
-    assert!(!result.replace_existing);
+    let image = result.image.as_ref().unwrap();
+    assert_eq!(image.size, [128, 128]);
+    assert_eq!(image.as_raw().len(), 128 * 128 * 4);
+    assert!(result.validation_pending);
+    assert!(!result.replaces_texture());
     assert_eq!(request.mode, FolderPreviewRequestMode::ValidateCached);
+}
+
+#[test]
+fn folder_preview_cache_first_rejects_artwork_for_a_different_cover() {
+    use crate::infrastructure::disk_cache::FolderPreviewPixels;
+    let dir = tempfile::tempdir().unwrap();
+    let cache = cache_at(&dir);
+    let folder = dir.path().join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    let old = folder.join("first.jpg");
+    let new = folder.join("second.jpg");
+    std::fs::write(&old, b"image").unwrap();
+    let source = FolderPreviewSource::capture(&folder, Some(&old)).unwrap();
+    assert!(cache.put_folder_preview_checked(
+        &folder,
+        128,
+        FolderPreviewPixels {
+            rgba: &[255; 128 * 128 * 4],
+            width: 128,
+            height: 128,
+        },
+        FolderAppearance::Original,
+        &source,
+        &Default::default(),
+    ));
+    let mut request = FolderPreviewRequest::new(folder.clone(), 128, Some(new));
+    assert!(cached_result(&mut request, FolderAppearance::Original, &cache).is_none());
+    assert_eq!(request.mode, FolderPreviewRequestMode::Load);
+    // A matching hint still works without accessing the original drive.
+    std::fs::rename(&old, folder.join("moved.jpg")).unwrap();
+    let mut request = FolderPreviewRequest::new(folder, 128, Some(old));
+    assert!(cached_result(&mut request, FolderAppearance::Original, &cache).is_some());
+}
+
+#[test]
+fn folder_preview_unhinted_snapshot_retains_the_stored_cover_during_validation() {
+    use crate::infrastructure::disk_cache::FolderPreviewPixels;
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    let cover = folder.join("image.png");
+    std::fs::write(&cover, b"image").unwrap();
+    let mut source = FolderPreviewSource::capture(&folder, Some(&cover)).unwrap();
+    let modified = cover.metadata().unwrap().modified().unwrap();
+    {
+        let cache = cache_at(&dir);
+        source.cover_hash = cache
+            .put_versioned(&cover, modified, 512, &[255; 16], [2, 2], None)
+            .unwrap();
+        assert!(cache.put_folder_preview_checked(
+            &folder,
+            128,
+            FolderPreviewPixels {
+                rgba: &[255; 128 * 128 * 4],
+                width: 128,
+                height: 128,
+            },
+            Default::default(),
+            &source,
+            &Default::default(),
+        ));
+    }
+    let cache = cache_at(&dir);
+    let mut request = FolderPreviewRequest::new(folder.clone(), 128, None);
+    let result = cached_result(&mut request, Default::default(), &cache).unwrap();
+    assert_eq!(result.cache_source, Some(source));
+    assert_eq!(result.cover_path.as_ref(), Some(&cover));
+    // The source worker still discovers the current cover independently.
+    assert!(request.cover_path.is_none());
+    cache.remove_folder_preview_cache(&folder);
+    cache.put(&cover, modified, 512, &[0; 16], 2, 2).unwrap();
+    assert!(cache.take_changed_covers().contains(&(folder, cover)));
 }
 
 #[test]
@@ -35,18 +108,16 @@ fn folder_preview_cache_first_preserves_ram_source_for_background_validation() {
     let path = dir.path().join("folder");
     std::fs::create_dir(&path).unwrap();
     let source = FolderPreviewSource::capture(&path, None).unwrap();
-    let pixels = Arc::new(vec![255; 128 * 128 * 4]);
+    let image = Arc::new(egui::ColorImage::filled([128, 128], egui::Color32::WHITE));
     let cached = CachedFolderPreview {
-        pixels: pixels.clone(),
-        width: 128,
-        height: 128,
+        image: image.clone(),
         appearance: FolderAppearance::Original,
         source: source.clone(),
     };
     std::fs::rename(&path, dir.path().join("renamed-folder")).unwrap();
     let mut request = FolderPreviewRequest::new(path, 64, None).with_cached_preview(Some(cached));
     let result = cached_result(&mut request, FolderAppearance::Original, &cache).unwrap();
-    assert!(Arc::ptr_eq(&result.rgba_data, &pixels));
+    assert!(Arc::ptr_eq(result.image.as_ref().unwrap(), &image));
     assert_eq!(request.validation_source, Some(source));
     assert!(
         request.cached_preview.is_none(),
@@ -101,10 +172,18 @@ fn folder_preview_cache_first_continues_when_validation_queue_is_full() {
     }
     for _ in 0..2 {
         let image = results_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(image.validation_pending && !image.rgba_data.is_empty());
+        assert!(image.validation_pending && image.image.is_some());
         let completion = results_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(!completion.validation_pending && completion.retry_after_source_change);
     }
+    requests_tx
+        .send(
+            FolderPreviewRequest::new(PathBuf::from("changed-folder"), 128, None)
+                .require_validation(true),
+        )
+        .unwrap();
+    let refresh = results_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(refresh.retry_after_source_change && !refresh.is_background_validation());
     assert_eq!(slow_rx.len(), 1);
     drop(requests_tx);
     assert!(matches!(
@@ -138,6 +217,56 @@ fn folder_preview_cache_first_miss_goes_to_source_queue() {
     drop(requests_tx);
     assert!(matches!(
         results_rx.recv_timeout(Duration::from_secs(5)),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    ));
+}
+
+#[test]
+fn folder_preview_unreadable_directory_does_not_replace_cached_artwork_with_empty_pixels() {
+    use crate::infrastructure::folder_compose::FolderComposer;
+    use crate::workers::folder_preview_worker::{
+        spawn_folder_preview_worker, FolderPreviewTraceCounters,
+    };
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+
+    let dir = tempfile::tempdir().unwrap();
+    let cache = cache_at(&dir);
+    let folder = dir.path().join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    put_snapshot(&cache, &folder);
+    let mut request = FolderPreviewRequest::new(folder.clone(), 128, None);
+    let cached = cached_result(&mut request, FolderAppearance::Original, &cache).unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(&folder)
+        .unwrap();
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    let (results, received) = std::sync::mpsc::channel();
+    let trace = Arc::new(FolderPreviewTraceCounters::default());
+    spawn_folder_preview_worker(
+        rx,
+        results,
+        egui::Context::default(),
+        cache.clone(),
+        Arc::new(FolderComposer::try_new().unwrap()),
+        trace.clone(),
+    );
+    tx.send(request).unwrap();
+    let validation = received.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(validation.placeholder && validation.retry_after_source_change);
+    assert!(validation.image.is_none());
+    assert!(validation.cache_source.is_none());
+    assert_eq!(trace.take_snapshot().composes, 0);
+    drop(lock);
+    let mut request = FolderPreviewRequest::new(folder, 128, None);
+    let restored = cached_result(&mut request, FolderAppearance::Original, &cache).unwrap();
+    assert_eq!(restored.image, cached.image);
+    drop(tx);
+    assert!(matches!(
+        received.recv_timeout(Duration::from_secs(5)),
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
     ));
 }
@@ -213,17 +342,17 @@ fn validate_snapshot(change_source: bool) {
     );
     source_tx.send(request).unwrap();
     let validated = results_rx.recv_timeout(Duration::from_secs(10)).unwrap();
-    assert!(!validated.validation_pending && validated.replace_existing);
+    assert!(!validated.validation_pending && validated.is_background_validation());
     assert!(!validated.retry_after_source_change);
     if change_source {
         assert_eq!(
-            (validated.width, validated.height),
-            (first.width, first.height)
+            validated.image.as_ref().unwrap().size,
+            first.image.as_ref().unwrap().size
         );
-        assert_ne!(validated.rgba_data, first.rgba_data);
-        assert!(!validated.should_keep_texture([128, 128], false));
+        assert_ne!(validated.image, first.image);
+        assert!(!validated.should_keep_texture([128, 128]));
     } else {
-        assert!(validated.rgba_data.is_empty());
+        assert!(validated.image.is_none());
     }
     assert_eq!(trace.take_snapshot().composes, 0);
     drop(source_tx);

@@ -5,7 +5,7 @@ use super::style::{ICON_TILE_RADIUS, ICON_TILE_SIZE, ROW_ICON_SIZE};
 use crate::domain::icon_area::IconArea;
 use crate::ui::theme;
 use crate::ui::video_overlay;
-use eframe::egui;
+use eframe::egui::{self, emath::GuiRounding};
 
 /// Declares the icons as (pack SVG name, Remix Icon glyph for the Windows pack).
 macro_rules! settings_icons {
@@ -154,13 +154,23 @@ impl SettingsIcon {
         size: f32,
         color: egui::Color32,
     ) {
-        painter.text(
-            center,
-            egui::Align2::CENTER_CENTER,
-            self.glyph(),
-            egui::FontId::new(size, egui::FontFamily::Name("icons".into())),
-            color,
-        );
+        let font = egui::FontId::new(size, egui::FontFamily::Name("icons".into()));
+        if self == Self::Close {
+            // The font's line box leaves more space below the X at higher DPI.
+            let mark = painter.layout_no_wrap(self.glyph().into(), font, color);
+            if mark.mesh_bounds.is_positive() {
+                let pos = center - mark.mesh_bounds.center().to_vec2();
+                painter.galley(pos, mark, color);
+            }
+        } else {
+            painter.text(
+                center,
+                egui::Align2::CENTER_CENTER,
+                self.glyph(),
+                font,
+                color,
+            );
+        }
     }
 }
 
@@ -182,33 +192,48 @@ pub fn icon_tile(ui: &mut egui::Ui, icon: SettingsIcon) {
     );
 }
 
-/// Square button showing only `icon`; `label` is its tooltip and accessible name.
+/// Icon-only button; `label` is its tooltip and accessible name.
 pub fn icon_button(ui: &mut egui::Ui, icon: SettingsIcon, label: &str) -> egui::Response {
-    const SIZE: f32 = 28.0;
-    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(SIZE), egui::Sense::click());
-    let response = response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(label);
-    if ui.is_rect_visible(rect) {
-        let colors = theme::settings_colors(ui.ctx());
-        let active = response.hovered() || response.has_focus();
-        if active {
-            ui.painter().rect_filled(rect, 6.0, colors.control_hover);
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(28.0), egui::Sense::click());
+    icon.show_button(ui, rect, response, label)
+}
+
+impl SettingsIcon {
+    /// Present an already allocated button, including its tooltip and accessible name.
+    pub(in crate::ui::components) fn show_button(
+        self,
+        ui: &egui::Ui,
+        rect: egui::Rect,
+        response: egui::Response,
+        label: &str,
+    ) -> egui::Response {
+        let response = response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(label);
+        if ui.is_rect_visible(rect) {
+            let rect = if self == Self::Close {
+                rect.round_to_pixels(ui.painter().pixels_per_point())
+            } else {
+                rect
+            };
+            let colors = theme::settings_colors(ui.ctx());
+            let focused = response.has_focus();
+            let color = if response.hovered() || focused {
+                ui.painter().rect_filled(rect, 6.0, colors.control_hover);
+                colors.accent
+            } else {
+                colors.secondary
+            };
+            paint_icon(ui.painter(), self, rect.center(), 18.0, color);
+            if focused {
+                super::paint_focus_outline(ui, rect, 6.0);
+            }
         }
-        let color = if active {
-            colors.accent
-        } else {
-            colors.secondary
-        };
-        paint_icon(ui.painter(), icon, rect.center(), 18.0, color);
-        if response.has_focus() {
-            super::paint_focus_outline(ui, rect, 6.0);
-        }
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), label)
+        });
+        response
     }
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
-    });
-    response
 }
 
 /// Square on/off button showing only `icon`; `label` is its tooltip and

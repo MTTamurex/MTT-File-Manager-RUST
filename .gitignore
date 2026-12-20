@@ -109,6 +109,10 @@ coverage/
 !/vendor/egui-wgpu/**
 /vendor/egui-wgpu/Cargo.lock
 /vendor/egui-wgpu/target/
+!/vendor/egui_commonmark/
+!/vendor/egui_commonmark/**
+/vendor/egui_commonmark/Cargo.lock
+/vendor/egui_commonmark/target/
 !/vendor/gpu-allocator/
 !/vendor/gpu-allocator/**
 /vendor/gpu-allocator/Cargo.lock

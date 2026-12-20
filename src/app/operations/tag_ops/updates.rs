@@ -1,6 +1,7 @@
 //! Incremental assignment mirrors/counts and coalesced view notifications.
 use super::*;
 use crate::app::state::ImageViewerApp;
+use crate::domain::auto_tag_rule::{AutoTagOrder, AutoTagRule};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -45,6 +46,7 @@ struct Mirrors<'a> {
     tag_assignments_normalized: &'a mut Arc<FxHashMap<String, Vec<i64>>>,
     tag_path_index: &'a mut super::path_index::TagPathIndex,
     tag_definitions: &'a FxHashMap<i64, FileTag>,
+    auto_tag_rules: &'a [AutoTagRule],
     tag_counts: &'a mut FxHashMap<i64, usize>,
     subtree_tag_counts: &'a mut FxHashMap<i64, usize>,
     changed: &'a mut FxHashSet<i64>,
@@ -95,16 +97,18 @@ impl Mirrors<'_> {
             return false;
         }
         let normalized = Arc::make_mut(self.tag_assignments_normalized);
+        let mut alias_order = None;
         for key in keys {
-            let mut ids = Vec::new();
-            for alias in self.tag_path_index.exact(Path::new(&key)) {
-                if let Some(assigned) = assignments.get(alias) {
-                    for id in assigned {
-                        if !ids.contains(id) {
-                            ids.push(*id);
-                        }
-                    }
-                }
+            let mut aliases = self
+                .tag_path_index
+                .exact(Path::new(&key))
+                .filter_map(|alias| assignments.get(alias));
+            let mut ids = aliases.next().cloned().unwrap_or_default();
+            for other in aliases {
+                let order = alias_order.get_or_insert_with(|| {
+                    AutoTagOrder::new(self.auto_tag_rules, self.tag_definitions)
+                });
+                order.merge_existing(&key, &mut ids, other);
             }
             if ids.is_empty() {
                 normalized.remove(&key);
@@ -125,6 +129,7 @@ impl ImageViewerApp {
             tag_assignments_normalized: &mut self.tag_assignments_normalized,
             tag_path_index: &mut self.tag_path_index,
             tag_definitions: &self.tag_definitions,
+            auto_tag_rules: &self.auto_tag_rules,
             tag_counts: &mut self.tag_counts,
             subtree_tag_counts: &mut self.subtree_tag_counts,
             changed: &mut self.tag_updates.changed,
@@ -176,6 +181,7 @@ mod tests {
         subtree: FxHashMap<i64, usize>,
         changed: FxHashSet<i64>,
         defs: FxHashMap<i64, FileTag>,
+        rules: Vec<AutoTagRule>,
     }
 
     impl Fixture {
@@ -207,6 +213,7 @@ mod tests {
                 tag_assignments_normalized: &mut self.normalized,
                 tag_path_index: &mut self.index,
                 tag_definitions: &self.defs,
+                auto_tag_rules: &self.rules,
                 tag_counts: &mut self.counts,
                 subtree_tag_counts: &mut self.subtree,
                 changed: &mut self.changed,
@@ -231,8 +238,11 @@ mod tests {
                 self.subtree,
                 crate::domain::tag_tree::compute_subtree_counts(&self.defs, &self.assignments)
             );
-            let mut expected =
-                super::super::normalized::build_tag_assignments_normalized(&self.assignments);
+            let mut expected = super::super::normalized::build_tag_assignments_normalized(
+                &mut self.assignments.as_ref().clone(),
+                &self.rules,
+                &self.defs,
+            );
             let mut actual = self.normalized.as_ref().clone();
             for ids in expected.values_mut().chain(actual.values_mut()) {
                 ids.sort_unstable();
@@ -269,6 +279,31 @@ mod tests {
             .canonical(Path::new(r"C:\Data\file.txt"))
             .is_none());
         assert_eq!(fixture.subtree.get(&1), Some(&1));
+    }
+
+    #[test]
+    fn unicode_aliases_keep_rule_order_in_incremental_and_rebuilt_views() {
+        let mut fixture = Fixture::new();
+        fixture.rules.push(AutoTagRule {
+            id: 1,
+            folder_path: PathBuf::from(r"C:\Data"),
+            tag_id: 2,
+            enabled: true,
+            include_subfolders: false,
+            position: 0,
+        });
+        let key = r"c:\data\árvore.txt";
+        fixture.apply(&[(r"C:\Data\Árvore.txt", &[2])]);
+        fixture.apply(&[(r"C:\Data\árvore.txt", &[1])]);
+        assert_eq!(fixture.normalized[key], [1, 2]);
+        let mut snapshot = fixture.assignments.as_ref().clone();
+        let rebuilt = super::super::normalized::build_tag_assignments_normalized(
+            &mut snapshot,
+            &fixture.rules,
+            &fixture.defs,
+        );
+        assert_eq!(rebuilt[key], [1, 2]);
+        assert_eq!(&snapshot, fixture.assignments.as_ref());
     }
 
     #[test]

@@ -3,7 +3,7 @@ use crate::domain::folder_appearance::FolderAppearance;
 use crate::domain::folder_preview_validity::{FolderPreviewRequests, FolderPreviewValidity};
 use crate::infrastructure::disk_cache::{FolderPreviewPixels, ThumbnailDiskCache};
 use std::fs::{File, FileTimes};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 fn set_cover_time(cover: &Path, millis: u64) {
     File::options()
@@ -12,6 +12,37 @@ fn set_cover_time(cover: &Path, millis: u64) {
         .unwrap()
         .set_times(FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_millis(millis)))
         .unwrap();
+}
+
+#[test]
+fn folder_preview_restored_hint_requires_a_regular_file_in_a_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let cover = dir.path().join("old.jpg");
+    std::fs::create_dir(&cover).unwrap();
+    assert!(FolderPreviewSource::capture(dir.path(), Some(&cover)).is_none());
+    let file = dir.path().join("file.txt");
+    std::fs::write(&file, b"file").unwrap();
+    assert!(FolderPreviewSource::capture(&file, None).is_none());
+}
+
+#[test]
+fn folder_preview_pre_epoch_cover_keeps_its_exact_modification_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let cover = dir.path().join("image.jpg");
+    std::fs::write(&cover, b"image").unwrap();
+    let modified = UNIX_EPOCH - Duration::from_millis(1_500);
+    let file = File::options().write(true).open(&cover).unwrap();
+    file.set_modified(modified).unwrap();
+    let source = FolderPreviewSource::capture(dir.path(), Some(&cover)).unwrap();
+    assert!(source.is_current());
+    let cache = ThumbnailDiskCache::new_in_memory().unwrap();
+    cache.put(&cover, modified, 512, &[255; 16], 2, 2).unwrap();
+    assert!(cache.get_folder_cover_thumbnail(&cover, modified).is_some());
+    for other in [UNIX_EPOCH, UNIX_EPOCH + Duration::from_millis(1_500)] {
+        file.set_modified(other).unwrap();
+        assert!(!source.is_current());
+        assert!(cache.get_folder_cover_thumbnail(&cover, other).is_none());
+    }
 }
 
 #[test]

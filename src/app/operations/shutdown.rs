@@ -88,7 +88,7 @@ impl ImageViewerApp {
         );
 
         // Cover-image worker
-        disconnect!(self.cover_worker_sender, std::path::PathBuf);
+        self.cover_worker_sender = Default::default();
 
         // Folder-preview worker (crossbeam channel)
         {

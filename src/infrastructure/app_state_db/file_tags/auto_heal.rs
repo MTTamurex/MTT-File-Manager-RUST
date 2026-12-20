@@ -55,15 +55,37 @@ mod tests {
         let path = PathBuf::from(r"C:\Data\file.txt");
         assert!(db.assign_tags_batch(std::slice::from_ref(&path), &[child]));
         assert_eq!(
-            db.heal_auto_tag_assignments(std::slice::from_ref(&path), child, &[child, parent]),
+            db.heal_auto_tag_assignments(std::slice::from_ref(&path), child, &[parent, child]),
             Some(true)
         );
         assert_eq!(db.get_tag_assignment_paths(parent), vec![path.clone()]);
-        assert!(db.unassign_tags_batch(std::slice::from_ref(&path), &[child, parent]));
+        assert!(db.unassign_tags_batch(std::slice::from_ref(&path), &[child]));
         assert_eq!(
-            db.heal_auto_tag_assignments(std::slice::from_ref(&path), child, &[child, parent]),
+            db.heal_auto_tag_assignments(std::slice::from_ref(&path), child, &[parent, child]),
+            Some(false)
+        );
+        assert_eq!(db.try_get_all_tag_assignments().unwrap()[&path], [parent]);
+        assert!(db.unassign_tags_batch(std::slice::from_ref(&path), &[parent]));
+        assert_eq!(
+            db.heal_auto_tag_assignments(std::slice::from_ref(&path), child, &[parent, child]),
             Some(false)
         );
         assert!(db.try_get_all_tag_assignments().unwrap().is_empty());
+    }
+
+    #[test]
+    fn reload_keeps_parent_and_child_together_across_path_casings() {
+        let db = AppStateDb::new_in_memory().unwrap();
+        let parent = db.create_tag("Parent", TagColor::Blue, None).unwrap();
+        let child = db
+            .create_tag("Child", TagColor::Green, Some(parent))
+            .unwrap();
+        let path = PathBuf::from(r"C:\Data\file.txt");
+        let alias = PathBuf::from(r"c:\DATA\FILE.txt");
+        assert!(db.assign_tags_batch(std::slice::from_ref(&path), &[parent]));
+        assert!(db.assign_tags_batch(&[alias], &[parent, child]));
+        let snapshot = db.try_get_all_tag_assignments().unwrap();
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[&path], [parent, child]);
     }
 }

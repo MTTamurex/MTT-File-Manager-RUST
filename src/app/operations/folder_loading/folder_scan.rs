@@ -1,3 +1,4 @@
+use crate::app::init_workers::CoverScan;
 use crate::app::state::ImageViewerApp;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -15,9 +16,10 @@ impl ImageViewerApp {
             "folder_covers_submit",
         );
         for path in unique_folder_paths(folder_paths) {
-            if self.cover_worker_sender.send(path.clone()).is_err() {
+            if let Err(error) = self.cover_worker_sender.send(path, CoverScan::Validate) {
                 // Allow the renderer to request it again rather than marking an
                 // undelivered request as permanently scanned.
+                let (path, _) = error.0;
                 self.scanned_folders.pop(&path);
             }
         }

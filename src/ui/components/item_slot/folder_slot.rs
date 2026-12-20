@@ -145,10 +145,12 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
         let is_loading =
             !ctx.is_recycle_bin_view && ctx.folder_preview_loading.contains(&item.path);
         let has_cover = item.folder_cover.is_some();
-        let needs_bucket_refresh =
-            native_preview.is_some_and(|tex| (tex.size()[0] as u32) < desired_preview_bucket);
+        let needs_refresh = native_preview.is_some_and(|tex| {
+            (tex.size()[0] as u32) < desired_preview_bucket
+                || (!ctx.is_scrolling && tex.needs_recheck())
+        });
 
-        if has_cover && needs_bucket_refresh && ctx.allow_thumbnail_requests && !is_loading {
+        if has_cover && needs_refresh && ctx.allow_thumbnail_requests && !is_loading {
             const MAX_SCROLL_LOD_FOLDER_PREVIEW_REQUESTS_PER_FRAME: usize = 6;
             if !scroll_lod
                 || *ctx.folder_preview_requests_this_frame

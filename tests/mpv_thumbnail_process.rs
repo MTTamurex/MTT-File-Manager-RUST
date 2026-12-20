@@ -54,7 +54,9 @@ fn real_helper_recovers_after_corrupted_media() {
         .extract(&corrupt_path, 256, &|| false)
         .unwrap_err();
     assert_eq!(error, Error::Helper(Failure::Decode));
-    assert!(extractor.extract(&path, 256, &|| false).is_ok());
+    extractor
+        .extract(&path, 256, &|| false)
+        .expect("A new helper must decode valid media after a decode failure");
 }
 
 #[test]

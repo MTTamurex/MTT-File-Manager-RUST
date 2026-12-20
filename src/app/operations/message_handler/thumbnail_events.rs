@@ -76,7 +76,7 @@ impl ImageViewerApp {
                 break;
             }
             match self.file_entry_receiver.try_recv() {
-                Ok((gen_id, new_batch)) => {
+                Ok((gen_id, mut new_batch)) => {
                     processed_batches += 1;
 
                     if gen_id == self.generation {
@@ -99,6 +99,7 @@ impl ImageViewerApp {
                             self.pending_items_count =
                                 self.pending_items_count.saturating_add(new_batch.len());
                             self.pending_items_rebuild = true;
+                            self.reconcile_restored_covers(&mut new_batch);
                             self.all_items_mut().extend(new_batch);
                             if rebuild_first_tag_batch_now {
                                 // Submit immediately for first paint, but keep sorting
@@ -243,6 +244,7 @@ impl ImageViewerApp {
         );
 
         self.is_loading_folder = false;
+        self.stale_items_snapshot = None;
         self.pending_all_items_clear = false;
         self.hold_visible_items_until_load_complete = false;
         self.pending_items_rebuild = false;
@@ -347,7 +349,7 @@ impl ImageViewerApp {
         let tab_id = self.tab_manager.active().id;
         let inactive_panel = self.dual_panel_active.other();
         self.with_inactive_panel(|app| {
-            for batch in batches {
+            for mut batch in batches {
                 if app.pending_all_items_clear {
                     app.capture_stale_items_snapshot();
                     app.all_items_mut().clear();
@@ -355,6 +357,7 @@ impl ImageViewerApp {
                 }
                 app.pending_items_count = app.pending_items_count.saturating_add(batch.len());
                 app.pending_items_rebuild = true;
+                app.reconcile_restored_covers(&mut batch);
                 app.all_items_mut().extend(batch);
             }
 

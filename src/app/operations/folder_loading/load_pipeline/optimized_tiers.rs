@@ -100,21 +100,7 @@ pub(super) fn try_handle_optimized_tiers(
                     all_entries_disk.push(entry.clone());
                     batch.push(entry);
                     if batch.len() >= *batch_size {
-                        let folders: Vec<PathBuf> = batch
-                            .iter()
-                            .filter(|e| e.is_dir)
-                            .map(|e| e.path.clone())
-                            .collect();
-                        if !folders.is_empty() {
-                            let covers = app_state_db.get_folder_covers(&folders);
-                            for item in batch.iter_mut() {
-                                if item.is_dir {
-                                    if let Some(cover) = covers.get(&item.path) {
-                                        item.folder_cover = Some(cover.clone());
-                                    }
-                                }
-                            }
-                        }
+                        super::cached_covers::attach(app_state_db, batch);
                         let batch_len = batch.len();
                         let _ = file_entry_sender.send((my_gen, std::mem::take(batch)));
                         batch_tracker.record_batch(batch_start.elapsed(), batch_len);
@@ -125,21 +111,7 @@ pub(super) fn try_handle_optimized_tiers(
                 }
             }
             if !batch.is_empty() && gen_clone.load(AtomicOrdering::Relaxed) == my_gen {
-                let folders: Vec<PathBuf> = batch
-                    .iter()
-                    .filter(|e| e.is_dir)
-                    .map(|e| e.path.clone())
-                    .collect();
-                if !folders.is_empty() {
-                    let covers = app_state_db.get_folder_covers(&folders);
-                    for item in batch.iter_mut() {
-                        if item.is_dir {
-                            if let Some(cover) = covers.get(&item.path) {
-                                item.folder_cover = Some(cover.clone());
-                            }
-                        }
-                    }
-                }
+                super::cached_covers::attach(app_state_db, batch);
                 let batch_len = batch.len();
                 let _ = file_entry_sender.send((my_gen, std::mem::take(batch)));
                 batch_tracker.record_batch(batch_start.elapsed(), batch_len);
@@ -211,26 +183,9 @@ pub(super) fn try_handle_optimized_tiers(
                         break;
                     }
 
-                    // Process batch with folder covers
-                    let folders: Vec<PathBuf> = batch_entries
-                        .iter()
-                        .filter(|e| e.is_dir)
-                        .map(|e| e.path.clone())
-                        .collect();
-
                     let mut processed_batch = batch_entries;
-                    if !folders.is_empty() {
-                        let covers = app_state_db.get_folder_covers(&folders);
-                        for item in processed_batch.iter_mut() {
-                            if item.is_dir {
-                                if let Some(cover) = covers.get(&item.path) {
-                                    item.folder_cover = Some(cover.clone());
-                                }
-                            }
-                        }
-                    }
-
                     all_entries_disk.extend(processed_batch.clone());
+                    super::cached_covers::attach(app_state_db, &mut processed_batch);
                     let batch_len = processed_batch.len();
                     let _ = file_entry_sender.send((my_gen, processed_batch));
                     batch_tracker.record_batch(batch_start.elapsed(), batch_len);

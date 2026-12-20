@@ -104,6 +104,7 @@ impl ImageViewerApp {
 
         if force_refresh {
             // Hard refresh (F5): clear everything immediately.
+            self.stale_items_snapshot = None;
             self.items = Arc::new(Vec::new());
             self.group_projection = Arc::new(Default::default());
             self.all_items_mut().clear();
@@ -117,8 +118,8 @@ impl ImageViewerApp {
             self.hold_visible_items_until_load_complete =
                 preserve_visual_pipeline || preserve_empty_listing;
         }
-        // Soft reloads of the same folder can preserve icon caches to avoid a
-        // per-file icon re-extraction storm for executables (.exe/.lnk/.ico).
+        // Keep icons and preview jobs during soft reloads. Reconciliation
+        // cancels just the changed paths once the replacement listing arrives.
         if !preserve_visual_pipeline {
             if preserve_inactive_dual_panel_pipeline {
                 self.prune_thumbnail_pipeline_for_dual_panel_navigation("folder-load");
@@ -130,12 +131,6 @@ impl ImageViewerApp {
                 self.failed_icons.clear(); // Retry icon extraction in the new folder generation
                 self.scanned_folders.clear();
             }
-        } else if self.uses_conservative_folder_preview_policy() {
-            self.cache_manager.clear_folder_preview_inflight_state();
-            self.pending_folder_preview_replace.clear();
-            self.suppress_next_folder_preview_invalidation.clear();
-        }
-        if !preserve_visual_pipeline {
             self.selected_item = None;
             self.total_items = 0;
         }

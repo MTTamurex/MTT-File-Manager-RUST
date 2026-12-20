@@ -22,6 +22,7 @@ macro_rules! debug_log {
 
 mod app_data_changes;
 mod cloud_status_events;
+mod cover_updates;
 mod delete_events;
 mod dual_panel_events;
 mod file_op_events;

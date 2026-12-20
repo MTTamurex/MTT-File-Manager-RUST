@@ -22,6 +22,8 @@ pub(crate) enum AutoTagCommand {
     RulesUpdated {
         rules: Vec<AutoTagRule>,
         defs: Vec<FileTag>,
+        /// Only actual folder moves may redirect pending filesystem events.
+        moved_folders: Vec<(PathBuf, PathBuf)>,
     },
     /// Re-scan a rule's folder and tag everything currently inside it.
     ApplyExisting {

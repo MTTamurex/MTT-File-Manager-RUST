@@ -252,11 +252,8 @@ pub struct ImageViewerApp {
     pub pending_thumbnails: VecDeque<ThumbnailData>, // PERFORMANCE: Buffer for throttled uploads
     /// Per-path request epoch used to reject stale in-flight thumbnail results.
     pub thumbnail_request_epochs: std::collections::HashMap<PathBuf, u64>,
-    /// Snapshot of old items' metadata (path â†’ (modified, size)) taken before
-    /// a watcher-triggered reload clears `all_items`. Used after end-of-load to
-    /// detect and evict stale `texture_cache` entries for items whose content
-    /// changed on disk.
-    pub stale_items_snapshot: Option<std::collections::HashMap<PathBuf, (u64, u64)>>,
+    /// Visual sources retained across a watcher-triggered listing reload.
+    pub stale_items_snapshot: Option<StaleItemsSnapshot>,
 
     // File system
     pub items: Arc<Vec<FileEntry>>, // Arc for cheap clone in render loops (60 FPS)
@@ -296,20 +293,16 @@ pub struct ImageViewerApp {
     pub deferred_inactive_items_rebuild_results: VecDeque<InactiveItemsRebuildResult>,
     pub(crate) inactive_items_rebuild_registry: Arc<InactiveItemsRebuildRegistry>,
 
-    // COVER WORKER: Folder cover system (Single Thread Worker)
     pub(crate) preference_writer:
         Option<crate::app::operations::preferences::writer::PreferenceWriter>,
-    pub cover_worker_sender: Sender<PathBuf>, // UI â†’ Worker: Sends folder to process
-    pub cover_worker_receiver: Receiver<(PathBuf, Option<PathBuf>)>, // Worker â†’ UI: Result
+    pub(in crate::app) cover_worker_sender: super::init_workers::CoverRequests,
+    pub cover_worker_receiver: Receiver<(PathBuf, Option<PathBuf>)>,
     pub scanned_folders: LruCache<PathBuf, ()>, // Cache: avoids re-scan (LRU bounded)
 
     // FOLDER PREVIEW WORKER: Native Windows Shell folder previews (sandwich effect)
     pub folder_preview_sender:
         crossbeam_channel::Sender<crate::workers::folder_preview_worker::FolderPreviewRequest>,
     pub folder_preview_receiver: Receiver<crate::workers::folder_preview_worker::FolderPreviewData>,
-    /// Paths whose current folder preview should stay visible while a
-    /// background refresh prepares a replacement texture.
-    pub pending_folder_preview_replace: FxHashSet<PathBuf>,
     /// Suppresses one immediate folder-preview invalidation after a paired
     /// background refresh was already queued for the same folder.
     pub suppress_next_folder_preview_invalidation: FxHashSet<PathBuf>,
@@ -559,7 +552,8 @@ pub struct ImageViewerApp {
     /// Debounced folder-cover refresh: folders whose composed preview /
     /// persisted cover metadata should be refreshed once the folder stops
     /// receiving rapid watcher events.
-    pub pending_folder_cover_refresh: Vec<(std::path::PathBuf, Instant)>,
+    pub(in crate::app) pending_folder_cover_refresh:
+        Vec<(PathBuf, Instant, super::init_workers::CoverScan)>,
     /// Bounded, coalescing folder-cover metadata removals, keyed by folder path.
     /// The value stores `(next_attempt, rescan_after_remove)`.
     pub pending_folder_cover_removals: BTreeMap<std::path::PathBuf, (Instant, bool)>,
@@ -669,7 +663,7 @@ pub struct ImageViewerApp {
     // Debounce for Shift+Delete key (GetAsyncKeyState fires multiple frames)
     pub delete_key_debounce: bool,
 
-    // One-shot guard: suppress Enter-to-open in file views after committing address bar input.
+    // Ignore repeats of an Enter held down in the address bar until its release.
     pub suppress_next_enter_open: bool,
 
     // One-shot: focus the address bar on the next toolbar render.
@@ -811,6 +805,7 @@ pub struct ImageViewerApp {
     // state change (which blocks the UI thread with disk I/O), we set a dirty flag
     // and flush no more than once per second.
     pub preferences_dirty: bool,
+    pub(crate) command_bar_visibility_dirty: bool,
     pub(crate) global_search_engine_dirty: bool,
     /// The folder-size setting for unindexed drives changed in this window.
     pub(crate) folder_size_policy_dirty: bool,
@@ -978,9 +973,12 @@ pub struct ImageViewerApp {
 
 mod helpers;
 pub(crate) use helpers::{
-    cancel_pending_working_set_trim_for_native_restore, THUMBNAIL_SCROLL_SETTLING_DURATION,
+    cancel_pending_working_set_trim_for_native_restore, visible_items_for_snapshot,
+    THUMBNAIL_SCROLL_SETTLING_DURATION,
 };
 pub mod sidebar_tree_state;
+mod visual_cache;
+pub use visual_cache::StaleItemsSnapshot;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrollRequest {

@@ -4,6 +4,26 @@ use crate::ui::{preview_panel::utils::truncate_text_to_fit, theme, video_overlay
 use eframe::egui;
 
 const ROW_HEIGHT: f32 = 28.0;
+const HISTORY: &str = "address_history_popup";
+const SUGGESTIONS: &str = "address_suggestions_popup";
+
+/// Hit-test the press against the layer that was visible when it happened.
+/// Typing in this pass may resize or remove the popup before the release.
+pub(super) fn pressed(ctx: &egui::Context) -> bool {
+    let press = ctx.input(|input| {
+        input.events.iter().find_map(|event| match event {
+            egui::Event::PointerButton {
+                pos, pressed: true, ..
+            } => Some(*pos),
+            _ => None,
+        })
+    });
+    press
+        .and_then(|pos| ctx.layer_id_at(pos))
+        .is_some_and(|layer| {
+            layer.id == egui::Id::new(HISTORY) || layer.id == egui::Id::new(SUGGESTIONS)
+        })
+}
 
 pub(super) enum Rows<'a> {
     History(&'a [(String, String)]),
@@ -18,10 +38,10 @@ impl Rows<'_> {
         bar: egui::Rect,
         reset_scroll: bool,
         reveal_selection: bool,
-    ) -> (egui::Rect, Option<usize>) {
+    ) -> Option<usize> {
         let (id, count, selected) = match self {
-            Self::History(paths) => ("address_history_popup", paths.len(), None),
-            Self::Suggestions(list) => ("address_suggestions_popup", list.len(), list.selected),
+            Self::History(paths) => (HISTORY, paths.len(), None),
+            Self::Suggestions(list) => (SUGGESTIONS, list.len(), list.selected),
         };
         let mut clicked = None;
         let pos = bar.left_bottom() + egui::vec2(0.0, 2.0);
@@ -72,11 +92,7 @@ impl Rows<'_> {
                                 }
                             };
                             let response = row(ui, id, name, icon, selected == Some(index));
-                            if response.clicked()
-                                && response
-                                    .interact_pointer_pos()
-                                    .is_none_or(|p| response.interact_rect.contains(p))
-                            {
+                            if clicked_row(&response) {
                                 clicked = Some(index);
                             }
                         }
@@ -84,8 +100,28 @@ impl Rows<'_> {
                 });
             });
         video_overlay::register_rect(ctx, popup_id, response.response.rect);
-        (response.response.rect, clicked)
+        clicked
     }
+}
+
+fn clicked_row(response: &egui::Response) -> bool {
+    if !response.clicked_by(egui::PointerButton::Primary) {
+        return response.clicked();
+    }
+    // The row can move between frames, and the pointer can move again after
+    // release. Check the release event against this frame's visible bounds.
+    let rect = response
+        .ctx
+        .layer_transform_to_global(response.layer_id)
+        .unwrap_or_default()
+        * response.interact_rect;
+    response.ctx.input(|input| {
+        input.events.iter().any(|event| {
+            matches!(event, egui::Event::PointerButton {
+                button: egui::PointerButton::Primary, pressed: false, pos, ..
+            } if rect.contains(*pos))
+        })
+    })
 }
 
 fn row(

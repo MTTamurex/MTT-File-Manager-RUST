@@ -282,7 +282,7 @@ fn render_item_tooltip(
             icon: drawn.icon.as_ref(),
             size,
             thumbnail: thumbnail.as_ref(),
-            tag_ids: crate::domain::file_tag::tag_ids_for_path(ctx.tag_assignments, &item.path),
+            tag_assignments: ctx.tag_assignments,
             tag_definitions: ctx.tag_definitions,
         },
     );

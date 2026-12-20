@@ -6,11 +6,15 @@ fn available_size(ctx: &egui::Context) -> egui::Vec2 {
     (ctx.viewport_rect().size() - egui::vec2(24.0, 24.0)).max(egui::vec2(1.0, 1.0))
 }
 
+pub(super) fn window_layer() -> egui::LayerId {
+    egui::LayerId::new(egui::Order::Foreground, egui::Id::new("settings_window"))
+}
+
 pub(super) fn window(
     ctx: &egui::Context,
     saved: Option<SettingsWindowGeometry>,
 ) -> egui::Window<'static> {
-    let id = egui::Id::new("settings_window");
+    let layer = window_layer();
     let viewport = ctx.viewport_rect();
     let rect = saved.map(|geometry| geometry.rect()).unwrap_or_else(|| {
         egui::Rect::from_center_size(viewport.center(), egui::vec2(912.0, 740.0))
@@ -23,7 +27,7 @@ pub(super) fn window(
     };
     let rect = egui::Rect::from_min_size(min, size);
     let window = egui::Window::new(t!("settings.window_title").to_string())
-        .id(id)
+        .id(layer.id)
         .title_bar(false)
         .collapsible(false)
         .resizable(true)
@@ -32,16 +36,12 @@ pub(super) fn window(
         .max_size(available_size(ctx))
         .pivot(egui::Align2::CENTER_CENTER)
         .default_pos(rect.center())
-        .order(egui::Order::Foreground);
+        .order(layer.order);
 
-    let was_visible = ctx.memory(|memory| {
-        memory
-            .areas()
-            .visible_last_frame(&egui::LayerId::new(egui::Order::Foreground, id))
-    });
+    let was_visible = ctx.memory(|memory| memory.areas().visible_last_frame(&layer));
     if was_visible {
         window
-    } else if saved.is_some() || ctx.memory(|memory| memory.area_rect(id).is_none()) {
+    } else if saved.is_some() || ctx.memory(|memory| memory.area_rect(layer.id).is_none()) {
         // Restore only when opening; forcing a position during interaction
         // makes the opposite edge drift while resizing.
         window.movable(false).current_pos(rect.center())

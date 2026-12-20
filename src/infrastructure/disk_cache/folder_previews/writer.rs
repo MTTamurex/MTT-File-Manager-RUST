@@ -4,7 +4,7 @@ use super::{
 };
 use crate::domain::folder_appearance::FolderAppearance;
 use crate::domain::folder_preview_validity::FolderPreviewValidity;
-use rusqlite::{params, TransactionBehavior};
+use rusqlite::params;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -22,12 +22,15 @@ fn preserves_larger_variant(
     version: i64,
     bucket: u32,
     fingerprint: Option<&str>,
+    cover_hash: Option<&[u8; 32]>,
 ) -> bool {
     let existing: Option<(u32, Option<String>)> = db
         .query_row(
-            "SELECT MAX(width, bucket_size), source_fingerprint FROM folder_preview_variants
-         WHERE folder_path = ? AND format_version = ?",
-            params![path.to_string_lossy(), version],
+            "SELECT MAX(v.width, v.bucket_size), v.source_fingerprint
+             FROM folder_preview_variants v LEFT JOIN folder_preview_covers c USING (folder_path)
+             WHERE v.folder_path = ? AND v.format_version = ? AND v.cover_hash IS ?
+               AND v.cover_hash IS c.cover_hash",
+            params![path.to_string_lossy(), version, cover_hash],
             |row| Ok((row.get::<_, i64>(0)? as u32, row.get(1)?)),
         )
         .ok();
@@ -122,6 +125,8 @@ impl ThumbnailDiskCache {
         }
         let version = appearance.cache_version(FOLDER_PREVIEW_CACHE_FORMAT_VERSION);
         let fingerprint = source.map(FolderPreviewSource::fingerprint);
+        let cover = source.and_then(FolderPreviewSource::cover);
+        let expected_hash = source.and_then(|s| s.cover_hash);
         let source_fresh = source.is_none_or(FolderPreviewSource::is_current);
         if !source_fresh {
             return false;
@@ -130,10 +135,10 @@ impl ThumbnailDiskCache {
             return true;
         }
 
-        {
+        if cover.is_none() {
             let db = self.write_lock();
             if validity.is_some_and(|token| !token.is_current())
-                || preserves_larger_variant(&db, path, version, bucket, fingerprint)
+                || preserves_larger_variant(&db, path, version, bucket, fingerprint, None)
             {
                 return true;
             }
@@ -155,12 +160,42 @@ impl ThumbnailDiskCache {
         if validity.is_some_and(|token| !token.is_current()) {
             return true;
         }
+        // Even if persistence fails, the composed image can be displayed.
+        // Register it before releasing the writer so its next thumbnail
+        // commit still reaches the UI.
+        let remember_unstored_cover = || {
+            if let Some(cover) = cover {
+                self.cover_changes.lock().wait_for_cover(path, cover);
+            }
+        };
         // The preview and its cover record are stored together or not at all;
         // IMMEDIATE reports a file held by another window before either.
-        let Ok(tx) = db.transaction_with_behavior(TransactionBehavior::Immediate) else {
+        let Ok(tx) = self.begin_update(&mut db) else {
+            remember_unstored_cover();
             return true;
         };
-        if preserves_larger_variant(&tx, path, version, bucket, fingerprint) {
+        if validity.is_some_and(|token| !token.is_current()) {
+            return true;
+        }
+        // Check the bytes actually used by the composer. A regeneration can
+        // finish during WebP encoding without touching either source mtime.
+        let cover_hash = if let Some(cover) = cover {
+            let Ok(current) = Self::stored_thumbnail_hash(&tx, cover) else {
+                return false;
+            };
+            if expected_hash.is_some() && current != expected_hash {
+                return false;
+            }
+            current
+        } else {
+            None
+        };
+        if preserves_larger_variant(&tx, path, version, bucket, fingerprint, cover_hash.as_ref()) {
+            if let Some(cover) = cover {
+                self.cover_changes
+                    .lock()
+                    .track_cover(path, cover, cover_hash);
+            }
             return true;
         }
         let now = SystemTime::now()
@@ -170,15 +205,15 @@ impl ThumbnailDiskCache {
         let stored = tx
             .execute(
                 "INSERT OR REPLACE INTO folder_preview_variants
-                 (folder_path, data, width, height, bucket_size, format_version, created_at, source_fingerprint)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                params![path.to_string_lossy(), &data[..], width, height, bucket, version, now, fingerprint],
+                 (folder_path, data, width, height, bucket_size, format_version, created_at, source_fingerprint, cover_hash)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params![path.to_string_lossy(), &data[..], width, height, bucket, version, now, fingerprint, cover_hash],
             )
             // Stored the same way as `thumbnails.path`, so clears can match them.
-            .and_then(|_| match source.and_then(FolderPreviewSource::cover) {
+            .and_then(|_| match cover {
                 Some(cover) => tx.execute(
-                    "INSERT OR REPLACE INTO folder_preview_covers (folder_path, cover_path) VALUES (?, ?)",
-                    params![path.to_string_lossy(), cover.to_string_lossy()],
+                    "INSERT OR REPLACE INTO folder_preview_covers (folder_path, cover_path, cover_hash) VALUES (?, ?, ?)",
+                    params![path.to_string_lossy(), cover.to_string_lossy(), cover_hash],
                 ),
                 None => tx.execute(
                     "DELETE FROM folder_preview_covers WHERE folder_path = ?",
@@ -187,7 +222,12 @@ impl ThumbnailDiskCache {
             })
             .and_then(|_| tx.commit());
         if let Err(error) = stored {
+            remember_unstored_cover();
             log::debug!("[FOLDER PREVIEW CACHE] Preview not stored: {error}");
+        } else if let Some(cover) = cover {
+            self.cover_changes
+                .lock()
+                .track_cover(path, cover, cover_hash);
         }
         true
     }

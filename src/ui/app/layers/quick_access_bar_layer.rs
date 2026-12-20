@@ -13,7 +13,7 @@ mod tests;
 
 use chips::{chip_label, paint_chip, paint_group_chip, CHIP_HEIGHT, CHIP_WIDTH};
 
-pub(crate) const QUICK_ACCESS_BAR_HEIGHT: f32 = 34.0;
+const QUICK_ACCESS_BAR_HEIGHT: f32 = 34.0;
 pub(crate) fn quick_access_bar_visible(app: &ImageViewerApp) -> bool {
     app.show_quick_access && app.quick_access_placement == QuickAccessPlacement::Horizontal
 }

@@ -1052,6 +1052,7 @@ settings:
   quick_access_position_sidebar: "Barra lateral (vertical)"
   quick_access_position_horizontal: "Barra horizontal"
   show_recycle_bin: "Mostrar Lixeira no Acesso Rápido"
+  hide_command_bar: "Ocultar barra de comandos"
   minimize_to_tray: "Minimizar para a bandeja ao fechar"
   allow_multiple_instances: "Permitir múltiplas instâncias"
   existing_instances_remain_open: "Aplicado imediatamente. As instâncias já abertas permanecerão abertas até serem encerradas."

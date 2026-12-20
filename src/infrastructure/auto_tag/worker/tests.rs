@@ -97,6 +97,50 @@ fn arriving_directory_also_tags_its_existing_contents() {
 }
 
 #[test]
+fn a_pending_arrival_follows_a_moved_watch_but_not_a_rule_edit() {
+    let f = scan_fixture(true);
+    let db = &f.context.app_state_db;
+    let parent = db.create_tag("Parent", TagColor::Green, None).unwrap();
+    assert!(db.update_tag_parent(f.rule.tag_id, Some(parent)));
+    let defs = db.get_all_tags().into_iter().map(|t| (t.id, t)).collect();
+    let new_folder = f.rule.folder_path.join("Target");
+    let target = new_folder.join("nested.txt");
+    let rules = [AutoTagRule {
+        folder_path: new_folder.clone(),
+        ..f.rule.clone()
+    }];
+    let seen = Instant::now() - STABILITY_DELAY;
+    let mut pending: FxHashMap<_, _> = [(f.nested_file.clone(), seen)].into_iter().collect();
+    std::fs::rename(&f.folder, &new_folder).unwrap();
+
+    let mut edited = pending.clone();
+    scan::update_pending_paths(&mut edited, &rules, &[]);
+    assert!(edited.is_empty());
+
+    let moves = [(f.folder.clone(), new_folder)];
+    let mut both = pending.clone();
+    let recent = Instant::now();
+    both.insert(target.clone(), recent);
+    scan::update_pending_paths(&mut both, &rules, &moves);
+    assert_eq!(both.len(), 1);
+    assert_eq!(both[&target], recent);
+
+    scan::update_pending_paths(&mut pending, &rules, &moves);
+    assert_eq!(pending[&target], seen);
+    assert!(process_stable_files(
+        &f.context,
+        &rules,
+        &defs,
+        &mut pending
+    ));
+    assert_eq!(applied(&f), [target.clone()].into_iter().collect());
+    assert_eq!(
+        db.test_tag_insertion_order(&target),
+        [parent, f.rule.tag_id]
+    );
+}
+
+#[test]
 fn shared_folder_uses_recursive_watch_regardless_of_rule_order() {
     let f = scan_fixture(false);
     let mut recursive = f.rule.clone();
@@ -170,6 +214,31 @@ fn root_metadata_events_do_not_tag_the_watched_folder_itself() {
 }
 
 #[test]
+fn reapply_excludes_the_rule_root_and_keeps_the_parent_of_a_matching_file() {
+    let f = scan_fixture(true);
+    let db = &f.context.app_state_db;
+    let parent = db.create_tag("Parent", TagColor::Green, None).unwrap();
+    assert!(db.update_tag_parent(f.rule.tag_id, Some(parent)));
+    let defs = db
+        .get_all_tags()
+        .into_iter()
+        .map(|tag| (tag.id, tag))
+        .collect();
+    super::super::reapply::apply(
+        &f.context,
+        std::slice::from_ref(&f.rule),
+        &defs,
+        vec![f.rule.folder_path.clone(), f.file.clone()],
+    );
+    assert_eq!(applied(&f), [f.file.clone()].into_iter().collect());
+    let mut assigned = db.get_all_tag_assignments().remove(&f.file).unwrap();
+    let key = crate::domain::file_tag::normalize_tag_path_key(&f.file);
+    crate::domain::auto_tag_rule::AutoTagOrder::new(std::slice::from_ref(&f.rule), &defs)
+        .restore(&key, &mut assigned);
+    assert_eq!(assigned, [parent, f.rule.tag_id]);
+}
+
+#[test]
 fn single_path_rename_with_unknown_direction_is_evaluated() {
     let f = scan_fixture(true);
     let event = notify::Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Name(
@@ -184,13 +253,20 @@ fn single_path_rename_with_unknown_direction_is_evaluated() {
 #[test]
 fn native_watcher_tags_contents_of_a_directory_moved_into_the_rule_folder() {
     let f = scan_fixture(true);
+    let db = &f.context.app_state_db;
+    let child = f.rule.tag_id;
+    let root = db.create_tag("Root", TagColor::Blue, None).unwrap();
+    let parent = db
+        .create_tag("Parent", TagColor::Green, Some(root))
+        .unwrap();
+    assert!(db.update_tag_parent(child, Some(parent)));
     let mut non_recursive = f.rule.clone();
     non_recursive.id = 2;
     non_recursive.include_subfolders = false;
     let manager = crate::infrastructure::auto_tag::AutoTagManager::start(
-        Arc::clone(&f.context.app_state_db),
+        Arc::clone(db),
         vec![non_recursive, f.rule.clone()],
-        f.defs.values().cloned().collect(),
+        db.get_all_tags(),
         eframe::egui::Context::default(),
     );
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -199,14 +275,12 @@ fn native_watcher_tags_contents_of_a_directory_moved_into_the_rule_folder() {
             .event_receiver
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .unwrap();
-        if matches!(
-            event,
-            AutoTagEvent::Status {
-                status: AutoTagRuleStatus::Watching,
-                ..
+        // The watcher reports its status before the startup scan. Wait for
+        // that scan to finish so only an arrival event can tag the new file.
+        if let AutoTagEvent::Applied { assignments } = event {
+            if assignments.iter().any(|(path, _)| path == &f.file) {
+                break;
             }
-        ) {
-            break;
         }
     }
     let staging = tempfile::tempdir().unwrap();
@@ -222,14 +296,11 @@ fn native_watcher_tags_contents_of_a_directory_moved_into_the_rule_folder() {
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .unwrap();
         if let AutoTagEvent::Applied { assignments } = event {
-            if assignments.iter().any(|(path, _)| path == &target) {
+            if let Some((_, rule_tag)) = assignments.iter().find(|(path, _)| path == &target) {
+                assert_eq!(*rule_tag, child);
                 break;
             }
         }
     }
-    assert!(f
-        .context
-        .app_state_db
-        .get_all_tag_assignments()
-        .contains_key(&target));
+    assert_eq!(db.test_tag_insertion_order(&target), [root, parent, child]);
 }

@@ -1,6 +1,8 @@
-//! Tag area of the card: one chip per tag, wrapping onto further lines.
+//! Tag chips shared by hover cards and the details panel.
 
-use crate::domain::file_tag::FileTag;
+use crate::domain::file_entry::FileEntry;
+use crate::domain::file_tag::{tag_ids_for_path, FileTag};
+use crate::domain::special_paths::is_virtual_path;
 use crate::ui::theme;
 use eframe::egui::{self, RichText};
 use rustc_hash::FxHashMap;
@@ -14,6 +16,24 @@ const CHIP_SPACING: f32 = 6.0;
 /// Space between the tag icon and the tag name.
 const ICON_GAP: f32 = 5.0;
 
+/// Resolve the displayed item against the app's normalized path index.
+pub(crate) fn for_item<'a>(
+    item: &FileEntry,
+    assignments: &FxHashMap<String, Vec<i64>>,
+    definitions: &'a FxHashMap<i64, FileTag>,
+) -> Vec<&'a FileTag> {
+    if assignments.is_empty()
+        || definitions.is_empty()
+        || item.drive_info.is_some()
+        || item.path.to_str().is_some_and(is_virtual_path)
+    {
+        return Vec::new();
+    }
+    tag_ids_for_path(assignments, &item.path)
+        .map(|ids| resolve(ids, definitions))
+        .unwrap_or_default()
+}
+
 /// Known tags among `tag_ids`, in assignment order.
 pub(crate) fn resolve<'a>(
     tag_ids: &[i64],
@@ -25,11 +45,12 @@ pub(crate) fn resolve<'a>(
         .collect()
 }
 
-pub(super) fn render(ui: &mut egui::Ui, tags: &[&FileTag]) {
+pub(crate) fn render(ui: &mut egui::Ui, tags: &[&FileTag]) {
+    let text_color = theme::text_color(ui.ctx());
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(CHIP_SPACING, CHIP_SPACING);
         for tag in tags {
-            chip(ui, tag);
+            chip(ui, tag, text_color);
         }
     });
 }
@@ -38,9 +59,8 @@ pub(super) fn render(ui: &mut egui::Ui, tags: &[&FileTag]) {
 ///
 /// The chip is measured before it is placed, so the wrapping row can move it
 /// to the next line; a name wider than the whole row is cut with "…".
-fn chip(ui: &mut egui::Ui, tag: &FileTag) {
+fn chip(ui: &mut egui::Ui, tag: &FileTag, text_color: egui::Color32) {
     let color = tag.color.to_color32();
-    let text_color = theme::settings_colors(ui.ctx()).text;
     let padding = f32::from(CHIP_PADDING_X);
     // In a wrapping layout this is the full row width, not what is left of it.
     let max_text_width =
@@ -95,7 +115,16 @@ mod tests {
         }
     }
 
-    /// Size of the tag area drawn in a `width`-wide card column.
+    #[test]
+    fn a_virtual_tag_view_does_not_show_item_chips() {
+        let path = crate::domain::special_paths::tag_view_path(1);
+        let view = FileEntry::from_path(path.clone().into(), true);
+        let assignments = [(path, vec![1])].into_iter().collect();
+        let definitions = [(1, tag("Tag"))].into_iter().collect();
+        assert!(for_item(&view, &assignments, &definitions).is_empty());
+    }
+
+    /// Size of the tag area in a column of the given width.
     fn measure(tags: &[&FileTag], width: f32) -> egui::Vec2 {
         let ctx = crate::ui::components::settings_ui::context_with_icon_font();
         let mut size = egui::Vec2::ZERO;
@@ -127,5 +156,15 @@ mod tests {
         let size = measure(&[&long], 276.0);
         assert!(size.x <= 276.0 + 0.5, "{size:?}");
         assert!(size.y <= CHIP_HEIGHT + 0.5, "{size:?}");
+    }
+
+    #[test]
+    fn a_long_tag_between_short_tags_wraps_in_a_narrow_panel() {
+        let short = tag("Tag");
+        let long = tag(&"W".repeat(80));
+        let width = 210.0;
+        let size = measure(&[&short, &long, &short], width);
+        assert!(size.x <= width + 0.5, "{size:?}");
+        assert!(size.y >= 3.0 * CHIP_HEIGHT, "{size:?}");
     }
 }

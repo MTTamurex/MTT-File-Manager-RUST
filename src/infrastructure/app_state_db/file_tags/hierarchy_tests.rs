@@ -1,5 +1,18 @@
 use super::*;
 
+impl AppStateDb {
+    /// The ordinary snapshot sorts by tag ID, masking the actual write order.
+    pub(crate) fn test_tag_insertion_order(&self, path: &Path) -> Vec<i64> {
+        self.test_hold_writer()
+            .prepare("SELECT tag_id FROM file_tag_assignments WHERE file_path = ?1 ORDER BY rowid")
+            .unwrap()
+            .query_map([storage_path_text(path).unwrap()], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+}
+
 #[test]
 fn create_tag_persists_the_parent_and_normalizes_orphans() {
     let db = AppStateDb::new_in_memory().unwrap();

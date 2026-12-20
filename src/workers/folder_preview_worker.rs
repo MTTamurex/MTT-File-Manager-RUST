@@ -4,6 +4,7 @@
 //! and composes missing/changed artwork through the content-thumbnail pipeline.
 
 mod cache_first;
+mod composition;
 mod content_thumbnail_cache;
 mod types;
 pub use cache_first::spawn_folder_preview_cache_worker;
@@ -14,14 +15,13 @@ pub use ram_preview::CachedFolderPreview;
 
 use crate::infrastructure::disk_cache::{FolderPreviewPixels, ThumbnailDiskCache};
 use crate::infrastructure::folder_compose::FolderComposer;
-use crate::workers::thumbnail::processing::{get_bucket_size, resize_to_bucket};
-use content_thumbnail_cache::try_cached_content_thumbnail;
+use crate::workers::thumbnail::processing::get_bucket_size;
+use composition::{try_custom_compose, ComposeOutcome};
 use eframe::egui;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
-use std::time::{Instant, UNIX_EPOCH};
+use std::time::Instant;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
 #[derive(Default)]
@@ -186,19 +186,10 @@ pub fn spawn_folder_preview_worker(
             let mut last_background_state: Option<bool> = None;
 
             while let Ok(request) = rx.recv() {
-                let FolderPreviewRequest {
-                    cached_preview: _,
-                    validation_source,
-                    validity,
-                    path,
-                    size_px,
-                    cover_path,
-                    mode,
-                } = request;
-                if !validity.is_current() {
+                if !request.validity.is_current() {
                     continue;
                 }
-                let bucket_size = get_bucket_size(size_px);
+                let bucket_size = get_bucket_size(request.size_px);
                 let appearance = crate::ui::folder_appearance::current(&ctx);
                 let composer =
                     if appearance != crate::domain::folder_appearance::FolderAppearance::Original {
@@ -213,29 +204,21 @@ pub fn spawn_folder_preview_worker(
                         composer.as_ref()
                     };
 
-                if crate::infrastructure::windows::is_windows_system_path(&path.to_string_lossy()) {
-                    let (mut rgba_data, width, height) =
-                        composer.compose_empty_for_size(bucket_size);
-                    crate::domain::thumbnail::premultiply_rgba_in_place(&mut rgba_data);
+                if crate::infrastructure::windows::is_windows_system_path(
+                    &request.path.to_string_lossy(),
+                ) {
+                    let (rgba_data, width, height) = composer.compose_empty_for_size(bucket_size);
                     let _ = tx.send(FolderPreviewData {
-                        validation_pending: false,
-                        replace_existing: mode == FolderPreviewRequestMode::ValidateCached,
-                        cache_source: None,
-                        retry_after_source_change: false,
-                        cover_path: None,
-                        validity,
-                        appearance,
-                        path,
-                        rgba_data: std::sync::Arc::new(rgba_data),
-                        width,
-                        height,
-                        premultiplied: true,
+                        placeholder: true,
+                        image: FolderPreviewData::prepare_image(&rgba_data, width, height),
+                        ..request.empty_result(appearance)
                     });
                     throttle_repaint(&ctx, &mut last_repaint);
                     continue;
                 }
 
-                let background_io = crate::infrastructure::io_priority::background_io_useful(&path);
+                let background_io =
+                    crate::infrastructure::io_priority::background_io_useful(&request.path);
                 if last_background_state != Some(background_io) {
                     let priority = if background_io {
                         crate::infrastructure::io_priority::IOPriority::Background
@@ -247,53 +230,53 @@ pub fn spawn_folder_preview_worker(
                 }
 
                 // Skip cloud-only sync-provider folders — Shell API can block on network I/O.
-                if crate::infrastructure::onedrive::is_cloud_sync_path(&path)
-                    && !crate::infrastructure::onedrive::is_locally_available(&path)
+                if crate::infrastructure::onedrive::is_cloud_sync_path(&request.path)
+                    && !crate::infrastructure::onedrive::is_locally_available(&request.path)
                 {
-                    let _ = tx.send(FolderPreviewData {
-                        validation_pending: false,
-                        replace_existing: mode == FolderPreviewRequestMode::ValidateCached,
-                        cache_source: None,
-                        retry_after_source_change: false,
-                        cover_path: None,
-                        validity,
-                        appearance,
-                        path,
-                        rgba_data: std::sync::Arc::new(Vec::new()),
-                        width: 0,
-                        height: 0,
-                        premultiplied: false,
-                    });
+                    let _ = tx.send(request.offline_result(appearance, &disk_cache));
                     throttle_repaint(&ctx, &mut last_repaint);
                     continue;
                 }
 
+                let FolderPreviewRequest {
+                    validation_source,
+                    validity,
+                    path,
+                    cover_path,
+                    mode,
+                    ..
+                } = request;
+
                 // Cover identity and exact metadata are part of every color's cache key.
-                let cover_path = cover_path
-                    .or_else(|| crate::infrastructure::windows::find_folder_preview_item(&path));
-                let source = crate::infrastructure::disk_cache::FolderPreviewSource::capture(
-                    &path,
-                    cover_path.as_deref(),
-                );
-                // An unchanged snapshot only needs a terminal completion, not
-                // another SQLite read, decode, or GPU upload.
-                if mode == FolderPreviewRequestMode::ValidateCached
-                    && source.is_some()
-                    && source == validation_source
-                {
+                let resolved = match cover_path {
+                    Some(cover) => Ok(Some(cover)),
+                    None => crate::infrastructure::windows::try_find_folder_preview_item(&path),
+                };
+                // An incomplete scan must never generate a reusable empty preview.
+                let (mut source, cover) = resolved
+                    .as_ref()
+                    .ok()
+                    .and_then(|cover| {
+                        composition::capture_source(&path, cover.as_deref(), &disk_cache, &validity)
+                    })
+                    .map(|(source, cover)| (Some(source), cover))
+                    .unwrap_or_default();
+                // A stale listing may point at a removed cover. Resolve it
+                // again before attempting any media extraction. An unchanged
+                // snapshot also needs only a terminal completion.
+                let missing_source = source.is_none();
+                if missing_source || source == validation_source {
                     let _ = tx.send(FolderPreviewData {
                         validation_pending: false,
-                        replace_existing: true,
+                        mode,
+                        placeholder: missing_source,
                         cache_source: source,
-                        retry_after_source_change: false,
-                        cover_path,
+                        retry_after_source_change: missing_source,
+                        cover_path: resolved.unwrap_or_default(),
                         validity,
                         appearance,
                         path,
-                        rgba_data: Arc::new(Vec::new()),
-                        width: 0,
-                        height: 0,
-                        premultiplied: true,
+                        image: None,
                     });
                     throttle_repaint(&ctx, &mut last_repaint);
                     continue;
@@ -309,30 +292,6 @@ pub fn spawn_folder_preview_worker(
                         )
                     })
                 {
-                    // The cache API validates source freshness after decoding.
-                    if mode == FolderPreviewRequestMode::RecomposeIfCacheMiss {
-                        log::debug!(
-                            "[FOLDER PREVIEW] DB HIT {:?}; re-compose not needed",
-                            path.file_name().unwrap_or_default(),
-                        );
-                        let _ = tx.send(FolderPreviewData {
-                            validation_pending: false,
-                            replace_existing: false,
-                            cache_source: None,
-                            retry_after_source_change: false,
-                            cover_path: cover_path.clone(),
-                            validity,
-                            appearance,
-                            path,
-                            rgba_data: std::sync::Arc::new(Vec::new()),
-                            width: 0,
-                            height: 0,
-                            premultiplied: false,
-                        });
-                        throttle_repaint(&ctx, &mut last_repaint);
-                        continue;
-                    }
-
                     log::debug!(
                         "[FOLDER PREVIEW] DB HIT {:?} ({}x{}, {:.1}ms)",
                         path.file_name().unwrap_or_default(),
@@ -340,23 +299,17 @@ pub fn spawn_folder_preview_worker(
                         height,
                         cache_start.elapsed().as_secs_f64() * 1000.0
                     );
-                    // Disk cache stores straight-alpha RGBA.
-                    // Premultiply only for the GPU upload path.
-                    let mut rgba_data = rgba_data;
-                    crate::domain::thumbnail::premultiply_rgba_in_place(&mut rgba_data);
                     let _ = tx.send(FolderPreviewData {
                         validation_pending: false,
-                        replace_existing: mode == FolderPreviewRequestMode::ValidateCached,
+                        mode,
+                        placeholder: false,
                         cache_source: source,
                         retry_after_source_change: false,
-                        cover_path: cover_path.clone(),
+                        cover_path: resolved.unwrap_or_default(),
                         validity,
                         appearance,
                         path,
-                        rgba_data: std::sync::Arc::new(rgba_data),
-                        width,
-                        height,
-                        premultiplied: true,
+                        image: FolderPreviewData::prepare_image(&rgba_data, width, height),
                     });
                     throttle_repaint(&ctx, &mut last_repaint);
                     continue;
@@ -368,24 +321,17 @@ pub fn spawn_folder_preview_worker(
                     );
                 }
 
-                // SLOW PATH: Custom composition (primary) → Shell API (fallback)
+                // Only misses and stale snapshots need a new composition.
                 let io_priority = if background_io {
                     crate::infrastructure::io_priority::IOPriority::Background
                 } else {
                     crate::infrastructure::io_priority::IOPriority::Prefetch
                 };
 
-                // Try custom composition first; fall back to empty (back+front only) for folders
-                // without media. Shell API is no longer used — we always use our own folder assets.
-                //
-                // IMPORTANT: When the media file exists but is UnsafeToRead (active
-                // download/torrent), we show compose_empty() as a placeholder but do
-                // NOT persist it to SQLite. This ensures the next request retries
-                // extraction instead of serving a stale empty preview from the DB.
                 trace.record_compose();
                 let compose_result = try_custom_compose(
                     &path,
-                    cover_path.as_deref(),
+                    cover,
                     composer,
                     &disk_cache,
                     bucket_size,
@@ -393,29 +339,37 @@ pub fn spawn_folder_preview_worker(
                     &empty_deletions,
                     &validity,
                 );
-                let (mut rgba_data, width, height, should_cache) = match compose_result {
+                let cover_path = resolved.unwrap_or_default();
+                let placeholder = matches!(compose_result, ComposeOutcome::Unavailable { .. });
+                let retry_unavailable =
+                    matches!(compose_result, ComposeOutcome::Unavailable { retry: true });
+                let (rgba_data, width, height, should_cache) = match compose_result {
                     // Same as an invalidated request in the queue: no result.
                     ComposeOutcome::Cancelled => continue,
-                    ComposeOutcome::Success(data) => (data.0, data.1, data.2, true),
+                    ComposeOutcome::Superseded => {
+                        source = None;
+                        (Vec::new(), 0, 0, false)
+                    }
+                    ComposeOutcome::Success(data, hash) => {
+                        if let Some(source) = &mut source {
+                            source.cover_hash = hash;
+                        }
+                        (data.0, data.1, data.2, hash.is_some())
+                    }
                     ComposeOutcome::NoMedia => {
                         let empty = composer.compose_empty_for_size(bucket_size);
                         (empty.0, empty.1, empty.2, true)
                     }
-                    ComposeOutcome::MediaUnsafe => {
+                    ComposeOutcome::Unavailable { .. } => {
                         let empty = composer.compose_empty_for_size(bucket_size);
-                        (empty.0, empty.1, empty.2, false) // Do NOT persist placeholder
-                    }
-                    ComposeOutcome::KnownCoverUnavailable => {
-                        let empty = composer.compose_empty_for_size(bucket_size);
-                        (empty.0, empty.1, empty.2, false) // Cover cache may be stale; retry later.
+                        (empty.0, empty.1, empty.2, false)
                     }
                 };
 
                 // The checked write validates again after releasing the writer
                 // lock, including early returns that preserve a larger variant.
                 let retry_after_source_change = match source.as_ref() {
-                    // Capture failed (folder vanished mid-flight) — nothing to re-validate.
-                    None => mode == FolderPreviewRequestMode::ValidateCached,
+                    None => cover_path.is_some(),
                     Some(source) => {
                         let source_fresh = if should_cache {
                             trace.record_db_write();
@@ -437,23 +391,22 @@ pub fn spawn_folder_preview_worker(
                         !source_fresh
                     }
                 };
-                if retry_after_source_change {
-                    rgba_data.clear();
-                }
-                crate::domain::thumbnail::premultiply_rgba_in_place(&mut rgba_data);
+                let image = if retry_after_source_change {
+                    None
+                } else {
+                    FolderPreviewData::prepare_image(&rgba_data, width, height)
+                };
                 let _ = tx.send(FolderPreviewData {
                     validation_pending: false,
-                    replace_existing: mode == FolderPreviewRequestMode::ValidateCached,
+                    mode,
+                    placeholder,
                     cache_source: source.filter(|_| should_cache && !retry_after_source_change),
-                    retry_after_source_change,
+                    retry_after_source_change: retry_after_source_change || retry_unavailable,
                     cover_path,
                     validity,
                     appearance,
                     path,
-                    rgba_data: std::sync::Arc::new(rgba_data),
-                    width,
-                    height,
-                    premultiplied: true,
+                    image,
                 });
                 throttle_repaint(&ctx, &mut last_repaint);
             }
@@ -473,165 +426,6 @@ pub fn spawn_folder_preview_worker(
     }
 }
 
-/// Outcome of folder preview composition.
-///
-/// Distinguishes cacheable "no media found" from temporary/stale-cover
-/// placeholders that must not be persisted.
-enum ComposeOutcome {
-    /// Composed preview with real media content.
-    Success((Vec<u8>, u32, u32)),
-    /// Folder contains no media files — compose_empty() is the correct result.
-    NoMedia,
-    /// Media exists but is currently being written/downloaded (UnsafeToRead).
-    /// A placeholder compose_empty() should be shown but NOT persisted to SQLite.
-    MediaUnsafe,
-    /// A pre-discovered cover path failed extraction. Do not cache the empty
-    /// placeholder because the cover DB may be stale and will be revalidated.
-    KnownCoverUnavailable,
-    /// The request was invalidated (for example folder previews were switched
-    /// off) before its cover image was extracted or stored.
-    Cancelled,
-}
-
-/// PRIMARY: Find a media file inside the folder, extract its thumbnail via the
-/// 5-stage pipeline, then compose with folder back/front layers.
-#[allow(clippy::too_many_arguments)]
-fn try_custom_compose(
-    folder_path: &Path,
-    cover_path: Option<&Path>,
-    composer: &FolderComposer,
-    disk_cache: &ThumbnailDiskCache,
-    bucket_size: u32,
-    priority: crate::infrastructure::io_priority::IOPriority,
-    empty_deletions: &dashmap::DashMap<PathBuf, ()>,
-    validity: &crate::domain::folder_preview_validity::FolderPreviewValidity,
-) -> ComposeOutcome {
-    let compose_start = Instant::now();
-
-    // 1. Use the cover already discovered by the folder-cover pipeline when available.
-    let using_known_cover = cover_path.is_some();
-    let media_path = match cover_path {
-        Some(path) => path.to_path_buf(),
-        None => match crate::infrastructure::windows::find_folder_preview_item(folder_path) {
-            Some(p) => p,
-            None => return ComposeOutcome::NoMedia,
-        },
-    };
-
-    let media_modified = std::fs::metadata(&media_path)
-        .and_then(|metadata| metadata.modified())
-        .ok();
-
-    if let Some((content_rgba, content_w, content_h)) =
-        try_cached_content_thumbnail(disk_cache, &media_path, media_modified, bucket_size)
-    {
-        return match composer.compose_for_size(&content_rgba, content_w, content_h, bucket_size) {
-            Some(result) => {
-                log::debug!(
-                    "[FOLDER PREVIEW] Custom compose CACHE HIT {:?} via {:?} ({:.1}ms)",
-                    folder_path.file_name().unwrap_or_default(),
-                    media_path.file_name().unwrap_or_default(),
-                    compose_start.elapsed().as_secs_f64() * 1000.0
-                );
-                ComposeOutcome::Success(result)
-            }
-            None => ComposeOutcome::NoMedia,
-        };
-    }
-
-    // 2. Extract content thumbnail using the 5-stage hybrid pipeline.
-    //    Use the _detailed variant so we can distinguish UnsafeToRead from
-    //    real extraction failures — the former must NOT be cached to SQLite.
-    //
-    //    Extract at the largest persisted bucket regardless of the compose
-    //    bucket: a scroll-time compose at 256 px used to persist a 256 px row,
-    //    which the idle 512 px compose then rejected — forcing a second read of
-    //    the cover media from the HDD/virtual drive on every scroll→idle pass.
-    let extract_bucket = bucket_size.max(crate::ui::theme::MIN_GRID_THUMBNAIL_BUCKET);
-    if !validity.is_current() {
-        return ComposeOutcome::Cancelled;
-    }
-    let outcome =
-        crate::workers::thumbnail::extraction::generate_thumbnail_hybrid_detailed_with_target(
-            &media_path,
-            priority,
-            empty_deletions,
-            Some(extract_bucket),
-        );
-
-    let (content_rgba, content_w, content_h) = match outcome {
-        crate::workers::thumbnail::extraction::ThumbnailExtractionOutcome::Success(data) => {
-            crate::infrastructure::io_trace::record_source_extract();
-            data
-        }
-        crate::workers::thumbnail::extraction::ThumbnailExtractionOutcome::UnsafeToRead(reason) => {
-            log::debug!(
-                "[FOLDER PREVIEW] Media {:?} unsafe to read ({:?}), skipping cache",
-                media_path.file_name().unwrap_or_default(),
-                reason
-            );
-            return ComposeOutcome::MediaUnsafe;
-        }
-        crate::workers::thumbnail::extraction::ThumbnailExtractionOutcome::Failed => {
-            log::debug!(
-                "[FOLDER PREVIEW] Extraction failed for {:?}",
-                media_path.file_name().unwrap_or_default(),
-            );
-            if using_known_cover {
-                return ComposeOutcome::KnownCoverUnavailable;
-            }
-            return ComposeOutcome::NoMedia;
-        }
-        crate::workers::thumbnail::extraction::ThumbnailExtractionOutcome::Cancelled
-        | crate::workers::thumbnail::extraction::ThumbnailExtractionOutcome::TransientFailure => {
-            return ComposeOutcome::MediaUnsafe;
-        }
-    };
-
-    // Extraction can take long; the switch may have been turned off meanwhile.
-    if !validity.is_current() {
-        return ComposeOutcome::Cancelled;
-    }
-    if let Err(err) = disk_cache.put(
-        &media_path,
-        media_modified.unwrap_or(UNIX_EPOCH),
-        extract_bucket,
-        &content_rgba,
-        content_w,
-        content_h,
-    ) {
-        log::debug!(
-            "[FOLDER PREVIEW] Failed to cache cover thumbnail {:?}: {:?}",
-            media_path.file_name().unwrap_or_default(),
-            err
-        );
-    }
-
-    // Only the compose copy is downscaled to the requested bucket.
-    let (content_rgba, content_w, content_h) =
-        resize_to_bucket(content_rgba, content_w, content_h, bucket_size);
-
-    // 3. Compose: back → content → front
-    match composer.compose_for_size(&content_rgba, content_w, content_h, bucket_size) {
-        Some(result) => {
-            log::debug!(
-                "[FOLDER PREVIEW] Custom compose SUCCESS {:?} via {:?} ({:.1}ms)",
-                folder_path.file_name().unwrap_or_default(),
-                media_path.file_name().unwrap_or_default(),
-                compose_start.elapsed().as_secs_f64() * 1000.0
-            );
-            ComposeOutcome::Success(result)
-        }
-        None => {
-            log::debug!(
-                "[FOLDER PREVIEW] Custom compose FAILED for {:?} (compose returned None)",
-                folder_path.file_name().unwrap_or_default(),
-            );
-            ComposeOutcome::NoMedia
-        }
-    }
-}
-
 fn throttle_repaint(ctx: &egui::Context, last_repaint: &mut Instant) {
     if last_repaint.elapsed().as_millis() >= 33 {
         ctx.request_repaint();
@@ -644,24 +438,23 @@ fn throttle_repaint(ctx: &egui::Context, last_repaint: &mut Instant) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn folder_preview_request_constructors_set_expected_mode() {
         let load = FolderPreviewRequest::new(PathBuf::from("folder"), 256, None);
-        let recompose = FolderPreviewRequest::recompose_if_cache_miss(
+        let refresh = FolderPreviewRequest::new(
             PathBuf::from("covered-folder"),
             512,
             Some(PathBuf::from("covered-folder/cover.jpg")),
-        );
+        )
+        .require_validation(true);
 
         assert_eq!(load.mode, FolderPreviewRequestMode::Load);
+        assert_eq!(refresh.mode, FolderPreviewRequestMode::Refresh);
+        assert_eq!(refresh.path, PathBuf::from("covered-folder"));
         assert_eq!(
-            recompose.mode,
-            FolderPreviewRequestMode::RecomposeIfCacheMiss
-        );
-        assert_eq!(recompose.path, PathBuf::from("covered-folder"));
-        assert_eq!(
-            recompose.cover_path,
+            refresh.cover_path,
             Some(PathBuf::from("covered-folder/cover.jpg"))
         );
     }

@@ -425,10 +425,10 @@ fn flush_opengl_gpu_textures_for_reupload(app: &mut ImageViewerApp, reason: &str
     app.cache_manager.folder_preview_cache.clear();
     app.cache_manager.icon_cache.clear();
     app.cache_manager.loading_set.clear();
-    app.cache_manager.folder_preview_loading.clear();
+    app.cache_manager.folder_preview_requests.invalidate_all();
+    app.cache_manager.clear_folder_preview_inflight_state();
     app.cache_manager.pending_upload_set.clear();
     app.pending_thumbnails.clear();
-    app.pending_folder_preview_replace.clear();
     app.suppress_next_folder_preview_invalidation.clear();
     app.thumbnail_request_epochs.clear();
 

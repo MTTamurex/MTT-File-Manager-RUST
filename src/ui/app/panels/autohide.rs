@@ -49,9 +49,9 @@ pub(super) fn update(
         || ctx.dragged_id().is_some()
         || app.sidebar_renaming.is_some()
         || app.sidebar_folder_rename.is_some();
-    let probe = |rect: egui::Rect, at_edge: fn(egui::Pos2, egui::Rect) -> bool| EdgeProbe {
-        at_edge: pointer
-            .is_some_and(|pos| region.y_range().contains(pos.y) && at_edge(pos, region)),
+    let edge = triggered_edge(pointer, region, app.navigation_state.show_settings_window);
+    let probe = |rect: egui::Rect, side: OverlaySide| EdgeProbe {
+        at_edge: edge == Some(side),
         over_panel: pointer.is_some_and(|pos| rect.contains(pos)),
         hold,
     };
@@ -59,9 +59,7 @@ pub(super) fn update(
 
     let left_enabled =
         app.explorer_preferences.sidebar_mode == crate::app::sidebar_mode::SidebarMode::AutoHide;
-    let left_probe = probe(left_rect, |pos, region| {
-        pos.x <= region.left() + EDGE_TRIGGER_WIDTH
-    });
+    let left_probe = probe(left_rect, OverlaySide::Left);
     if app
         .sidebar_reveal
         .left
@@ -74,9 +72,7 @@ pub(super) fn update(
     }
 
     let right_enabled = app.explorer_preferences.autohide_preview_panel && !app.show_preview_panel;
-    let right_probe = probe(right_rect, |pos, region| {
-        pos.x >= region.right() - EDGE_TRIGGER_WIDTH
-    });
+    let right_probe = probe(right_rect, OverlaySide::Right);
     if app
         .sidebar_reveal
         .right
@@ -103,10 +99,29 @@ pub(super) enum OverlaySide {
     Right,
 }
 
+fn triggered_edge(
+    pointer: Option<egui::Pos2>,
+    region: egui::Rect,
+    settings_open: bool,
+) -> Option<OverlaySide> {
+    let pos = pointer?;
+    // A newly opened overlay would take clicks from the settings backdrop.
+    if settings_open || !region.contains(pos) {
+        return None;
+    }
+    if pos.x <= region.left() + EDGE_TRIGGER_WIDTH {
+        Some(OverlaySide::Left)
+    } else if pos.x >= region.right() - EDGE_TRIGGER_WIDTH {
+        Some(OverlaySide::Right)
+    } else {
+        None
+    }
+}
+
 /// Draws a sidebar over the content, filling `rect` with `frame`, with the
 /// same separator line a docked panel draws on its inner edge.
 pub(super) fn show_overlay<R>(
-    ctx: &egui::Context,
+    root_ui: &egui::Ui,
     id: &str,
     side: OverlaySide,
     rect: egui::Rect,
@@ -115,9 +130,14 @@ pub(super) fn show_overlay<R>(
 ) -> R {
     egui::Area::new(egui::Id::new(id))
         .order(egui::Order::Middle)
+        .enabled(root_ui.is_enabled())
         .fixed_pos(rect.min)
         .constrain(false)
-        .show(ctx, |ui| {
+        .show(root_ui.ctx(), |ui| {
+            // Areas do not inherit the parent panel's disabled appearance.
+            if !root_ui.is_enabled() {
+                ui.set_opacity(root_ui.opacity());
+            }
             let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
             let x = match side {
                 OverlaySide::Left => rect.right() + 0.5 * stroke.width,
@@ -151,6 +171,80 @@ mod tests {
     use super::*;
 
     #[test]
+    fn settings_backdrop_keeps_clicks_at_the_newly_exposed_edge() {
+        check_settings_backdrop(false);
+        check_settings_backdrop(true);
+    }
+
+    fn check_settings_backdrop(already_open: bool) {
+        use crate::ui::components::settings_window::{
+            disable_background, render_settings_backdrop,
+        };
+
+        let ctx = egui::Context::default();
+        let region = egui::Rect::from_min_max(egui::pos2(0.0, 82.0), egui::pos2(800.0, 550.0));
+        let pos = egui::pos2(2.0, 100.0);
+        let mut closed = false;
+        let mut overlay = None;
+        for frame in 0..7 {
+            let mut input = egui::RawInput::default();
+            input.events.push(egui::Event::PointerMoved(pos));
+            if frame >= 5 {
+                input.events.push(egui::Event::PointerButton {
+                    pos,
+                    pressed: frame == 5,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let _ = ctx.run_ui(input, |ui| {
+                let settings_open = !already_open || frame >= 2;
+                let pending = settings_open.then(|| disable_background(ui));
+                if settings_open {
+                    closed |= render_settings_backdrop(ui.ctx());
+                }
+                overlay = overlay.or(triggered_edge(
+                    ui.ctx().pointer_hover_pos(),
+                    region,
+                    settings_open,
+                ));
+                if let Some(side) = overlay {
+                    let rect = region.split_left_right_at_x(200.0).0;
+                    show_overlay(ui, "sidebar", side, rect, egui::Frame::NONE, |ui| {
+                        let row = ui.interact(rect, ui.id().with("row"), egui::Sense::click());
+                        if settings_open {
+                            assert!(!row.enabled());
+                        }
+                        assert!(!row.clicked());
+                    });
+                }
+                if let Some(input) = pending {
+                    input.restore(ui.ctx());
+                }
+            });
+        }
+        assert_eq!(overlay.is_some(), already_open);
+        assert!(closed);
+    }
+
+    #[test]
+    fn only_visible_panel_edges_trigger_an_overlay() {
+        let bottom = egui::pos2(800.0, 550.0);
+        let with_bar = egui::Rect::from_min_max(egui::pos2(0.0, 128.0), bottom);
+        let without_bar = egui::Rect::from_min_max(egui::pos2(0.0, 82.0), bottom);
+        for (x, side) in [(2.0, OverlaySide::Left), (798.0, OverlaySide::Right)] {
+            let pos = Some(egui::pos2(x, 100.0));
+            assert_eq!(triggered_edge(pos, with_bar, false), None);
+            assert_eq!(triggered_edge(pos, without_bar, true), None);
+            assert_eq!(triggered_edge(pos, without_bar, false), Some(side));
+        }
+        for x in [-1.0, 801.0] {
+            let pos = Some(egui::pos2(x, 100.0));
+            assert_eq!(triggered_edge(pos, without_bar, false), None);
+        }
+    }
+
+    #[test]
     fn overlay_contents_are_clipped_to_the_sidebar() {
         let ctx = egui::Context::default();
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 40.0), egui::vec2(240.0, 500.0));
@@ -165,7 +259,7 @@ mod tests {
             },
             |ui| {
                 show_overlay(
-                    ui.ctx(),
+                    ui,
                     "overlay_clip_test",
                     OverlaySide::Left,
                     rect,
@@ -193,7 +287,7 @@ mod tests {
             let mut render = |ui: &mut egui::Ui| {
                 stroke = ui.visuals().widgets.noninteractive.bg_stroke;
                 show_overlay(
-                    ui.ctx(),
+                    ui,
                     "overlay_separator_test",
                     side,
                     rect,

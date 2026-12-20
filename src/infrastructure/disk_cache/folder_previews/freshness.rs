@@ -1,5 +1,5 @@
+use super::super::thumbnail_freshness::{modified_nanos, ThumbnailSource};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 /// Exact source identity attached to preview pixels. Fingerprints read from
 /// SQLite remain snapshots until background source validation completes.
@@ -8,6 +8,7 @@ pub struct FolderPreviewSource {
     folder: PathBuf,
     cover: Option<PathBuf>,
     fingerprint: String,
+    pub(crate) cover_hash: Option<[u8; 32]>,
 }
 
 impl FolderPreviewSource {
@@ -17,11 +18,13 @@ impl FolderPreviewSource {
         folder: &Path,
         cover: Option<&Path>,
         fingerprint: String,
+        cover_hash: Option<[u8; 32]>,
     ) -> Self {
         Self {
             folder: folder.to_path_buf(),
             cover: cover.map(Path::to_path_buf),
             fingerprint,
+            cover_hash,
         }
     }
 
@@ -30,33 +33,44 @@ impl FolderPreviewSource {
     }
 
     pub fn capture(folder: &Path, cover: Option<&Path>) -> Option<Self> {
+        Self::capture_with_cover_metadata(folder, cover).map(|(source, _)| source)
+    }
+
+    /// The thumbnail lookup must use the metadata read for the fingerprint.
+    /// Avoid a second metadata request to the source drive on a cache miss.
+    pub(crate) fn capture_with_cover_metadata(
+        folder: &Path,
+        cover: Option<&Path>,
+    ) -> Option<(Self, Option<ThumbnailSource>)> {
         let mut hash = blake3::Hasher::new();
-        for path in std::iter::once(folder).chain(cover) {
+        let mut cover_metadata = None;
+        for (index, path) in std::iter::once(folder).chain(cover).enumerate() {
             let metadata = std::fs::metadata(path).ok()?;
+            let modified = metadata.modified().ok()?;
+            if index == 0 {
+                if !metadata.is_dir() {
+                    return None;
+                }
+            } else if metadata.is_file() {
+                cover_metadata = Some(ThumbnailSource::from_metadata(&metadata, modified));
+            } else {
+                return None;
+            }
             hash.update(path.to_string_lossy().as_bytes());
             hash.update(&[0]);
             hash.update(&metadata.len().to_le_bytes());
-            hash.update(
-                &metadata
-                    .modified()
-                    .ok()?
-                    .duration_since(UNIX_EPOCH)
-                    .ok()?
-                    .as_nanos()
-                    .to_le_bytes(),
-            );
-            if let Ok(created) = metadata.created().and_then(|time| {
-                time.duration_since(UNIX_EPOCH)
-                    .map_err(std::io::Error::other)
-            }) {
-                hash.update(&created.as_nanos().to_le_bytes());
+            hash.update(&modified_nanos(modified).to_le_bytes());
+            if let Ok(created) = metadata.created() {
+                hash.update(&modified_nanos(created).to_le_bytes());
             }
         }
-        Some(Self {
+        let source = Self {
             folder: folder.to_path_buf(),
             cover: cover.map(Path::to_path_buf),
             fingerprint: hash.finalize().to_hex().to_string(),
-        })
+            cover_hash: None,
+        };
+        Some((source, cover_metadata))
     }
 
     pub(super) fn fingerprint(&self) -> &str {
