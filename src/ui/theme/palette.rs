@@ -46,7 +46,7 @@ pub struct Palette {
     pub surface: Color32,
     /// Strip behind the tabs, inactive tabs and the native caption.
     pub tab_strip: Color32,
-    /// Popups and dialogs; in light palettes, also the details panel tiles.
+    /// Popups and dialogs.
     pub panel: Color32,
     pub input: Color32,
     pub raised: Color32,

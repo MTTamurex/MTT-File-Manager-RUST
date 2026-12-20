@@ -664,7 +664,11 @@ impl eframe::App for ImageViewerApp {
         let palette_blocks_frame = self.command_palette.active;
         let palette_command = if palette_blocks_frame {
             let command = crate::ui::command_palette::render(self, ctx);
+            // The modal backdrop already dims the window. Disabling also halves
+            // the opacity, which turns light themes gray over the cleared viewport.
+            let opacity = ui.opacity();
             ui.disable();
+            ui.set_opacity(opacity);
             command
         } else {
             None

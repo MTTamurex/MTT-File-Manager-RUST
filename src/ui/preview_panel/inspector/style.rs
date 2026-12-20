@@ -48,9 +48,10 @@ pub(crate) struct Colors {
 pub(crate) fn colors(ctx: &egui::Context) -> Colors {
     let c = theme::settings_colors(ctx);
     // The panel shares the sidebar surface. Dark palettes raise tiles with a
-    // lighter hover tone; light palettes need their lightest tone for that.
+    // lighter hover tone; light palettes tint them with the accent instead,
+    // like the command palette's icon tile.
     let tile = match theme::current_palette(ctx) {
-        Some(p) if !ctx.global_style().visuals.dark_mode => p.panel,
+        Some(p) if !ctx.global_style().visuals.dark_mode => p.selection,
         _ => c.icon_tile,
     };
     Colors {
