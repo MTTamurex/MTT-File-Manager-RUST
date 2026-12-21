@@ -59,14 +59,12 @@ impl ImageViewerApp {
             self.navigation_state.is_computer_view = active.is_computer_view;
             self.navigation_state.is_recycle_bin_view = active.is_recycle_bin_view;
             self.navigation_state.navigation = active.navigation.clone();
-            let restore_items_from_all_items = active.items_snapshot_compact;
-            self.all_items = std::mem::take(&mut active.all_items);
-            self.items = if restore_items_from_all_items {
-                self.all_items.clone()
-            } else {
-                active.items.clone()
-            };
-            active.items_snapshot_compact = false;
+            reload::restore_active_listing(
+                active,
+                &mut self.items,
+                &mut self.all_items,
+                &mut self.folder_load_error,
+            );
             self.generation = active.generation;
             self.is_loading_folder = active.is_loading_folder;
             self.items_revision = active.items_revision;
