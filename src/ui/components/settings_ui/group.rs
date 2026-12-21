@@ -43,7 +43,7 @@ impl<'a> Group<'a> {
         }
         ui.add_space(SPACE_SM);
         let inner = egui::Frame::new()
-            .fill(colors.card)
+            .fill(theme::effects::overlay(ui.ctx(), colors.card))
             .stroke(egui::Stroke::new(1.0, colors.card_border))
             .corner_radius(CARD_RADIUS)
             .show(ui, |ui| {

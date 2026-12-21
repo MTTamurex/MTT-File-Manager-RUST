@@ -6,24 +6,13 @@ pub(crate) fn render_tab_bar_layer(
     root_ui: &mut egui::Ui,
     frame: &mut eframe::Frame,
 ) {
-    let dark_mode = root_ui.visuals().dark_mode;
     let ctx = root_ui.ctx().clone();
     crate::ui::tab_bar::detach::sample_pointer(&ctx, app.native_hwnd);
     crate::app::operations::tabs::render_transfer_progress(&ctx);
     egui::Panel::top("tab_bar_panel")
         .show_separator_line(false)
         .exact_size(36.0)
-        .frame(egui::Frame {
-            fill: crate::ui::theme::palette::tab_strip(
-                root_ui.ctx(),
-                if dark_mode {
-                    egui::Color32::from_rgb(30, 30, 30)
-                } else {
-                    egui::Color32::from_rgb(230, 230, 230)
-                },
-            ),
-            ..Default::default()
-        })
+        .frame(egui::Frame::NONE.fill(crate::ui::theme::effects::tab_strip(root_ui)))
         .show(root_ui, |ui| {
             use crate::ui::components::media_preview::MediaPreview;
             use crate::ui::tab_bar::{render_tab_bar, TabBarAction};

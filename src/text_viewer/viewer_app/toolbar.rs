@@ -16,7 +16,7 @@ impl TextViewerApp {
     pub(super) fn show_toolbar(&mut self, root_ui: &mut egui::Ui) -> egui::Rect {
         let colors = theme::settings_colors(root_ui.ctx());
         let frame = egui::Frame::new()
-            .fill(colors.card)
+            .fill(theme::effects::bar(root_ui.ctx(), colors.card))
             .inner_margin(egui::Margin::symmetric(8, 4));
         egui::Panel::top("text_toolbar")
             .frame(frame)

@@ -68,15 +68,20 @@ pub(super) fn render_preview_panel_layout(
             .sidebar_right_width
             .clamp(super::RIGHT_SIDEBAR_MIN, super::RIGHT_SIDEBAR_MAX);
 
+        let fill = crate::ui::theme::palette::surface(
+            root_ui.ctx(),
+            if dark_mode {
+                egui::Color32::from_rgb(45, 45, 45)
+            } else {
+                egui::Color32::WHITE
+            },
+        );
         let panel_frame = egui::Frame {
-            fill: crate::ui::theme::palette::surface(
-                root_ui.ctx(),
-                if dark_mode {
-                    egui::Color32::from_rgb(45, 45, 45)
-                } else {
-                    egui::Color32::WHITE
-                },
-            ),
+            fill: if overlay.is_some() {
+                crate::ui::theme::effects::overlay(root_ui.ctx(), fill)
+            } else {
+                crate::ui::theme::effects::bar(root_ui.ctx(), fill)
+            },
             inner_margin: egui::Margin {
                 left: 12,
                 right: 12,
@@ -755,17 +760,19 @@ fn render_physical_panel_content(
 
 pub(super) fn render_central_panel_layout(app: &mut ImageViewerApp, root_ui: &mut egui::Ui) {
     let dark_mode = root_ui.visuals().dark_mode;
+    let background = crate::ui::theme::palette::background(
+        root_ui.ctx(),
+        if dark_mode {
+            egui::Color32::from_rgb(45, 45, 45)
+        } else {
+            egui::Color32::WHITE
+        },
+    );
     egui::CentralPanel::default()
-        .frame(
-            egui::Frame::NONE.fill(crate::ui::theme::palette::background(
-                root_ui.ctx(),
-                if dark_mode {
-                    egui::Color32::from_rgb(45, 45, 45)
-                } else {
-                    egui::Color32::WHITE
-                },
-            )),
-        )
+        .frame(egui::Frame::NONE.fill(crate::ui::theme::effects::content(
+            root_ui.ctx(),
+            background,
+        )))
         .show(root_ui, |ui| {
             // CLIP FIX: Ensure central panel content cannot overflow into sidebars.
             ui.set_clip_rect(ui.max_rect());
@@ -921,6 +928,7 @@ fn render_dual_panel(app: &mut ImageViewerApp, ui: &mut egui::Ui) {
             egui::Color32::WHITE
         },
     );
+    let tab_strip_bg = crate::ui::theme::effects::base(ui.ctx(), tab_strip_bg);
     ui.painter()
         .rect_filled(left_tab_strip_rect, 0.0, tab_strip_bg);
     ui.painter()

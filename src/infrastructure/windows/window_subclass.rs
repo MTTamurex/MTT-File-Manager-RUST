@@ -32,9 +32,10 @@ use windows::Win32::Graphics::Gdi::ValidateRect;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    IsIconic, MINMAXINFO, SWP_NOSIZE, WINDOWPOS, WM_CANCELMODE, WM_COPYDATA, WM_ENTERSIZEMOVE,
-    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_NCACTIVATE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN,
-    WM_PAINT, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_THEMECHANGED, WM_WINDOWPOSCHANGING,
+    IsIconic, MINMAXINFO, SWP_NOSIZE, WINDOWPOS, WM_CANCELMODE, WM_COPYDATA,
+    WM_DWMCOMPOSITIONCHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_NCACTIVATE,
+    WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE,
+    WM_SYSCOMMAND, WM_THEMECHANGED, WM_WINDOWPOSCHANGING,
 };
 
 pub use background::{is_backgrounded, mark_hidden_to_tray};
@@ -323,7 +324,10 @@ extern "system" fn borderless_subclass_proc(
 
     present_invalidation::observe(hwnd, msg);
 
-    if msg == WM_SETTINGCHANGE || msg == WM_THEMECHANGED {
+    if matches!(
+        msg,
+        WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOMPOSITIONCHANGED
+    ) {
         crate::infrastructure::windows::device_change::notify_system_theme_changed();
     }
 

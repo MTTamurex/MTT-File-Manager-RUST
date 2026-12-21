@@ -3,17 +3,16 @@ use crate::domain::special_paths::{COMPUTER_VIEW_ID, RECYCLE_BIN_VIEW_ID};
 use crate::tabs::PanelTabSet;
 use crate::ui::icon_loader::IconLoader;
 use crate::ui::svg_icons::SvgIconManager;
-use crate::ui::tab_bar::{should_activate_tab_on_drag_hover, tab_icon_style};
+use crate::ui::tab_bar::{should_activate_tab_on_drag_hover, tab_icon_style, TabBackgrounds};
 use eframe::egui;
 
 mod appearance;
 mod layout;
 mod reorder;
 
-use appearance::{layout_tab_title, paint_tab_background};
+use appearance::layout_tab_title;
 pub(super) use layout::panel_tab_strip_rect;
 
-const TAB_CORNER_RADIUS: u8 = 7;
 const TAB_HEIGHT: f32 = 28.0;
 pub(super) const TAB_STRIP_HEIGHT: f32 = 36.0;
 const TAB_MIN_WIDTH: f32 = 92.0;
@@ -99,30 +98,7 @@ pub(super) fn render_panel_tab_bar(
     }
     let dark = ui.visuals().dark_mode;
     let ctx = ui.ctx();
-    let active_bg = crate::ui::theme::palette::surface(
-        ctx,
-        if dark {
-            egui::Color32::from_rgb(45, 45, 45)
-        } else {
-            egui::Color32::WHITE
-        },
-    );
-    let inactive_bg = crate::ui::theme::palette::tab_strip(
-        ctx,
-        if dark {
-            egui::Color32::from_rgb(30, 30, 30)
-        } else {
-            egui::Color32::from_rgb(230, 230, 230)
-        },
-    );
-    let hover_bg = crate::ui::theme::palette::hover(
-        ctx,
-        if dark {
-            egui::Color32::from_rgb(52, 52, 52)
-        } else {
-            egui::Color32::from_rgb(216, 216, 216)
-        },
-    );
+    let backgrounds = TabBackgrounds::panel(ui);
     let active_text = if dark {
         crate::ui::theme::text_color(ctx)
     } else {
@@ -134,7 +110,8 @@ pub(super) fn render_panel_tab_bar(
         crate::ui::theme::palette::secondary(ctx, egui::Color32::from_rgb(100, 100, 100))
     };
     let tab_row_rect = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), TAB_HEIGHT));
-    ui.painter().rect_filled(tab_row_rect, 0.0, inactive_bg);
+    ui.painter()
+        .rect_filled(tab_row_rect, 0.0, backgrounds.inactive);
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.set_clip_rect(rect);
@@ -191,16 +168,14 @@ pub(super) fn render_panel_tab_bar(
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                 }
 
-                                let fill = if drag_hovering {
-                                    egui::Color32::from_rgba_unmultiplied(60, 130, 220, 90)
-                                } else if selected {
-                                    active_bg
-                                } else if tab_response.hovered() {
-                                    hover_bg
-                                } else {
-                                    inactive_bg
-                                };
-                                paint_tab_background(ui, tab_rect, fill);
+                                backgrounds.paint(
+                                    ui,
+                                    tab_rect,
+                                    &tab_response,
+                                    selected,
+                                    drag_hovering,
+                                    is_item_dragging,
+                                );
                                 if tab_response.clicked() || activate_on_drag {
                                     action = Some(PanelTabAction::Select(panel, index));
                                 }
@@ -305,7 +280,7 @@ pub(super) fn render_panel_tab_bar(
                                         close_rect,
                                         ui.id().with("panel_tab_close"),
                                         tab.pinned,
-                                        hover_bg,
+                                        backgrounds.hover,
                                         active_text,
                                         inactive_text,
                                     );
@@ -420,7 +395,7 @@ pub(super) fn render_panel_tab_bar(
         if add_response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             ui.painter()
-                .rect_filled(add_rect, egui::CornerRadius::same(4), hover_bg);
+                .rect_filled(add_rect, egui::CornerRadius::same(4), backgrounds.hover);
         }
         ui.painter().text(
             egui::pos2(add_rect.center().x, add_rect.center().y - 1.0),

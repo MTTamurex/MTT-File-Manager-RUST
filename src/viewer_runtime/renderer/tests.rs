@@ -103,6 +103,7 @@ fn wgpu_configuration_keeps_viewers_lightweight_and_uses_dx12_on_windows() {
     );
     #[cfg(target_os = "windows")]
     {
+        assert_eq!(options.viewport.transparent, Some(true));
         assert_eq!(
             setup.instance_descriptor.backends,
             eframe::wgpu::Backends::DX12
@@ -121,6 +122,7 @@ fn wgpu_configuration_keeps_viewers_lightweight_and_uses_dx12_on_windows() {
 #[test]
 fn vulkan_configuration_excludes_other_backends() {
     let options = options_for_backend(options(), GraphicsBackend::Vulkan);
+    assert_ne!(options.viewport.transparent, Some(true));
     assert_eq!(options.renderer, eframe::Renderer::Wgpu);
     let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = options.wgpu_options.wgpu_setup else {
         panic!("viewer must create a graphics setup");

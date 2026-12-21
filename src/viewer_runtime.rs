@@ -15,6 +15,7 @@
 //! * Disable optional buffers these windows never use.
 
 use crate::app::navigation_state::ThemeMode;
+use crate::domain::window_effects::WindowEffects;
 use eframe::egui;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -121,24 +122,34 @@ fn theme_poll_remaining(now: Instant, last_poll: Instant) -> Duration {
     THEME_POLL_INTERVAL.saturating_sub(now.duration_since(last_poll))
 }
 
-/// Keep standalone viewer controls at the same scale as the main file manager.
-fn poll_saved_interface_scale(ctx: &egui::Context) {
-    let id = egui::Id::new("saved_interface_scale_poll");
+/// Reuse the interface-scale poll for window effects, including in idle viewers.
+fn saved_appearance(ctx: &egui::Context) -> (Instant, f32, WindowEffects) {
+    let id = egui::Id::new("saved_appearance_poll");
     let now = Instant::now();
-    let cached = ctx.data(|data| data.get_temp::<(Instant, f32)>(id));
-    let (last_poll, scale) = match cached {
-        Some((last_poll, scale)) if now.duration_since(last_poll) < THEME_POLL_INTERVAL => {
-            (last_poll, scale)
-        }
-        _ => {
-            let value = read_pref_readonly(crate::ui::interface_scale::PREFERENCE_KEY);
-            let scale = crate::ui::interface_scale::from_preference(value.as_deref());
-            ctx.data_mut(|data| data.insert_temp(id, (now, scale)));
-            (now, scale)
-        }
-    };
+    let cached = ctx.data(|data| data.get_temp::<(Instant, f32, WindowEffects)>(id));
+    if let Some(values) =
+        cached.filter(|(last, ..)| now.duration_since(*last) < THEME_POLL_INTERVAL)
+    {
+        return values;
+    }
+    let [scale, effects] = read_prefs_readonly([
+        crate::ui::interface_scale::PREFERENCE_KEY,
+        WindowEffects::KEY,
+    ]);
+    let values = (
+        now,
+        crate::ui::interface_scale::from_preference(scale.as_deref()),
+        WindowEffects::from_preference(effects.as_deref()),
+    );
+    ctx.data_mut(|data| data.insert_temp(id, values));
+    crate::ui::theme::effects::recheck_system(ctx);
+    values
+}
+
+fn poll_saved_interface_scale(ctx: &egui::Context) {
+    let (last_poll, scale, _) = saved_appearance(ctx);
     crate::ui::interface_scale::apply(ctx, scale);
-    ctx.request_repaint_after(theme_poll_remaining(now, last_poll));
+    schedule_saved_theme_poll(ctx, last_poll);
 }
 
 /// Build [`eframe::NativeOptions`] tuned for a low-baseline-RAM viewer

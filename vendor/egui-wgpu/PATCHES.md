@@ -11,18 +11,29 @@ The option defaults to false for other clients, including viewers.
 Upstream: egui-wgpu 0.35.0 (crates.io), source otherwise unchanged.
 
 eframe decides once, from the root viewport's `transparent` flag, whether every
-wgpu surface gets an alpha-capable `CompositeAlphaMode`. MTT keeps the root
-window transparent only so the floating tab-drag preview viewport can have a
-transparent shadow area; the main UI itself always paints an opaque background.
+wgpu surface gets an alpha-capable `CompositeAlphaMode`. MTT needs independent
+alpha for floating tab previews, Properties and optional window effects.
 
 An alpha-composited root swapchain made DWM blend the whole main window every
 frame. On an integrated GPU that halved the presentation rate while scrolling
 (frames alternated between 16 and 33 ms; CPU work stayed at 2-4 ms per frame).
 With an opaque root swapchain the same scenario ran at a steady 60 fps.
 
-`Painter::install_surface` therefore requests premultiplied/postmultiplied alpha
-only for non-root viewports. Set `MTT_WGPU_ROOT_ALPHA=1` to restore the upstream
-behavior for comparison.
+`Painter::install_surface` keeps the root opaque unless the app requests
+premultiplied alpha through `RenderState::root_alpha`. A change to this flag
+replaces the root surface before frame skipping: DXGI `ResizeBuffers` cannot
+change the alpha mode. The device, renderer, textures, window and child surfaces
+stay alive. Switching between active effects or adjusting intensity reuses the
+surface. Set `MTT_WGPU_ROOT_ALPHA=1` to force the upstream behavior for comparison.
+
+# Local destination-out blending for popups
+
+`DESTINATION_OUT` reserves `TextureId::User(u64::MAX)` for white-UV coverage
+meshes. Their alpha attenuates the existing premultiplied color and alpha
+equally. This lets a rounded popup reveal the window material without also
+showing the file list through its labels. The renderer builds this pipeline
+on first use and restores normal blending immediately after the mesh. The
+mask participates in the usual frame hash and requires no surface copy.
 
 # Local identical-frame skip patch
 

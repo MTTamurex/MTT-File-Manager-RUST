@@ -53,14 +53,7 @@ pub(crate) fn render_quick_access_bar_layer(app: &mut ImageViewerApp, root_ui: &
         .show_separator_line(false)
         .exact_size(QUICK_ACCESS_BAR_HEIGHT)
         .frame(egui::Frame {
-            fill: crate::ui::theme::palette::surface(
-                root_ui.ctx(),
-                if dark_mode {
-                    Color32::from_rgb(45, 45, 45)
-                } else {
-                    Color32::from_rgb(243, 243, 243)
-                },
-            ),
+            fill: crate::ui::theme::effects::navigation_bar(root_ui),
             inner_margin: egui::Margin {
                 left: 8,
                 right: 8,

@@ -1,7 +1,5 @@
 use eframe::egui;
 
-use super::TAB_CORNER_RADIUS;
-
 pub(super) fn layout_tab_title(
     ui: &egui::Ui,
     title: &str,
@@ -35,25 +33,6 @@ pub(super) fn layout_tab_title(
     let mut truncated = title[..boundaries[low]].to_owned();
     truncated.push('…');
     painter.layout_no_wrap(truncated, font_id, color)
-}
-
-pub(super) fn paint_tab_background(ui: &egui::Ui, rect: egui::Rect, color: egui::Color32) {
-    ui.painter().rect_filled(
-        rect,
-        egui::CornerRadius {
-            nw: TAB_CORNER_RADIUS,
-            ne: TAB_CORNER_RADIUS,
-            sw: 0,
-            se: 0,
-        },
-        color,
-    );
-
-    if color.a() == u8::MAX {
-        let body_top = (rect.min.y + TAB_CORNER_RADIUS as f32 - 1.0).min(rect.max.y);
-        let body = egui::Rect::from_min_max(egui::pos2(rect.min.x, body_top), rect.max);
-        ui.painter().rect_filled(body, 0.0, color);
-    }
 }
 
 #[cfg(test)]

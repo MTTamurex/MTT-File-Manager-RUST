@@ -1238,8 +1238,9 @@ impl InitData<'_> {
     pub unsafe fn on_create(&mut self) {
         let win = self.window.as_mut().expect("failed window creation");
 
-        // making the window transparent
-        if self.attributes.transparent && !self.attributes.platform_specific.no_redirection_bitmap {
+        // A DirectComposition scope can also set NO_BACK_BUFFER at creation.
+        // Only a redirected window needs the legacy blur region for alpha.
+        if self.attributes.transparent && !self.window_flags.contains(WindowFlags::NO_BACK_BUFFER) {
             // Empty region for the blur effect, so the window is fully transparent
             let region = unsafe { CreateRectRgn(0, 0, -1, -1) };
 

@@ -1,0 +1,58 @@
+use super::*;
+use crate::app::navigation_state::ThemeMode;
+use crate::domain::window_effects::WindowEffects;
+use crate::infrastructure::windows::system_tray::{popup, tests::NativeWindow};
+
+#[test]
+fn tray_background_has_premultiplied_alpha_but_controls_remain_opaque() {
+    let owner = NativeWindow::new();
+    let mut state = popup::tests::state(owner.0);
+    let ctx = eframe::egui::Context::default();
+    theme::apply_theme_visuals(&ctx, ThemeMode::GitHubDark);
+    state.resources.colors = popup::resources::Colors::application(&ctx);
+    let colors = |kind| {
+        PopupBackground::new(
+            ctx.global_style().visuals.window_fill,
+            WindowEffects {
+                kind,
+                intensity: 85,
+            },
+            theme::accent_color(&ctx),
+        )
+    };
+    let target = Backdrop::allocate(&state.layout, colors(Effect::Off)).unwrap();
+    let pixel = |x: i32, y: i32| {
+        let x = state.layout.px(x) as usize;
+        let y = state.layout.px(y) as usize;
+        assert!(x < target.stride && y < target.height);
+        // SAFETY: the selected DIB is alive, in bounds, and GDI has flushed.
+        let [b, g, r, a] =
+            unsafe { target.pixels.as_ptr().add(y * target.stride + x).read() }.to_le_bytes();
+        Color32::from_rgba_premultiplied(r, g, b, a)
+    };
+    for kind in [
+        Effect::Transparent,
+        Effect::Glass,
+        Effect::Acrylic,
+        Effect::Mica,
+        Effect::MicaAlt,
+    ] {
+        let surface = Backdrop::allocate(&state.layout, colors(kind)).unwrap();
+        surface.draw(target.dc, &state);
+        assert!(unsafe { GdiFlush() }.as_bool());
+        let height = state.layout.bounds.bottom - state.layout.bounds.top;
+        for y in [8, 32, state.layout.height - 8] {
+            let expected = colors(kind).color_at(state.layout.px(y) as f32 / height as f32);
+            assert!(!expected.is_opaque());
+            assert_eq!(pixel(5, y), expected);
+        }
+        assert_eq!(
+            pixel(100, 0),
+            ctx.global_style().visuals.window_stroke.color
+        );
+        assert_eq!(
+            pixel(state.layout.width - 42, 26),
+            theme::accent_color(&ctx)
+        );
+    }
+}

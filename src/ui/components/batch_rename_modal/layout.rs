@@ -46,7 +46,7 @@ pub(super) fn window(ctx: &egui::Context, opening: bool) -> egui::Window<'static
     let colors = theme::settings_colors(ctx);
     // Sections pad themselves so the parameters panel can reach the edges.
     let frame = egui::Frame::new()
-        .fill(colors.content)
+        .fill(theme::effects::overlay(ctx, colors.content))
         .stroke(Stroke::new(1.0, colors.card_border))
         .corner_radius(CORNER_RADIUS)
         .inner_margin(egui::Margin::ZERO);

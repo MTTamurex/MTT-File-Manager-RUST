@@ -136,7 +136,7 @@ impl super::DedicatedImageViewerApp {
 
         let colors = theme::settings_colors(&ctx);
         let frame = egui::Frame::new()
-            .fill(colors.sidebar)
+            .fill(theme::effects::bar(&ctx, colors.sidebar))
             .inner_margin(egui::Margin::symmetric(8, FILMSTRIP_PADDING));
         egui::Panel::bottom("filmstrip_panel")
             .exact_size(FILMSTRIP_PANEL_HEIGHT)

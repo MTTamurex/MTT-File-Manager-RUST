@@ -806,6 +806,7 @@ pub struct ImageViewerApp {
     // and flush no more than once per second.
     pub preferences_dirty: bool,
     pub(crate) command_bar_visibility_dirty: bool,
+    pub(crate) window_effects_dirty: bool,
     pub(crate) global_search_engine_dirty: bool,
     /// The folder-size setting for unindexed drives changed in this window.
     pub(crate) folder_size_policy_dirty: bool,
@@ -817,6 +818,7 @@ pub struct ImageViewerApp {
     pub session_volume: f32,
     // User-selected theme (Light / Dark / System)
     pub theme_mode: ThemeMode,
+    pub(crate) window_effects: crate::domain::window_effects::WindowEffects,
     pub folder_appearance: crate::domain::folder_appearance::FolderAppearance,
     pub icon_pack: crate::domain::icon_pack::IconPack,
     pub icon_weight: crate::domain::icon_pack::IconWeight,

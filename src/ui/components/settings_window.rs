@@ -154,7 +154,7 @@ pub fn render_settings_window(
     let frame = egui::Frame::new()
         .inner_margin(Margin::same(0))
         .corner_radius(WINDOW_RADIUS)
-        .fill(colors.sidebar)
+        .fill(theme::effects::overlay(ctx, colors.sidebar))
         .stroke(Stroke::new(1.0, colors.card_border))
         .shadow(egui::epaint::Shadow {
             spread: 8,
@@ -227,7 +227,7 @@ pub fn render_settings_window(
                                 se: WINDOW_RADIUS as u8,
                                 ..Default::default()
                             },
-                            colors.content,
+                            theme::effects::content(ctx, colors.content),
                         );
                         egui::Frame::new()
                             .inner_margin(Margin {

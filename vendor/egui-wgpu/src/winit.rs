@@ -11,6 +11,9 @@ use crate::{
 use egui::{Context, Event, UserData, ViewportId, ViewportIdMap, ViewportIdSet};
 use std::{num::NonZeroU32, sync::Arc};
 
+mod root_alpha;
+pub use root_alpha::RootAlpha;
+
 struct SurfaceState {
     surface: wgpu::Surface<'static>,
     alpha_mode: wgpu::CompositeAlphaMode,
@@ -154,18 +157,16 @@ impl Painter {
     ) -> Result<(), crate::WgpuError> {
         profiling::function_scope!();
 
-        let Some(old_state) = self.surfaces.remove(&viewport_id) else {
+        let Some(old_state) = self.surfaces.get(&viewport_id) else {
             return Ok(());
         };
 
+        let (width, height, resizing) = (old_state.width, old_state.height, old_state.resizing);
+        // Keep the old surface on creation failure, but release its DirectComposition
+        // target before the new swapchain binds to the same HWND.
         let surface = self.instance.create_surface(Arc::clone(window))?;
-        self.install_surface(
-            surface,
-            viewport_id,
-            old_state.width,
-            old_state.height,
-            old_state.resizing,
-        );
+        self.surfaces.remove(&viewport_id);
+        self.install_surface(surface, viewport_id, width, height, resizing);
         Ok(())
     }
 
@@ -273,16 +274,20 @@ impl Painter {
                 .render_state
                 .as_ref()
                 .expect("install_surface called before render_state initialization");
-            // MTT patch (see PATCHES.md): the root viewport always paints an
-            // opaque background, so give it an opaque swapchain. Only auxiliary
-            // viewports (the floating tab preview) need alpha composition.
-            let viewport_wants_alpha =
-                viewport_id != ViewportId::ROOT || root_alpha_requested();
-            if self.support_transparent_backbuffer && viewport_wants_alpha {
+            if self.support_transparent_backbuffer {
                 let supported_alpha_modes =
                     surface.get_capabilities(&render_state.adapter).alpha_modes;
-                // Prefer pre multiplied over post multiplied!
-                if supported_alpha_modes.contains(&wgpu::CompositeAlphaMode::PreMultiplied) {
+                let premultiplied =
+                    supported_alpha_modes.contains(&wgpu::CompositeAlphaMode::PreMultiplied);
+                if viewport_id == ViewportId::ROOT {
+                    render_state.root_alpha.set_supported(premultiplied);
+                }
+                let wants_alpha = viewport_id != ViewportId::ROOT
+                    || root_alpha_requested()
+                    || render_state.root_alpha.enabled();
+                if !wants_alpha {
+                    wgpu::CompositeAlphaMode::Auto
+                } else if premultiplied {
                     wgpu::CompositeAlphaMode::PreMultiplied
                 } else if supported_alpha_modes.contains(&wgpu::CompositeAlphaMode::PostMultiplied)
                 {
@@ -519,6 +524,25 @@ impl Painter {
 
         let capture = !capture_data.is_empty();
         let mut vsync_sec = 0.0;
+
+        // DXGI ResizeBuffers cannot change AlphaMode. Replace only the root
+        // surface, before identical-frame detection and with no frame acquired.
+        if viewport_id == ViewportId::ROOT
+            && !root_alpha_requested()
+            && let Some(state) = self.render_state.as_ref()
+            && state.root_alpha.supported()
+            && let Some(surface) = self.surfaces.get(&viewport_id)
+            && !surface.needs_recreate
+            && state.root_alpha.enabled()
+                != (surface.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied)
+            && let Err(err) = self.recreate_surface(viewport_id, window)
+        {
+            log::warn!("Failed to switch root composition: {err}");
+            if let Some(state) = &self.render_state {
+                state.root_alpha.set_supported(false);
+            }
+            self.context.request_repaint();
+        }
 
         // If the previous frame produced `CurrentSurfaceTexture::Lost`, the action match
         // below set `needs_recreate`. Recreate the surface now, before re-borrowing
@@ -853,7 +877,6 @@ pub use crate::present_record::last_root_present_size;
 /// alpha-composited root swapchain) for A/B measurements.
 fn root_alpha_requested() -> bool {
     static REQUESTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *REQUESTED.get_or_init(|| {
-        std::env::var("MTT_WGPU_ROOT_ALPHA").is_ok_and(|value| value.trim() == "1")
-    })
+    *REQUESTED
+        .get_or_init(|| std::env::var("MTT_WGPU_ROOT_ALPHA").is_ok_and(|value| value.trim() == "1"))
 }

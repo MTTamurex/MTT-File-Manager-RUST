@@ -17,7 +17,7 @@ pub(crate) fn toolbar(
 ) {
     let colors = theme::settings_colors(root_ui.ctx());
     let frame = egui::Frame::new()
-        .fill(colors.card)
+        .fill(theme::effects::bar(root_ui.ctx(), colors.card))
         .inner_margin(egui::Margin::symmetric(8, 4));
     egui::Panel::top(id).frame(frame).show(root_ui, |ui| {
         ui.horizontal(|ui| {
@@ -165,7 +165,7 @@ pub(crate) fn status_bar_with_margins(
 ) {
     let colors = theme::settings_colors(root_ui.ctx());
     let frame = egui::Frame::new()
-        .fill(colors.sidebar)
+        .fill(theme::effects::bar(root_ui.ctx(), colors.sidebar))
         .inner_margin(egui::Margin {
             left,
             right,

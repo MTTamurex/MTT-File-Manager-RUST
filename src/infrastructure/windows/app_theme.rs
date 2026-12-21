@@ -25,14 +25,19 @@ const UXTHEME_DLL: &[u8] = b"uxtheme.dll\0";
 /// Returns `None` when the value is missing or unreadable (e.g. portable or
 /// non-Windows environments).
 pub fn read_windows_apps_use_light_theme() -> Option<bool> {
+    personalization_flag(APPS_USE_LIGHT_THEME)
+}
+
+pub(crate) fn transparency_enabled() -> bool {
+    personalization_flag("EnableTransparency") != Some(false)
+}
+
+fn personalization_flag(name: &str) -> Option<bool> {
     let key_wide: Vec<u16> = PERSONALIZE_KEY
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
-    let value_wide: Vec<u16> = APPS_USE_LIGHT_THEME
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    let value_wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
 
     unsafe {
         let mut hkey = HKEY::default();

@@ -44,7 +44,7 @@ pub fn should_suppress_shadow(ctx: &egui::Context, popup_id: egui::Id) -> bool {
 }
 
 pub fn popup_frame(ui: &egui::Ui, popup_id: egui::Id) -> egui::Frame {
-    let frame = egui::Frame::popup(ui.style());
+    let frame = crate::ui::theme::effects::popup_frame(ui);
     if should_suppress_shadow(ui.ctx(), popup_id) {
         frame.shadow(egui::epaint::Shadow::NONE)
     } else {

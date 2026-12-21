@@ -159,7 +159,7 @@ pub fn render_drag_move_confirmation_modal(app: &mut ImageViewerApp, ctx: &egui:
                     bottom: 16,
                 })
                 .corner_radius(10.0)
-                .fill(bg_color)
+                .fill(theme::effects::overlay(ctx, bg_color))
                 .stroke(egui::Stroke::new(
                     1.0,
                     theme::palette::border(

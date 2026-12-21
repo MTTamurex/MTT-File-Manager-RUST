@@ -151,7 +151,7 @@ pub(super) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
             ui.visuals_mut().selection.stroke =
                 egui::Stroke::new(1.0, theme::selection_text_color(ui.ctx()));
 
-            egui::Frame::popup(ui.style())
+            theme::effects::popup_frame(ui)
                 .inner_margin(egui::Margin::same(4))
                 .show(ui, |ui| {
                     ui.set_min_width(opt_popup_width);

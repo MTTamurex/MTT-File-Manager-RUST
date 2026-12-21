@@ -136,6 +136,10 @@ pub struct RenderState {
     ///
     /// Update this to have the surface reconfigured on the next paint.
     pub surface_config: SurfaceConfig,
+
+    /// MTT: root-window composition, shared with the native painter.
+    #[cfg(feature = "winit")]
+    pub root_alpha: winit::RootAlpha,
 }
 
 async fn request_adapter(
@@ -304,6 +308,8 @@ impl RenderState {
             target_format,
             renderer: Arc::new(RwLock::new(renderer)),
             surface_config: config.surface,
+            #[cfg(feature = "winit")]
+            root_alpha: Default::default(),
         })
     }
 }

@@ -2,6 +2,7 @@ use eframe::egui::{self, Color32};
 
 use crate::app::navigation_state::ThemeMode;
 
+pub(crate) mod effects;
 mod native;
 pub mod palette;
 mod settings_colors;
@@ -273,6 +274,8 @@ pub fn apply_viewer_visuals(ctx: &egui::Context, mode: ThemeMode) {
 /// Modern popup/tooltip chrome: rounded corners + soft deep shadow.
 /// Call after every `ctx.set_visuals()`.
 pub fn apply_popup_style(ctx: &egui::Context) {
+    // egui registers each plugin type once, including across theme changes.
+    ctx.add_plugin(effects::PopupEffects);
     ctx.global_style_mut(|style| {
         style.visuals.menu_corner_radius = eframe::egui::CornerRadius::same(8);
         style.visuals.popup_shadow = eframe::egui::epaint::Shadow {
@@ -286,15 +289,14 @@ pub fn apply_popup_style(ctx: &egui::Context) {
 
 /// (bar fill, separator stroke) for viewer toolbars/sidebars.
 pub fn viewer_bar_colors(ctx: &egui::Context) -> (Color32, Color32) {
-    if let Some(p) = current_palette(ctx) {
-        return (p.surface, p.border);
-    }
-    let dark_mode = ctx.global_style().visuals.dark_mode;
-    if dark_mode {
+    let (fill, border) = if let Some(p) = current_palette(ctx) {
+        (p.surface, p.border)
+    } else if ctx.global_style().visuals.dark_mode {
         (Color32::from_gray(37), Color32::from_gray(60))
     } else {
         (Color32::from_rgb(246, 246, 246), Color32::from_gray(225))
-    }
+    };
+    (effects::bar(ctx, fill), border)
 }
 
 // === CACHE SIZES ===

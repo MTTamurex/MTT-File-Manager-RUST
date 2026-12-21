@@ -178,7 +178,7 @@ pub(super) fn show_with(
         .id(egui::Id::new(WINDOW_ID))
         .frame(
             egui::Frame::window(&ctx.global_style())
-                .fill(colors.sidebar)
+                .fill(crate::ui::theme::effects::overlay(ctx, colors.sidebar))
                 .inner_margin(if compact { 6 } else { 12 })
                 .corner_radius(8.),
         )

@@ -97,7 +97,7 @@ fn dialog(
     let screen = ctx.content_rect().size();
     let cap = (screen - (screen * 0.04).min(egui::Vec2::splat(24.0))).max(egui::Vec2::splat(1.0));
     let frame = egui::Frame::new()
-        .fill(colors.sidebar)
+        .fill(theme::effects::overlay(ctx, colors.sidebar))
         .corner_radius(12)
         .stroke(egui::Stroke::new(1.0, colors.card_border));
     let id = egui::Id::new(("cleanup_dialog", std::mem::discriminant(phase)));

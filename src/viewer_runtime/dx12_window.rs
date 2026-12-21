@@ -1,5 +1,6 @@
 //! Hide standalone DX12 windows after accepted exit, before renderer teardown.
 
+use crate::ui::theme::effects;
 use eframe::{egui, App};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::HWND;
@@ -20,13 +21,18 @@ pub(super) fn wrap<'app>(
             RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as _)),
             _ => None,
         });
-    Box::new(Dx12WindowApp { app, hwnd })
+    Box::new(Dx12WindowApp {
+        app,
+        hwnd,
+        translucent: false,
+    })
 }
 
 struct Dx12WindowApp<'app> {
     app: Box<dyn App + 'app>,
     // Borrowed handle only: do not retain an Arc<Window> across renderer teardown.
     hwnd: Option<HWND>,
+    translucent: bool,
 }
 
 fn exit_app(app: &mut dyn App, gl: Option<&eframe::glow::Context>, hide: impl FnOnce()) {
@@ -42,6 +48,19 @@ impl App for Dx12WindowApp<'_> {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if let Some(state) = frame.wgpu_render_state() {
+            let (_, _, requested) = super::saved_appearance(ui.ctx());
+            self.translucent = effects::sync_root(
+                ui.ctx(),
+                self.hwnd,
+                requested,
+                Some(&state.root_alpha),
+                effects::TitleBar::Native,
+            );
+            if self.translucent {
+                effects::paint_glass(ui);
+            }
+        }
         self.app.ui(ui, frame);
     }
 
@@ -65,7 +84,11 @@ impl App for Dx12WindowApp<'_> {
     }
 
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-        self.app.clear_color(visuals)
+        if self.translucent {
+            [0.0; 4]
+        } else {
+            self.app.clear_color(visuals)
+        }
     }
 
     fn persist_egui_memory(&self) -> bool {

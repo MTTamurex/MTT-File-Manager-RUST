@@ -4,8 +4,8 @@ use crate::ui::icon_loader::IconLoader;
 use crate::ui::svg_icons::SvgIconManager;
 use eframe::egui::{self, Color32, Vec2};
 
-use super::appearance::{display_title_for_tab_path, paint_tab_background};
-use super::{drag_dwell, tab_icon_style, TabBarAction};
+use super::appearance::display_title_for_tab_path;
+use super::{drag_dwell, tab_icon_style, TabBackgrounds, TabBarAction};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_tabs(
@@ -28,9 +28,7 @@ pub(super) fn render_tabs(
     tab_height: f32,
     tab_padding: f32,
     close_btn_size: f32,
-    active_bg: Color32,
-    inactive_bg: Color32,
-    hover_bg: Color32,
+    backgrounds: &TabBackgrounds,
     text_color: Color32,
     inactive_text: Color32,
     is_dark: bool,
@@ -109,17 +107,14 @@ pub(super) fn render_tabs(
         }
 
         let drag_hovering = is_item_dragging && !is_active && response.contains_pointer();
-        let bg_color = if is_active {
-            active_bg
-        } else if drag_hovering {
-            egui::Color32::from_rgba_unmultiplied(60, 130, 220, 90)
-        } else if response.hovered() {
-            hover_bg
-        } else {
-            inactive_bg
-        };
-
-        paint_tab_background(ui, rect, bg_color);
+        backgrounds.paint(
+            ui,
+            rect,
+            &response,
+            is_active,
+            drag_hovering,
+            is_item_dragging,
+        );
 
         let content_rect = rect.shrink2(Vec2::new(tab_padding, 4.0));
 
@@ -343,7 +338,7 @@ pub(super) fn render_tabs(
             close_btn_rect,
             egui::Id::new(idx).with("tab_close"),
             tab.pinned,
-            hover_bg,
+            backgrounds.hover,
             text_color,
             inactive_text,
         );

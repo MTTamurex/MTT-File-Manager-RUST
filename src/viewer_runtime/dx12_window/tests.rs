@@ -59,6 +59,7 @@ fn wrapper_preserves_inner_app_settings_and_input() {
             events: Rc::clone(&events),
         }),
         hwnd: None,
+        translucent: false,
     };
     assert_eq!(app.auto_save_interval(), std::time::Duration::from_secs(7));
     assert_eq!(
@@ -66,6 +67,8 @@ fn wrapper_preserves_inner_app_settings_and_input() {
         [0.1, 0.2, 0.3, 1.0]
     );
     assert!(!app.persist_egui_memory());
+    app.translucent = true;
+    assert_eq!(app.clear_color(&egui::Visuals::dark()), [0.0; 4]);
     app.raw_input_hook(&egui::Context::default(), &mut egui::RawInput::default());
     let _ = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
         app.ui(ui, &mut eframe::Frame::_new_kittest());
@@ -91,6 +94,7 @@ fn close_cancellation_is_forwarded_without_running_exit_cleanup() {
             events: Rc::clone(&events),
         }),
         hwnd: None,
+        translucent: false,
     };
     let ctx = egui::Context::default();
     let output = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -159,6 +163,7 @@ fn accepted_exit_does_not_resize_or_destroy_native_window() {
                 events: Rc::clone(&events),
             }),
             hwnd: Some(window.0),
+            translucent: false,
         };
         app.on_exit(None);
         let mut after = RECT::default();

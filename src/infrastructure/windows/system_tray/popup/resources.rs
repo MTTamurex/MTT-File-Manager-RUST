@@ -3,12 +3,8 @@ use super::super::{badge, graphics::Bitmap, menu_icons::MenuIcons};
 use std::mem::size_of;
 use windows::Win32::Foundation::COLORREF;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::HiDpi::SystemParametersInfoForDpi;
-use windows::Win32::UI::WindowsAndMessaging::{
-    SystemParametersInfoW, NONCLIENTMETRICSW, SPI_GETHIGHCONTRAST, SPI_GETNONCLIENTMETRICS,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-};
+use windows::Win32::UI::WindowsAndMessaging::{NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS};
 
 pub(super) struct Font(pub HFONT);
 impl Drop for Font {
@@ -26,6 +22,7 @@ pub(super) struct Resources {
     pub app: Option<Bitmap>,
     pub icon_size: i32,
     pub colors: Colors,
+    pub backdrop: Option<super::backdrop::Backdrop>,
 }
 
 pub(super) struct Colors {
@@ -44,21 +41,7 @@ fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
 
 impl Colors {
     fn system() -> Self {
-        let mut contrast = HIGHCONTRASTW {
-            cbSize: size_of::<HIGHCONTRASTW>() as u32,
-            ..Default::default()
-        };
-        let high_contrast = unsafe {
-            SystemParametersInfoW(
-                SPI_GETHIGHCONTRAST,
-                contrast.cbSize,
-                Some((&mut contrast as *mut HIGHCONTRASTW).cast()),
-                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-            )
-        }
-        .is_ok()
-            && contrast.dwFlags.contains(HCF_HIGHCONTRASTON);
-        if high_contrast {
+        if crate::infrastructure::windows::window_effects::high_contrast() {
             let color = |index| COLORREF(unsafe { GetSysColor(index) });
             return Self {
                 background: color(COLOR_WINDOW),
@@ -164,6 +147,7 @@ impl Resources {
             app: badge::render(1, icon_size as u32).and_then(|pixels| Bitmap::from_pixmap(&pixels)),
             icon_size,
             colors: Colors::system(),
+            backdrop: None,
         })
     }
 }

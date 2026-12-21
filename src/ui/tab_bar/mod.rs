@@ -14,6 +14,7 @@ use crate::ui::svg_icons::SvgIconManager;
 use eframe::egui::{self, Color32};
 
 mod appearance;
+mod background;
 pub(crate) mod context_menu;
 #[cfg(test)]
 mod context_menu_tests;
@@ -28,6 +29,7 @@ mod strip_tests;
 mod tabs_renderer;
 mod window_controls;
 
+pub(crate) use background::TabBackgrounds;
 pub(crate) use drag_dwell::should_activate_tab_on_drag_hover;
 pub(crate) use icon_style::tab_icon_style;
 
@@ -80,33 +82,8 @@ pub fn render_tab_bar(
     let tab_padding = 8.0;
     let close_btn_size = 16.0;
 
-    // Colors based on theme (Windows Explorer style - gray tones)
     let is_dark = ui.visuals().dark_mode;
-    let active_bg = crate::ui::theme::palette::surface(
-        ui.ctx(),
-        if is_dark {
-            Color32::from_rgb(45, 45, 45)
-        } else {
-            Color32::from_rgb(243, 243, 243) // Light gray for active tab (Windows Explorer style)
-        },
-    );
-    let inactive_bg = crate::ui::theme::palette::tab_strip(
-        ui.ctx(),
-        if is_dark {
-            Color32::from_rgb(30, 30, 30)
-        } else {
-            Color32::from_rgb(230, 230, 230) // Darker gray for inactive tabs
-        },
-    );
-    // Use opaque hover colors in tab bar to avoid tone mismatch with rounded-tab dual-pass paint.
-    let hover_bg = crate::ui::theme::palette::hover(
-        ui.ctx(),
-        if is_dark {
-            Color32::from_rgb(52, 52, 52)
-        } else {
-            Color32::from_rgb(216, 216, 216)
-        },
-    );
+    let backgrounds = TabBackgrounds::main(ui);
     let text_color = if is_dark {
         crate::ui::theme::text_color(ui.ctx())
     } else {
@@ -155,9 +132,7 @@ pub fn render_tab_bar(
                 tab_height,
                 tab_padding,
                 close_btn_size,
-                active_bg,
-                inactive_bg,
-                hover_bg,
+                &backgrounds,
                 text_color,
                 inactive_text,
                 is_dark,
@@ -201,8 +176,8 @@ pub fn render_tab_bar(
                     &ctx,
                     tab_height,
                     0.0,
-                    inactive_bg,
-                    hover_bg,
+                    backgrounds.inactive,
+                    backgrounds.hover,
                     text_color,
                     tab_reorder_active,
                 ) && !tab_reorder_active
@@ -221,6 +196,7 @@ pub fn render_tab_bar(
                 _frame,
                 strip::WINDOW_BUTTON_WIDTH,
                 tab_height,
+                backgrounds.inactive,
                 &mut action,
             )
         });

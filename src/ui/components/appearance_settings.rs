@@ -10,6 +10,7 @@ mod drive_usage_colors;
 mod file_type_colors;
 mod icon_pack_settings;
 mod media_preview_settings;
+mod window_effects;
 
 pub fn render_appearance_page(ui: &mut egui::Ui, app: &mut crate::app::ImageViewerApp) -> bool {
     settings_ui::section_header(
@@ -19,6 +20,7 @@ pub fn render_appearance_page(ui: &mut egui::Ui, app: &mut crate::app::ImageView
     );
     let changed = Group::new(&t!("settings.group_theme_text")).show(ui, |card| {
         let changed = card.row(|ui| render_theme_settings(ui, &mut app.theme_mode));
+        window_effects::render(card, app);
         card.row(|ui| super::font_settings::render(ui, &app.app_state_db));
         changed
     });

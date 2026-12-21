@@ -234,6 +234,7 @@ impl ImageViewerApp {
             show_tags,
             language,
             theme_mode,
+            window_effects,
             folder_appearance,
             icon_pack,
             icon_weight,
@@ -909,6 +910,7 @@ impl ImageViewerApp {
             // PREFERENCES DEBOUNCE
             preferences_dirty: false,
             command_bar_visibility_dirty: false,
+            window_effects_dirty: false,
             global_search_engine_dirty: false,
             folder_size_policy_dirty: false,
             folder_size_unavailable_drives: 0,
@@ -917,6 +919,7 @@ impl ImageViewerApp {
             session_volume,
 
             theme_mode,
+            window_effects,
             folder_appearance,
             icon_pack,
             icon_weight,

@@ -151,7 +151,10 @@ pub fn render_analyzer_body(state: &mut DiskAnalysisState, ui: &mut egui::Ui) {
     state.sync_query_jobs();
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(ui.visuals().panel_fill))
+        .frame(egui::Frame::NONE.fill(crate::ui::theme::effects::base(
+            &ctx,
+            ui.visuals().panel_fill,
+        )))
         .show(ui, |ui| {
             if !ui.visuals().dark_mode {
                 let color = analyzer_text_color(ui);
@@ -166,7 +169,10 @@ pub fn render_analyzer_body(state: &mut DiskAnalysisState, ui: &mut egui::Ui) {
             egui::CentralPanel::default()
                 .frame(
                     egui::Frame::NONE
-                        .fill(ui.visuals().panel_fill)
+                        .fill(crate::ui::theme::effects::content(
+                            &ctx,
+                            ui.visuals().panel_fill,
+                        ))
                         .inner_margin(egui::Margin {
                             left: 14,
                             right: 14,
@@ -215,7 +221,10 @@ fn render_sidebar_panel(state: &mut DiskAnalysisState, ui: &mut egui::Ui) {
         .exact_size(width)
         .frame(
             egui::Frame::NONE
-                .fill(ui.visuals().panel_fill)
+                .fill(crate::ui::theme::effects::bar(
+                    ui.ctx(),
+                    ui.visuals().panel_fill,
+                ))
                 .inner_margin(egui::Margin {
                     left: 12,
                     right: 12,

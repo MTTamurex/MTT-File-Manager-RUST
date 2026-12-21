@@ -179,7 +179,7 @@ pub(super) fn render_search_results_popup(
         .order(egui::Order::Foreground)
         .fixed_pos(search_rect.left_bottom() + egui::vec2(0.0, 4.0))
         .show(ui.ctx(), |ui: &mut egui::Ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
+            theme::effects::popup_frame(ui).show(ui, |ui| {
                 ui.set_min_size(egui::vec2(popup_width, popup_height));
                 egui::ScrollArea::vertical()
                     .id_salt("disk_analysis_search_results_scroll")

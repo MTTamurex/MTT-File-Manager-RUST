@@ -96,7 +96,7 @@ impl XlsxViewerApp {
         let colors = theme::settings_colors(root_ui.ctx());
         let tab_height = (root_ui.text_style_height(&egui::TextStyle::Button) + 8.0).max(28.0);
         let frame = egui::Frame::new()
-            .fill(colors.card)
+            .fill(theme::effects::bar(root_ui.ctx(), colors.card))
             .inner_margin(egui::Margin::symmetric(8, 3));
         egui::Panel::bottom("xlsx_sheet_tabs")
             .exact_size(tab_height + 6.0)

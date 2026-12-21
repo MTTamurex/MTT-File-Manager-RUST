@@ -6,6 +6,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 
 pub(super) const WIDTH: i32 = 340;
+pub(super) const MAX_HEIGHT: i32 = 480;
 pub(super) const HEADER: i32 = 52;
 pub(super) const FOOTER_ITEM_HEIGHT: i32 = 24;
 pub(super) const FOOTER: i32 = 2 * FOOTER_ITEM_HEIGHT;
@@ -45,7 +46,7 @@ impl Layout {
     fn within(work: RECT, point: POINT, dpi: u32, content: i32) -> Self {
         let scale = |value: i32| ((value as i64 * dpi as i64 + 48) / 96) as i32;
         let width = scale(WIDTH).min((work.right - work.left - scale(16)).max(1));
-        let height = scale((content + HEADER + FOOTER).min(480))
+        let height = scale((content + HEADER + FOOTER).min(MAX_HEIGHT))
             .min((work.bottom - work.top - scale(16)).max(1));
         let x = (point.x - width).clamp(work.left, (work.right - width).max(work.left));
         let y = (point.y - height).clamp(work.top, (work.bottom - height).max(work.top));

@@ -26,17 +26,17 @@ pub fn apply(ctx: &egui::Context, model: &mut WindowModel) {
         .map(|raw| HWND(raw as *mut _))
         // SAFETY: IsWindow accepts any value and only reports validity.
         .filter(|hwnd| unsafe { IsWindow(Some(*hwnd)) }.as_bool());
-    if cached.is_some() && model.native.painted == wanted {
-        return;
-    }
     let Some(hwnd) = cached.or_else(|| claim(&model.title_sent)) else {
         // The title reaches the OS after this frame: look again shortly.
         ctx.request_repaint_after(std::time::Duration::from_millis(30));
         return;
     };
-    crate::ui::theme::apply_native_title_bar(ctx, hwnd);
-    model.native.hwnd = Some(hwnd.0 as isize);
-    model.native.painted = wanted;
+    if cached.is_none() || model.native.painted != wanted {
+        crate::ui::theme::apply_native_title_bar(ctx, hwnd);
+        model.native.hwnd = Some(hwnd.0 as isize);
+        model.native.painted = wanted;
+    }
+    crate::ui::theme::effects::sync_properties(ctx, hwnd);
 }
 
 /// Native windows already matched to a Properties window.

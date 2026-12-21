@@ -211,8 +211,8 @@ fn root_hwnd(cc: &eframe::CreationContext<'_>) -> Option<windows::Win32::Foundat
 /// - Vulkan on Intel presents by GDI copy; with the blend, DWM saturated a UHD
 ///   730 and 15% of the frames never reached the screen (0% without it).
 ///
-/// DirectX 12 presents by flip through an opaque swapchain (see
-/// vendor/egui-wgpu/PATCHES.md), so it keeps the window as created.
+/// DirectX 12 keeps the window as created and changes its opaque swapchain
+/// only for optional window effects (see vendor/egui-wgpu/PATCHES.md).
 #[cfg(target_os = "windows")]
 pub fn make_root_window_opaque(cc: &eframe::CreationContext<'_>, renderer: &str) {
     use crate::infrastructure::windows::window_opacity;

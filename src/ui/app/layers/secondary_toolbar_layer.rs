@@ -51,7 +51,7 @@ pub(crate) fn render_secondary_toolbar_layer(app: &mut ImageViewerApp, root_ui: 
 
     panel
         .frame(egui::Frame {
-            fill: theme::palette::surface(
+            fill: theme::effects::surface(
                 root_ui.ctx(),
                 if dark_mode {
                     egui::Color32::from_rgb(45, 45, 45)

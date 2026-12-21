@@ -35,3 +35,11 @@ afterwards). winit retains that flag in its own cached window state. The scope
 restores the previous policy on normal exit or unwind, including failed backend
 initialization followed by Vulkan/OpenGL fallback. After an early frame, the
 non-client calculation returns zero to avoid copying stale client pixels.
+
+# DirectComposition transparency
+
+The DX12 manager also uses `with_direct_composition_window` so enabling
+effects at runtime cannot expose a GDI caption or a rectangle retained from
+the previous window size. `on_create` checks the effective `NO_BACK_BUFFER`
+flag before enabling legacy blur-behind. A DirectComposition visual supplies
+its own alpha. This is independent of the early resize callback above.

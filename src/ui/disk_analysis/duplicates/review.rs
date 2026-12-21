@@ -21,7 +21,7 @@ fn comparison_window(ctx: &egui::Context, opening: bool) -> egui::Window<'static
         .collapsible(false)
         .frame(
             Frame::window(&ctx.global_style())
-                .fill(colors.content)
+                .fill(crate::ui::theme::effects::overlay(ctx, colors.content))
                 .inner_margin(Margin::ZERO)
                 .corner_radius(10)
                 .stroke(Stroke::new(1.0, colors.card_border)),

@@ -109,7 +109,10 @@ pub(crate) fn render_status_bar_layer(app: &mut ImageViewerApp, root_ui: &mut eg
         .frame(
             egui::Frame::NONE
                 .inner_margin(egui::Margin::symmetric(8, 0))
-                .fill(root_ui.visuals().panel_fill),
+                .fill(crate::ui::theme::effects::bar(
+                    root_ui.ctx(),
+                    root_ui.visuals().panel_fill,
+                )),
         )
         .show(root_ui, |ui| {
             use crate::ui::status_bar::{render_status_bar, StatusBarAction};

@@ -789,8 +789,8 @@ fn main() -> eframe::Result<()> {
         .with_inner_size([800.0, 600.0]) // Small initial size (will be maximized in update)
         .with_min_inner_size([800.0, 520.0])
         .with_title("MTT File Manager")
-        // Lets child viewports (the floating tab preview) be alpha-composited. The
-        // vendored egui-wgpu keeps the root swapchain itself opaque (PATCHES.md).
+        // Enable floating tab previews and optional window effects. The root
+        // swapchain remains opaque by default (vendor/egui-wgpu/PATCHES.md).
         .with_transparent(
             mtt_file_manager::gpu_backend::tuning::PresentTuning::from_env()
                 .main_window_transparent,

@@ -44,7 +44,10 @@ pub(super) fn show(
     let frame = egui::Frame::window(&ctx.global_style())
         .inner_margin(16)
         .corner_radius(8.)
-        .fill(theme::settings_colors(ctx).sidebar);
+        .fill(theme::effects::overlay(
+            ctx,
+            theme::settings_colors(ctx).sidebar,
+        ));
     let content_height = (ctx.content_rect().height() - frame.total_margin().sum().y).max(0.);
     let modal = egui::Modal::new(egui::Id::new("mtt_drag_move_confirmation"))
         .backdrop_color(egui::Color32::from_black_alpha(super::BACKDROP_ALPHA))

@@ -192,6 +192,7 @@ sha2 = "0.10"
 [dev-dependencies]
 criterion = "0.5"
 lopdf = { version = "0.44", default-features = false }
+pollster = "0.4"
 
 [patch.crates-io]
 yrs = { path = "vendor/yrs" }

@@ -18,7 +18,7 @@ impl super::DedicatedImageViewerApp {
     pub(super) fn render_status_bar(&mut self, root_ui: &mut egui::Ui) {
         let colors = theme::settings_colors(root_ui.ctx());
         let frame = egui::Frame::new()
-            .fill(colors.sidebar)
+            .fill(theme::effects::bar(root_ui.ctx(), colors.sidebar))
             .inner_margin(egui::Margin {
                 left: 14,
                 right: 10,

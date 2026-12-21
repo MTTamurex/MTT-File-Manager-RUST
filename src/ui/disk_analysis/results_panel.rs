@@ -62,7 +62,10 @@ pub fn render_results_panel(state: &mut DiskAnalysisState, ui: &mut egui::Ui) {
         .exact_size(panel_height)
         .frame(
             egui::Frame::NONE
-                .fill(ui.visuals().panel_fill)
+                .fill(crate::ui::theme::effects::content(
+                    ui.ctx(),
+                    ui.visuals().panel_fill,
+                ))
                 .inner_margin(egui::Margin::ZERO),
         );
 

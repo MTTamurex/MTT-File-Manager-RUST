@@ -279,6 +279,11 @@ pub(super) fn repaint(hwnd: windows::Win32::Foundation::HWND, state: &State) {
             let _ = EndPaint(hwnd, &ps);
             return;
         }
+        if let Some(backdrop) = &state.resources.backdrop {
+            backdrop.draw(target, state);
+            let _ = EndPaint(hwnd, &ps);
+            return;
+        }
         let memory = CreateCompatibleDC(Some(target));
         let image = Bitmap(CreateCompatibleBitmap(
             target,

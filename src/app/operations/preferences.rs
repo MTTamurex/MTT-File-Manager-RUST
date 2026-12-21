@@ -33,6 +33,7 @@ impl ImageViewerApp {
     pub(crate) fn preferences_pending(&self) -> bool {
         self.preferences_dirty
             || self.command_bar_visibility_dirty
+            || self.window_effects_dirty
             || self.shortcuts != self.submitted_shortcuts
             || self
                 .preference_writer
@@ -60,6 +61,8 @@ impl ImageViewerApp {
             self.enqueue_preferences();
         } else if self.command_bar_visibility_dirty {
             self.save_command_bar_preference();
+        } else if self.window_effects_dirty {
+            self.save_window_effects(false);
         } else if self.shortcuts != self.submitted_shortcuts {
             self.save_shortcut_preferences();
         } else if self
@@ -131,6 +134,19 @@ impl ImageViewerApp {
         self.save_preferences_async();
     }
 
+    /// During a slider drag use the normal debounce. On release, submit just
+    /// the edited value, leaving other windows' preferences alone.
+    pub(crate) fn save_window_effects(&mut self, dragging: bool) {
+        let pending = dragging
+            || self
+                .submit_preferences(vec![self.window_effects.preference()])
+                .is_none();
+        if pending && !self.preferences_dirty && (!dragging || !self.window_effects_dirty) {
+            self.preferences_last_save = std::time::Instant::now();
+        }
+        self.window_effects_dirty = pending;
+    }
+
     pub(crate) fn save_global_search_engine_preference(&mut self) {
         self.global_search_engine_dirty = true;
         self.save_preferences_async();
@@ -155,6 +171,9 @@ impl ImageViewerApp {
         self.preferences_last_save = std::time::Instant::now();
         self.preferences_dirty = true;
         let mut snapshot = self.collect_preferences();
+        if self.window_effects_dirty {
+            snapshot.push(self.window_effects.preference());
+        }
         // A different window may have changed this preference since startup.
         // Only an explicit selection in this window should write the key.
         if self.global_search_engine_dirty {
@@ -172,6 +191,7 @@ impl ImageViewerApp {
         }
         let id = self.submit_preferences(snapshot)?;
         self.preferences_dirty = false;
+        self.window_effects_dirty = false;
         self.command_bar_visibility_dirty = false;
         self.submitted_shortcuts.clone_from(&self.shortcuts);
         self.upload_budget_persist_pending = false;

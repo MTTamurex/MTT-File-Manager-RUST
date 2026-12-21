@@ -10,6 +10,7 @@ pub(super) fn render_window_controls(
     _frame: &mut eframe::Frame,
     btn_width: f32,
     btn_height: f32,
+    normal_bg: Color32,
     action: &mut TabBarAction,
 ) {
     let is_dark = ui.visuals().dark_mode;
@@ -18,14 +19,6 @@ pub(super) fn render_window_controls(
     } else {
         theme::palette::text(ui.ctx(), Color32::from_rgb(30, 30, 30))
     };
-    let normal_bg = theme::palette::tab_strip(
-        ui.ctx(),
-        if is_dark {
-            Color32::from_rgb(30, 30, 30)
-        } else {
-            Color32::from_rgb(230, 230, 230)
-        },
-    );
     let hover_bg = if is_dark {
         theme::color_dark_hover()
     } else {

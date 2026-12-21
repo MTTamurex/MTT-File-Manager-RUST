@@ -22,7 +22,7 @@ use std::sync::{Arc, OnceLock};
 /// Cascade offset between windows opened one after another.
 const CASCADE: f32 = 28.0;
 
-pub fn render(app: &mut ImageViewerApp, ctx: &egui::Context) {
+pub fn render(app: &mut ImageViewerApp, ctx: &egui::Context, supports_alpha: bool) {
     if app.properties_windows.is_empty() {
         return;
     }
@@ -47,6 +47,7 @@ pub fn render(app: &mut ImageViewerApp, ctx: &egui::Context) {
             .get_or_insert_with(|| centered(parent, size, index as f32 * CASCADE));
         let mut builder = egui::ViewportBuilder::default()
             .with_title(rust_i18n::t!("properties.window_title_loading").to_string())
+            .with_transparent(supports_alpha)
             .with_inner_size(size)
             .with_min_inner_size(MIN_SIZE)
             .with_resizable(true)

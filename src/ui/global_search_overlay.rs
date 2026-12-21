@@ -144,7 +144,7 @@ pub fn render_global_search_overlay(
             egui::Stroke::new(1.0, theme::accent_color(ui.ctx()));
 
         egui::Frame::new()
-            .fill(colors.content)
+            .fill(theme::effects::overlay(ctx, colors.content))
             .stroke(egui::Stroke::new(1.0, colors.card_border))
             .corner_radius(layout::WINDOW_RADIUS)
             .shadow(egui::epaint::Shadow {

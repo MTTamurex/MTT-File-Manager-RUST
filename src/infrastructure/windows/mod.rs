@@ -63,6 +63,7 @@ pub(crate) mod system_tray;
 pub(crate) mod terminal_launch;
 pub mod window_cloak;
 pub mod window_corners;
+pub(crate) mod window_effects;
 pub mod window_focus;
 pub mod window_opacity;
 pub mod window_placement;

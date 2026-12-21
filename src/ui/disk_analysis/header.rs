@@ -27,7 +27,10 @@ pub(super) fn render(state: &mut DiskAnalysisState, ui: &mut egui::Ui) {
         .show_separator_line(false)
         .frame(
             egui::Frame::NONE
-                .fill(ui.visuals().panel_fill)
+                .fill(crate::ui::theme::effects::bar(
+                    ui.ctx(),
+                    ui.visuals().panel_fill,
+                ))
                 .inner_margin(egui::Margin::symmetric(16, 12)),
         )
         .show(ui, |ui| {

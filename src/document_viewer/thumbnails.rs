@@ -26,7 +26,7 @@ pub(crate) fn sidebar(
         .size_range(150.0..=240.0)
         .frame(
             egui::Frame::new()
-                .fill(colors.sidebar)
+                .fill(theme::effects::bar(root_ui.ctx(), colors.sidebar))
                 .inner_margin(egui::Margin::symmetric(8, 4)),
         )
         .show(root_ui, |ui| {

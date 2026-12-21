@@ -149,6 +149,10 @@ impl ImageViewerApp {
     /// Keeps `ThemeMode::System` in sync with the Windows app mode.
     fn poll_system_theme(&mut self, ctx: &egui::Context) {
         let notified = crate::infrastructure::windows::device_change::take_system_theme_change();
+        if notified && self.window_effects.kind != crate::domain::window_effects::Effect::Off {
+            crate::ui::theme::effects::recheck_system(ctx);
+            ctx.request_repaint();
+        }
         if self.theme_mode != ThemeMode::System
             || (!notified
                 && (!self.was_focused
@@ -277,7 +281,7 @@ impl eframe::App for ImageViewerApp {
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         // Floating tabs need a genuinely transparent backbuffer on both WGPU and Glow.
-        // The main UI paints its original opaque background separately.
+        // The main UI supplies its own background, including the optional effect.
         [0.0; 4]
     }
 
@@ -320,11 +324,30 @@ impl eframe::App for ImageViewerApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        crate::ui::tab_drag_preview::paint_root_background(ui);
+        // Vulkan and Glow explicitly opt out of DWM blending at startup.
+        let alpha = frame
+            .wgpu_render_state()
+            .filter(|_| !self.is_vulkan_backend())
+            .map(|state| &state.root_alpha);
+        if crate::ui::theme::effects::sync_root(
+            ui.ctx(),
+            self.native_hwnd,
+            self.window_effects,
+            alpha,
+            crate::ui::theme::effects::TitleBar::Tabs,
+        ) {
+            crate::ui::theme::effects::paint_glass(ui);
+        } else {
+            crate::ui::tab_drag_preview::paint_root_background(ui);
+        }
         // Properties windows are separate viewports: keep them alive (and
         // serve their requests) even while the main window is minimized.
         self.process_properties_requests();
-        crate::ui::components::properties_window::render(self, ui.ctx());
+        crate::ui::components::properties_window::render(
+            self,
+            ui.ctx(),
+            alpha.is_some_and(|alpha| alpha.supported()),
+        );
         if is_minimized_for_updates(
             self.layout.saved_is_minimized,
             layout_phase() == WindowLayoutPhase::Minimized,

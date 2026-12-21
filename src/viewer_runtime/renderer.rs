@@ -134,6 +134,10 @@ fn options_for_backend(
     };
     #[cfg(target_os = "windows")]
     if backend == GraphicsBackend::Dx12 {
+        // Allow the painter to switch the visual's alpha mode at runtime.
+        // An HWND swapchain cannot present premultiplied alpha.
+        options.viewport.transparent =
+            Some(tuning.swapchain != crate::gpu_backend::tuning::Dx12Swapchain::Hwnd);
         // The opt-in winit live-resize patch prepares and presents this visual
         // at the prospective client size before the OS exposes the new area.
         setup

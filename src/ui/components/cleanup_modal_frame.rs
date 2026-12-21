@@ -74,7 +74,7 @@ pub(crate) fn modal_frame<R>(
                     bottom: 16,
                 })
                 .corner_radius(10.0)
-                .fill(bg_color)
+                .fill(theme::effects::overlay(ctx, bg_color))
                 .stroke(egui::Stroke::new(1.0, border_color))
                 .shadow(egui::epaint::Shadow {
                     spread: 4,

@@ -18,7 +18,7 @@ impl super::DedicatedImageViewerApp {
         let ctx = root_ui.ctx().clone();
         let colors = theme::settings_colors(&ctx);
         let frame = egui::Frame::new()
-            .fill(colors.card)
+            .fill(theme::effects::bar(&ctx, colors.card))
             .inner_margin(egui::Margin {
                 left: 14,
                 right: 8,

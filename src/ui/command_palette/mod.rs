@@ -71,7 +71,7 @@ fn render_dialog(
         .area(egui::Modal::default_area(modal_id()).constrain_to(ctx.viewport_rect()))
         .frame(
             egui::Frame::window(&ctx.global_style())
-                .fill(colors.sidebar)
+                .fill(theme::effects::overlay(ctx, colors.sidebar))
                 .stroke(egui::Stroke::new(1.0, colors.card_border))
                 .inner_margin(egui::Margin::ZERO)
                 .corner_radius(8.0),

@@ -101,9 +101,10 @@ fn layout(
     // (the account list's border, the Edit button).
     ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
     let background = theme::palette::background(&ctx, ctx.global_style().visuals.panel_fill);
-    // The app clears every viewport to transparent; this window is opaque.
-    ui.painter().rect_filled(ui.max_rect(), 0.0, background);
-    let plain = egui::Frame::new().fill(background);
+    theme::effects::paint_glass(ui);
+    ui.painter()
+        .rect_filled(ui.max_rect(), 0.0, theme::effects::base(&ctx, background));
+    let plain = egui::Frame::new().fill(theme::effects::bar(&ctx, background));
     egui::Panel::bottom(egui::Id::new(("properties_buttons", id)))
         .frame(plain.inner_margin(egui::Margin {
             left: 12,
@@ -166,7 +167,7 @@ fn page_frame(ctx: &egui::Context) -> egui::Frame {
             .color,
     );
     egui::Frame::new()
-        .fill(fill)
+        .fill(theme::effects::content(ctx, fill))
         .stroke(egui::Stroke::new(1.0, border))
         .inner_margin(egui::Margin::symmetric(16, 14))
 }

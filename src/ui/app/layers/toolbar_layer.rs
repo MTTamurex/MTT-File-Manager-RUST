@@ -19,7 +19,6 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
         app.is_address_editing,
         &mut app.suppress_next_enter_open,
     );
-    let dark_mode = root_ui.visuals().dark_mode;
     // When the horizontal Quick Access bar sits right below, it paints its own
     // light separator on this boundary; the native (darker) separator is off.
     let quick_access_bar_visible = crate::ui::app::layers::quick_access_bar_visible(app);
@@ -27,14 +26,7 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
         .show_separator_line(!quick_access_bar_visible)
         .exact_size(46.0)
         .frame(egui::Frame {
-            fill: crate::ui::theme::palette::surface(
-                root_ui.ctx(),
-                if dark_mode {
-                    egui::Color32::from_rgb(45, 45, 45)
-                } else {
-                    egui::Color32::from_rgb(243, 243, 243)
-                },
-            ),
+            fill: crate::ui::theme::effects::navigation_bar(root_ui),
             inner_margin: egui::Margin {
                 left: 8,
                 right: 8,

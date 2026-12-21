@@ -1,4 +1,5 @@
 //! A standalone tool-window popup using the tray owner's application palette.
+mod backdrop;
 mod closing;
 pub(super) mod handoff;
 mod input;
@@ -83,8 +84,9 @@ fn show_at(owner: HWND, mut model: Model, anchor: POINT) -> bool {
     let Some(hwnd) = create(&mut state) else {
         return false;
     };
+    round_corners(hwnd, &state.layout);
+    state.resources.backdrop = backdrop::Backdrop::new(hwnd, &state.layout);
     unsafe {
-        round_corners(hwnd, &state.layout);
         let _ = SetForegroundWindow(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetFocus(Some(hwnd));
