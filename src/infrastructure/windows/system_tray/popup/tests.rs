@@ -90,7 +90,7 @@ fn hidden_popup_is_a_tool_window_not_another_main_instance() {
 }
 
 #[test]
-fn escape_outside_click_and_focus_loss_close_without_a_command() {
+fn cancel_focus_loss_and_composition_changes_close_without_a_command() {
     let owner = NativeWindow::new();
     let mut state = state(owner.0);
     let hwnd = create(&mut state).unwrap();
@@ -99,6 +99,7 @@ fn escape_outside_click_and_focus_loss_close_without_a_command() {
             (WM_KEYDOWN, WPARAM(VK_ESCAPE.0 as usize), LPARAM(0)),
             (WM_LBUTTONDOWN, WPARAM(0), LPARAM(0xffff)),
             (WM_ACTIVATE, WPARAM(WA_INACTIVE as usize), LPARAM(0)),
+            (WM_DWMCOMPOSITIONCHANGED, WPARAM(0), LPARAM(0)),
         ] {
             state.done = false;
             SendMessageW(hwnd, message, Some(wparam), Some(lparam));

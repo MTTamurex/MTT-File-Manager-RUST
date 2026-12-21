@@ -238,7 +238,7 @@ pub(crate) fn search_panel(
 ) {
     let colors = theme::settings_colors(ctx);
     let frame = egui::Frame::new()
-        .fill(colors.card)
+        .fill(theme::effects::overlay(ctx, colors.card))
         .stroke(egui::Stroke::new(1.0, colors.card_border))
         .corner_radius(8)
         .inner_margin(egui::Margin::same(6))

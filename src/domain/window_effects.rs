@@ -38,6 +38,11 @@ impl WindowEffects {
     // A single value keeps viewers from seeing half of a settings change.
     pub const KEY: &'static str = "window_effects";
 
+    /// Zero keeps the selector and slider available, with an opaque window.
+    pub(crate) fn active(self) -> bool {
+        self.kind != Effect::Off && self.intensity > 0
+    }
+
     pub fn from_preference(value: Option<&str>) -> Self {
         value
             .and_then(|s| serde_json::from_str::<Self>(s).ok())

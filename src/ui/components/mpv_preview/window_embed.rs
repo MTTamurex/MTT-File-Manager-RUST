@@ -66,6 +66,7 @@ pub struct VideoSurface {
     mpv_hwnd: Option<HWND>,
     main_hwnd: Option<HWND>,
     last_rect: egui::Rect,
+    last_pixels_per_point: f32,
     /// Screen position of the main window's client origin (popup host only).
     last_client_origin: Option<(i32, i32)>,
     /// Anchor and client size (physical pixels) of the last popup layout.
@@ -135,6 +136,7 @@ impl VideoSurface {
             mpv_hwnd: None,
             main_hwnd: None,
             last_rect: egui::Rect::NAN,
+            last_pixels_per_point: 0.0,
             last_client_origin: None,
             last_placement: None,
             popup: super::host_tuning::PreviewHostTuning::from_env().popup,
@@ -211,17 +213,18 @@ impl VideoSurface {
             (viewport.height() * factor).round() as i32,
         );
         let placement = self.popup.then_some((anchor, client_size));
-        if rect == self.last_rect
-            && origin == self.last_client_origin
-            && placement == self.last_placement
-        {
+        // Menus and the native video region must use the same physical scale,
+        // even when moving to another display leaves the logical rect unchanged.
+        let same_bounds = rect == self.last_rect && factor == self.last_pixels_per_point;
+        if same_bounds && origin == self.last_client_origin && placement == self.last_placement {
             return;
         }
 
-        if rect != self.last_rect {
+        if !same_bounds {
             self.last_overlay_regions = None;
         }
         self.last_rect = rect;
+        self.last_pixels_per_point = factor;
         self.last_client_origin = origin;
         self.last_placement = placement;
 

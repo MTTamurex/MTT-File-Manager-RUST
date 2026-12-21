@@ -66,18 +66,12 @@ pub(crate) fn show(ui: &egui::Ui, owner: egui::Id, card: &HoverCard) {
     } else {
         COMPACT_WIDTH
     };
-    let response = crate::ui::video_overlay::without_shadow_if_needed(ui.ctx(), tooltip_id, || {
-        let mut tooltip =
-            egui::Tooltip::always_open(ui.ctx().clone(), tooltip_layer, owner, mouse_pos);
-        tooltip.popup = tooltip.popup.frame(card_frame(ui.ctx())).width(width);
-        tooltip.show(|ui| {
-            ui.set_width(width - f32::from(PADDING) * 2.0);
-            body(ui, card);
-        })
+    let mut tooltip = egui::Tooltip::always_open(ui.ctx().clone(), tooltip_layer, owner, mouse_pos);
+    tooltip.popup = tooltip.popup.frame(card_frame(ui.ctx())).width(width);
+    tooltip.show(|ui| {
+        ui.set_width(width - f32::from(PADDING) * 2.0);
+        body(ui, card);
     });
-    if let Some(response) = response {
-        crate::ui::video_overlay::register_rect(ui.ctx(), tooltip_id, response.response.rect);
-    }
 }
 
 /// Popup frame with the card surface and border of the redesigned windows.

@@ -317,6 +317,7 @@ mod tests {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0));
         let mut button_rect = egui::Rect::NOTHING;
         let mut video_rect = egui::Rect::NOTHING;
+        let mut overlays = Vec::new();
         for frame in 0..6 {
             let events = if frame == 0 {
                 Vec::new()
@@ -335,7 +336,7 @@ mod tests {
                     video_overlay::set_video_rect(&ctx, video_rect);
                     button_rect =
                         icon_toggle_button(ui, SettingsIcon::Table, false, "Compact rows").rect;
-                    video_overlay::finish_frame(&ctx);
+                    overlays = video_overlay::current_rects(&ctx);
                 },
             );
             video_rect = egui::Rect::from_min_max(
@@ -343,7 +344,6 @@ mod tests {
                 screen.max,
             );
         }
-        let overlays = video_overlay::current_rects(&ctx);
         assert_eq!(overlays.len(), 1);
         assert!(overlays[0].rect.intersect(video_rect).is_positive());
     }

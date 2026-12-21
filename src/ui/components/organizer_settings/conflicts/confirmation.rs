@@ -13,7 +13,7 @@ pub(super) fn render_destination_confirmation_dialog(
     new_path: &str,
 ) -> egui::ModalResponse<Option<DestinationConfirmationAction>> {
     egui::Modal::new(egui::Id::new("organizer_rename_destination_confirmation"))
-        .frame(egui::Frame::window(&ctx.global_style()).inner_margin(16.0))
+        .frame(crate::ui::theme::effects::window_frame(ctx).inner_margin(16.0))
         .show(ctx, |ui| {
             let mut action = None;
             ui.set_max_width((ctx.content_rect().width() - 48.0).max(1.0));

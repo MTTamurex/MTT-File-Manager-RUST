@@ -42,6 +42,7 @@ pub(super) fn render_folder_creation_confirmation(app: &mut ImageViewerApp, ctx:
     let mut confirm = false;
     let mut cancel = false;
     egui::Window::new(t!("organizer.create_folder_title"))
+        .frame(crate::ui::theme::effects::window_frame(ctx))
         .collapsible(false)
         .resizable(false)
         .show(ctx, |ui| {

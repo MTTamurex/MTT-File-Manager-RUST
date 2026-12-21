@@ -254,6 +254,7 @@ unsafe extern "system" fn window_proc(
             | WM_KEYDOWN
             | WM_SETTINGCHANGE
             | WM_THEMECHANGED
+            | WM_DWMCOMPOSITIONCHANGED
             | WM_SYSCOLORCHANGE
             | WM_DISPLAYCHANGE
             | WM_DPICHANGED
@@ -297,7 +298,11 @@ unsafe extern "system" fn window_proc(
         }
         WM_MOUSEWHEEL => state.wheel((wparam.0 >> 16) as u16 as i16 as i32),
         WM_KEYDOWN => state.key(VIRTUAL_KEY(wparam.0 as u16)),
-        WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE | WM_DISPLAYCHANGE
+        WM_SETTINGCHANGE
+        | WM_THEMECHANGED
+        | WM_DWMCOMPOSITIONCHANGED
+        | WM_SYSCOLORCHANGE
+        | WM_DISPLAYCHANGE
         | WM_DPICHANGED => state.done = true,
         _ => {}
     }

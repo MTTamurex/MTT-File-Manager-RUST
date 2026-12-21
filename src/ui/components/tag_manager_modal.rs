@@ -74,6 +74,7 @@ pub fn render_tag_manager_modal(app: &mut ImageViewerApp, ctx: &egui::Context) {
     let mut keep_open = app.show_tag_manager;
 
     egui::Window::new(t!("tags.manager_title"))
+        .frame(crate::ui::theme::effects::window_frame(ctx))
         .id(egui::Id::new("tag_manager_window"))
         .open(&mut keep_open)
         .collapsible(false)

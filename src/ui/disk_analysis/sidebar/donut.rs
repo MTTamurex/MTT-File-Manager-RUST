@@ -100,7 +100,7 @@ pub(super) fn render(state: &DiskAnalysisState, ui: &mut egui::Ui) {
         .interactable(false)
         .fixed_pos(tooltip_pos)
         .show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
+            crate::ui::theme::effects::popup_frame(ui).show(ui, |ui| {
                 ui.set_max_width(480.0);
                 ui.label(format!(
                     "{} · {} · {:.1}%",

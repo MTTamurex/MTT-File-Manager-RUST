@@ -271,6 +271,7 @@ impl PdfViewerApp {
         let mut cancelled = false;
 
         egui::Window::new(t!("pdfviewer.password_title").to_string())
+            .frame(crate::ui::theme::effects::window_frame(ctx))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])

@@ -20,7 +20,7 @@ pub(super) fn render(card: &mut Card<'_>, app: &mut ImageViewerApp) {
     });
 }
 
-fn controls(ui: &mut egui::Ui, prefs: &mut WindowEffects) -> Option<egui::Response> {
+fn effect_selector(ui: &mut egui::Ui, selected: &mut Effect) {
     let modes = [
         (Effect::Off, t!("settings.window_effect_off")),
         (
@@ -32,18 +32,53 @@ fn controls(ui: &mut egui::Ui, prefs: &mut WindowEffects) -> Option<egui::Respon
         (Effect::MicaAlt, "Mica Alt".into()),
         (Effect::Glass, t!("settings.window_effect_glass")),
     ];
-    let selected = modes
+    let (_, label) = modes
         .iter()
-        .position(|(kind, _)| *kind == prefs.kind)
-        .unwrap_or(0);
-    egui::ComboBox::from_id_salt("window_effect")
-        .width(ui.available_width().min(240.0))
-        .selected_text(modes[selected].1.as_ref())
-        .show_ui(ui, |ui| {
-            for (kind, label) in &modes {
-                ui.selectable_value(&mut prefs.kind, *kind, label.as_ref());
-            }
+        .find(|(kind, _)| kind == selected)
+        .unwrap_or(&modes[0]);
+    let id = ui.make_persistent_id(egui::IdSalt::new("window_effect"));
+    let button = settings_ui::combo_button(
+        ui,
+        id,
+        label,
+        egui::Popup::is_id_open(ui.ctx(), id.with("popup")),
+        ui.available_width().min(240.0),
+    );
+    let popup = egui::Popup::menu(&button);
+    let anchor = popup.get_anchor_rect().unwrap_or(button.rect);
+    popup
+        .width(button.rect.width())
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .style(egui::style::StyleModifier::default())
+        .show(|ui| {
+            // An Area remembers its previous size. Give the list the space on
+            // the larger side of the button so a stale height cannot force a
+            // scrollbar after changing fonts, DPI or the window size.
+            let screen = ui.ctx().content_rect();
+            let room = (anchor.top() - screen.top()).max(screen.bottom() - anchor.bottom());
+            let margin = egui::Frame::popup(ui.style()).total_margin().sum();
+            ui.set_width((button.rect.width() - margin.x).max(1.0));
+            ui.set_max_height((room - margin.y).max(1.0));
+            let scroll = &mut ui.spacing_mut().scroll;
+            scroll.floating_allocated_width = scroll.bar_width + 4.0;
+            egui::ScrollArea::vertical()
+                .min_scrolled_height(0.0)
+                .show(ui, |ui| {
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                    for (kind, label) in &modes {
+                        if ui
+                            .selectable_value(selected, *kind, label.as_ref())
+                            .clicked()
+                        {
+                            ui.close();
+                        }
+                    }
+                });
         });
+}
+
+fn controls(ui: &mut egui::Ui, prefs: &mut WindowEffects) -> Option<egui::Response> {
+    effect_selector(ui, &mut prefs.kind);
     if prefs.kind == Effect::Off {
         return None;
     }
@@ -73,8 +108,48 @@ fn controls(ui: &mut egui::Ui, prefs: &mut WindowEffects) -> Option<egui::Respon
 }
 
 #[cfg(test)]
+mod menu_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn intensity_updates_during_the_drag_and_signals_release_without_another_edit() {
+        let ctx = egui::Context::default();
+        let mut prefs = WindowEffects {
+            kind: Effect::MicaAlt,
+            intensity: 60,
+        };
+        let mut frame = |events| {
+            let mut slider = None;
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    slider = controls(ui, &mut prefs);
+                },
+            );
+            (slider.unwrap(), prefs)
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let start = frame(vec![]).0.rect.left_center() + egui::vec2(30., 0.);
+        let end = start + egui::vec2(165., 0.);
+        frame(vec![egui::Event::PointerMoved(start), button(start, true)]);
+        let (held, edited) = frame(vec![egui::Event::PointerMoved(end)]);
+        assert!(held.dragged() && edited.intensity > 60);
+        let (released, saved) = frame(vec![button(end, false)]);
+        assert!(released.drag_stopped() && !released.dragged());
+        assert_eq!(saved, edited);
+        assert_eq!(saved.kind, Effect::MicaAlt);
+    }
 
     #[test]
     fn intensity_slider_is_only_visible_for_active_choices() {

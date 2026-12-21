@@ -1,5 +1,5 @@
-//! Popup frames share a render target with the file list. Composite just the
-//! frame over the window material, keeping labels and previews above it.
+//! In-window popups blend over the file list and thumbnails already painted
+//! in the same frame. Only the popup background changes opacity.
 use super::{current, paint, Effect, WindowEffects};
 use eframe::egui::{self, containers::menu::MenuState, epaint::RectShape, Color32, Shape};
 
@@ -17,13 +17,21 @@ pub(crate) struct PopupBackground {
 }
 
 impl PopupBackground {
-    pub(crate) fn new(original: Color32, effect: WindowEffects, accent: Color32) -> Self {
-        let visibility = if effect.kind.uses_system_backdrop() {
-            0.55
+    pub(crate) fn for_tray(original: Color32, effect: WindowEffects, accent: Color32) -> Self {
+        // The tray has its own HWND, where Windows can supply a soft backdrop.
+        if effect.kind.uses_system_backdrop() {
+            Self {
+                fill: paint::tint(original, effect, 0.55),
+                reflection: None,
+            }
         } else {
-            0.24
-        };
-        let fill = paint::tint(original, effect, visibility);
+            Self::over_content(original, effect, accent)
+        }
+    }
+
+    fn over_content(original: Color32, effect: WindowEffects, accent: Color32) -> Self {
+        // Sharp thumbnails and file names need a denser tint for legible labels.
+        let fill = paint::tint(original, effect, 0.24);
         let reflection = (effect.kind == Effect::Glass && effect.intensity > 0).then(|| {
             let strength = f32::from(effect.intensity) / 100.0 * f32::from(original.a()) / 255.0;
             [
@@ -52,77 +60,67 @@ impl egui::Plugin for PopupEffects {
     fn on_end_pass(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx();
         let effect = current(ctx);
-        if effect.kind == Effect::Off || effect.intensity == 0 || ctx.will_discard() {
-            return;
-        }
-        let popups = ctx.memory(|memory| {
-            let mut layers = memory.areas().visible_layer_ids();
-            layers.retain(|layer| match layer.order {
-                egui::Order::Tooltip => true,
-                egui::Order::Foreground => memory
-                    .data
-                    .get_temp::<MenuState>(layer.id.with(MenuState::ID))
-                    .is_some(),
-                _ => false,
-            });
-            layers
-        });
-        if popups.is_empty() {
+        if !effect.active() || ctx.will_discard() {
             return;
         }
         let accent = crate::ui::theme::accent_color(ctx);
-        ctx.graphics_mut(|graphics| {
-            for layer in popups {
-                if let Some(list) = graphics.get_mut(layer) {
-                    // Frame::begin reserves the first slot before the contents
-                    // are laid out. Leave every subsequent paint job untouched.
-                    list.mutate_shape(egui::layers::ShapeIdx(0), |entry| {
-                        compose_frame(&mut entry.shape, effect, accent);
-                    });
-                }
-            }
-        });
+        visit_popup_frames(ctx, |frame, _| compose_frame(frame, effect, accent));
     }
 }
 
-fn compose_frame(shape: &mut Shape, effect: WindowEffects, accent: Color32) {
-    // Frame::paint returns either a rectangle or [shadow, rectangle].
-    // Shadows are suppressed where a popup crosses the native video surface.
-    let frame = match shape {
-        Shape::Vec(parts) => match parts.last_mut() {
-            Some(frame) => frame,
-            None => return,
-        },
-        frame => frame,
-    };
+/// Both the native video cutouts and the tint must follow the frame
+/// actually painted in this pass. Area bounds can outlive a closed menu.
+pub(crate) fn visit_popup_frames(
+    ctx: &egui::Context,
+    mut visit: impl FnMut(&mut Shape, Option<&mut RectShape>),
+) {
+    let popups = ctx.memory(|memory| {
+        let mut layers = memory.areas().visible_layer_ids();
+        // Tooltip order is also used for drag feedback.
+        layers.retain(|layer| {
+            matches!(layer.order, egui::Order::Tooltip | egui::Order::Foreground)
+                && memory
+                    .data
+                    .get_temp::<MenuState>(layer.id.with(MenuState::ID))
+                    .is_some()
+        });
+        layers
+    });
+    if popups.is_empty() {
+        return;
+    }
+    ctx.graphics_mut(|graphics| {
+        for layer in popups {
+            if let Some(list) = graphics.get_mut(layer) {
+                // Frame::begin reserves the first slot. Frame::paint puts
+                // either a rectangle or [shadow, rectangle] there.
+                list.mutate_shape(egui::layers::ShapeIdx(0), |entry| match &mut entry.shape {
+                    Shape::Vec(parts) => {
+                        if let [Shape::Rect(shadow), frame] = parts.as_mut_slice() {
+                            visit(frame, Some(shadow));
+                        }
+                    }
+                    frame => visit(frame, None),
+                });
+            }
+        }
+    });
+}
+
+fn compose_frame(frame: &mut Shape, effect: WindowEffects, accent: Color32) {
     let Shape::Rect(rect) = frame else { return };
     if rect.brush.is_some() || !rect.rect.is_positive() || rect.fill.a() == 0 {
         return;
     }
-    let original = rect.fill;
-    let background = PopupBackground::new(original, effect, accent);
-    if background.fill.a() == original.a() {
-        return;
-    }
+    // Preserve the pixels beneath the frame, including during egui's fade-in.
+    let background = PopupBackground::over_content(rect.fill, effect, accent);
     rect.fill = background.fill;
-
-    // Retain the original fade-in: (1 - mask) * (1 - tint) = 1 - original.
-    // At full opacity no earlier text or shadow can bleed into the popup.
-    let coverage = f32::from(original.a() - rect.fill.a()) / f32::from(255 - rect.fill.a());
-    let mask = RectShape::filled(
-        rect.rect,
-        rect.corner_radius,
-        Color32::WHITE.gamma_multiply(coverage),
-    )
-    .with_texture(
-        eframe::egui_wgpu::DESTINATION_OUT,
-        egui::Rect::from_pos(egui::epaint::WHITE_UV),
-    );
-    let mut layers = vec![Shape::Rect(mask), Shape::Rect(rect.clone())];
     if let Some([light, tint]) = background.reflection {
-        layers.push(reflection(rect, light, tint));
+        *frame = Shape::Vec(vec![
+            Shape::Rect(rect.clone()),
+            reflection(rect, light, tint),
+        ]);
     }
-    *frame = Shape::Vec(layers);
 }
 
 fn reflection(frame: &RectShape, light: Color32, tint: Color32) -> Shape {

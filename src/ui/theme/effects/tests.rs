@@ -4,6 +4,7 @@ use crate::ui::theme;
 use egui::Color32;
 
 mod popups;
+mod tabs;
 
 fn simulate(ctx: &egui::Context, kind: Effect, intensity: u8) {
     let applied = Applied {
@@ -135,6 +136,8 @@ fn opacity_is_bounded_and_decreases_with_intensity() {
         simulate(&ctx, kind, 0);
         assert_eq!(bar(&ctx, color), color);
         assert_eq!(content(&ctx, color), color);
+        assert_eq!(base(&ctx, color), color);
+        assert_eq!(root(&ctx).kind, Effect::Off);
         simulate(&ctx, kind, 50);
         let half = bar(&ctx, color).a();
         simulate(&ctx, kind, 100);
@@ -148,6 +151,162 @@ fn opacity_is_bounded_and_decreases_with_intensity() {
     for paint in [base, bar, content, overlay] {
         assert_eq!(paint(&ctx, color), color);
     }
+}
+
+#[test]
+fn zero_intensity_restores_the_opaque_frame_and_keeps_the_selected_effect() {
+    let ctx = egui::Context::default();
+    theme::apply_theme_visuals(&ctx, ThemeMode::Dark);
+    let mut requested = WindowEffects {
+        kind: Effect::MicaAlt,
+        intensity: 75,
+    };
+    simulate(&ctx, requested.kind, requested.intensity);
+    requested.intensity = 0;
+    let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        assert!(!sync_root(&ctx, None, requested, None, TitleBar::Tabs));
+        assert_eq!(issue(&ctx, requested.kind), None);
+        assert_eq!(state(&ctx, egui::ViewportId::ROOT).requested, requested);
+        assert_ne!(tab_strip(ui), navigation_bar(ui));
+        assert!(crate::ui::tab_bar::TabBackgrounds::main(ui)
+            .inactive
+            .is_opaque());
+    });
+    requested.intensity = 1;
+    assert!(!sync_root(&ctx, None, requested, None, TitleBar::Tabs));
+    assert_eq!(issue(&ctx, requested.kind), Some(Unavailable::Renderer));
+}
+
+#[test]
+fn dialogs_keep_their_original_geometry_and_only_tint_the_fill() {
+    let ctx = egui::Context::default();
+    for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::WarmIvory] {
+        theme::apply_theme_visuals(&ctx, mode);
+        let style = ctx.global_style();
+        for (kind, intensity) in [(Effect::Glass, 100), (Effect::Mica, 0), (Effect::Off, 60)] {
+            simulate(&ctx, kind, intensity);
+            let window = egui::Frame::window(&style);
+            let popup = egui::Frame::popup(&style);
+            assert_eq!(window_frame(&ctx), window.fill(overlay(&ctx, window.fill)));
+            assert_eq!(
+                modal(&ctx, egui::Id::new("dialog")).frame,
+                Some(popup.fill(overlay(&ctx, popup.fill)))
+            );
+            assert!(ctx.global_style().visuals.window_fill.is_opaque());
+        }
+    }
+}
+
+#[test]
+fn switching_dark_palettes_wakes_an_idle_properties_window() {
+    let ctx = egui::Context::default();
+    ctx.set_embed_viewports(false);
+    theme::apply_theme_visuals(&ctx, ThemeMode::DarkDeep);
+    simulate(&ctx, Effect::Mica, 65);
+    let properties = egui::ViewportId::from_hash_of("properties");
+    let mut input = egui::RawInput::default();
+    input.viewports.insert(properties, Default::default());
+    let register = || ctx.show_viewport_deferred(properties, Default::default(), |_, _| {});
+    let _ = ctx.run_ui(input.clone(), |_| register());
+    let mut child = input.clone();
+    child.viewport_id = properties;
+    for _ in 0..3 {
+        let _ = ctx.run_ui(child.clone(), |_| {});
+    }
+    let _ = ctx.run_ui(input, |_| {
+        register();
+        assert!(!ctx.has_requested_repaint_for(&properties));
+        let before = bar(&ctx, theme::settings_colors(&ctx).card);
+        theme::apply_theme_visuals(&ctx, ThemeMode::GitHubDark);
+        let after = bar(&ctx, theme::settings_colors(&ctx).card);
+        assert_ne!(before, after);
+        assert_eq!(before.a(), after.a());
+        assert!(ctx.has_requested_repaint_for(&properties));
+    });
+}
+
+#[test]
+fn system_notifications_recheck_properties_and_leave_floating_tabs_alone() {
+    let ctx = egui::Context::default();
+    let properties = egui::ViewportId::from_hash_of("properties");
+    let tab = egui::ViewportId::from_hash_of("floating_tab");
+    let mut input = egui::RawInput::default();
+    input.viewports.insert(properties, Default::default());
+    input.viewports.insert(tab, Default::default());
+    simulate(&ctx, Effect::Mica, 60);
+    let root = state(&ctx, egui::ViewportId::ROOT);
+    ctx.data_mut(|data| data.insert_temp(properties.0, root));
+    let _ = ctx.run_ui(input, |_| {
+        recheck_system(&ctx);
+        poll_system_settings(&ctx);
+        for id in [egui::ViewportId::ROOT, properties] {
+            assert!(state(&ctx, id).recheck == Recheck::Composition);
+        }
+        assert!(state(&ctx, tab).recheck == Recheck::None);
+    });
+}
+
+#[test]
+fn periodic_checks_retry_a_failed_material_on_an_unchanged_window() {
+    let ctx = egui::Context::default();
+    let id = egui::ViewportId::ROOT;
+    let properties = egui::ViewportId::from_hash_of("properties");
+    let mut input = egui::RawInput::default();
+    input.viewports.insert(properties, Default::default());
+    let failed = Applied {
+        requested: WindowEffects {
+            kind: Effect::Mica,
+            intensity: 65,
+        },
+        issue: Some(Unavailable::Material),
+        ..Default::default()
+    };
+    let _ = ctx.run_ui(input, |_| {
+        ctx.data_mut(|data| {
+            data.insert_temp(id.0, failed);
+            data.insert_temp(properties.0, failed);
+        });
+        poll_system_settings(&ctx);
+        for viewport in [id, properties] {
+            let applied = state(&ctx, viewport);
+            assert!(applied.recheck == Recheck::Settings);
+            assert_eq!(applied.requested, failed.requested);
+            assert_eq!(applied.effective().kind, Effect::Off);
+        }
+        let delayed = Applied {
+            retry_after: Some(Instant::now() + Duration::from_secs(30)),
+            ..failed
+        };
+        ctx.data_mut(|data| data.insert_temp(id.0, delayed));
+        poll_system_settings(&ctx);
+        assert!(state(&ctx, id).recheck == Recheck::None);
+        recheck_system(&ctx);
+        assert!(state(&ctx, id).recheck == Recheck::Composition);
+    });
+}
+
+#[test]
+fn closing_properties_releases_its_composition_state_only() {
+    let ctx = egui::Context::default();
+    let properties = egui::ViewportId::from_hash_of("properties");
+    simulate(&ctx, Effect::MicaAlt, 80);
+    let applied = state(&ctx, egui::ViewportId::ROOT);
+    ctx.data_mut(|data| data.insert_temp(properties.0, applied));
+    let mut input = egui::RawInput {
+        viewport_id: properties,
+        ..Default::default()
+    };
+    input
+        .viewports
+        .entry(properties)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    let _ = ctx.run_ui(input, |_| {
+        sync_properties(&ctx, HWND::default());
+        assert!(ctx.data(|data| data.get_temp::<Applied>(properties.0).is_none()));
+        assert_eq!(root(&ctx), applied.requested);
+    });
 }
 
 #[test]

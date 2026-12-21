@@ -23,17 +23,19 @@ With an opaque root swapchain the same scenario ran at a steady 60 fps.
 premultiplied alpha through `RenderState::root_alpha`. A change to this flag
 replaces the root surface before frame skipping: DXGI `ResizeBuffers` cannot
 change the alpha mode. The device, renderer, textures, window and child surfaces
-stay alive. Switching between active effects or adjusting intensity reuses the
-surface. Set `MTT_WGPU_ROOT_ALPHA=1` to force the upstream behavior for comparison.
+stay alive. Active effects at positive intensity share the same surface. Zero
+intensity restores the opaque surface. Set `MTT_WGPU_ROOT_ALPHA=1` to force the
+upstream behavior for comparison.
 
-# Local destination-out blending for popups
+Surface recreation or acquisition can fail after egui has consumed texture
+updates. `TextureUpdates` submits pending writes and frees retired textures
+on those paths too. A lost surface retries at most once every 250 ms after
+a failed attempt, using the latest size. If alpha support changes, the host
+gets a repaint to synchronize native materials before the next present.
 
-`DESTINATION_OUT` reserves `TextureId::User(u64::MAX)` for white-UV coverage
-meshes. Their alpha attenuates the existing premultiplied color and alpha
-equally. This lets a rounded popup reveal the window material without also
-showing the file list through its labels. The renderer builds this pipeline
-on first use and restores normal blending immediately after the mesh. The
-mask participates in the usual frame hash and requires no surface copy.
+In-window menus and tooltips use egui's standard premultiplied alpha blending
+over the existing frame, including opaque thumbnail pixels. Only the completed
+window surface is composited over the Windows backdrop.
 
 # Local identical-frame skip patch
 
@@ -51,6 +53,9 @@ paint callback is present and the surface needs no reconfiguration, the frame
 is skipped before any buffer upload, swapchain acquire or present. The
 compositor keeps showing the last presented image. Any surface (re)configure or
 acquire failure clears the stored hash, so the next frame always paints.
+Texture changes invalidate every viewport before presentation, including
+updates received by a closing window with no drawable. This covers partial
+updates to shared textures whose ids and geometry remain unchanged.
 
 DWM does not keep the presented image across every window-manager transition:
 after minimize/restore an unpainted window shows nothing. The skip is therefore

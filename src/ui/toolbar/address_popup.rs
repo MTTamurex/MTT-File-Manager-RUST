@@ -46,11 +46,11 @@ impl Rows<'_> {
         let mut clicked = None;
         let pos = bar.left_bottom() + egui::vec2(0.0, 2.0);
         let popup_id = egui::Id::new(id);
-        let response = egui::Area::new(popup_id)
+        egui::Area::new(popup_id)
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .show(ctx, |ui| {
-                let frame = video_overlay::popup_frame(ui, popup_id);
+                let frame = theme::effects::popup_frame(ui);
                 let margin = frame.total_margin().sum();
                 let content_height = count as f32 * ROW_HEIGHT;
                 let height = (ctx.content_rect().bottom() - pos.y - margin.y)
@@ -99,7 +99,6 @@ impl Rows<'_> {
                     });
                 });
             });
-        video_overlay::register_rect(ctx, popup_id, response.response.rect);
         clicked
     }
 }

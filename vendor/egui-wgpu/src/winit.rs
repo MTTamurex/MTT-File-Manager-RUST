@@ -12,6 +12,8 @@ use egui::{Context, Event, UserData, ViewportId, ViewportIdMap, ViewportIdSet};
 use std::{num::NonZeroU32, sync::Arc};
 
 mod root_alpha;
+mod surface_recovery;
+mod texture_updates;
 pub use root_alpha::RootAlpha;
 
 struct SurfaceState {
@@ -21,7 +23,7 @@ struct SurfaceState {
     height: u32,
     resizing: bool,
     needs_reconfigure: bool,
-    needs_recreate: bool,
+    recreate_at: Option<web_time::Instant>,
     /// MTT patch: signature of the frame currently shown by this surface, or
     /// `None` when its contents are unknown (new or reconfigured swapchain).
     last_presented: std::cell::Cell<Option<(u64, u64)>>,
@@ -143,31 +145,6 @@ impl Painter {
         surface_state
             .surface
             .configure(&render_state.device, &surf_config);
-    }
-
-    /// Drop the existing [`wgpu::Surface`] for `viewport_id` and create a fresh one for the
-    /// given window via [`wgpu::Instance::create_surface`], then configure it.
-    ///
-    /// Used to recover from [`wgpu::CurrentSurfaceTexture::Lost`], where reconfiguring the
-    /// existing surface object cannot recover.
-    fn recreate_surface(
-        &mut self,
-        viewport_id: ViewportId,
-        window: &Arc<winit::window::Window>,
-    ) -> Result<(), crate::WgpuError> {
-        profiling::function_scope!();
-
-        let Some(old_state) = self.surfaces.get(&viewport_id) else {
-            return Ok(());
-        };
-
-        let (width, height, resizing) = (old_state.width, old_state.height, old_state.resizing);
-        // Keep the old surface on creation failure, but release its DirectComposition
-        // target before the new swapchain binds to the same HWND.
-        let surface = self.instance.create_surface(Arc::clone(window))?;
-        self.surfaces.remove(&viewport_id);
-        self.install_surface(surface, viewport_id, width, height, resizing);
-        Ok(())
     }
 
     /// Updates (or clears) the [`winit::window::Window`] associated with the [`Painter`]
@@ -311,7 +288,7 @@ impl Painter {
                 alpha_mode,
                 resizing,
                 needs_reconfigure: false,
-                needs_recreate: false,
+                recreate_at: None,
                 last_presented: std::cell::Cell::new(None),
             },
         );
@@ -353,6 +330,11 @@ impl Painter {
 
         surface_state.width = width;
         surface_state.height = height;
+        if surface_state.recreate_at.is_some() {
+            // The replacement will use the latest size. A lost surface cannot
+            // be repaired by reconfiguring it during a resize.
+            return;
+        }
 
         Self::configure_surface(surface_state, render_state, &self.config.surface);
 
@@ -500,62 +482,9 @@ impl Painter {
     ) -> f32 {
         profiling::function_scope!();
 
-        /// Guard to ensure that commands are always submitted to the renderer queue
-        /// so that calls to [`write_buffer()`](https://docs.rs/wgpu/latest/wgpu/struct.Queue.html#method.write_buffer)
-        /// are completed even if we take a codepath which doesn't submit commands and avoids
-        /// internal buffers growing indefinitely.
-        ///
-        /// This may happen, for example, if no output frame is resolved.
-        /// See <https://github.com/emilk/egui/pull/7928> for full context.
-        struct RendererQueueGuard<'q> {
-            queue: &'q wgpu::Queue,
-            commands_submitted: bool,
-        }
-
-        impl Drop for RendererQueueGuard<'_> {
-            fn drop(&mut self) {
-                // Only submit an empty command buffer array if no commands were
-                // explicitly submitted.
-                if !self.commands_submitted {
-                    self.queue.submit([]);
-                }
-            }
-        }
-
         let capture = !capture_data.is_empty();
         let mut vsync_sec = 0.0;
-
-        // DXGI ResizeBuffers cannot change AlphaMode. Replace only the root
-        // surface, before identical-frame detection and with no frame acquired.
-        if viewport_id == ViewportId::ROOT
-            && !root_alpha_requested()
-            && let Some(state) = self.render_state.as_ref()
-            && state.root_alpha.supported()
-            && let Some(surface) = self.surfaces.get(&viewport_id)
-            && !surface.needs_recreate
-            && state.root_alpha.enabled()
-                != (surface.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied)
-            && let Err(err) = self.recreate_surface(viewport_id, window)
-        {
-            log::warn!("Failed to switch root composition: {err}");
-            if let Some(state) = &self.render_state {
-                state.root_alpha.set_supported(false);
-            }
-            self.context.request_repaint();
-        }
-
-        // If the previous frame produced `CurrentSurfaceTexture::Lost`, the action match
-        // below set `needs_recreate`. Recreate the surface now, before re-borrowing
-        // `self.render_state` / `self.surfaces` for the rest of the paint.
-        if self
-            .surfaces
-            .get(&viewport_id)
-            .is_some_and(|s| s.needs_recreate)
-            && let Err(err) = self.recreate_surface(viewport_id, window)
-        {
-            log::error!("Failed to recreate surface for {viewport_id:?}: {err}");
-            return vsync_sec;
-        }
+        let ready = self.prepare_surface(viewport_id, window);
 
         // Apply any runtime changes requested via `RenderState::surface_config`.
         // We diff against the already-applied values in `self.config.surface`
@@ -571,9 +500,23 @@ impl Painter {
             }
         }
 
-        let Some(render_state) = self.render_state.as_mut() else {
+        let Some(render_state) = self.render_state.as_ref() else {
             return vsync_sec;
         };
+        // A texture id can keep its value while its pixels change. All
+        // viewports share the renderer, even if this one cannot present.
+        if !textures_delta.is_empty() {
+            crate::frame_skip::invalidate_presented_frames();
+        }
+        if !ready {
+            if !textures_delta.is_empty() {
+                drop(texture_updates::TextureUpdates::upload(
+                    render_state,
+                    textures_delta,
+                ));
+            }
+            return vsync_sec;
+        }
 
         // MTT patch (see PATCHES.md): an identical frame is already on screen,
         // so skip the buffer uploads, the render pass and the present.
@@ -603,25 +546,7 @@ impl Painter {
             return vsync_sec;
         }
 
-        let mut render_queue_guard = RendererQueueGuard {
-            queue: &render_state.queue,
-            commands_submitted: false,
-        };
-
-        {
-            // Upload textures before the surface-dependent early-returns below:
-            // uploads only need the device + queue, and the atlas dirty region is
-            // already consumed, so dropping the delta would desync the font texture.
-            let mut renderer = render_state.renderer.write();
-            for (id, image_delta) in &textures_delta.set {
-                renderer.update_texture(
-                    &render_state.device,
-                    &render_state.queue,
-                    *id,
-                    image_delta,
-                );
-            }
-        }
+        let updates = texture_updates::TextureUpdates::upload(render_state, textures_delta);
 
         let Some(surface_state) = self.surfaces.get_mut(&viewport_id) else {
             return vsync_sec;
@@ -679,12 +604,8 @@ impl Painter {
                         self.context.request_repaint_of(viewport_id);
                     }
                     SurfaceErrorAction::RecreateSurface => {
-                        // Because of ownership, I could not find an easy way to do a full recovery here,
-                        // as that would involve dropping the old surface and creating a new one.
-                        // For now, we defer the recreation to the beginning of the next frame (which
-                        // we ensure to arrive via `request_repaint_of`). A cleaner solution would be
-                        // to untangle the ownership of `RenderState`.
-                        surface_state.needs_recreate = true;
+                        // Recreate before acquiring a drawable on the next frame.
+                        surface_state.recreate_at = Some(web_time::Instant::now());
                         self.context.request_repaint_of(viewport_id);
                     }
                     SurfaceErrorAction::SkipFrame => {}
@@ -798,18 +719,7 @@ impl Painter {
             vsync_sec += start.elapsed().as_secs_f32();
         };
 
-        // Ensure that the queue guard does not do unnecessary work when dropped
-        render_queue_guard.commands_submitted = true;
-
-        // Free textures marked for destruction **after** queue submit since they might still be used in the current frame.
-        // Calling `wgpu::Texture::destroy` on a texture that is still in use would invalidate the command buffer(s) it is used in.
-        // However, once we called `wgpu::Queue::submit`, it is up for wgpu to determine how long the underlying gpu resource has to live.
-        {
-            let mut renderer = render_state.renderer.write();
-            for id in &textures_delta.free {
-                renderer.free_texture(id);
-            }
-        }
+        updates.submitted();
 
         if let Some(capture_buffer) = capture_buffer
             && let Some(screen_capture_state) = &mut self.screen_capture_state

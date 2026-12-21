@@ -99,6 +99,7 @@ pub fn render_detached_video(
     };
 
     let mut window_builder = egui::Window::new(filename)
+        .frame(crate::ui::theme::effects::window_frame(ui.ctx()))
         .open(&mut open)
         .collapsible(false)
         .title_bar(true)
@@ -261,7 +262,11 @@ pub fn render_detached_video(
             } else {
                 egui::Color32::from_rgb(245, 245, 248) // Light mode panel background
             };
-            ui.painter().rect_filled(control_rect, 0.0, bg_color);
+            ui.painter().rect_filled(
+                control_rect,
+                0.0,
+                crate::ui::theme::effects::overlay(ui.ctx(), bg_color),
+            );
 
             let mut control_ui = ui.new_child(egui::UiBuilder::new().max_rect(control_rect));
             control_ui.add_space(6.0);

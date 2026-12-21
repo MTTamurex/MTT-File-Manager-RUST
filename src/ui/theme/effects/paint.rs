@@ -4,7 +4,7 @@ use super::{current, Effect, WindowEffects};
 use eframe::egui::{self, Color32};
 
 pub(super) fn tint(color: Color32, effect: WindowEffects, max_visibility: f32) -> Color32 {
-    if effect.kind == Effect::Off || effect.intensity == 0 {
+    if !effect.active() {
         return color;
     }
     color.gamma_multiply(1.0 - max_visibility * f32::from(effect.intensity) / 100.0)
@@ -61,11 +61,21 @@ pub(crate) fn overlay(ctx: &egui::Context, color: Color32) -> Color32 {
     tint(color, current(ctx), 0.10)
 }
 
+pub(crate) fn window_frame(ctx: &egui::Context) -> egui::Frame {
+    let frame = egui::Frame::window(&ctx.global_style());
+    frame.fill(overlay(ctx, frame.fill))
+}
+
+pub(crate) fn modal(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
+    let frame = egui::Frame::popup(&ctx.global_style());
+    egui::Modal::new(id).frame(frame.fill(overlay(ctx, frame.fill)))
+}
+
 /// A soft diagonal highlight and a tinted rim, drawn behind the panels.
 /// The mesh is static and needs neither a desktop capture nor an animation.
 pub(crate) fn paint_glass(ui: &egui::Ui) {
     let effect = current(ui.ctx());
-    if effect.kind != Effect::Glass || effect.intensity == 0 {
+    if effect.kind != Effect::Glass {
         return;
     }
     let strength = f32::from(effect.intensity) / 100.0;

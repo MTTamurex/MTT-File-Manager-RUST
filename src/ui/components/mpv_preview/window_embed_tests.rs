@@ -106,6 +106,22 @@ mod native {
     }
 
     #[test]
+    fn native_surface_follows_scale_changes_even_with_the_same_logical_rect() {
+        let mut fixture = SurfaceFixture::new();
+        let ctx = egui::Context::default();
+        let rect = egui::Rect::from_min_size(egui::pos2(20.0, 30.0), egui::vec2(200.0, 120.0));
+        for scale in [1.0, 1.5, 2.0] {
+            ctx.set_pixels_per_point(scale);
+            let _ = ctx.run_ui(Default::default(), |ui| {
+                fixture.surface.sync_rect(ui, rect, Anchor::TopLeft)
+            });
+            let mut bounds = RECT::default();
+            unsafe { GetWindowRect(fixture.surface.hwnd().unwrap(), &mut bounds).unwrap() };
+            assert_eq!(bounds.right - bounds.left, (200.0 * scale) as i32);
+        }
+    }
+
+    #[test]
     fn native_surface_only_shows_after_layout_and_can_be_restored() {
         let mut fixture = SurfaceFixture::new();
         fixture.surface.set_visible(true);

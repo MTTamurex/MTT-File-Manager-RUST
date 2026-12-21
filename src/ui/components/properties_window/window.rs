@@ -12,6 +12,9 @@ use crate::ui::theme;
 use eframe::egui;
 use rust_i18n::t;
 
+#[cfg(test)]
+mod tests;
+
 /// Done after the model lock is released: these lock it again.
 pub enum Intent {
     LoadTab(Tab),
@@ -125,8 +128,8 @@ fn layout(
             // The page starts right under the tabs: no gap between them.
             let spacing = ui.spacing().item_spacing.y;
             ui.spacing_mut().item_spacing.y = 0.0;
-            let selected_tab = tab_strip(ui, model, intents);
-            let page_frame = page_frame(&ctx);
+            let (page_frame, stroke) = page_style(&ctx);
+            let selected_tab = tab_strip(ui, model, intents, page_frame.fill);
             let page_rect = page_frame
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = spacing;
@@ -143,19 +146,29 @@ fn layout(
                 })
                 .response
                 .rect;
-            // Open the page's top border under the selected tab, so tab and
-            // page read as one sheet, as in Windows.
+            // A translucent fill cannot hide a border or another layer of
+            // itself. Trace the outside of the sheet and the tab just once.
+            let page = page_rect.shrink(stroke.width * 0.5);
+            let mut outline = vec![
+                page.left_top(),
+                page.left_bottom(),
+                page.right_bottom(),
+                page.right_top(),
+            ];
             if let Some(tab) = selected_tab {
-                let gap = egui::Rect::from_min_max(
-                    egui::pos2(tab.left() + 1.0, page_rect.top() - 1.0),
-                    egui::pos2(tab.right() - 1.0, page_rect.top() + 1.0),
-                );
-                ui.painter().rect_filled(gap, 0.0, page_frame.fill);
+                let tab = tab.shrink(stroke.width * 0.5);
+                outline.push(egui::pos2(tab.right(), page.top()));
+                outline.push(tab.right_top());
+                outline.push(tab.left_top());
+                if tab.left() > page.left() {
+                    outline.push(egui::pos2(tab.left(), page.top()));
+                }
             }
+            ui.painter().add(egui::Shape::closed_line(outline, stroke));
         });
 }
 
-fn page_frame(ctx: &egui::Context) -> egui::Frame {
+fn page_style(ctx: &egui::Context) -> (egui::Frame, egui::Stroke) {
     let fill = theme::palette::surface(ctx, ctx.global_style().visuals.extreme_bg_color);
     let border = theme::palette::border(
         ctx,
@@ -166,10 +179,11 @@ fn page_frame(ctx: &egui::Context) -> egui::Frame {
             .bg_stroke
             .color,
     );
-    egui::Frame::new()
+    // Include the one-point outline in the original content insets.
+    let frame = egui::Frame::new()
         .fill(theme::effects::content(ctx, fill))
-        .stroke(egui::Stroke::new(1.0, border))
-        .inner_margin(egui::Margin::symmetric(16, 14))
+        .inner_margin(egui::Margin::symmetric(17, 15));
+    (frame, egui::Stroke::new(1.0, border))
 }
 
 fn tab_label(tab: Tab) -> String {
@@ -189,19 +203,20 @@ fn tab_strip(
     ui: &mut egui::Ui,
     model: &mut WindowModel,
     intents: &mut Vec<Intent>,
+    fill: egui::Color32,
 ) -> Option<egui::Rect> {
     let tabs = model.tabs();
     if !tabs.contains(&model.tab) {
         model.tab = Tab::General;
     }
     let ctx = ui.ctx().clone();
-    let page = page_frame(&ctx);
-    let border = page.stroke.color;
     let mut selected_rect = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
+        // A later tab can receive the click. Reserve the fill below the
+        // labels and paint it once the selection for this frame is known.
+        let background = ui.painter().add(egui::Shape::Noop);
         for tab in tabs {
-            let selected = model.tab == tab;
             let galley = ui.painter().layout_no_wrap(
                 tab_label(tab),
                 egui::TextStyle::Button.resolve(ui.style()),
@@ -210,24 +225,11 @@ fn tab_strip(
             let size = galley.size() + egui::vec2(20.0, 10.0);
             let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
             let painter = ui.painter();
-            if selected {
-                // Reaches down onto the page's top border, which is then opened.
-                let tab_rect = egui::Rect::from_min_max(rect.min, rect.max + egui::vec2(0.0, 1.0));
-                selected_rect = Some(tab_rect);
-                painter.rect_filled(
-                    tab_rect,
-                    egui::CornerRadius {
-                        nw: 4,
-                        ne: 4,
-                        sw: 0,
-                        se: 0,
-                    },
-                    page.fill,
-                );
-                let stroke = egui::Stroke::new(1.0, border);
-                painter.line_segment([tab_rect.left_bottom(), tab_rect.left_top()], stroke);
-                painter.line_segment([tab_rect.left_top(), tab_rect.right_top()], stroke);
-                painter.line_segment([tab_rect.right_top(), tab_rect.right_bottom()], stroke);
+            if response.clicked() {
+                model.tab = tab;
+            }
+            if model.tab == tab {
+                selected_rect = Some(rect);
             } else if response.hovered() {
                 painter.rect_filled(
                     rect.shrink(1.0),
@@ -240,9 +242,16 @@ fn tab_strip(
                 galley,
                 theme::text_color(&ctx),
             );
-            if response.clicked() {
-                model.tab = tab;
-            }
+        }
+        if let Some(rect) = selected_rect {
+            let corners = egui::CornerRadius {
+                nw: 4,
+                ne: 4,
+                sw: 0,
+                se: 0,
+            };
+            ui.painter()
+                .set(background, egui::Shape::rect_filled(rect, corners, fill));
         }
     });
     if matches!(model.tab, Tab::Details | Tab::Security) {

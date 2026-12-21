@@ -205,7 +205,7 @@ pub fn render_context_menu(
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             let (menu_fill, menu_stroke) = menu_chrome(ui.ctx());
-            crate::ui::video_overlay::popup_frame(ui, menu_id)
+            crate::ui::theme::effects::popup_frame(ui)
                 .fill(menu_fill)
                 .stroke(menu_stroke)
                 .inner_margin(4.0)
@@ -248,7 +248,6 @@ pub fn render_context_menu(
                     });
                 });
         });
-    crate::ui::video_overlay::register_rect(ctx, menu_id, response.response.rect);
 
     // Handle action execution
     if let Some(id) = action_executed {
@@ -775,7 +774,7 @@ fn render_single_item(
                 .fixed_pos(submenu_pos)
                 .show(ui.ctx(), |ui| {
                     let (menu_fill, menu_stroke) = menu_chrome(ui.ctx());
-                    crate::ui::video_overlay::popup_frame(ui, submenu_id)
+                    crate::ui::theme::effects::popup_frame(ui)
                         .fill(menu_fill)
                         .stroke(menu_stroke)
                         .inner_margin(4.0)
@@ -797,11 +796,6 @@ fn render_single_item(
                             });
                         });
                 });
-            crate::ui::video_overlay::register_rect(
-                ui.ctx(),
-                submenu_id,
-                area_response.response.rect,
-            );
             SUBMENU_RECTS.with(|rects| rects.borrow_mut().push(area_response.response.rect));
 
             // Store submenu rect for hover detection outside the main menu rect

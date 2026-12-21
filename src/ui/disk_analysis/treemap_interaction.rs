@@ -151,7 +151,7 @@ pub(super) fn handle(
                 .show(ui.ctx(), |ui| {
                     // Non-interactive tooltip: clicks pass through to the treemap.
                     ui.style_mut().interaction.selectable_labels = false;
-                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    crate::ui::theme::effects::popup_frame(ui).show(ui, |ui| {
                         ui.set_max_width(480.0);
                         ui.add(
                             egui::Label::new(egui::RichText::new(&node.name).strong())

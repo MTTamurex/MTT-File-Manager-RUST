@@ -71,6 +71,7 @@ pub(crate) fn dialog(ctx: &egui::Context, app: &mut ImageViewerApp) {
         return;
     }
     egui::Window::new(t!("updates.title"))
+        .frame(crate::ui::theme::effects::window_frame(ctx))
         .id(egui::Id::new("update_dialog"))
         .collapsible(false)
         .default_width(640.0)

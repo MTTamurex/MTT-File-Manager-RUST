@@ -2,7 +2,6 @@
 //! while preserving the existing text, icons and selection rendering.
 use super::super::{graphics::Bitmap, session_exit};
 use super::{layout, paint, Layout, State};
-use crate::domain::window_effects::Effect;
 use crate::infrastructure::windows::window_effects;
 use crate::ui::theme::{self, effects::PopupBackground};
 use eframe::egui::Color32;
@@ -32,12 +31,12 @@ impl Backdrop {
     pub(super) fn new(hwnd: HWND, layout: &Layout) -> Option<Self> {
         let ctx = session_exit::context()?;
         let effect = theme::effects::root(&ctx);
-        if effect.kind == Effect::Off || effect.intensity == 0 || !window_effects::allowed() {
+        if !effect.active() || !window_effects::allowed() {
             return None;
         }
         let style = ctx.global_style();
         let background =
-            PopupBackground::new(style.visuals.window_fill, effect, theme::accent_color(&ctx));
+            PopupBackground::for_tray(style.visuals.window_fill, effect, theme::accent_color(&ctx));
         // Allocate before enabling alpha so a failed allocation stays opaque.
         let surface = Self::allocate(layout, background)?;
         window_effects::apply_popup(hwnd, effect.kind, style.visuals.dark_mode).ok()?;

@@ -70,11 +70,9 @@ fn exercise_caption(window: &Window) {
     }
 }
 
-const POPUP_FILL: egui::Color32 = egui::Color32::from_gray(140);
-
 fn draw_popups(ui: &mut egui::Ui) {
-    // Both backgrounds straddle the right edge of the opaque marker.
-    let frame = egui::Frame::popup(ui.style()).fill(POPUP_FILL);
+    // Both backgrounds straddle the red and blue halves of the thumbnail.
+    let frame = egui::Frame::popup(ui.style()).fill(egui::Color32::from_gray(140));
     let contents = |ui: &mut egui::Ui| {
         ui.set_min_size(egui::vec2(410., 70.));
         ui.painter().rect_filled(
@@ -92,6 +90,25 @@ fn draw_popups(ui: &mut egui::Ui) {
     let mut tip = egui::Tooltip::for_widget(&owner);
     tip.popup = tip.popup.at_position(egui::pos2(150., 320.)).frame(frame);
     tip.show(contents);
+}
+
+fn check_popup_pixels(window: &Window, kind: Effect) {
+    assert_uniform(window, kind, [255, 0, 0], &[(310, 250)]);
+    assert_uniform(window, kind, [0, 0, 255], &[(440, 250)]);
+    for y in [160, 360] {
+        // The image supplies red or blue; only the popup tint adds green.
+        // Clearing the image first would show the same backdrop on both sides.
+        let left = sample(window, 310, y);
+        let right = sample(window, 440, y);
+        assert!(
+            left[0].saturating_sub(left[2]) > 25
+                && right[2].saturating_sub(right[0]) > 25
+                && left[1] > 40
+                && right[1] > 40,
+            "{kind:?} at y={y}: expected tinted red and blue, got {left:?} and {right:?}"
+        );
+        assert_uniform(window, kind, [0, 255, 0], &[(175, y)]);
+    }
 }
 
 pub(super) fn check_resize(events: &EventLoop<()>) {
@@ -140,6 +157,11 @@ pub(super) fn check_resize(events: &EventLoop<()>) {
     let mut painter = dx12_painter(&ctx, tuning.dx12_presentation_system());
     pollster::block_on(painter.set_window(id, Some(window.clone()))).unwrap();
     let state = painter.render_state().unwrap();
+    let thumbnail = ctx.load_texture(
+        "thumbnail",
+        egui::ColorImage::new([2, 1], vec![egui::Color32::RED, egui::Color32::BLUE]),
+        egui::TextureOptions::NEAREST,
+    );
     window.set_visible(true);
     let mut draw = |kind| {
         let size = window.inner_size();
@@ -164,33 +186,21 @@ pub(super) fn check_resize(events: &EventLoop<()>) {
                 TitleBar::Tabs,
             ));
             if !maximized {
-                ui.painter().rect_filled(
-                    egui::Rect::from_min_max(egui::pos2(100., 100.), egui::pos2(470., 470.)),
-                    0.,
-                    egui::Color32::from_rgb(153, 45, 100),
+                ui.painter().image(
+                    thumbnail.id(),
+                    egui::Rect::from_min_max(egui::pos2(100., 100.), egui::pos2(600., 470.)),
+                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                    egui::Color32::WHITE,
                 );
                 draw_popups(ui);
             }
         });
         exercise_caption(&window);
         let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
-        // Compare the popup to the same tint directly over DWM, even when the
-        // system is animating the material or using a different wallpaper.
-        let clear = if maximized {
-            [0.18, 0.18, 0.18, 0.46]
-        } else {
-            PopupBackground::new(
-                POPUP_FILL,
-                current(&ctx),
-                crate::ui::theme::accent_color(&ctx),
-            )
-            .color_at(0.55)
-            .to_normalized_gamma_f32()
-        };
         painter.paint_and_update_textures(
             id,
             output.pixels_per_point,
-            clear,
+            [0.18, 0.18, 0.18, 0.46],
             &primitives,
             &output.textures_delta,
             vec![],
@@ -232,27 +242,26 @@ pub(super) fn check_resize(events: &EventLoop<()>) {
             let _ = SendMessageW(hwnd, WM_EXITSIZEMOVE, None, None);
         }
         draw(kind);
-        let marker @ [r, g, _] = sample(&window, 310, 250);
-        assert!(
-            r.saturating_sub(g) > 60,
-            "{kind:?}: missing marker before maximize: {marker:?}"
-        );
-        for y in [160, 360] {
-            let reference = sample(&window, 660, y);
-            assert_uniform(&window, kind, reference, &[(440, y), (500, y)]);
-            assert_uniform(&window, kind, [0, 255, 0], &[(175, y)]);
-        }
+        check_popup_pixels(&window, kind);
         assert_uniform(
             &window,
             kind,
             sample(&window, 660, 100),
             &[(660, 22), (790, 22)],
         );
+        if kind == Effect::Transparent {
+            // Simulate the renderer returning to its initial opaque mode while
+            // the app still has the same window, palette and active effect.
+            let before = sample(&window, 660, 100);
+            state.root_alpha.request(false);
+            draw(kind);
+            assert_uniform(&window, kind, before, &[(660, 100)]);
+        }
         window.set_maximized(true);
         draw(kind);
         assert!(window.is_maximized());
         // Straddle the former right and bottom edges, then check the old
-        // marker and the area where the native window buttons would appear.
+        // thumbnail and the area where the native window buttons would appear.
         let right = window.inner_size().width as i32;
         assert_uniform(
             &window,
@@ -267,5 +276,47 @@ pub(super) fn check_resize(events: &EventLoop<()>) {
             &[(right - 170, 22), (right - 97, 22), (right - 50, 22)],
         );
     }
+    check_shared_texture(&ctx, &mut painter, &window);
     window.set_visible(false);
+}
+
+fn check_shared_texture(
+    ctx: &egui::Context,
+    painter: &mut egui_wgpu::winit::Painter,
+    window: &Arc<Window>,
+) {
+    use egui::{epaint, pos2, Color32, ColorImage, Rect, ViewportId};
+
+    // A child can consume a shared texture edit even if it has no drawable.
+    // The root's mesh, texture id and size all stay unchanged.
+    let mut texture = ctx.load_texture(
+        "shared",
+        ColorImage::filled([8, 8], Color32::RED),
+        Default::default(),
+    );
+    let mut mesh = egui::Mesh::with_texture(texture.id());
+    mesh.add_rect_with_uv(
+        Rect::from_min_max(pos2(200., 200.), pos2(400., 400.)),
+        Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+        Color32::WHITE,
+    );
+    let jobs = [epaint::ClippedPrimitive {
+        clip_rect: Rect::EVERYTHING,
+        primitive: epaint::Primitive::Mesh(mesh),
+    }];
+    let mut paint = |id| {
+        let delta = ctx.tex_manager().write().take_delta();
+        painter.paint_and_update_textures(id, 1., [0., 0., 0., 1.], &jobs, &delta, vec![], window);
+        unsafe { DwmFlush().unwrap() };
+    };
+    paint(ViewportId::ROOT);
+    assert_eq!(sample(window, 300, 300), [255, 0, 0]);
+    texture.set_partial(
+        [1, 1],
+        ColorImage::filled([6, 6], Color32::GREEN),
+        Default::default(),
+    );
+    paint(ViewportId::from_hash_of("closing_child"));
+    paint(ViewportId::ROOT);
+    assert_eq!(sample(window, 300, 300), [0, 255, 0]);
 }

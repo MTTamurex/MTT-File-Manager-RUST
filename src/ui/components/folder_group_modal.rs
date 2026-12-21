@@ -38,6 +38,7 @@ pub(crate) fn render_save_group_modal(app: &mut ImageViewerApp, ctx: &egui::Cont
     let mut cancel_clicked = false;
     let mut submitted = None;
     egui::Window::new(t!("tabs.save_group_title"))
+        .frame(crate::ui::theme::effects::window_frame(ctx))
         .id(egui::Id::new("save_tabs_group_window"))
         .collapsible(false)
         .resizable(false)

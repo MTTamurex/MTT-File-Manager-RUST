@@ -14,6 +14,7 @@ const OPTION_ROW_HEIGHT: f32 = 36.0;
 
 mod badge;
 mod choice_list;
+mod combo_button;
 mod group;
 mod headers;
 mod icon;
@@ -26,6 +27,7 @@ mod switches;
 mod tool_button;
 pub use badge::Badge;
 pub use choice_list::{choice_list, choice_list_with_details};
+pub(crate) use combo_button::combo_button;
 pub(crate) use group::use_card_control_colors;
 pub use group::{Card, Group};
 pub use headers::section_header;

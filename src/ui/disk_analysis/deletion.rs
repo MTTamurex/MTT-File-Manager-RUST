@@ -11,7 +11,8 @@ pub(super) fn render(state: &mut DiskAnalysisState, ctx: &egui::Context) {
     if !state.duplicates.deletion.is_open() {
         return;
     }
-    egui::Modal::new(egui::Id::new("duplicate_delete_status")).show(ctx, |ui| {
+    let modal = crate::ui::theme::effects::modal(ctx, egui::Id::new("duplicate_delete_status"));
+    modal.show(ctx, |ui| {
         ui.set_width(600.0_f32.min((ctx.viewport_rect().width() - 48.0).max(240.0)));
         ui.spacing_mut().item_spacing = egui::vec2(12.0, 10.0);
         ui.heading(t!("disk_analysis.dup_delete_file").to_string());

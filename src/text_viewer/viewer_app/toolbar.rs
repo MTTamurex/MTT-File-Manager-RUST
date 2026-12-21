@@ -101,7 +101,7 @@ pub(super) fn group_separator(ui: &mut egui::Ui) {
 pub(super) fn floating_panel_frame(ctx: &egui::Context) -> egui::Frame {
     let colors = theme::settings_colors(ctx);
     egui::Frame::new()
-        .fill(colors.card)
+        .fill(theme::effects::overlay(ctx, colors.card))
         .stroke(egui::Stroke::new(1.0, colors.card_border))
         .corner_radius(8)
         .inner_margin(egui::Margin::same(6))

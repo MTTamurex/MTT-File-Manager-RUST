@@ -1,7 +1,44 @@
 use super::*;
 use crate::app::navigation_state::ThemeMode;
-use crate::domain::window_effects::WindowEffects;
+use crate::domain::window_effects::{Effect, WindowEffects};
 use crate::infrastructure::windows::system_tray::{popup, tests::NativeWindow};
+
+#[test]
+fn tray_repaints_the_entire_physical_edge_when_clipped_at_fractional_dpi() {
+    let owner = NativeWindow::new();
+    let mut state = popup::tests::state(owner.0);
+    // A work area can cap either dimension between two logical pixels.
+    let (width, height) = (508, 229);
+    state.layout = Layout {
+        dpi: 144,
+        width: width * 96 / 144,
+        height: height * 96 / 144,
+        bounds: windows::Win32::Foundation::RECT {
+            right: width,
+            bottom: height,
+            ..Default::default()
+        },
+    };
+    let surface = || {
+        let background = PopupBackground::for_tray(
+            Color32::GRAY,
+            WindowEffects {
+                kind: Effect::Glass,
+                intensity: 70,
+            },
+            Color32::BLUE,
+        );
+        Backdrop::allocate(&state.layout, background).unwrap()
+    };
+    let target = surface();
+    surface().draw(target.dc, &state);
+    for (x, y) in [(width - 1, 35), (35, height - 1)] {
+        assert_eq!(
+            unsafe { GetPixel(target.dc, x, y) },
+            state.resources.colors.border
+        );
+    }
+}
 
 #[test]
 fn tray_background_has_premultiplied_alpha_but_controls_remain_opaque() {
@@ -11,7 +48,7 @@ fn tray_background_has_premultiplied_alpha_but_controls_remain_opaque() {
     theme::apply_theme_visuals(&ctx, ThemeMode::GitHubDark);
     state.resources.colors = popup::resources::Colors::application(&ctx);
     let colors = |kind| {
-        PopupBackground::new(
+        PopupBackground::for_tray(
             ctx.global_style().visuals.window_fill,
             WindowEffects {
                 kind,

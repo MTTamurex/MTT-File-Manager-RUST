@@ -3,6 +3,7 @@
 use super::{LEFT_SIDEBAR_MAX, LEFT_SIDEBAR_MIN, RIGHT_SIDEBAR_MAX, RIGHT_SIDEBAR_MIN};
 use crate::app::sidebar_autohide::{EdgeProbe, HIDE_DELAY};
 use crate::app::ImageViewerApp;
+use crate::infrastructure::windows::window_subclass::{track_resize_edges, ResizeEdgeHover};
 use eframe::egui;
 
 /// Width of the window-edge strip that opens an auto-hidden sidebar.
@@ -43,8 +44,11 @@ pub(super) fn update(
         region.max,
     );
 
-    // Pointer outside the window counts as having left both sidebars.
-    let pointer = ctx.input(|input| input.pointer.hover_pos());
+    let left_enabled =
+        app.explorer_preferences.sidebar_mode == crate::app::sidebar_mode::SidebarMode::AutoHide;
+    let right_enabled = app.explorer_preferences.autohide_preview_panel && !app.show_preview_panel;
+    let border = track_resize_edges(left_enabled || right_enabled);
+    let pointer = panel_pointer(ctx, region, border);
     let hold = egui::Popup::is_any_open(ctx)
         || ctx.dragged_id().is_some()
         || app.sidebar_renaming.is_some()
@@ -57,8 +61,6 @@ pub(super) fn update(
     };
     let now = std::time::Instant::now();
 
-    let left_enabled =
-        app.explorer_preferences.sidebar_mode == crate::app::sidebar_mode::SidebarMode::AutoHide;
     let left_probe = probe(left_rect, OverlaySide::Left);
     if app
         .sidebar_reveal
@@ -71,7 +73,6 @@ pub(super) fn update(
         ctx.request_repaint();
     }
 
-    let right_enabled = app.explorer_preferences.autohide_preview_panel && !app.show_preview_panel;
     let right_probe = probe(right_rect, OverlaySide::Right);
     if app
         .sidebar_reveal
@@ -97,6 +98,20 @@ pub(super) fn update(
 pub(super) enum OverlaySide {
     Left,
     Right,
+}
+
+fn panel_pointer(
+    ctx: &egui::Context,
+    region: egui::Rect,
+    border: Option<ResizeEdgeHover>,
+) -> Option<egui::Pos2> {
+    // Only the auto-hide probes treat the native resize strip as the window edge.
+    let (x, y_px) = match border {
+        Some(ResizeEdgeHover::Left(y)) => (region.left(), y),
+        Some(ResizeEdgeHover::Right(y)) => (region.right(), y),
+        None => return ctx.pointer_hover_pos(),
+    };
+    Some(egui::pos2(x, y_px as f32 / ctx.pixels_per_point()))
 }
 
 fn triggered_edge(
@@ -204,7 +219,7 @@ mod tests {
                     closed |= render_settings_backdrop(ui.ctx());
                 }
                 overlay = overlay.or(triggered_edge(
-                    ui.ctx().pointer_hover_pos(),
+                    panel_pointer(ui.ctx(), region, None),
                     region,
                     settings_open,
                 ));
@@ -225,6 +240,32 @@ mod tests {
         }
         assert_eq!(overlay.is_some(), already_open);
         assert!(closed);
+    }
+
+    #[test]
+    fn resize_borders_trigger_only_the_corresponding_visible_panel_without_client_hover() {
+        let ctx = egui::Context::default();
+        let region = egui::Rect::from_min_max(egui::pos2(0.0, 82.0), egui::pos2(800.0, 550.0));
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(2.0);
+        input.events.push(egui::Event::PointerGone);
+        let _ = ctx.run_ui(input, |_| {
+            for (border, expected) in [
+                (ResizeEdgeHover::Left(600), Some(OverlaySide::Left)),
+                (ResizeEdgeHover::Right(600), Some(OverlaySide::Right)),
+                (ResizeEdgeHover::Left(140), None),
+                (ResizeEdgeHover::Right(1120), None),
+            ] {
+                let pos = panel_pointer(&ctx, region, Some(border));
+                assert_eq!(triggered_edge(pos, region, false), expected);
+                assert_eq!(triggered_edge(pos, region, true), None);
+            }
+            assert_eq!(panel_pointer(&ctx, region, None), None);
+        });
     }
 
     #[test]

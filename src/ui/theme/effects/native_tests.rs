@@ -9,8 +9,7 @@ use windows::core::BOOL;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMSBT_AUTO, DWMSBT_MAINWINDOW, DWMSBT_TABBEDWINDOW,
-    DWMSBT_TRANSIENTWINDOW, DWMWA_NCRENDERING_ENABLED, DWMWA_SYSTEMBACKDROP_TYPE,
-    DWM_SYSTEMBACKDROP_TYPE,
+    DWMSBT_TRANSIENTWINDOW, DWMWA_NCRENDERING_ENABLED,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongW, SendMessageW, SetWindowLongW, GWL_STYLE, SIZE_MAXIMIZED, SIZE_RESTORED,
@@ -19,21 +18,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use winit::event_loop::EventLoop;
 use winit::platform::windows::{with_direct_composition_window, EventLoopBuilderExtWindows};
 use winit::window::Window;
-
-fn backdrop(hwnd: HWND) -> DWM_SYSTEMBACKDROP_TYPE {
-    let mut value = DWM_SYSTEMBACKDROP_TYPE::default();
-    // SAFETY: native window and correctly sized output live for the call.
-    unsafe {
-        DwmGetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            std::ptr::from_mut(&mut value).cast(),
-            std::mem::size_of_val(&value) as u32,
-        )
-    }
-    .unwrap();
-    value
-}
 
 fn native_frame_enabled(hwnd: HWND) -> bool {
     let mut enabled = BOOL::default();
@@ -142,24 +126,28 @@ fn window_effects_switch_on_live_dx12_surfaces() {
         } else {
             TitleBar::Tabs
         };
-        for (index, (kind, maximized)) in [
-            (Effect::Off, true),
-            (Effect::Transparent, true),
-            (Effect::Transparent, false),
-            (Effect::Acrylic, false),
-            (Effect::Acrylic, true),
-            (Effect::Acrylic, true),
-            (Effect::Mica, true),
-            (Effect::Glass, true),
-            (Effect::Glass, false),
-            (Effect::Glass, true),
-            (Effect::Off, true),
-            (Effect::Mica, true),
-            (Effect::MicaAlt, true),
-            (Effect::Mica, true),
-            (Effect::Mica, false),
-            (Effect::MicaAlt, false),
-            (Effect::Off, false),
+        for (index, (kind, maximized, intensity)) in [
+            (Effect::Off, true, 45),
+            (Effect::Transparent, true, 50),
+            (Effect::Transparent, false, 55),
+            (Effect::Acrylic, false, 60),
+            (Effect::Acrylic, true, 65),
+            (Effect::Acrylic, true, 70),
+            (Effect::Mica, true, 75),
+            (Effect::Glass, true, 80),
+            (Effect::Glass, false, 85),
+            (Effect::Glass, true, 90),
+            (Effect::Off, true, 95),
+            (Effect::Mica, true, 100),
+            (Effect::Mica, true, 100),
+            (Effect::MicaAlt, true, 100),
+            (Effect::MicaAlt, true, 0),
+            (Effect::MicaAlt, true, 100),
+            (Effect::Mica, true, 100),
+            (Effect::Mica, false, 100),
+            (Effect::MicaAlt, false, 100),
+            (Effect::MicaAlt, false, 100),
+            (Effect::Off, false, 100),
         ]
         .into_iter()
         .enumerate()
@@ -173,10 +161,39 @@ fn window_effects_switch_on_live_dx12_surfaces() {
             // cannot pass using the last successful presentation.
             let width = 320 + index as u32;
             painter.on_window_resized(id, width.try_into().unwrap(), 240_u32.try_into().unwrap());
-            let requested = WindowEffects {
-                kind,
-                intensity: (45 + index as u8 * 5).min(100),
-            };
+            let requested = WindowEffects { kind, intensity };
+            let enabled = kind != Effect::Off && intensity > 0;
+            if supports_alpha && current(&ctx) == requested && kind == Effect::Mica && maximized {
+                // Simulate Windows losing the current material and frame policy
+                // on this test window while the selected settings stay the same.
+                let before = super::state(&ctx, id).composition();
+                native::apply(hwnd, title_bar, before, Default::default(), false).unwrap();
+                assert_eq!(native::current_backdrop(hwnd).unwrap(), DWMSBT_AUTO);
+                if viewer {
+                    poll_system_settings(&ctx);
+                } else {
+                    recheck_system(&ctx);
+                }
+            }
+            if supports_alpha && current(&ctx) == requested && kind == Effect::MicaAlt {
+                // Model a failed application after rollback. A later check
+                // must restore the material without a new selection.
+                let mut failed = super::state(&ctx, id);
+                native::apply(
+                    hwnd,
+                    title_bar,
+                    failed.composition(),
+                    Default::default(),
+                    false,
+                )
+                .unwrap();
+                failed.issue = Some(Unavailable::Material);
+                failed.retry_after = Some(Instant::now());
+                ctx.data_mut(|data| data.insert_temp(id.0, failed));
+                assert_eq!(current(&ctx).kind, Effect::Off);
+                assert_eq!(native::current_backdrop(hwnd).unwrap(), DWMSBT_AUTO);
+                poll_system_settings(&ctx);
+            }
             let mut input = egui::RawInput::default();
             input.viewports.get_mut(&id).unwrap().maximized = Some(window.is_maximized());
             let output = ctx.run_ui(input, |ui| {
@@ -187,12 +204,12 @@ fn window_effects_switch_on_live_dx12_surfaces() {
                     Some(&state.root_alpha),
                     title_bar,
                 );
-                let unavailable = !supports_alpha && kind != Effect::Off;
+                let unavailable = !supports_alpha && enabled;
                 assert_eq!(
                     issue(&ctx, kind),
                     unavailable.then_some(Unavailable::Renderer)
                 );
-                assert_eq!(active, supports_alpha && kind != Effect::Off);
+                assert_eq!(active, supports_alpha && enabled);
                 if active {
                     assert_eq!(current(&ctx), requested);
                 }
@@ -216,20 +233,58 @@ fn window_effects_switch_on_live_dx12_surfaces() {
                 egui_wgpu::winit::last_root_present_size(),
                 Some([width, 240])
             );
-            let expected = match kind {
-                Effect::Acrylic if supports_alpha => DWMSBT_TRANSIENTWINDOW,
-                Effect::Mica if supports_alpha => DWMSBT_MAINWINDOW,
-                Effect::MicaAlt if supports_alpha => DWMSBT_TABBEDWINDOW,
+            let expected = match (kind, supports_alpha && enabled) {
+                (Effect::Acrylic, true) => DWMSBT_TRANSIENTWINDOW,
+                (Effect::Mica, true) => DWMSBT_MAINWINDOW,
+                (Effect::MicaAlt, true) => DWMSBT_TABBEDWINDOW,
                 _ => DWMSBT_AUTO,
             };
-            assert_eq!(backdrop(hwnd), expected);
+            assert_eq!(native::current_backdrop(hwnd).unwrap(), expected);
             assert_eq!(
                 native_frame_enabled(hwnd),
-                viewer || !maximized || !supports_alpha || kind == Effect::Off,
+                viewer || !maximized || !supports_alpha || !enabled,
                 "{kind:?}, maximized={maximized}, viewer={viewer}, swapchain={swapchain:?}"
             );
             assert_eq!(unsafe { GetWindowLongW(hwnd, GWL_STYLE) }, style);
         }
+        if viewer {
+            check_texture_updates_without_surface(&ctx, &mut painter, &window);
+        }
     }
     resize::check_resize(&events);
+}
+
+fn check_texture_updates_without_surface(
+    ctx: &egui::Context,
+    painter: &mut egui_wgpu::winit::Painter,
+    window: &Arc<Window>,
+) {
+    // A missing drawable must not lose atlas edits or leak discarded previews.
+    let renderer = painter.render_state().unwrap().renderer;
+    let root = egui::ViewportId::ROOT;
+    painter.gc_viewports(&Default::default());
+    let mut image = ctx.load_texture(
+        "preview",
+        egui::ColorImage::filled([8, 8], egui::Color32::BLUE),
+        Default::default(),
+    );
+    let id = image.id();
+    let paint = |painter: &mut egui_wgpu::winit::Painter| {
+        let delta = ctx.tex_manager().write().take_delta();
+        painter.paint_and_update_textures(root, 1., [0.; 4], &[], &delta, vec![], window);
+    };
+    paint(painter);
+    assert!(renderer.read().texture(&id).is_some());
+    pollster::block_on(painter.set_window(root, Some(window.clone()))).unwrap();
+    image.set_partial(
+        [2, 2],
+        egui::ColorImage::filled([1, 1], egui::Color32::RED),
+        Default::default(),
+    );
+    paint(painter);
+    assert!(renderer.read().texture(&id).is_some());
+    painter.gc_viewports(&Default::default());
+    drop(image);
+    paint(painter);
+    assert!(renderer.read().texture(&id).is_none());
 }

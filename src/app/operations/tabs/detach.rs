@@ -32,7 +32,7 @@ pub(crate) fn transfer_pending(ctx: &egui::Context) -> bool {
 
 pub(crate) fn render_transfer_progress(ctx: &egui::Context) {
     if transfer_pending(ctx) {
-        egui::Modal::new(pending_id()).show(ctx, |ui| {
+        crate::ui::theme::effects::modal(ctx, pending_id()).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(rust_i18n::t!("tabs.detaching"));

@@ -5,10 +5,10 @@ use std::mem::size_of;
 use windows::core::Result;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dwm::{
-    DwmExtendFrameIntoClientArea, DwmIsCompositionEnabled, DwmSetWindowAttribute, DWMNCRP_DISABLED,
-    DWMNCRP_USEWINDOWSTYLE, DWMSBT_AUTO, DWMSBT_MAINWINDOW, DWMSBT_TABBEDWINDOW,
-    DWMSBT_TRANSIENTWINDOW, DWMWA_NCRENDERING_POLICY, DWMWA_SYSTEMBACKDROP_TYPE,
-    DWM_SYSTEMBACKDROP_TYPE,
+    DwmExtendFrameIntoClientArea, DwmGetWindowAttribute, DwmIsCompositionEnabled,
+    DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMNCRP_USEWINDOWSTYLE, DWMSBT_AUTO,
+    DWMSBT_MAINWINDOW, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW, DWMWA_NCRENDERING_POLICY,
+    DWMWA_SYSTEMBACKDROP_TYPE, DWM_SYSTEMBACKDROP_TYPE,
 };
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::Controls::MARGINS;
@@ -47,6 +47,26 @@ fn backdrop(kind: Effect) -> Option<DWM_SYSTEMBACKDROP_TYPE> {
         Effect::Acrylic => Some(DWMSBT_TRANSIENTWINDOW),
         Effect::Off | Effect::Transparent | Effect::Glass => None,
     }
+}
+
+pub(crate) fn current_backdrop(hwnd: HWND) -> Result<DWM_SYSTEMBACKDROP_TYPE> {
+    let mut value = DWM_SYSTEMBACKDROP_TYPE::default();
+    // SAFETY: DWM writes one correctly sized backdrop type during the call.
+    unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            std::ptr::from_mut(&mut value).cast(),
+            std::mem::size_of_val(&value) as u32,
+        )?;
+    }
+    Ok(value)
+}
+
+/// Standalone viewers have no main-window subclass to forward DWM notifications.
+pub(crate) fn backdrop_lost(hwnd: HWND, kind: Effect) -> bool {
+    backdrop(kind)
+        .is_some_and(|expected| current_backdrop(hwnd).is_ok_and(|actual| actual != expected))
 }
 
 fn set_backdrop(hwnd: HWND, material: DWM_SYSTEMBACKDROP_TYPE) -> Result<()> {
@@ -101,11 +121,17 @@ pub(crate) struct Composition {
     pub hide_caption: bool,
 }
 
-fn update(hwnd: HWND, title_bar: TitleBar, previous: Composition, next: Composition) -> Result<()> {
-    if previous.hide_caption != next.hide_caption {
+fn update(
+    hwnd: HWND,
+    title_bar: TitleBar,
+    previous: Composition,
+    next: Composition,
+    refresh: bool,
+) -> Result<()> {
+    if previous.hide_caption != next.hide_caption || (refresh && next.hide_caption) {
         set_caption_hidden(hwnd, next.hide_caption)?;
     }
-    if previous.kind == next.kind && previous.dark == next.dark {
+    if !refresh && previous.kind == next.kind && previous.dark == next.dark {
         return Ok(());
     }
     let Some(material) = backdrop(next.kind) else {
@@ -148,6 +174,7 @@ pub(crate) fn apply_popup(hwnd: HWND, kind: Effect, dark: bool) -> Result<()> {
                 dark,
                 hide_caption: false,
             },
+            false,
         ),
     }
 }
@@ -158,8 +185,9 @@ pub(crate) fn apply(
     title_bar: TitleBar,
     previous: Composition,
     next: Composition,
+    refresh: bool,
 ) -> Result<()> {
-    let result = update(hwnd, title_bar, previous, next);
+    let result = update(hwnd, title_bar, previous, next, refresh);
     if result.is_err() {
         if backdrop(previous.kind).is_some() || backdrop(next.kind).is_some() {
             reset_backdrop(hwnd, title_bar);

@@ -1,4 +1,5 @@
-use crate::app::navigation_state::ThemeMode;
+mod system_appearance;
+
 use crate::app::operations::preferences::PREFERENCES_FLUSH_INTERVAL;
 use crate::app::ImageViewerApp;
 use crate::infrastructure::windows::window_subclass::{
@@ -16,7 +17,6 @@ const CLIPBOARD_CLEANUP_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 const DRIVE_BITMASK_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 const DRIVE_INFO_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 const BACKGROUND_MEMORY_MONITOR_INTERVAL: Duration = Duration::from_secs(2);
-const SYSTEM_THEME_POLL_INTERVAL: Duration = Duration::from_secs(30);
 
 fn should_run_hidden_updates(viewport_visible: bool, minimized: bool) -> bool {
     !viewport_visible || minimized
@@ -100,11 +100,6 @@ fn next_background_repaint(inputs: RepaintDeadlineInputs) -> Option<Duration> {
     deadline
 }
 
-fn changed_system_theme(current_dark: bool, apps_use_light_theme: Option<bool>) -> Option<bool> {
-    let dark = !apps_use_light_theme?;
-    (dark != current_dark).then_some(dark)
-}
-
 impl ImageViewerApp {
     fn request_next_background_repaint(&self, ctx: &egui::Context) {
         let local_scope = crate::app::drive_state::DriveInfoRefreshScope::Local;
@@ -133,41 +128,11 @@ impl ImageViewerApp {
             drive_info_refresh_elapsed,
             drive_health_wakeup_in: self.drive_health_next_wakeup_in(std::time::Instant::now()),
             background_memory_monitor_active: self.background_memory_trim_active,
-            // WM_SETTINGCHANGE wakes the app for theme changes; the fallback
-            // poll waits for focus like the other periodic checks.
-            system_theme_poll_remaining: (self.was_focused && self.theme_mode == ThemeMode::System)
-                .then(|| {
-                    SYSTEM_THEME_POLL_INTERVAL.saturating_sub(self.last_system_theme_poll.elapsed())
-                }),
+            system_theme_poll_remaining: self.appearance_poll_remaining(),
             idle_trim_wakeup_in: self.idle_trim_wakeup_in(),
         });
         if let Some(deadline) = deadline {
             ctx.request_repaint_after(deadline);
-        }
-    }
-
-    /// Keeps `ThemeMode::System` in sync with the Windows app mode.
-    fn poll_system_theme(&mut self, ctx: &egui::Context) {
-        let notified = crate::infrastructure::windows::device_change::take_system_theme_change();
-        if notified && self.window_effects.kind != crate::domain::window_effects::Effect::Off {
-            crate::ui::theme::effects::recheck_system(ctx);
-            ctx.request_repaint();
-        }
-        if self.theme_mode != ThemeMode::System
-            || (!notified
-                && (!self.was_focused
-                    || self.last_system_theme_poll.elapsed() < SYSTEM_THEME_POLL_INTERVAL))
-        {
-            return;
-        }
-        self.last_system_theme_poll = std::time::Instant::now();
-        if let Some(dark) = changed_system_theme(
-            self.system_theme_dark,
-            crate::infrastructure::windows::app_theme::read_windows_apps_use_light_theme(),
-        ) {
-            self.system_theme_dark = dark;
-            crate::ui::theme::apply_system_theme_visuals(ctx, dark);
-            ctx.request_repaint();
         }
     }
 
@@ -183,7 +148,6 @@ impl ImageViewerApp {
 
         self.poll_recycle_bin_notifications(ctx);
         self.poll_association_changes();
-        self.poll_system_theme(ctx);
 
         // Cleanup scan results (worker → UI channel); runs in both branches.
         self.poll_cleanup_updates();
@@ -301,6 +265,11 @@ impl eframe::App for ImageViewerApp {
         app::lifecycle::handle_startup_sequence(self, ctx, startup_fonts_ready);
         app::release_startup_cloak_when_painted(self, ctx);
         app::lifecycle::track_window_state(self, ctx);
+        // Process notifications before sync_root paints this frame. Fixed
+        // palettes still depend on Windows transparency and high contrast.
+        if !is_in_size_move() {
+            self.poll_system_appearance(ctx);
+        }
         crate::ui::repaint_diagnostics::record_idle_logic(self, ctx);
         self.auto_disable_diagnostic_mode_if_needed();
         // Transfers must complete even when the source is occluded/minimized
@@ -958,13 +927,12 @@ impl eframe::App for ImageViewerApp {
             self.reset_external_drop_state();
         }
 
-        let video_overlay_rects = crate::ui::video_overlay::current_rects(ctx);
         #[cfg(feature = "online-updates")]
         crate::ui::components::update_settings::dialog(ctx, self);
         if let Some(preview) = self.media_preview.as_mut() {
+            let video_overlay_rects = crate::ui::video_overlay::current_rects(ctx);
             preview.set_overlay_rects(&video_overlay_rects, ctx.pixels_per_point());
         }
-        crate::ui::video_overlay::finish_frame(ctx);
         crate::ui::tab_drag_preview::finish_frame(ctx);
 
         if let Some(command) = palette_command {
@@ -1183,15 +1151,6 @@ mod tests {
             next_background_repaint(inputs),
             Some(Duration::from_secs(30))
         );
-    }
-
-    #[test]
-    fn failed_system_theme_read_preserves_current_theme() {
-        assert_eq!(changed_system_theme(true, None), None);
-        assert_eq!(changed_system_theme(false, Some(true)), None);
-        assert_eq!(changed_system_theme(true, Some(false)), None);
-        assert_eq!(changed_system_theme(false, Some(false)), Some(true));
-        assert_eq!(changed_system_theme(true, Some(true)), Some(false));
     }
 
     #[test]

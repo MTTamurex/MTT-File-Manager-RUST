@@ -18,7 +18,7 @@ pub(super) fn show(
     let mut created = false;
     let response = egui::Modal::new(host.with("create_item"))
         .frame(
-            egui::Frame::window(&ctx.global_style())
+            crate::ui::theme::effects::window_frame(ctx)
                 .inner_margin(24.0)
                 .corner_radius(12.0),
         )

@@ -106,6 +106,7 @@ pub(super) fn dialog(ui: &mut Ui, ctx: &mut ListViewContext) {
 fn picker_window(ctx: &egui::Context, id: egui::Id) -> egui::Window<'static> {
     let center = ctx.viewport_rect().center();
     let window = egui::Window::new(t!("column_headers.choose_columns").to_string())
+        .frame(crate::ui::theme::effects::window_frame(ctx))
         .id(id)
         .collapsible(false)
         .pivot(egui::Align2::CENTER_CENTER)

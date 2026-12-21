@@ -1233,6 +1233,11 @@ impl ImageViewerApp {
             if info.backend == eframe::wgpu::Backend::Vulkan {
                 crate::gpu_backend::make_root_window_opaque(cc, "Vulkan");
             }
+            if info.backend == eframe::wgpu::Backend::Dx12 && !render_state.root_alpha.supported() {
+                // An HWND swapchain or disabled transparent backbuffer also
+                // makes the floating preview's shadow padding opaque.
+                crate::ui::tab_drag_preview::clip_to_tab_shape();
+            }
         } else {
             app.active_gpu_backend = "glow".to_string();
             if let Some(gl) = &cc.gl {

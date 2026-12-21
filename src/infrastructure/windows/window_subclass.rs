@@ -18,6 +18,7 @@
 //! - During minimize, client area is 0x0 which corrupts egui layout calculations
 
 mod background;
+mod edge_hover;
 mod hit_test;
 mod present_invalidation;
 pub use present_invalidation::set_cross_adapter_presentation;
@@ -39,6 +40,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 pub use background::{is_backgrounded, mark_hidden_to_tray};
+pub(crate) use edge_hover::{track_resize_edges, ResizeEdgeHover};
 #[cfg(test)]
 pub(crate) use hit_test::is_caption_drag_region_active;
 pub use hit_test::{
@@ -276,6 +278,7 @@ pub fn install_borderless_subclass(hwnd: HWND) -> bool {
 ///
 /// Call this on window close to clean up.
 pub fn remove_borderless_subclass(hwnd: HWND) {
+    track_resize_edges(false);
     IS_IN_SIZE_MOVE.store(false, Ordering::SeqCst);
     SIZE_MOVE_STARTED.store(false, Ordering::SeqCst);
     redraw_suppression::reset_for_remove(hwnd);
@@ -307,6 +310,7 @@ extern "system" fn borderless_subclass_proc(
     _dw_ref_data: usize,
 ) -> LRESULT {
     if msg == WM_NCDESTROY {
+        track_resize_edges(false);
         crate::infrastructure::windows::recycle_bin::unregister_change_notifications();
         super::association_changes::unregister();
         super::system_tray::coordinator::shutdown(hwnd);
@@ -323,6 +327,7 @@ extern "system" fn borderless_subclass_proc(
     }
 
     present_invalidation::observe(hwnd, msg);
+    edge_hover::observe(hwnd, msg, wparam, lparam);
 
     if matches!(
         msg,

@@ -1,7 +1,7 @@
 //! Icon pack chosen in the file manager, applied to a viewer process so its
 //! toolbar icons follow the same pack, line weight and pack areas.
 
-use super::{read_prefs_readonly, theme_poll_remaining, THEME_POLL_INTERVAL};
+use super::{poll_prefs, theme_poll_remaining, THEME_POLL_INTERVAL};
 use crate::domain::icon_area::IconAreas;
 use crate::domain::icon_pack::{IconPack, IconStyle, IconWeight};
 use eframe::egui;
@@ -9,13 +9,13 @@ use std::time::Instant;
 
 const POLL_ID: &str = "saved_icon_style_poll";
 
-fn saved_icon_style() -> (IconStyle, IconAreas) {
-    let [pack, weight, areas] = read_prefs_readonly([
+fn saved_icon_style() -> Option<(IconStyle, IconAreas)> {
+    let [pack, weight, areas] = poll_prefs([
         IconPack::PREFERENCE_KEY,
         IconWeight::PREFERENCE_KEY,
         IconAreas::PREFERENCE_KEY,
-    ]);
-    parse(pack.as_deref(), weight.as_deref(), areas.as_deref())
+    ])?;
+    Some(parse(pack.as_deref(), weight.as_deref(), areas.as_deref()))
 }
 
 /// Missing preferences fall back to the same defaults as the file manager.
@@ -38,7 +38,7 @@ fn apply(ctx: &egui::Context, (style, areas): (IconStyle, IconAreas)) {
 
 /// Applies the saved icon pack once, before the first frame is drawn.
 pub fn apply_saved_icon_style(ctx: &egui::Context) {
-    apply(ctx, saved_icon_style());
+    apply(ctx, saved_icon_style().unwrap_or_default());
     ctx.data_mut(|data| data.insert_temp(egui::Id::new(POLL_ID), Instant::now()));
 }
 
@@ -51,7 +51,9 @@ pub fn poll_saved_icon_style(ctx: &egui::Context) {
     let last_poll = match last_poll {
         Some(last) if now.duration_since(last) < THEME_POLL_INTERVAL => last,
         _ => {
-            apply(ctx, saved_icon_style());
+            if let Some(saved) = saved_icon_style() {
+                apply(ctx, saved);
+            }
             ctx.data_mut(|data| data.insert_temp(id, now));
             now
         }

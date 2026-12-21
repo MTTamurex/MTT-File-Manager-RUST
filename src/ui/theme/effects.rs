@@ -3,6 +3,7 @@
 use crate::domain::window_effects::{Effect, WindowEffects};
 use crate::infrastructure::windows::window_effects as native;
 use eframe::{egui, egui_wgpu::winit::RootAlpha};
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
 
 #[cfg(test)]
@@ -13,16 +14,25 @@ mod popup;
 mod tests;
 pub(crate) use native::TitleBar;
 pub(crate) use paint::{
-    bar, base, content, navigation_bar, overlay, paint_glass, surface, tab_strip,
+    bar, base, content, modal, navigation_bar, overlay, paint_glass, surface, tab_strip,
+    window_frame,
 };
 pub(super) use popup::PopupEffects;
-pub(crate) use popup::{popup_frame, PopupBackground};
+pub(crate) use popup::{popup_frame, visit_popup_frames, PopupBackground};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Unavailable {
     Renderer,
     WindowsSettings,
     Material,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Recheck {
+    #[default]
+    None,
+    Settings,
+    Composition,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -32,12 +42,13 @@ struct Applied {
     maximized_tabs: bool,
     requested: WindowEffects,
     issue: Option<Unavailable>,
-    recheck: bool,
+    retry_after: Option<Instant>,
+    recheck: Recheck,
 }
 
 impl Applied {
     fn effective(self) -> WindowEffects {
-        if self.issue.is_none() {
+        if self.requested.active() && self.issue.is_none() {
             self.requested
         } else {
             WindowEffects::default()
@@ -71,20 +82,39 @@ pub(crate) fn issue(ctx: &egui::Context, kind: Effect) -> Option<Unavailable> {
     applied.issue.filter(|_| applied.requested.kind == kind)
 }
 
+/// A Windows notification can invalidate native attributes on every window.
 pub(crate) fn recheck_system(ctx: &egui::Context) {
-    let mut root = state(ctx, egui::ViewportId::ROOT);
-    // Polling a viewer must not retry a rejected DWM material every second.
-    // Renderer support is checked on each paint; material changes retry on selection.
-    if root.requested.kind != Effect::Off
-        && matches!(root.issue, None | Some(Unavailable::WindowsSettings))
-    {
-        root.recheck = true;
-        ctx.data_mut(|data| data.insert_temp(egui::ViewportId::ROOT.0, root));
+    request_recheck(ctx, Recheck::Composition);
+}
+
+pub(crate) fn poll_system_settings(ctx: &egui::Context) {
+    request_recheck(ctx, Recheck::Settings);
+}
+
+fn request_recheck(ctx: &egui::Context, reason: Recheck) {
+    let now = Instant::now();
+    let viewports = ctx.input(|input| input.raw.viewports.keys().copied().collect::<Vec<_>>());
+    for id in viewports {
+        let mut applied = state(ctx, id);
+        if !applied.requested.active() || applied.issue == Some(Unavailable::Renderer) {
+            continue;
+        }
+        // A notification takes priority over polling and can end a retry delay.
+        if reason == Recheck::Settings
+            && (applied.recheck != Recheck::None
+                || applied.retry_after.is_some_and(|deadline| now < deadline))
+        {
+            continue;
+        }
+        applied.recheck = reason;
+        ctx.data_mut(|data| data.insert_temp(id.0, applied));
+        if id != egui::ViewportId::ROOT {
+            ctx.request_repaint_of(id);
+        }
     }
 }
 
-/// Called before painting. A change in strength only affects the fills;
-/// switching between two active materials keeps the same GPU surface.
+/// Only crossing the opaque/translucent boundary changes the GPU surface.
 pub(crate) fn sync_root(
     ctx: &egui::Context,
     hwnd: Option<HWND>,
@@ -95,16 +125,14 @@ pub(crate) fn sync_root(
     let supported = hwnd.is_some() && alpha.is_some_and(RootAlpha::supported);
     let updated = sync(ctx, hwnd, requested, supported, title_bar);
     let active = current(ctx).kind != Effect::Off;
+    // The painter can return to opaque mode independently of the HWND and
+    // its DWM attributes. Keep it in sync without reapplying the material.
+    if let Some(alpha) = alpha {
+        alpha.request(active);
+    }
     if updated {
-        if let Some(alpha) = alpha {
-            alpha.request(active);
-        }
         eframe::egui_wgpu::winit::invalidate_presented_frames();
-        // Deferred Properties windows can be idle when the parent changes.
-        let viewports = ctx.input(|input| input.raw.viewports.keys().copied().collect::<Vec<_>>());
-        for viewport in viewports {
-            ctx.request_repaint_of(viewport);
-        }
+        super::repaint_viewports(ctx);
     }
     active
 }
@@ -112,7 +140,13 @@ pub(crate) fn sync_root(
 /// Only Properties opts into the root's effect. Floating tabs have their own
 /// transparent padding, and must never acquire a backdrop.
 pub(crate) fn sync_properties(ctx: &egui::Context, hwnd: HWND) {
-    if ctx.viewport_id() == egui::ViewportId::ROOT {
+    let id = ctx.viewport_id();
+    if id == egui::ViewportId::ROOT {
+        return;
+    }
+    // Each Properties window has a new id. egui keeps temporary data until exit.
+    if ctx.input(|input| input.viewport().close_requested()) {
+        ctx.data_mut(|data| data.remove::<Applied>(id.0));
         return;
     }
     sync(ctx, Some(hwnd), root(ctx), true, TitleBar::Native);
@@ -127,7 +161,7 @@ fn sync(
 ) -> bool {
     let id = ctx.viewport_id();
     let previous = state(ctx, id);
-    if requested.kind == Effect::Off && previous.requested.kind == Effect::Off {
+    if !requested.active() && !previous.requested.active() {
         return false;
     }
     let dark = ctx.global_style().visuals.dark_mode;
@@ -139,8 +173,9 @@ fn sync(
         && dark == previous.dark
         && maximized_tabs == previous.maximized_tabs
         && requested.kind == previous.requested.kind
+        && requested.active() == previous.requested.active()
         && (previous.issue != Some(Unavailable::Renderer)) == supported;
-    if same_material && !previous.recheck {
+    if same_material && previous.recheck == Recheck::None {
         if requested == previous.requested {
             return false;
         }
@@ -156,7 +191,7 @@ fn sync(
         return true;
     }
 
-    let issue = if requested.kind == Effect::Off {
+    let issue = if !requested.active() {
         None
     } else if !supported {
         Some(Unavailable::Renderer)
@@ -171,7 +206,15 @@ fn sync(
         maximized_tabs,
         requested,
         issue,
-        recheck: false,
+        retry_after: None,
+        recheck: Recheck::None,
+    };
+    let refresh = match (previous.recheck, hwnd) {
+        (Recheck::Composition, _) => true,
+        (Recheck::Settings, Some(hwnd)) if same_material && previous.issue.is_none() => {
+            native::backdrop_lost(hwnd, applied.effective().kind)
+        }
+        _ => false,
     };
     if let Some(hwnd) = hwnd {
         let before = if same_window {
@@ -179,16 +222,22 @@ fn sync(
         } else {
             native::Composition::default()
         };
-        if let Err(err) = native::apply(hwnd, title_bar, before, applied.composition()) {
-            log::warn!(
-                "[WINDOW] {:?} composition unavailable: {err}",
-                requested.kind
-            );
+        if let Err(err) = native::apply(hwnd, title_bar, before, applied.composition(), refresh) {
+            if !same_material || previous.issue != Some(Unavailable::Material) {
+                log::warn!(
+                    "[WINDOW] {:?} composition unavailable: {err}",
+                    requested.kind
+                );
+            }
             applied.issue = Some(Unavailable::Material);
+            // Viewers poll once per second. Avoid repeatedly applying an
+            // unsupported material while still recovering from DWM restarts.
+            applied.retry_after = Some(Instant::now() + Duration::from_secs(30));
         }
     }
     ctx.data_mut(|data| data.insert_temp(id.0, applied));
-    applied.effective() != previous.effective()
+    refresh
+        || applied.effective() != previous.effective()
         || applied.issue != previous.issue
         || dark != previous.dark
         || !same_window

@@ -16,7 +16,9 @@
 
 use crate::app::navigation_state::ThemeMode;
 use crate::domain::window_effects::WindowEffects;
+use crate::ui::interface_scale;
 use eframe::egui;
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -46,34 +48,36 @@ fn state_db_path() -> Option<PathBuf> {
 /// pragmas, prepared-statement cache) which on cold start can cost tens of
 /// MB of resident memory in each viewer process.
 fn read_pref_readonly(key: &str) -> Option<String> {
-    let [value] = read_prefs_readonly([key]);
+    let [value] = query_prefs(&open_prefs_readonly()?, [key]).ok()?;
     value
 }
 
-/// Reads several preferences through one read-only connection; a missing key
-/// (or database) yields `None` in its slot.
-fn read_prefs_readonly<const N: usize>(keys: [&str; N]) -> [Option<String>; N] {
+fn open_prefs_readonly() -> Option<Connection> {
+    Connection::open_with_flags(
+        state_db_path()?,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()
+}
+
+/// A missing key uses its default. An unreadable database leaves the current
+/// settings in place until the next poll, without waiting on a writer.
+fn poll_prefs<const N: usize>(keys: [&str; N]) -> Option<[Option<String>; N]> {
+    let conn = open_prefs_readonly()?;
+    conn.busy_timeout(Duration::ZERO).ok()?;
+    query_prefs(&conn, keys).ok()
+}
+
+fn query_prefs<const N: usize>(
+    conn: &Connection,
+    keys: [&str; N],
+) -> rusqlite::Result<[Option<String>; N]> {
+    let mut statement = conn.prepare("SELECT value FROM user_preferences WHERE key = ?")?;
     let mut values = std::array::from_fn(|_| None);
-    let Some(db_path) = state_db_path().filter(|path| path.exists()) else {
-        return values;
-    };
-    let Ok(conn) = rusqlite::Connection::open_with_flags(
-        &db_path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    ) else {
-        return values;
-    };
     for (slot, key) in values.iter_mut().zip(keys) {
-        *slot = conn
-            .query_row(
-                "SELECT value FROM user_preferences WHERE key = ?",
-                rusqlite::params![key],
-                |row| row.get(0),
-            )
-            .ok();
+        *slot = statement.query_row([key], |row| row.get(0)).optional()?;
     }
-    // Connection drops here, releasing any cached pages.
-    values
+    Ok(values)
 }
 
 /// Apply the saved UI language to `rust_i18n` for this viewer process.
@@ -84,8 +88,12 @@ pub fn apply_saved_locale() {
 }
 
 pub fn saved_theme_mode() -> ThemeMode {
-    read_pref_readonly("theme_mode")
-        .map(|s| ThemeMode::from_preference(&s))
+    parse_theme(read_pref_readonly("theme_mode").as_deref())
+}
+
+fn parse_theme(value: Option<&str>) -> ThemeMode {
+    value
+        .map(ThemeMode::from_preference)
         .unwrap_or(ThemeMode::Light)
 }
 
@@ -101,8 +109,8 @@ pub fn poll_saved_theme_change(ctx: &egui::Context, last_poll: &mut Instant) -> 
         return None;
     }
     *last_poll = now;
-    let saved = saved_theme_mode();
-    theme_change(ctx, saved)
+    let [saved] = poll_prefs(["theme_mode"])?;
+    theme_change(ctx, parse_theme(saved.as_deref()))
 }
 
 fn theme_change(ctx: &egui::Context, saved: ThemeMode) -> Option<ThemeMode> {
@@ -124,31 +132,42 @@ fn theme_poll_remaining(now: Instant, last_poll: Instant) -> Duration {
 
 /// Reuse the interface-scale poll for window effects, including in idle viewers.
 fn saved_appearance(ctx: &egui::Context) -> (Instant, f32, WindowEffects) {
+    poll_appearance(ctx, Instant::now(), || {
+        poll_prefs([interface_scale::PREFERENCE_KEY, WindowEffects::KEY])
+    })
+}
+
+fn poll_appearance(
+    ctx: &egui::Context,
+    now: Instant,
+    read: impl FnOnce() -> Option<[Option<String>; 2]>,
+) -> (Instant, f32, WindowEffects) {
     let id = egui::Id::new("saved_appearance_poll");
-    let now = Instant::now();
     let cached = ctx.data(|data| data.get_temp::<(Instant, f32, WindowEffects)>(id));
     if let Some(values) =
         cached.filter(|(last, ..)| now.duration_since(*last) < THEME_POLL_INTERVAL)
     {
         return values;
     }
-    let [scale, effects] = read_prefs_readonly([
-        crate::ui::interface_scale::PREFERENCE_KEY,
-        WindowEffects::KEY,
-    ]);
-    let values = (
-        now,
-        crate::ui::interface_scale::from_preference(scale.as_deref()),
-        WindowEffects::from_preference(effects.as_deref()),
-    );
+    let values = match read() {
+        Some([scale, effects]) => (
+            now,
+            interface_scale::from_preference(scale.as_deref()),
+            WindowEffects::from_preference(effects.as_deref()),
+        ),
+        None => match cached {
+            Some((_, scale, effects)) => (now, scale, effects),
+            None => (now, interface_scale::DEFAULT, WindowEffects::default()),
+        },
+    };
     ctx.data_mut(|data| data.insert_temp(id, values));
-    crate::ui::theme::effects::recheck_system(ctx);
+    crate::ui::theme::effects::poll_system_settings(ctx);
     values
 }
 
 fn poll_saved_interface_scale(ctx: &egui::Context) {
     let (last_poll, scale, _) = saved_appearance(ctx);
-    crate::ui::interface_scale::apply(ctx, scale);
+    interface_scale::apply(ctx, scale);
     schedule_saved_theme_poll(ctx, last_poll);
 }
 
@@ -247,6 +266,39 @@ pub fn poll_viewer_fonts(ctx: &egui::Context) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn appearance_poll_keeps_last_values_on_read_error_and_accepts_missing_keys() {
+        let ctx = egui::Context::default();
+        let conn = Connection::open_in_memory().unwrap();
+        let keys = [interface_scale::PREFERENCE_KEY, WindowEffects::KEY];
+        let effect = WindowEffects {
+            kind: crate::domain::window_effects::Effect::MicaAlt,
+            intensity: 87,
+        };
+        let start = Instant::now();
+        let initial = poll_appearance(&ctx, start, || {
+            Some([Some("1.5".into()), Some(effect.preference().1)])
+        });
+        assert_eq!(initial, (start, 1.5, effect));
+
+        let retry = start + THEME_POLL_INTERVAL;
+        let failed = poll_appearance(&ctx, retry, || query_prefs(&conn, keys).ok());
+        assert_eq!(failed, (retry, 1.5, effect));
+        assert_eq!(poll_appearance(&ctx, retry, || unreachable!()), failed);
+
+        conn.execute_batch("CREATE TABLE user_preferences (key TEXT PRIMARY KEY, value TEXT)")
+            .unwrap();
+        let recovered = retry + THEME_POLL_INTERVAL;
+        assert_eq!(
+            poll_appearance(&ctx, recovered, || query_prefs(&conn, keys).ok()),
+            (
+                recovered,
+                interface_scale::DEFAULT,
+                WindowEffects::default()
+            )
+        );
+    }
 
     #[test]
     fn viewers_detect_changes_between_every_pair_of_dark_palettes() {

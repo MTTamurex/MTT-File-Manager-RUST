@@ -8,10 +8,6 @@ use wgpu::util::DeviceExt as _;
 
 mod pipeline;
 
-/// MTT: reserve the last user id for solid coverage meshes that remove pixels
-/// from a premultiplied surface. Use `epaint::WHITE_UV` for every vertex.
-pub const DESTINATION_OUT: epaint::TextureId = epaint::TextureId::User(u64::MAX);
-
 // Only implements Send + Sync on wasm32 in order to allow storing wgpu resources on the type map.
 #[cfg(not(all(
     target_arch = "wasm32",
@@ -240,7 +236,7 @@ impl Default for RendererOptions {
 
 /// Renderer for a egui based GUI.
 pub struct Renderer {
-    pipelines: pipeline::Pipelines,
+    pipeline: wgpu::RenderPipeline,
 
     index_buffer: SlicedBuffer,
     vertex_buffer: SlicedBuffer,
@@ -354,8 +350,7 @@ impl Renderer {
             immediate_size: 0,
         });
 
-        let pipelines =
-            pipeline::Pipelines::new(device, pipeline_layout, output_color_format, options);
+        let pipeline = pipeline::create(device, &pipeline_layout, output_color_format, options);
 
         const VERTEX_BUFFER_START_CAPACITY: wgpu::BufferAddress =
             (std::mem::size_of::<Vertex>() * 1024) as _;
@@ -363,7 +358,7 @@ impl Renderer {
             (std::mem::size_of::<u32>() * 1024 * 3) as _;
 
         Self {
-            pipelines,
+            pipeline,
             vertex_buffer: SlicedBuffer {
                 buffer: create_vertex_buffer(device, VERTEX_BUFFER_START_CAPACITY),
                 slices: Vec::with_capacity(64),
@@ -429,7 +424,7 @@ impl Renderer {
                     0.0,
                     1.0,
                 );
-                render_pass.set_pipeline(&self.pipelines.normal);
+                render_pass.set_pipeline(&self.pipeline);
                 render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
                 needs_reset = false;
             }
@@ -463,16 +458,7 @@ impl Renderer {
                         .next()
                         .expect("You must call .update_buffers() before .render()");
 
-                    let mask = mesh.texture_id == DESTINATION_OUT;
-                    let texture = if mask {
-                        epaint::TextureId::default()
-                    } else {
-                        mesh.texture_id
-                    };
-                    if let Some(Texture { bind_group, .. }) = self.textures.get(&texture) {
-                        if mask {
-                            render_pass.set_pipeline(self.pipelines.destination_out());
-                        }
+                    if let Some(Texture { bind_group, .. }) = self.textures.get(&mesh.texture_id) {
                         render_pass.set_bind_group(1, bind_group, &[]);
                         render_pass.set_index_buffer(
                             self.index_buffer.buffer.slice(
@@ -487,9 +473,6 @@ impl Renderer {
                             ),
                         );
                         render_pass.draw_indexed(0..mesh.indices.len() as u32, 0, 0..1);
-                        if mask {
-                            render_pass.set_pipeline(&self.pipelines.normal);
-                        }
                     } else {
                         log::warn!("Missing texture: {:?}", mesh.texture_id);
                     }

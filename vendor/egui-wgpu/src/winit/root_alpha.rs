@@ -21,11 +21,13 @@ impl RootAlpha {
 
     /// Change composition on the next paint, without replacing the window.
     pub fn request(&self, enabled: bool) {
-        if self.supported() {
-            self.0.store(
-                if enabled { TRANSLUCENT } else { OPAQUE },
-                Ordering::Relaxed,
-            );
+        let target = if enabled { TRANSLUCENT } else { OPAQUE };
+        let current = self.0.load(Ordering::Relaxed);
+        if current != UNAVAILABLE && current != target {
+            // A concurrent loss of support takes precedence over a UI request.
+            let _ = self
+                .0
+                .compare_exchange(current, target, Ordering::Relaxed, Ordering::Relaxed);
         }
     }
 

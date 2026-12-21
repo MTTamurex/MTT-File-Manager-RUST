@@ -344,6 +344,7 @@ impl super::DedicatedImageViewerApp {
         let mut confirm = false;
         let mut cancel = false;
         egui::Window::new(t!("imageviewer.crop_confirm_title").to_string())
+            .frame(crate::ui::theme::effects::window_frame(ctx))
             .id(egui::Id::new("image_viewer_crop_confirmation"))
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)

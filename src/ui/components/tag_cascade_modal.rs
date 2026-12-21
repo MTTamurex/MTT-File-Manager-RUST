@@ -24,6 +24,7 @@ pub(super) fn show(ctx: &egui::Context, tag_name: &str, count: usize) -> Option<
 
     let mut answer = None;
     egui::Window::new(t!("tags.cascade_title"))
+        .frame(theme::effects::window_frame(ctx))
         .id(egui::Id::new("tag_cascade_confirm"))
         .collapsible(false)
         .resizable(false)

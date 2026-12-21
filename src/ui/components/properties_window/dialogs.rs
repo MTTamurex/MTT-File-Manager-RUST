@@ -11,7 +11,8 @@ pub fn show(ctx: &egui::Context, model: &mut WindowModel, intents: &mut Vec<Inte
         return;
     };
     let mut next = Some(dialog);
-    egui::Modal::new(egui::Id::new("properties_dialog")).show(ctx, |ui| {
+    let modal = crate::ui::theme::effects::modal(ctx, egui::Id::new("properties_dialog"));
+    modal.show(ctx, |ui| {
         ui.set_width(360.0);
         next = match dialog {
             Dialog::Advanced(choice) => advanced(ui, model, choice),

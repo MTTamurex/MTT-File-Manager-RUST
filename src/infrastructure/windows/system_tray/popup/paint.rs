@@ -165,15 +165,26 @@ pub(super) fn paint(dc: HDC, state: &State) {
         bottom: l.px(y + height),
     };
     let width = l.width;
-    fill(dc, rect(0, 0, width, l.height), c.background);
+    // Work-area clipping can leave a fractional logical pixel. Paint through
+    // the physical edges so the reused bitmap cannot expose a stale row.
+    let w = l.bounds.right - l.bounds.left;
+    let h = l.bounds.bottom - l.bounds.top;
+    let physical = |left, top, right, bottom| RECT {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    fill(dc, physical(0, 0, w, h), c.background);
     unsafe {
         SetBkMode(dc, TRANSPARENT);
     }
     // The system clips this surface to rounded corners; keep a subtle outline.
-    fill(dc, rect(0, 0, width, 1), c.border);
-    fill(dc, rect(0, l.height - 1, width, 1), c.border);
-    fill(dc, rect(0, 0, 1, l.height), c.border);
-    fill(dc, rect(width - 1, 0, 1, l.height), c.border);
+    let edge = l.px(1);
+    fill(dc, physical(0, 0, w, edge), c.border);
+    fill(dc, physical(0, h - edge, w, h), c.border);
+    fill(dc, physical(0, 0, edge, h), c.border);
+    fill(dc, physical(w - edge, 0, w, h), c.border);
     if let Some(app) = &r.app {
         bitmap(dc, app.0, rect(12, 12, 28, 28), r.icon_size);
     }

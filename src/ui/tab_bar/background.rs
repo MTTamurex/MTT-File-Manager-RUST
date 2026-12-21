@@ -62,14 +62,20 @@ impl TabBackgrounds {
         // the selected tab into that surface by clipping away its bottom edge.
         let fill = if drag_hovering {
             Color32::from_rgba_unmultiplied(60, 130, 220, 90)
-        } else if response.dragged() && !is_item_dragging && self.outline.is_some() {
-            // Lifted tabs can leave the window and need their own opaque backing.
+        } else if self.outline.is_some()
+            && !is_item_dragging
+            && (response.dragged_by(egui::PointerButton::Primary)
+                || response.drag_stopped_by(egui::PointerButton::Primary))
+        {
+            // The preview is still drawn above its neighbors on the release frame.
             self.active
         } else if selected {
             if let Some(color) = self.outline {
                 let mut edge = rect.shrink(1.0);
                 edge.max.y = rect.bottom() + 2.0;
-                ui.painter().with_clip_rect(rect).rect_stroke(
+                // Reordering translates shapes horizontally, but not their clip.
+                let clip = ui.clip_rect().with_max_y(rect.bottom());
+                ui.painter().with_clip_rect(clip).rect_stroke(
                     edge,
                     self.corners,
                     egui::Stroke::new(1.0, color),

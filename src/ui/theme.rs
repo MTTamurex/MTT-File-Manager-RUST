@@ -249,6 +249,16 @@ fn apply_resolved_theme_visuals(ctx: &egui::Context, mode: ThemeMode, dark: bool
     apply_scroll_style(ctx);
     apply_popup_style(ctx);
     crate::ui::fonts::apply_text_contrast(ctx);
+    repaint_viewports(ctx);
+}
+
+// Deferred windows can be idle even when a different palette is applied
+// within the same light/dark mode and the native material stays unchanged.
+fn repaint_viewports(ctx: &egui::Context) {
+    let viewports = ctx.input(|input| input.raw.viewports.keys().copied().collect::<Vec<_>>());
+    for viewport in viewports {
+        ctx.request_repaint_of(viewport);
+    }
 }
 
 /// Pins the theme preference and applies the dedicated-viewer visuals. Same
