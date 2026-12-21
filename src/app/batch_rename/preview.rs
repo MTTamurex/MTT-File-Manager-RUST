@@ -39,26 +39,33 @@ impl BatchRenameState {
         let mut rows = Vec::with_capacity(self.sources.len());
         let mut destinations = BTreeMap::<RenameDestinationKey, DestinationGroup>::new();
 
-        for (index, source) in self.sources.iter().enumerate() {
+        let mut generator = self.name_generator();
+        for source in &self.sources {
             let old_name = source
                 .file_name()
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
+            // Every row takes its place in the sequence, even one named by hand.
+            let generated = generator.next(source);
             let manual = self
                 .individual_names
                 .get(source)
                 .filter(|_| self.edit_individually);
-            let requested = manual
-                .cloned()
-                .unwrap_or_else(|| self.generated_name(source, index));
-            let empty = manual.map_or(self.name_template.is_empty(), String::is_empty);
+            // A name the method cannot edit keeps its current name.
+            let keep = manual.is_none() && generated.is_none();
+            let (requested, empty) = match (manual, generated) {
+                (Some(manual), _) => (manual.clone(), manual.is_empty()),
+                (None, Some(generated)) => (generated.name, generated.empty),
+                (None, None) => (old_name.clone(), false),
+            };
             let new_name = normalize(source, requested);
             let mut status = if empty {
                 PreviewStatus::Invalid(OrganizerConflictNameError::Empty)
-            } else if source
-                .file_name()
-                .is_some_and(|name| name == new_name.as_str())
+            } else if keep
+                || source
+                    .file_name()
+                    .is_some_and(|name| name == new_name.as_str())
             {
                 PreviewStatus::NoChanges
             } else {

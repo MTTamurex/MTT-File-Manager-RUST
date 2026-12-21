@@ -299,3 +299,52 @@ fn escape_in_a_name_field_leaves_the_field_before_closing_the_dialog() {
 fn a_focused_field_behind_the_dialog_does_not_delay_closing() {
     assert_eq!(escape_presses_with_field(false), [true, true]);
 }
+
+#[test]
+fn each_method_shows_its_fields_and_example() {
+    use crate::app::batch_rename::RenameMethod;
+
+    let ctx = settings_ui::context_with_icon_font();
+    let mut state = BatchRenameState::new(vec![
+        PathBuf::from(r"C:\folder\clip 03.04.2024.mp4"),
+        PathBuf::from(r"C:\folder\other.mp4"),
+    ]);
+    state.replace.find = "(".into();
+    state.replace.use_regex = true;
+    let cases = [
+        (
+            RenameMethod::Template,
+            t!("batch_rename.base_name"),
+            "clip 03.04.2024 (1).mp4",
+        ),
+        (
+            RenameMethod::Replace,
+            t!("batch_rename.regex_invalid"),
+            "clip 03.04.2024.mp4",
+        ),
+        (
+            RenameMethod::Renumber,
+            t!("batch_rename.numbering"),
+            "clip 01.04.2024.mp4",
+        ),
+        (
+            RenameMethod::Dates,
+            t!("batch_rename.date_order"),
+            "clip 2024-04-03.mp4",
+        ),
+    ];
+    for (method, field, example) in cases {
+        state.method = method;
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            parameters::render(ui, &mut state, true, |_, name| name);
+        });
+        let painted = |label: &str| {
+            output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, Shape::Text(text)
+                    if text.galley.text() == label.trim_end_matches(':'))
+            })
+        };
+        assert!(painted(&field), "{method:?} field {field}");
+        assert!(painted(example), "{method:?} example {example}");
+    }
+}

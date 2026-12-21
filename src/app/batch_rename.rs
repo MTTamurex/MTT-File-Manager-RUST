@@ -1,16 +1,23 @@
 //! Batch rename state and name-generation logic.
 
+mod dates;
 mod destination_checks;
+mod method;
 mod plan;
 mod preview;
+mod renumber;
+mod replace;
+pub use dates::DayMonthOrder;
 use destination_checks::DestinationChecks;
 pub(crate) use destination_checks::{check_before_rename, CheckStatus};
+pub use method::RenameMethod;
 pub(crate) use plan::{order_batch_renames, temporary_name, PlannedRename};
 pub(crate) use preview::PreviewStatus;
+pub use replace::ReplaceOptions;
 
 use rust_i18n::t;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -71,6 +78,11 @@ pub struct PreviewRow {
 pub struct BatchRenameState {
     /// Ordered list of files to rename (user may reorder via drag).
     pub sources: Vec<PathBuf>,
+    /// Sources that are folders, whose names have no extension.
+    pub folders: HashSet<PathBuf>,
+    pub method: RenameMethod,
+    pub replace: ReplaceOptions,
+    pub date_order: DayMonthOrder,
     /// Base name template (no extension).
     pub name_template: String,
     pub edit_individually: bool,
@@ -93,18 +105,34 @@ pub struct BatchRenameState {
 }
 
 impl BatchRenameState {
-    /// Creates a new state seeded with `sources`.
-    /// The name template defaults to the stem of the first file.
+    /// Creates a new state seeded with `sources`, none of them folders.
     pub fn new(sources: Vec<PathBuf>) -> Self {
+        Self::with_folders(sources, HashSet::new())
+    }
+
+    /// Creates a new state seeded with `sources`, of which `folders` are
+    /// folders. The name template defaults to the first item's name without
+    /// its extension; a folder's name has none.
+    pub fn with_folders(sources: Vec<PathBuf>, folders: HashSet<PathBuf>) -> Self {
         let name_template = sources
             .first()
-            .and_then(|p| p.file_stem())
+            .and_then(|path| {
+                if folders.contains(path) {
+                    path.file_name()
+                } else {
+                    path.file_stem()
+                }
+            })
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_string();
 
         Self {
             sources,
+            folders,
+            method: RenameMethod::Template,
+            replace: ReplaceOptions::default(),
+            date_order: DayMonthOrder::DayFirst,
             name_template,
             edit_individually: false,
             individual_names: HashMap::new(),
@@ -146,6 +174,7 @@ impl BatchRenameState {
                 return (Arc::clone(rows), *status);
             }
         }
+        self.replace.refresh();
         let mut checks = std::mem::take(&mut self.destination_checks);
         // A confirmation uses one fresh round. Refreshing a completed check
         // while still collecting other results would make that round unstable.
@@ -175,11 +204,16 @@ impl BatchRenameState {
         confirmed
     }
 
-    pub(crate) fn generated_name(&self, source: &Path, index: usize) -> String {
-        let number = u64::from(self.start)
-            .saturating_add((index as u64).saturating_mul(u64::from(self.step)));
+    /// The template method's name for the item at `position`.
+    fn template_name(&self, source: &Path, position: u64) -> String {
+        let number = self.sequence_value(position);
         let number = format!("{number:0>width$}", width = self.padding);
-        let ext = source.extension().and_then(|s| s.to_str()).unwrap_or("");
+        // A folder's name has no extension to keep.
+        let ext = if self.folders.contains(source) {
+            ""
+        } else {
+            source.extension().and_then(|s| s.to_str()).unwrap_or("")
+        };
         self.build_new_name(&self.name_template, &number, ext)
     }
 

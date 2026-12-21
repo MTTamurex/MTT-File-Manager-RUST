@@ -1,5 +1,9 @@
+mod dates;
+mod replace;
+mod template;
+
 use super::layout;
-use crate::app::batch_rename::{BatchRenameState, NumberPosition, NumberSeparator};
+use crate::app::batch_rename::{BatchRenameState, RenameMethod};
 use crate::ui::theme;
 use eframe::egui::{self, RichText};
 use rust_i18n::t;
@@ -28,72 +32,31 @@ pub(super) fn render(
                     let width = ui.available_width();
                     let mut changed = false;
                     heading(ui, &t!("batch_rename.naming_pattern"));
-                    let base_name = label(ui, &t!("batch_rename.base_name"));
-                    changed |= ui
-                        .add(
-                            egui::TextEdit::singleline(&mut state.name_template)
-                                .hint_text(t!("batch_rename.base_name_hint"))
-                                .margin(egui::vec2(10.0, 8.0))
-                                .desired_width(width),
-                        )
-                        .labelled_by(base_name.id)
-                        .changed();
-
-                    label(ui, &t!("batch_rename.position"));
+                    label(ui, &t!("batch_rename.method"));
                     changed |= choices(
                         ui,
-                        "batch_position",
-                        &mut state.position,
-                        [NumberPosition::Suffix, NumberPosition::Prefix],
-                        NumberPosition::display_name,
+                        "batch_method",
+                        &mut state.method,
+                        RenameMethod::ALL,
+                        RenameMethod::display_name,
                     );
-
-                    label(ui, &t!("batch_rename.separator"));
-                    changed |= choices(
-                        ui,
-                        "batch_separator",
-                        &mut state.separator,
-                        [
-                            NumberSeparator::Parentheses,
-                            NumberSeparator::Underscore,
-                            NumberSeparator::Dash,
-                            NumberSeparator::Space,
-                            NumberSeparator::None,
-                        ],
-                        NumberSeparator::display_name,
-                    );
-
-                    ui.add_space(10.0);
-                    let rule = ui.available_rect_before_wrap().x_range();
-                    let y = ui.cursor().top();
-                    ui.painter().hline(
-                        rule,
-                        y,
-                        egui::Stroke::new(1.0, theme::settings_colors(ui.ctx()).card_border),
-                    );
-                    ui.add_space(10.0);
-                    heading(ui, &t!("batch_rename.numbering"));
-                    changed |= number(
-                        ui,
-                        &t!("batch_rename.start"),
-                        egui::DragValue::new(&mut state.start).range(0..=99999),
-                    );
-                    changed |= number(
-                        ui,
-                        &t!("batch_rename.step"),
-                        egui::DragValue::new(&mut state.step).range(1..=9999),
-                    );
-                    changed |= number(
-                        ui,
-                        &t!("batch_rename.padding"),
-                        egui::DragValue::new(&mut state.padding)
-                            .range(0..=6)
-                            .suffix(t!("batch_rename.padding_suffix")),
-                    );
+                    changed |= match state.method {
+                        RenameMethod::Template => template::render(ui, state, width),
+                        RenameMethod::Replace => replace::render(ui, state, width),
+                        RenameMethod::Renumber => renumber(ui, state),
+                        RenameMethod::Dates => dates::render(ui, state),
+                    };
 
                     if let Some(source) = state.sources.first() {
                         ui.add_space(6.0);
-                        let example = normalize(source, state.generated_name(source, 0));
+                        let example = match state.name_generator().next(source) {
+                            Some(generated) => normalize(source, generated.name),
+                            None => source
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned(),
+                        };
                         let colors = theme::settings_colors(ui.ctx());
                         egui::Frame::new()
                             .fill(colors.content)
@@ -116,6 +79,68 @@ pub(super) fn render(
                 .inner
         })
         .inner
+}
+
+/// Replaces the first number in each name, using the shared numbering fields.
+fn renumber(ui: &mut egui::Ui, state: &mut BatchRenameState) -> bool {
+    description(ui, &t!("batch_rename.renumber_hint"));
+    section_rule(ui);
+    numbering(ui, state)
+}
+
+/// Start, step and padding of a sequence.
+fn numbering(ui: &mut egui::Ui, state: &mut BatchRenameState) -> bool {
+    heading(ui, &t!("batch_rename.numbering"));
+    let mut changed = number(
+        ui,
+        &t!("batch_rename.start"),
+        egui::DragValue::new(&mut state.start).range(0..=99999),
+    );
+    changed |= number(
+        ui,
+        &t!("batch_rename.step"),
+        egui::DragValue::new(&mut state.step).range(1..=9999),
+    );
+    changed |= number(
+        ui,
+        &t!("batch_rename.padding"),
+        egui::DragValue::new(&mut state.padding)
+            .range(0..=6)
+            .suffix(t!("batch_rename.padding_suffix")),
+    );
+    changed
+}
+
+/// A horizontal rule between groups of fields.
+fn section_rule(ui: &mut egui::Ui) {
+    ui.add_space(10.0);
+    let rule = ui.available_rect_before_wrap().x_range();
+    let y = ui.cursor().top();
+    ui.painter().hline(
+        rule,
+        y,
+        egui::Stroke::new(1.0, theme::settings_colors(ui.ctx()).card_border),
+    );
+    ui.add_space(10.0);
+}
+
+/// A labelled single-line field across the panel.
+fn text_field(ui: &mut egui::Ui, title: &str, value: &mut String, hint: &str, width: f32) -> bool {
+    let label = label(ui, title);
+    ui.add(
+        egui::TextEdit::singleline(value)
+            .hint_text(hint)
+            .margin(egui::vec2(10.0, 8.0))
+            .desired_width(width),
+    )
+    .labelled_by(label.id)
+    .changed()
+}
+
+/// Secondary text explaining what a method does.
+fn description(ui: &mut egui::Ui, text: &str) {
+    ui.add_space(8.0);
+    ui.label(RichText::new(text).color(theme::settings_colors(ui.ctx()).secondary));
 }
 
 /// Rounded, outlined controls on the panel's own fill, as in a form.

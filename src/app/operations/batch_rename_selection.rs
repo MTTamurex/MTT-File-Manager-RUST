@@ -1,6 +1,7 @@
 //! Share the batch-rename source policy between the command bar and F2.
 use crate::app::ImageViewerApp;
 use crate::domain::file_entry::FileEntry;
+use crate::domain::network_location::{NetworkLocation, NetworkLocationKind};
 use rustc_hash::FxHashSet;
 use std::{
     path::{Path, PathBuf},
@@ -11,13 +12,24 @@ fn sources<'a>(
     items: Arc<Vec<FileEntry>>,
     selected: &'a FxHashSet<PathBuf>,
     mut allowed: impl FnMut(&Path) -> bool + 'a,
-) -> impl Iterator<Item = PathBuf> + 'a {
+) -> impl Iterator<Item = BatchRenameSource> + 'a {
     // Own the snapshot so Miller-column sources remain valid while iterating.
     (0..items.len()).filter_map(move |index| {
         let item = &items[index];
-        (item.drive_info.is_none() && selected.contains(&item.path) && allowed(&item.path))
-            .then(|| item.path.clone())
+        (item.drive_info.is_none() && selected.contains(&item.path) && allowed(&item.path)).then(
+            || BatchRenameSource {
+                path: item.path.clone(),
+                is_dir: item.is_dir,
+            },
+        )
     })
+}
+
+/// An item to rename, with what the listing knows about its kind.
+pub(crate) struct BatchRenameSource {
+    pub(crate) path: PathBuf,
+    /// A folder, whose whole name is edited because it has no extension.
+    pub(crate) is_dir: bool,
 }
 
 impl ImageViewerApp {
@@ -27,7 +39,7 @@ impl ImageViewerApp {
             && self.batch_rename_sources().take(2).count() == 2
     }
 
-    pub(crate) fn batch_rename_sources(&self) -> impl Iterator<Item = PathBuf> + '_ {
+    pub(crate) fn batch_rename_sources(&self) -> impl Iterator<Item = BatchRenameSource> + '_ {
         let current_path = Path::new(&self.navigation_state.current_path);
         let items = self
             .selected_file
@@ -40,7 +52,20 @@ impl ImageViewerApp {
             !self.path_is_network_operation_root(path)
                 && !crate::domain::file_entry::is_path_inside_existing_archive_file(path)
         })
+        .map(|mut source| {
+            source.is_dir &=
+                !is_link_file_location(&self.drive_state.network_locations, &source.path);
+            source
+        })
     }
+}
+
+/// Saved network locations are listed as folders, but one stored as a `.lnk`
+/// file keeps that extension when renamed.
+fn is_link_file_location(locations: &[NetworkLocation], path: &Path) -> bool {
+    locations.iter().any(|location| {
+        location.kind == NetworkLocationKind::LinkFile && location.matches_shortcut_path(path)
+    })
 }
 
 #[cfg(test)]
@@ -68,7 +93,9 @@ mod tests {
             2
         );
         assert_eq!(
-            sources(items, &selected, |_| true).collect::<Vec<_>>(),
+            sources(items, &selected, |_| true)
+                .map(|source| source.path)
+                .collect::<Vec<_>>(),
             vec![PathBuf::from("file2.txt"), PathBuf::from("file1.txt")]
         );
     }
@@ -120,9 +147,49 @@ mod tests {
         });
         let selected = items.iter().map(|item| item.path.clone()).collect();
         assert_eq!(
-            sources(items, &selected, |_| true).collect::<Vec<_>>(),
+            sources(items, &selected, |_| true)
+                .map(|source| source.path)
+                .collect::<Vec<_>>(),
             vec![PathBuf::from("file.txt")]
         );
+    }
+
+    #[test]
+    fn folders_are_reported_as_folders() {
+        let mut items = (*items(&["file.txt", "folder.name"])).clone();
+        items[1].is_dir = true;
+        let items = Arc::new(items);
+        let selected = items.iter().map(|item| item.path.clone()).collect();
+        let kinds: Vec<_> = sources(items, &selected, |_| true)
+            .map(|source| source.is_dir)
+            .collect();
+        assert_eq!(kinds, [false, true]);
+    }
+
+    #[test]
+    fn only_a_link_file_location_keeps_its_extension() {
+        let location = |path: &str, kind| NetworkLocation {
+            shortcut_path: path.into(),
+            path: r"\\server\share".into(),
+            label: "share".into(),
+            kind,
+        };
+        let locations = [
+            location(r"C:\links\share.lnk", NetworkLocationKind::LinkFile),
+            location(r"C:\links\folder", NetworkLocationKind::FolderShortcut),
+        ];
+        assert!(is_link_file_location(
+            &locations,
+            Path::new(r"C:\links\share.lnk")
+        ));
+        assert!(!is_link_file_location(
+            &locations,
+            Path::new(r"C:\links\folder")
+        ));
+        assert!(!is_link_file_location(
+            &locations,
+            Path::new(r"C:\links\other.lnk")
+        ));
     }
 
     #[test]
@@ -143,7 +210,9 @@ mod tests {
             .into_iter()
             .collect();
         assert_eq!(
-            sources(items, &selected, |_| true).collect::<Vec<_>>(),
+            sources(items, &selected, |_| true)
+                .map(|source| source.path)
+                .collect::<Vec<_>>(),
             vec![PathBuf::from("file1.txt")]
         );
     }
