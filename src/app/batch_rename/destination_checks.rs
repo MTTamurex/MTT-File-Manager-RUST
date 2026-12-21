@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::infrastructure::windows::shell_operations::{
-    batch_rename_source_available, directory_is_case_sensitive, rename_destination_unavailable,
+    directory_is_case_sensitive, rename_destination_unavailable,
 };
 
 mod execution;
@@ -50,6 +50,7 @@ pub(super) struct DestinationChecks {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Probe {
+    /// Returns the directory attribute of the entry itself, or SourceUnavailable.
     Source(PathBuf),
     Destination(PathBuf, PathBuf),
     CaseSensitivity(PathBuf),
@@ -75,7 +76,14 @@ impl Probe {
 
     pub(super) fn run(&self) -> Outcome {
         match self {
-            Self::Source(source) => Outcome::Value(!batch_rename_source_available(source)),
+            Self::Source(path) => {
+                use std::os::windows::fs::MetadataExt;
+                use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+                path.symlink_metadata()
+                    .map_or(Outcome::SourceUnavailable, |metadata| {
+                        Outcome::Value(metadata.file_attributes() & FILE_ATTRIBUTE_DIRECTORY.0 != 0)
+                    })
+            }
             Self::Destination(source, path) => {
                 Outcome::Value(rename_destination_unavailable(source, path))
             }
@@ -88,6 +96,7 @@ impl Probe {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
     Value(bool),
+    SourceUnavailable,
     Pending,
     TimedOut,
     CannotStart,

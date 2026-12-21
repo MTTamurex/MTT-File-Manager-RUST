@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::batch_rename::{BatchRenameSource, RenameMethod};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -26,7 +27,7 @@ fn preview_cache_is_reused_until_progress_or_a_deadline() {
 
 #[test]
 fn unstarted_and_timed_out_checks_have_distinct_preview_states() {
-    let state = BatchRenameState::new(vec!["first.txt".into(), "second.txt".into()]);
+    let mut state = BatchRenameState::new(vec!["first.txt".into(), "second.txt".into()]);
     let rows = state.build_preview(
         |_, name| name,
         |probe| match probe {
@@ -44,12 +45,78 @@ fn unstarted_and_timed_out_checks_have_distinct_preview_states() {
     assert_eq!(rows[1].status, PreviewStatus::TimedOut);
 }
 
+fn ambiguous_archive() -> BatchRenameState {
+    BatchRenameState::from_selection(
+        [
+            BatchRenameSource {
+                path: "folder.zip".into(),
+                is_dir: None,
+            },
+            BatchRenameSource {
+                path: "file.txt".into(),
+                is_dir: Some(false),
+            },
+        ]
+        .into_iter(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn an_apparent_no_op_waits_for_the_archive_kind() {
+    let mut state = ambiguous_archive();
+    state.method = RenameMethod::Replace;
+    state.replace.find = "zip".into();
+    state.replace.replacement = "abc".into();
+    for (result, expected) in [
+        (Outcome::Pending, PreviewStatus::Checking),
+        (Outcome::TimedOut, PreviewStatus::TimedOut),
+        (Outcome::CannotStart, PreviewStatus::CheckNotStarted),
+        (Outcome::SourceUnavailable, PreviewStatus::SourceUnavailable),
+        (Outcome::Value(false), PreviewStatus::NoChanges),
+    ] {
+        let rows = state.build_preview(
+            |_, name| name,
+            |probe| {
+                assert_eq!(probe, Probe::Source("folder.zip".into()));
+                result
+            },
+        );
+        assert_eq!(rows[0].status, expected);
+        assert_eq!(rows[1].status, PreviewStatus::NoChanges);
+    }
+    let rows = state.build_preview(
+        |_, name| name,
+        |probe| Outcome::Value(matches!(probe, Probe::Source(_))),
+    );
+    assert_eq!(rows[0].new_name, "folder.abc");
+    assert_eq!(rows[0].status, PreviewStatus::Ready);
+}
+
+#[test]
+fn resolving_a_folder_preserves_the_edited_base_and_rechecks_on_apply() {
+    let mut state = ambiguous_archive();
+    let pending = state.build_preview(|_, name| name, |_| Outcome::Pending);
+    assert_eq!(pending[0].status, PreviewStatus::Checking);
+    state.name_template = "custom".into();
+    let rows = state.build_preview(
+        |_, name| name,
+        |probe| Outcome::Value(probe == Probe::Source("folder.zip".into())),
+    );
+    assert_eq!(rows[0].new_name, "custom (1)");
+    assert_eq!(rows[1].new_name, "custom (2).txt");
+    state.request_apply(&Arc::new(rows));
+    let changed = state.build_preview(|_, name| name, |_| Outcome::Value(false));
+    assert_eq!(changed[0].new_name, "custom (1).zip");
+    assert!(!state.confirm_apply(&changed));
+}
+
 #[test]
 fn unavailable_source_is_not_ready_even_when_the_destination_is_free() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("file.txt");
     std::fs::File::create(&source).unwrap();
-    let state = BatchRenameState::new(vec![source.clone()]);
+    let mut state = BatchRenameState::new(vec![source.clone()]);
     assert_eq!(state.compute_preview()[0].status, PreviewStatus::Ready);
 
     std::fs::rename(&source, dir.path().join("moved.txt")).unwrap();
@@ -214,5 +281,6 @@ fn confirmation_requires_review_if_an_eligible_origin_disappears() {
     assert!(!state.confirm_apply(&updated));
 
     state.request_apply(&updated);
-    assert!(state.confirm_apply(&state.compute_preview()));
+    let rechecked = state.compute_preview();
+    assert!(state.confirm_apply(&rechecked));
 }

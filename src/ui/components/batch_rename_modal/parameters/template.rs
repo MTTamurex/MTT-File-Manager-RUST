@@ -8,6 +8,7 @@ use rust_i18n::t;
 pub(super) fn render(ui: &mut egui::Ui, state: &mut BatchRenameState, width: f32) -> bool {
     let mut changed = text_field(
         ui,
+        "batch_base_name",
         &t!("batch_rename.base_name"),
         &mut state.name_template,
         &t!("batch_rename.base_name_hint"),

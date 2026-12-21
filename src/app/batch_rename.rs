@@ -8,8 +8,8 @@ mod preview;
 mod renumber;
 mod replace;
 pub use dates::DayMonthOrder;
-use destination_checks::DestinationChecks;
 pub(crate) use destination_checks::{check_before_rename, CheckStatus};
+use destination_checks::{DestinationChecks, Outcome};
 pub use method::RenameMethod;
 pub(crate) use plan::{order_batch_renames, temporary_name, PlannedRename};
 pub(crate) use preview::PreviewStatus;
@@ -74,12 +74,20 @@ pub struct PreviewRow {
 
 // ── BatchRenameState ─────────────────────────────────────────────────────────
 
+pub(crate) struct BatchRenameSource {
+    pub(crate) path: PathBuf,
+    /// `None` for a navigable archive entry of unknown physical kind.
+    pub(crate) is_dir: Option<bool>,
+}
+
 #[derive(Debug)]
 pub struct BatchRenameState {
     /// Ordered list of files to rename (user may reorder via drag).
     pub sources: Vec<PathBuf>,
     /// Sources that are folders, whose names have no extension.
     pub folders: HashSet<PathBuf>,
+    /// Zero-sized archive entries need source metadata to disambiguate their kind.
+    archive_sources: HashMap<PathBuf, Outcome>,
     pub method: RenameMethod,
     pub replace: ReplaceOptions,
     pub date_order: DayMonthOrder,
@@ -105,6 +113,30 @@ pub struct BatchRenameState {
 }
 
 impl BatchRenameState {
+    pub(crate) fn from_selection(items: impl Iterator<Item = BatchRenameSource>) -> Option<Self> {
+        let mut sources = Vec::new();
+        let mut folders = HashSet::new();
+        let mut archive_sources = HashMap::new();
+        for item in items {
+            match item.is_dir {
+                Some(true) => {
+                    folders.insert(item.path.clone());
+                }
+                None => {
+                    archive_sources.insert(item.path.clone(), Outcome::Pending);
+                }
+                Some(false) => {}
+            }
+            sources.push(item.path);
+        }
+        if sources.len() < 2 {
+            return None;
+        }
+        let mut state = Self::with_folders(sources, folders);
+        state.archive_sources = archive_sources;
+        Some(state)
+    }
+
     /// Creates a new state seeded with `sources`, none of them folders.
     pub fn new(sources: Vec<PathBuf>) -> Self {
         Self::with_folders(sources, HashSet::new())
@@ -130,6 +162,7 @@ impl BatchRenameState {
         Self {
             sources,
             folders,
+            archive_sources: HashMap::new(),
             method: RenameMethod::Template,
             replace: ReplaceOptions::default(),
             date_order: DayMonthOrder::DayFirst,
@@ -152,7 +185,7 @@ impl BatchRenameState {
     }
 
     #[cfg(test)]
-    pub fn compute_preview(&self) -> Vec<PreviewRow> {
+    pub fn compute_preview(&mut self) -> Vec<PreviewRow> {
         self.build_preview(|_, name| name, |probe| probe.run())
     }
 

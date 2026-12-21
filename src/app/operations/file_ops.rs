@@ -494,22 +494,11 @@ impl ImageViewerApp {
             return;
         }
 
-        let mut sources = Vec::new();
-        let mut folders = std::collections::HashSet::new();
-        for source in self.batch_rename_sources() {
-            if source.is_dir {
-                folders.insert(source.path.clone());
-            }
-            sources.push(source.path);
+        let batch =
+            crate::app::batch_rename::BatchRenameState::from_selection(self.batch_rename_sources());
+        if let Some(batch) = batch {
+            self.batch_rename_state = Some(batch);
         }
-
-        if sources.len() < 2 {
-            return;
-        }
-
-        self.batch_rename_state = Some(crate::app::batch_rename::BatchRenameState::with_folders(
-            sources, folders,
-        ));
     }
 
     /// Applies the current `batch_rename_state`, sending one aggregate rename

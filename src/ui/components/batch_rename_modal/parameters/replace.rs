@@ -15,6 +15,7 @@ pub(super) fn render(ui: &mut egui::Ui, state: &mut BatchRenameState, width: f32
     };
     let mut changed = text_field(
         ui,
+        "batch_find",
         &t!("batch_rename.find"),
         &mut options.find,
         &find_hint,
@@ -22,6 +23,7 @@ pub(super) fn render(ui: &mut egui::Ui, state: &mut BatchRenameState, width: f32
     );
     changed |= text_field(
         ui,
+        "batch_replace_with",
         &t!("batch_rename.replace_with"),
         &mut options.replacement,
         &t!("batch_rename.replace_with_hint"),

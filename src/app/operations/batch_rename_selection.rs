@@ -1,4 +1,5 @@
 //! Share the batch-rename source policy between the command bar and F2.
+use crate::app::batch_rename::BatchRenameSource;
 use crate::app::ImageViewerApp;
 use crate::domain::file_entry::FileEntry;
 use crate::domain::network_location::{NetworkLocation, NetworkLocationKind};
@@ -19,17 +20,16 @@ fn sources<'a>(
         (item.drive_info.is_none() && selected.contains(&item.path) && allowed(&item.path)).then(
             || BatchRenameSource {
                 path: item.path.clone(),
-                is_dir: item.is_dir,
+                // Listings mark archives as navigable. Only a zero-sized
+                // archive entry needs a probe to distinguish it from a folder.
+                is_dir: if item.is_dir && item.is_archive() {
+                    (item.size > 0).then_some(false)
+                } else {
+                    Some(item.is_dir)
+                },
             },
         )
     })
-}
-
-/// An item to rename, with what the listing knows about its kind.
-pub(crate) struct BatchRenameSource {
-    pub(crate) path: PathBuf,
-    /// A folder, whose whole name is edited because it has no extension.
-    pub(crate) is_dir: bool,
 }
 
 impl ImageViewerApp {
@@ -53,8 +53,11 @@ impl ImageViewerApp {
                 && !crate::domain::file_entry::is_path_inside_existing_archive_file(path)
         })
         .map(|mut source| {
-            source.is_dir &=
-                !is_link_file_location(&self.drive_state.network_locations, &source.path);
+            if source.is_dir != Some(false)
+                && is_link_file_location(&self.drive_state.network_locations, &source.path)
+            {
+                source.is_dir = Some(false);
+            }
             source
         })
     }
@@ -71,6 +74,7 @@ fn is_link_file_location(locations: &[NetworkLocation], path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::batch_rename::{BatchRenameState, PreviewStatus, RenameMethod};
     use std::cell::Cell;
 
     fn items(names: &[&str]) -> Arc<Vec<FileEntry>> {
@@ -163,7 +167,72 @@ mod tests {
         let kinds: Vec<_> = sources(items, &selected, |_| true)
             .map(|source| source.is_dir)
             .collect();
-        assert_eq!(kinds, [false, true]);
+        assert_eq!(kinds, [Some(false), Some(true)]);
+    }
+
+    #[test]
+    fn navigable_archives_keep_their_extensions_across_methods() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ["first.7z", "second.zip", "file09.rar"].map(|name| dir.path().join(name));
+        let mut entries = Vec::new();
+        for path in &paths {
+            std::fs::write(path, b"data").unwrap();
+            entries.push(FileEntry::from_path(path.clone(), true));
+        }
+        let selected = paths.into_iter().collect();
+        let mut state =
+            BatchRenameState::from_selection(sources(Arc::new(entries), &selected, |_| true))
+                .unwrap();
+        let names = |state: &mut BatchRenameState| {
+            state
+                .compute_preview()
+                .into_iter()
+                .map(|row| row.new_name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(state.name_template, "first");
+        assert_eq!(
+            names(&mut state),
+            ["first (1).7z", "first (2).zip", "first (3).rar"]
+        );
+        state.method = RenameMethod::Renumber;
+        assert_eq!(names(&mut state), ["first.7z", "second.zip", "file01.rar"]);
+        state.method = RenameMethod::Replace;
+        state.replace.find = "zip".into();
+        state.replace.replacement = "abc".into();
+        assert_eq!(names(&mut state)[1], "second.zip");
+        state.replace.include_extension = true;
+        assert_eq!(names(&mut state)[1], "second.abc");
+    }
+
+    #[test]
+    fn zero_sized_archives_and_folders_with_archive_suffixes_are_distinct() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("folder.zip");
+        let file = dir.path().join("empty.ZIP");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::File::create(&file).unwrap();
+        let entries = Arc::new(vec![
+            FileEntry::from_path(folder.clone(), true),
+            FileEntry::from_path(file.clone(), true),
+        ]);
+        let selected = [folder, file].into_iter().collect();
+        let mut state =
+            BatchRenameState::from_selection(sources(entries, &selected, |_| true)).unwrap();
+        let rows = state.compute_preview();
+        assert_eq!(state.name_template, "folder.zip");
+        assert_eq!(rows[0].new_name, "folder.zip (1)");
+        assert_eq!(rows[1].new_name, "folder.zip (2).ZIP");
+        assert!(rows.iter().all(|row| row.status == PreviewStatus::Ready));
+
+        state.method = RenameMethod::Replace;
+        state.replace.find = "zip".into();
+        state.replace.replacement = "abc".into();
+        let rows = state.compute_preview();
+        assert_eq!(rows[0].new_name, "folder.abc");
+        assert_eq!(rows[0].status, PreviewStatus::Ready);
+        assert_eq!(rows[1].new_name, "empty.ZIP");
+        assert_eq!(rows[1].status, PreviewStatus::NoChanges);
     }
 
     #[test]

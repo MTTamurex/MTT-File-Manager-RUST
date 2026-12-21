@@ -82,10 +82,21 @@ fn date_at(bytes: &[u8], start: usize, order: DayMonthOrder) -> Option<(String, 
     ];
     let (year, month, day) = match parts.map(<[u8]>::len) {
         [4, 1..=2, 1..=2] => (parts[0], parts[1], parts[2]),
-        [1..=2, 1..=2, 4] => match order {
-            DayMonthOrder::DayFirst => (parts[2], parts[1], parts[0]),
-            DayMonthOrder::MonthFirst => (parts[2], parts[0], parts[1]),
-        },
+        [1..=2, 1..=2, 4] => {
+            // A numeric prefix must not consume the year of an existing ISO
+            // date. The four-digit run can only start a year-first date, so
+            // this lookahead never recurses again.
+            if bytes.get(third) == Some(&b'-')
+                && date_at(bytes, third_start, order)
+                    .is_some_and(|(_, end)| end - third_start == 10)
+            {
+                return None;
+            }
+            match order {
+                DayMonthOrder::DayFirst => (parts[2], parts[1], parts[0]),
+                DayMonthOrder::MonthFirst => (parts[2], parts[0], parts[1]),
+            }
+        }
         _ => return None,
     };
     format_date(number(year), number(month), number(day)).map(|date| (date, third))
@@ -162,6 +173,30 @@ mod tests {
         assert_eq!(
             standardize_dates("from 01.02.2023 to 20230315", DayFirst),
             "from 2023-02-01 to 2023-03-15"
+        );
+    }
+
+    #[test]
+    fn a_numeric_prefix_cannot_change_a_standardized_date() {
+        for order in [DayFirst, MonthFirst] {
+            for prefix in ["01-02-", "1_2_", "01.02."] {
+                let original = format!("{prefix}20240930 to 20240229");
+                let once = standardize_dates(&original, order);
+                assert_eq!(once, format!("{prefix}2024-09-30 to 2024-02-29"));
+                assert_eq!(standardize_dates(&once, order), once);
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_complete_valid_iso_date_takes_precedence() {
+        assert_eq!(
+            standardize_dates("01-02-2023-02-29", DayFirst),
+            "2023-02-01-02-29"
+        );
+        assert_eq!(
+            standardize_dates("01-02-2024-09-300", DayFirst),
+            "2024-02-01-09-300"
         );
     }
 

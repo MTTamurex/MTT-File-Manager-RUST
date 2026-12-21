@@ -122,6 +122,8 @@ fn is_reserved_windows_name(name: &str) -> bool {
     )
 }
 
+pub(crate) const MAX_FILENAME_UTF16_UNITS: usize = 255;
+
 pub fn validate_organizer_conflict_name(name: &str) -> Result<(), OrganizerConflictNameError> {
     if name.is_empty() {
         return Err(OrganizerConflictNameError::Empty);
@@ -141,7 +143,7 @@ pub fn validate_organizer_conflict_name(name: &str) -> Result<(), OrganizerConfl
     if name.ends_with([' ', '.']) {
         return Err(OrganizerConflictNameError::TrailingSpaceOrDot);
     }
-    if name.encode_utf16().count() > 255 {
+    if name.encode_utf16().count() > MAX_FILENAME_UTF16_UNITS {
         return Err(OrganizerConflictNameError::TooLong);
     }
     if is_reserved_windows_name(name) {

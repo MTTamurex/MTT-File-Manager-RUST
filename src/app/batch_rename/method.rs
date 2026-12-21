@@ -3,6 +3,7 @@
 use super::dates::standardize_dates;
 use super::renumber::renumber_first;
 use super::BatchRenameState;
+use crate::domain::organizer_conflict::OrganizerConflictNameError;
 use regex::Regex;
 use rust_i18n::t;
 use std::path::Path;
@@ -35,8 +36,8 @@ impl RenameMethod {
 /// A name produced by the selected method.
 pub(crate) struct GeneratedName {
     pub name: String,
-    /// The part of the name the method writes came out empty.
-    pub empty: bool,
+    /// Errors detected before the full destination name can be validated.
+    pub error: Option<OrganizerConflictNameError>,
 }
 
 /// Produces each file's name in list order. Built once per pass so the
@@ -81,31 +82,33 @@ impl NameGenerator<'_> {
         if state.method == RenameMethod::Template {
             return Some(GeneratedName {
                 name: state.template_name(source, position),
-                empty: state.name_template.is_empty(),
+                error: state
+                    .name_template
+                    .is_empty()
+                    .then_some(OrganizerConflictNameError::Empty),
             });
         }
-        let (stem, extension) = split_name(source, state.folders.contains(source))?;
+        let whole_name = state.folders.contains(source)
+            || (state.method == RenameMethod::Replace && state.replace.include_extension);
+        let (stem, extension) = split_name(source, whole_name)?;
         let generated = match state.method {
             RenameMethod::Template => unreachable!("handled above"),
             RenameMethod::Replace => {
-                let include_extension = state.replace.include_extension;
-                let target = if include_extension {
-                    format!("{stem}{extension}")
-                } else {
-                    stem.to_owned()
-                };
                 let replaced = match &self.pattern {
-                    Some(pattern) => state.replace.apply(pattern, &target),
-                    None => target,
+                    Some(pattern) => state.replace.apply(pattern, stem, extension),
+                    None => Ok(stem.to_owned()),
                 };
-                let empty = replaced.is_empty();
-                GeneratedName {
-                    name: if include_extension {
-                        replaced
-                    } else {
-                        replaced + extension
+                match replaced {
+                    Ok(name) => GeneratedName {
+                        error: name.is_empty().then_some(OrganizerConflictNameError::Empty),
+                        name: name + extension,
                     },
-                    empty,
+                    // Keep the original for manual editing. A partial result
+                    // must never become the proposed destination.
+                    Err(error) => GeneratedName {
+                        name: stem.to_owned() + extension,
+                        error: Some(error),
+                    },
                 }
             }
             RenameMethod::Renumber => {
@@ -119,12 +122,12 @@ impl NameGenerator<'_> {
                 };
                 GeneratedName {
                     name: stem + extension,
-                    empty: false,
+                    error: None,
                 }
             }
             RenameMethod::Dates => GeneratedName {
                 name: standardize_dates(stem, state.date_order) + extension,
-                empty: false,
+                error: None,
             },
         };
         Some(generated)
@@ -132,11 +135,11 @@ impl NameGenerator<'_> {
 }
 
 /// The name before its extension, and the extension with its dot (empty when
-/// there is none), so the two always join back into the original name. A
-/// folder's name has no extension: the text after its last dot is part of it.
-fn split_name(source: &Path, folder: bool) -> Option<(&str, &str)> {
+/// there is none). Folders and replacements that include the extension use
+/// the entire name as the editable text.
+fn split_name(source: &Path, whole_name: bool) -> Option<(&str, &str)> {
     let name = source.file_name()?.to_str()?;
-    if folder {
+    if whole_name {
         return Some((name, ""));
     }
     let stem = Path::new(name).file_stem().and_then(|stem| stem.to_str())?;
@@ -186,7 +189,41 @@ mod tests {
         let mut generator = state.name_generator();
         let generated = generator.next(&state.sources[0]).unwrap();
         assert_eq!(generated.name, ".txt");
-        assert!(generated.empty);
+        assert_eq!(generated.error, Some(OrganizerConflictNameError::Empty));
+    }
+
+    #[test]
+    fn oversized_replacements_keep_a_small_invalid_preview_and_allow_manual_edits() {
+        use crate::app::batch_rename::PreviewStatus;
+
+        let original = format!("{}.txt", "a".repeat(60));
+        let mut state = state(&[&original], RenameMethod::Replace);
+        for (regex, find, replacement) in [
+            (false, "a", "x".repeat(4096)),
+            (true, ".", "x".repeat(4096)),
+            (true, "(.+)", "$1".repeat(4096)),
+            (true, ".", "12345".into()),
+        ] {
+            state.replace.use_regex = regex;
+            state.replace.find = find.into();
+            state.replace.replacement = replacement;
+            let rows = state.build_preview(|_, name| name, |_| panic!("invalid destination"));
+            assert_eq!(
+                rows[0].status,
+                PreviewStatus::Invalid(OrganizerConflictNameError::TooLong)
+            );
+            assert_eq!(rows[0].new_name, original);
+        }
+        state.edit_individually = true;
+        state
+            .individual_names
+            .insert(state.sources[0].clone(), "custom.txt".into());
+        let rows = state.build_preview(
+            |_, name| name,
+            |_| crate::app::batch_rename::destination_checks::Outcome::Value(false),
+        );
+        assert_eq!(rows[0].status, PreviewStatus::Ready);
+        assert_eq!(rows[0].new_name, "custom.txt");
     }
 
     #[test]

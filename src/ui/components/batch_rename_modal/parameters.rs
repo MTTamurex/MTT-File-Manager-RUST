@@ -1,6 +1,8 @@
 mod dates;
 mod replace;
 mod template;
+#[cfg(test)]
+mod tests;
 
 use super::layout;
 use crate::app::batch_rename::{BatchRenameState, RenameMethod};
@@ -125,10 +127,18 @@ fn section_rule(ui: &mut egui::Ui) {
 }
 
 /// A labelled single-line field across the panel.
-fn text_field(ui: &mut egui::Ui, title: &str, value: &mut String, hint: &str, width: f32) -> bool {
+fn text_field(
+    ui: &mut egui::Ui,
+    id: &'static str,
+    title: &str,
+    value: &mut String,
+    hint: &str,
+    width: f32,
+) -> bool {
     let label = label(ui, title);
     ui.add(
         egui::TextEdit::singleline(value)
+            .id_salt(id)
             .hint_text(hint)
             .margin(egui::vec2(10.0, 8.0))
             .desired_width(width),

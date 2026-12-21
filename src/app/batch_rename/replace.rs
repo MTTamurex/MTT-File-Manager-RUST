@@ -1,6 +1,8 @@
 //! Find and replace in filenames, as plain text or as a regular expression.
 
-use regex::{NoExpand, Regex, RegexBuilder};
+use crate::domain::organizer_conflict::{OrganizerConflictNameError, MAX_FILENAME_UTF16_UNITS};
+use regex::{Captures, Regex, RegexBuilder};
+use std::sync::LazyLock;
 
 /// Upper bound for the compiled pattern, so a pasted expression cannot make
 /// every preview rebuild expensive.
@@ -76,15 +78,75 @@ impl ReplaceOptions {
             .map_err(|error| error.to_string())
     }
 
-    /// Replaces every match of `pattern` in `text`. A regular expression may
-    /// refer to groups as `$1` or `${name}`; plain text is inserted as is.
-    pub(crate) fn apply(&self, pattern: &Regex, text: &str) -> String {
-        if self.use_regex {
-            pattern.replace_all(text, self.replacement.as_str())
+    /// Reserve room for the unchanged extension before expanding any matches.
+    pub(super) fn apply(
+        &self,
+        pattern: &Regex,
+        text: &str,
+        extension: &str,
+    ) -> Result<String, OrganizerConflictNameError> {
+        let mut output = NameBuffer {
+            text: String::with_capacity(text.len()),
+            remaining: MAX_FILENAME_UTF16_UNITS
+                .checked_sub(extension.encode_utf16().count())
+                .ok_or(OrganizerConflictNameError::TooLong)?,
+        };
+        let mut end = 0;
+        if self.use_regex && self.replacement.contains('$') {
+            for captures in pattern.captures_iter(text) {
+                let matched = captures.get(0).expect("the full match is always present");
+                output.push(&text[end..matched.start()])?;
+                output.expand(&captures, &self.replacement)?;
+                end = matched.end();
+            }
         } else {
-            pattern.replace_all(text, NoExpand(&self.replacement))
+            for matched in pattern.find_iter(text) {
+                output.push(&text[end..matched.start()])?;
+                output.push(&self.replacement)?;
+                end = matched.end();
+            }
         }
-        .into_owned()
+        output.push(&text[end..])?;
+        Ok(output.text)
+    }
+}
+
+struct NameBuffer {
+    text: String,
+    remaining: usize,
+}
+
+impl NameBuffer {
+    fn push(&mut self, part: &str) -> Result<(), OrganizerConflictNameError> {
+        let units = part.encode_utf16().take(self.remaining + 1).count();
+        self.remaining = self
+            .remaining
+            .checked_sub(units)
+            .ok_or(OrganizerConflictNameError::TooLong)?;
+        self.text.push_str(part);
+        Ok(())
+    }
+
+    fn expand(
+        &mut self,
+        captures: &Captures<'_>,
+        replacement: &str,
+    ) -> Result<(), OrganizerConflictNameError> {
+        // Expand one regex reference at a time. Even a single match can
+        // otherwise repeat a capture an unbounded number of times.
+        static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"\$(?:\$|\{[^}]*\}|[0-9A-Za-z_]+)").expect("valid capture reference")
+        });
+        let mut value = String::new();
+        let mut end = 0;
+        for reference in REFERENCE.find_iter(replacement) {
+            self.push(&replacement[end..reference.start()])?;
+            value.clear();
+            captures.expand(reference.as_str(), &mut value);
+            self.push(&value)?;
+            end = reference.end();
+        }
+        self.push(&replacement[end..])
     }
 }
 
@@ -102,7 +164,7 @@ mod tests {
 
     fn run(options: &ReplaceOptions, text: &str) -> String {
         let pattern = options.pattern().unwrap().unwrap();
-        options.apply(&pattern, text)
+        options.apply(&pattern, text, "").unwrap()
     }
 
     #[test]
@@ -136,6 +198,39 @@ mod tests {
         let mut options = options(r"(\d+)", "${1}_x");
         options.use_regex = true;
         assert_eq!(run(&options, "take 7"), "take 7_x");
+    }
+
+    #[test]
+    fn bounded_expansion_follows_regex_capture_and_dollar_rules() {
+        let mut options = options(r"(?<part>a)(b)?", "");
+        options.use_regex = true;
+        let pattern = options.pattern().unwrap().unwrap();
+        for replacement in [
+            "$$:$0:$part:${2}x:$missing",
+            "$1x-${1}x-$$$1",
+            "${missing} $ ${part",
+            "${part}${1}_$2",
+        ] {
+            options.replacement = replacement.into();
+            assert_eq!(
+                run(&options, "a-ab"),
+                pattern.replace_all("a-ab", replacement)
+            );
+        }
+    }
+
+    #[test]
+    fn replacement_budget_counts_utf16_and_the_unchanged_extension() {
+        let mut options = options("x", &"😀".repeat(125));
+        let pattern = options.pattern().unwrap().unwrap();
+        let name = options.apply(&pattern, "ax", ".txt").unwrap();
+        assert_eq!(name.encode_utf16().count(), 251);
+        options.replacement.push('b');
+        assert_eq!(
+            options.apply(&pattern, "ax", ".txt"),
+            Err(OrganizerConflictNameError::TooLong)
+        );
+        assert!(options.apply(&pattern, "ax", "").is_ok());
     }
 
     #[test]
