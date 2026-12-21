@@ -54,7 +54,7 @@ fn accepted_exit_hides_before_inner_cleanup() {
 #[test]
 fn wrapper_preserves_inner_app_settings_and_input() {
     let events = Rc::new(RefCell::new(Vec::new()));
-    let mut app = Dx12WindowApp {
+    let mut app = ViewerWindow {
         app: Box::new(ProbeApp {
             events: Rc::clone(&events),
         }),
@@ -89,7 +89,7 @@ fn wrapper_preserves_inner_app_settings_and_input() {
 #[test]
 fn close_cancellation_is_forwarded_without_running_exit_cleanup() {
     let events = Rc::new(RefCell::new(Vec::new()));
-    let mut app = Dx12WindowApp {
+    let mut app = ViewerWindow {
         app: Box::new(ProbeApp {
             events: Rc::clone(&events),
         }),
@@ -158,7 +158,7 @@ fn accepted_exit_does_not_resize_or_destroy_native_window() {
         let mut before = RECT::default();
         GetClientRect(window.0, &mut before).unwrap();
         let events = Rc::new(RefCell::new(Vec::new()));
-        let mut app = Dx12WindowApp {
+        let mut app = ViewerWindow {
             app: Box::new(ProbeApp {
                 events: Rc::clone(&events),
             }),

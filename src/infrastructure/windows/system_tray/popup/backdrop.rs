@@ -3,8 +3,12 @@
 use super::super::{graphics::Bitmap, session_exit};
 use super::{layout, paint, Layout, State};
 use crate::infrastructure::windows::window_effects;
-use crate::ui::theme::{self, effects::PopupBackground};
+use crate::ui::theme::{
+    self,
+    effects::{PopupBackground, TrayImage},
+};
 use eframe::egui::Color32;
+use std::cell::RefCell;
 use std::ptr::NonNull;
 use windows::Win32::Foundation::{COLORREF, HWND};
 use windows::Win32::Graphics::Gdi::*;
@@ -16,6 +20,7 @@ pub(super) struct Backdrop {
     stride: usize,
     height: usize,
     background: PopupBackground,
+    image: Option<RefCell<TrayImage>>,
 }
 
 impl Drop for Backdrop {
@@ -38,8 +43,12 @@ impl Backdrop {
         let background =
             PopupBackground::for_tray(style.visuals.window_fill, effect, theme::accent_color(&ctx));
         // Allocate before enabling alpha so a failed allocation stays opaque.
-        let surface = Self::allocate(layout, background)?;
-        window_effects::apply_popup(hwnd, effect.kind, style.visuals.dark_mode).ok()?;
+        let mut surface = Self::allocate(layout, background)?;
+        if theme::effects::image_status(&ctx).is_some() {
+            surface.image = Some(RefCell::new(theme::effects::tray_image(&ctx)?));
+        } else {
+            window_effects::apply_popup(hwnd, effect.kind, style.visuals.dark_mode).ok()?;
+        }
         Some(surface)
     }
 
@@ -76,6 +85,7 @@ impl Backdrop {
                 stride: width as usize,
                 height: height as usize,
                 background,
+                image: None,
             };
             if SelectObject(dc, surface.bitmap.0.into()).is_invalid() {
                 return None;
@@ -88,6 +98,8 @@ impl Backdrop {
         let bounds = state.layout.bounds;
         let width = ((bounds.right - bounds.left) as usize).min(self.stride);
         let height = ((bounds.bottom - bounds.top) as usize).min(self.height);
+        let mut image = self.image.as_ref().map(RefCell::borrow_mut);
+        let image = image.as_mut().map(|image| image.pixels(width, height));
         paint::paint(self.dc, state);
         // SAFETY: the UI thread owns the DIB. Finish GDI writes before accessing
         // its pixels, and end the slice borrow before submitting the blit.
@@ -97,7 +109,13 @@ impl Backdrop {
             let rows = pixels.chunks_exact_mut(self.stride);
             for (y, row) in rows.enumerate() {
                 let fill = self.background.color_at(y as f32 / height as f32);
-                composite(&mut row[..width], state.resources.colors.background, fill);
+                let underlay = image.map(|pixels| &pixels[y * width..(y + 1) * width]);
+                composite(
+                    &mut row[..width],
+                    state.resources.colors.background,
+                    fill,
+                    underlay,
+                );
             }
             let _ = BitBlt(
                 target,
@@ -114,14 +132,15 @@ impl Backdrop {
     }
 }
 
-fn composite(row: &mut [u32], background: COLORREF, fill: Color32) {
+fn composite(row: &mut [u32], background: COLORREF, fill: Color32, image: Option<&[Color32]>) {
     let [r, g, b, _] = background.0.to_le_bytes();
     let surface = u32::from_le_bytes([b, g, r, 0]);
-    let tint = u32::from_le_bytes([fill.b(), fill.g(), fill.r(), fill.a()]);
+    let bgra = |c: Color32| u32::from_le_bytes([c.b(), c.g(), c.r(), c.a()]);
+    let tint = bgra(fill);
     // GDI leaves alpha undefined. Restore full opacity on every foreground pixel.
-    for pixel in row {
+    for (x, pixel) in row.iter_mut().enumerate() {
         *pixel = if *pixel & 0x00ff_ffff == surface {
-            tint
+            image.map_or(tint, |pixels| bgra(pixels[x].blend(fill)))
         } else {
             *pixel | 0xff00_0000
         };

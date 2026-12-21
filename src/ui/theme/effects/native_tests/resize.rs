@@ -16,6 +16,8 @@ use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::platform::windows::WindowAttributesExtWindows;
 use winit::window::WindowLevel;
 
+mod background;
+
 fn sample(window: &Window, x: i32, y: i32) -> [u8; 3] {
     let origin = window.inner_position().unwrap();
     let point = POINT {
@@ -178,9 +180,12 @@ pub(super) fn check_resize(events: &EventLoop<()>) {
             assert!(sync_root(
                 &ctx,
                 Some(hwnd),
-                WindowEffects {
-                    kind,
-                    intensity: 100
+                &WindowAppearance {
+                    effect: WindowEffects {
+                        kind,
+                        intensity: 100
+                    },
+                    ..Default::default()
                 },
                 Some(&state.root_alpha),
                 TitleBar::Tabs,
@@ -276,6 +281,7 @@ pub(super) fn check_resize(events: &EventLoop<()>) {
             &[(right - 170, 22), (right - 97, 22), (right - 50, 22)],
         );
     }
+    background::check(&ctx, &mut painter, &window);
     check_shared_texture(&ctx, &mut painter, &window);
     window.set_visible(false);
 }

@@ -1,6 +1,6 @@
 //! Resolve window composition separately from the colour palette. Child
 //! viewports share one egui context, but each has its own native window.
-use crate::domain::window_effects::{Effect, WindowEffects};
+use crate::domain::window_effects::{Effect, WindowAppearance, WindowBackground, WindowEffects};
 use crate::infrastructure::windows::window_effects as native;
 use eframe::{egui, egui_wgpu::winit::RootAlpha};
 use std::time::{Duration, Instant};
@@ -9,14 +9,16 @@ use windows::Win32::Foundation::HWND;
 #[cfg(test)]
 mod native_tests;
 mod paint;
+mod picture;
 mod popup;
 #[cfg(test)]
 mod tests;
 pub(crate) use native::TitleBar;
 pub(crate) use paint::{
-    bar, base, content, modal, navigation_bar, overlay, paint_glass, surface, tab_strip,
+    bar, base, content, modal, navigation_bar, overlay, paint_backdrop, surface, tab_strip,
     window_frame,
 };
+pub(crate) use picture::{image_status, tray_image, ImageStatus, TrayImage};
 pub(super) use popup::PopupEffects;
 pub(crate) use popup::{popup_frame, visit_popup_frames, PopupBackground};
 
@@ -41,6 +43,7 @@ struct Applied {
     dark: bool,
     maximized_tabs: bool,
     requested: WindowEffects,
+    image: Option<ImageStatus>,
     issue: Option<Unavailable>,
     retry_after: Option<Instant>,
     recheck: Recheck,
@@ -48,7 +51,12 @@ struct Applied {
 
 impl Applied {
     fn effective(self) -> WindowEffects {
-        if self.requested.active() && self.issue.is_none() {
+        if self.requested.active()
+            && self.issue.is_none()
+            && self
+                .image
+                .is_none_or(|s| matches!(s, ImageStatus::Ready { .. }))
+        {
             self.requested
         } else {
             WindowEffects::default()
@@ -56,7 +64,13 @@ impl Applied {
     }
 
     fn composition(self) -> native::Composition {
-        let kind = self.effective().kind;
+        // An image is composed entirely inside an opaque window. This also
+        // resets DWM when switching sources without changing the effect.
+        let kind = if self.image.is_some() {
+            Effect::Off
+        } else {
+            self.effective().kind
+        };
         native::Composition {
             kind,
             dark: self.dark,
@@ -114,21 +128,28 @@ fn request_recheck(ctx: &egui::Context, reason: Recheck) {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Image<'a> {
+    Selected(&'a WindowBackground),
+    Shared(ImageStatus),
+}
+
 /// Only crossing the opaque/translucent boundary changes the GPU surface.
 pub(crate) fn sync_root(
     ctx: &egui::Context,
     hwnd: Option<HWND>,
-    requested: WindowEffects,
+    requested: &WindowAppearance,
     alpha: Option<&RootAlpha>,
     title_bar: TitleBar,
 ) -> bool {
-    let supported = hwnd.is_some() && alpha.is_some_and(RootAlpha::supported);
-    let updated = sync(ctx, hwnd, requested, supported, title_bar);
-    let active = current(ctx).kind != Effect::Off;
+    let image = picture::selection(ctx, requested).map(Image::Selected);
+    let supported = image.is_some() || (hwnd.is_some() && alpha.is_some_and(RootAlpha::supported));
+    let updated = sync(ctx, hwnd, requested.effect, image, supported, title_bar);
+    let active = current(ctx).active();
     // The painter can return to opaque mode independently of the HWND and
     // its DWM attributes. Keep it in sync without reapplying the material.
     if let Some(alpha) = alpha {
-        alpha.request(active);
+        alpha.request(active && image.is_none());
     }
     if updated {
         eframe::egui_wgpu::winit::invalidate_presented_frames();
@@ -149,13 +170,22 @@ pub(crate) fn sync_properties(ctx: &egui::Context, hwnd: HWND) {
         ctx.data_mut(|data| data.remove::<Applied>(id.0));
         return;
     }
-    sync(ctx, Some(hwnd), root(ctx), true, TitleBar::Native);
+    let parent = state(ctx, egui::ViewportId::ROOT);
+    sync(
+        ctx,
+        Some(hwnd),
+        parent.effective(),
+        parent.image.map(Image::Shared),
+        true,
+        TitleBar::Native,
+    );
 }
 
 fn sync(
     ctx: &egui::Context,
     hwnd: Option<HWND>,
     requested: WindowEffects,
+    image: Option<Image<'_>>,
     supported: bool,
     title_bar: TitleBar,
 ) -> bool {
@@ -172,26 +202,14 @@ fn sync(
     let same_material = same_window
         && dark == previous.dark
         && maximized_tabs == previous.maximized_tabs
+        && image.is_some() == previous.image.is_some()
         && requested.kind == previous.requested.kind
         && requested.active() == previous.requested.active()
         && (previous.issue != Some(Unavailable::Renderer)) == supported;
-    if same_material && previous.recheck == Recheck::None {
-        if requested == previous.requested {
-            return false;
-        }
-        ctx.data_mut(|data| {
-            data.insert_temp(
-                id.0,
-                Applied {
-                    requested,
-                    ..previous
-                },
-            )
-        });
-        return true;
-    }
-
-    let issue = if !requested.active() {
+    let reuse = same_material && previous.recheck == Recheck::None;
+    let issue = if reuse {
+        previous.issue
+    } else if !requested.active() {
         None
     } else if !supported {
         Some(Unavailable::Renderer)
@@ -200,11 +218,38 @@ fn sync(
     } else {
         None
     };
+    // Decide accessibility before starting file I/O or uploading textures.
+    let image = image.map(|image| match image {
+        Image::Selected(_) if issue.is_some() => {
+            picture::release(ctx);
+            ImageStatus::Empty
+        }
+        Image::Selected(bg) => picture::prepare(ctx, bg, requested.intensity),
+        Image::Shared(status) => status,
+    });
+    if reuse {
+        if requested == previous.requested && image == previous.image {
+            return false;
+        }
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                id.0,
+                Applied {
+                    requested,
+                    image,
+                    ..previous
+                },
+            )
+        });
+        return true;
+    }
+
     let mut applied = Applied {
         hwnd: handle,
         dark,
         maximized_tabs,
         requested,
+        image,
         issue,
         retry_after: None,
         recheck: Recheck::None,
@@ -212,7 +257,7 @@ fn sync(
     let refresh = match (previous.recheck, hwnd) {
         (Recheck::Composition, _) => true,
         (Recheck::Settings, Some(hwnd)) if same_material && previous.issue.is_none() => {
-            native::backdrop_lost(hwnd, applied.effective().kind)
+            native::backdrop_lost(hwnd, applied.composition().kind)
         }
         _ => false,
     };
@@ -237,6 +282,7 @@ fn sync(
     }
     ctx.data_mut(|data| data.insert_temp(id.0, applied));
     refresh
+        || applied.image != previous.image
         || applied.effective() != previous.effective()
         || applied.issue != previous.issue
         || dark != previous.dark

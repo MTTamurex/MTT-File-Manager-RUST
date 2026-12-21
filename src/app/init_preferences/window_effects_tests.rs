@@ -1,6 +1,8 @@
 use super::StartupPreferences;
 use crate::app::operations::preferences::writer::PreferenceWriter;
-use crate::domain::window_effects::{Effect, WindowEffects};
+use crate::domain::window_effects::{
+    BackgroundSource, Effect, ImageFit, WindowAppearance, WindowBackground, WindowEffects,
+};
 use crate::infrastructure::app_state_db::AppStateDb;
 use std::{sync::Arc, time::Duration};
 
@@ -10,11 +12,20 @@ fn window_effects_load_independently_of_every_theme() {
     db.set_preference("language", "en").unwrap();
     assert_eq!(
         StartupPreferences::load(&db).window_effects,
-        WindowEffects::default()
+        WindowAppearance::default()
     );
-    let prefs = WindowEffects {
-        kind: Effect::Glass,
-        intensity: 73,
+    let prefs = WindowAppearance {
+        effect: WindowEffects {
+            kind: Effect::Glass,
+            intensity: 73,
+        },
+        background: WindowBackground {
+            source: BackgroundSource::Image,
+            path: "image.png".into(),
+            revision: 3,
+            fit: ImageFit::Fit,
+            blur: 24,
+        },
     };
     let mut writer = PreferenceWriter::new(db.clone()).unwrap();
     writer.submit(vec![prefs.preference()]).unwrap();

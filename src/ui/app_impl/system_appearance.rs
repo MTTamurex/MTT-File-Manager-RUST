@@ -21,7 +21,7 @@ impl ImageViewerApp {
         needs_poll(
             self.was_focused,
             self.theme_mode,
-            self.window_effects.active(),
+            self.window_effects.effect.active(),
         )
         .then(|| POLL_INTERVAL.saturating_sub(self.last_system_theme_poll.elapsed()))
     }
@@ -32,7 +32,7 @@ impl ImageViewerApp {
             return;
         }
         self.last_system_theme_poll = Instant::now();
-        if self.window_effects.active() {
+        if self.window_effects.effect.active() {
             if notified {
                 theme::effects::recheck_system(ctx);
             } else {

@@ -1,20 +1,28 @@
 use crate::app::ImageViewerApp;
-use crate::domain::window_effects::{Effect, WindowEffects};
+use crate::domain::window_effects::{
+    BackgroundSource, Effect, ImageFit, WindowAppearance, WindowEffects,
+};
 use crate::ui::components::settings_ui::{self, Card, SettingRow, SettingsIcon};
 use crate::ui::theme::effects::{self, Unavailable};
 use eframe::egui;
 use rust_i18n::t;
+use std::borrow::Cow;
+use std::path::Path;
 
 pub(super) fn render(card: &mut Card<'_>, app: &mut ImageViewerApp) {
-    let previous = app.window_effects;
+    let previous = app.window_effects.clone();
     card.row(|ui| {
-        let slider = SettingRow::new(&t!("settings.window_effects"))
+        let sliders = SettingRow::new(&t!("settings.window_effects"))
             .icon(SettingsIcon::Layers)
             .description(&t!("settings.window_effects_hint"))
-            .stacked(ui, |ui| controls(ui, &mut app.window_effects));
-        let released = slider.as_ref().is_some_and(egui::Response::drag_stopped);
+            .stacked(ui, |ui| {
+                let intensity = controls(ui, &mut app.window_effects.effect);
+                let blur = background_controls(ui, &mut app.window_effects);
+                [intensity, blur]
+            });
+        let released = sliders.iter().flatten().any(egui::Response::drag_stopped);
         if previous != app.window_effects || (released && app.window_effects_dirty) {
-            app.save_window_effects(slider.as_ref().is_some_and(egui::Response::dragged));
+            app.save_window_effects(sliders.iter().flatten().any(egui::Response::dragged));
             ui.ctx().request_repaint();
         }
     });
@@ -32,11 +40,20 @@ fn effect_selector(ui: &mut egui::Ui, selected: &mut Effect) {
         (Effect::MicaAlt, "Mica Alt".into()),
         (Effect::Glass, t!("settings.window_effect_glass")),
     ];
+    selector(ui, "window_effect", selected, &modes);
+}
+
+fn selector<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    salt: &'static str,
+    selected: &mut T,
+    modes: &[(T, Cow<'_, str>)],
+) {
     let (_, label) = modes
         .iter()
         .find(|(kind, _)| kind == selected)
         .unwrap_or(&modes[0]);
-    let id = ui.make_persistent_id(egui::IdSalt::new("window_effect"));
+    let id = ui.make_persistent_id(egui::IdSalt::new(salt));
     let button = settings_ui::combo_button(
         ui,
         id,
@@ -65,7 +82,7 @@ fn effect_selector(ui: &mut egui::Ui, selected: &mut Effect) {
                 .min_scrolled_height(0.0)
                 .show(ui, |ui| {
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                    for (kind, label) in &modes {
+                    for (kind, label) in modes {
                         if ui
                             .selectable_value(selected, *kind, label.as_ref())
                             .clicked()
@@ -77,24 +94,30 @@ fn effect_selector(ui: &mut egui::Ui, selected: &mut Effect) {
         });
 }
 
+fn percentage(ui: &mut egui::Ui, label: &str, value: &mut u8) -> egui::Response {
+    ui.add_space(8.0);
+    settings_ui::hint(ui, label);
+    ui.scope(|ui| {
+        ui.spacing_mut().slider_width = (ui.available_width() - 70.0).clamp(60.0, 240.0);
+        ui.add(
+            egui::Slider::new(value, 0..=100)
+                .suffix("%")
+                .trailing_fill(true),
+        )
+    })
+    .inner
+}
+
 fn controls(ui: &mut egui::Ui, prefs: &mut WindowEffects) -> Option<egui::Response> {
     effect_selector(ui, &mut prefs.kind);
     if prefs.kind == Effect::Off {
         return None;
     }
-
-    ui.add_space(8.0);
-    settings_ui::hint(ui, &t!("settings.window_effect_strength"));
-    let response = ui
-        .scope(|ui| {
-            ui.spacing_mut().slider_width = (ui.available_width() - 70.0).clamp(60.0, 240.0);
-            ui.add(
-                egui::Slider::new(&mut prefs.intensity, 0..=100)
-                    .suffix("%")
-                    .trailing_fill(true),
-            )
-        })
-        .inner;
+    let response = percentage(
+        ui,
+        &t!("settings.window_effect_strength"),
+        &mut prefs.intensity,
+    );
     if let Some(reason) = effects::issue(ui.ctx(), prefs.kind) {
         let message = match reason {
             Unavailable::Renderer => t!("settings.window_effect_renderer"),
@@ -107,6 +130,87 @@ fn controls(ui: &mut egui::Ui, prefs: &mut WindowEffects) -> Option<egui::Respon
     Some(response)
 }
 
+fn background_controls(ui: &mut egui::Ui, prefs: &mut WindowAppearance) -> Option<egui::Response> {
+    let bg = &mut prefs.background;
+    ui.add_space(8.0);
+    settings_ui::hint(ui, &t!("settings.window_background_source"));
+    selector(
+        ui,
+        "window_background_source",
+        &mut bg.source,
+        &[
+            (
+                BackgroundSource::System,
+                t!("settings.window_background_system"),
+            ),
+            (
+                BackgroundSource::Image,
+                t!("settings.window_background_image"),
+            ),
+        ],
+    );
+    if bg.source != BackgroundSource::Image {
+        return None;
+    }
+
+    ui.add_space(4.0);
+    settings_ui::hint(ui, &t!("settings.window_background_hint"));
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(t!("settings.window_background_choose")).clicked() {
+            if let Some(file) = rfd::FileDialog::new()
+                .add_filter(
+                    t!("settings.window_background_image"),
+                    &["jpg", "jpeg", "png", "webp", "bmp"],
+                )
+                .pick_file()
+            {
+                bg.select_image(file.to_string_lossy().into_owned());
+            }
+        }
+        if let Some(name) = Path::new(&bg.path).file_name() {
+            ui.add(egui::Label::new(name.to_string_lossy()).truncate())
+                .on_hover_text(&bg.path);
+        }
+    });
+    if bg.path.is_empty() {
+        return None;
+    }
+
+    ui.add_space(8.0);
+    settings_ui::hint(ui, &t!("settings.window_background_fit"));
+    selector(
+        ui,
+        "window_background_fit",
+        &mut bg.fit,
+        &[
+            (ImageFit::Fill, t!("settings.window_background_fill")),
+            (ImageFit::Fit, t!("settings.window_background_contain")),
+            (ImageFit::Stretch, t!("settings.window_background_stretch")),
+        ],
+    );
+    let response = percentage(ui, &t!("settings.window_background_blur"), &mut bg.blur);
+    // Keep the controls in place when the load finishes during a drag.
+    if !prefs.effect.active() {
+        settings_ui::hint(ui, &t!("settings.window_background_inactive"));
+    } else {
+        match effects::image_status(ui.ctx()) {
+            Some(effects::ImageStatus::Loading) => {
+                settings_ui::hint(ui, &t!("settings.window_background_loading"));
+            }
+            Some(effects::ImageStatus::Failed) => {
+                settings_ui::warning_hint(ui, &t!("settings.window_background_error"));
+            }
+            Some(effects::ImageStatus::TooLarge) => {
+                settings_ui::warning_hint(ui, &t!("settings.window_background_too_large"));
+            }
+            _ => {}
+        }
+    }
+    Some(response)
+}
+
+#[cfg(test)]
+mod background_tests;
 #[cfg(test)]
 mod menu_tests;
 

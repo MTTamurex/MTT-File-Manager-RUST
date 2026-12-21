@@ -71,10 +71,20 @@ pub(crate) fn modal(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
     egui::Modal::new(id).frame(frame.fill(overlay(ctx, frame.fill)))
 }
 
+pub(crate) fn paint_backdrop(ui: &egui::Ui) {
+    let applied = super::state(ui.ctx(), ui.ctx().viewport_id());
+    let effect = applied.effective();
+    // Loading, missing and disabled images still need an opaque base on a
+    // transparent surface, including the first frame after a source change.
+    if applied.image.is_some() && applied.requested.active() {
+        super::picture::paint(ui, applied);
+    }
+    paint_glass(ui, effect);
+}
+
 /// A soft diagonal highlight and a tinted rim, drawn behind the panels.
 /// The mesh is static and needs neither a desktop capture nor an animation.
-pub(crate) fn paint_glass(ui: &egui::Ui) {
-    let effect = current(ui.ctx());
+fn paint_glass(ui: &egui::Ui, effect: WindowEffects) {
     if effect.kind != Effect::Glass {
         return;
     }

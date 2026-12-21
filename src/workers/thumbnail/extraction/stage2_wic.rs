@@ -13,10 +13,7 @@ use windows::{
 mod factory;
 pub(crate) use factory::WicContext;
 
-/// Try to extract thumbnail using Windows Imaging Component (WIC)
-///
-/// Supports: jpg, jpeg, png, bmp, gif, tiff, webp, ico, tif
-/// Best for: CMYK images, malformed JPEGs
+/// Try to decode an image at its original size using the installed WIC codecs.
 pub fn extract(path: &Path) -> Option<(Vec<u8>, u32, u32)> {
     extract_to_size(path, None)
 }
@@ -63,18 +60,20 @@ pub fn extract_to_size_with_original_size(
     )
 }
 
+fn is_wic_candidate(path: &Path) -> bool {
+    // Use the viewer's image classification and let WIC choose an installed decoder.
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(crate::infrastructure::windows::is_image_extension)
+}
+
 fn extract_to_size_impl(
     path: &Path,
     max_side: Option<u32>,
     interpolation: WICBitmapInterpolationMode,
     allow_decoder_transform: bool,
 ) -> Option<(Vec<u8>, u32, u32, u32, u32)> {
-    // WIC is for image files only - videos should go directly to Shell API (Stage 3)
-    let ext = path.extension()?.to_string_lossy().to_lowercase();
-    if !matches!(
-        ext.as_str(),
-        "jpg" | "jpeg" | "png" | "bmp" | "gif" | "tiff" | "webp" | "ico" | "tif"
-    ) {
+    if !is_wic_candidate(path) {
         return None;
     }
 
@@ -321,6 +320,9 @@ fn bgr32_to_rgba(source: &[u8], has_alpha: bool) -> Option<Vec<u8>> {
     }
     Some(rgba)
 }
+
+#[cfg(test)]
+mod decode_tests;
 
 #[cfg(test)]
 mod tests {

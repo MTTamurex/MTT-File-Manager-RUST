@@ -15,7 +15,7 @@
 //! * Disable optional buffers these windows never use.
 
 use crate::app::navigation_state::ThemeMode;
-use crate::domain::window_effects::WindowEffects;
+use crate::domain::window_effects::WindowAppearance;
 use crate::ui::interface_scale;
 use eframe::egui;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -24,10 +24,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub(crate) mod backend;
-#[cfg(target_os = "windows")]
-mod dx12_window;
 mod icons;
 mod renderer;
+#[cfg(target_os = "windows")]
+mod window;
 pub use icons::{apply_saved_icon_style, poll_saved_icon_style};
 pub use renderer::run_viewer_native;
 
@@ -131,9 +131,9 @@ fn theme_poll_remaining(now: Instant, last_poll: Instant) -> Duration {
 }
 
 /// Reuse the interface-scale poll for window effects, including in idle viewers.
-fn saved_appearance(ctx: &egui::Context) -> (Instant, f32, WindowEffects) {
+fn saved_appearance(ctx: &egui::Context) -> (Instant, f32, Arc<WindowAppearance>) {
     poll_appearance(ctx, Instant::now(), || {
-        poll_prefs([interface_scale::PREFERENCE_KEY, WindowEffects::KEY])
+        poll_prefs([interface_scale::PREFERENCE_KEY, WindowAppearance::KEY])
     })
 }
 
@@ -141,26 +141,27 @@ fn poll_appearance(
     ctx: &egui::Context,
     now: Instant,
     read: impl FnOnce() -> Option<[Option<String>; 2]>,
-) -> (Instant, f32, WindowEffects) {
+) -> (Instant, f32, Arc<WindowAppearance>) {
     let id = egui::Id::new("saved_appearance_poll");
-    let cached = ctx.data(|data| data.get_temp::<(Instant, f32, WindowEffects)>(id));
-    if let Some(values) =
-        cached.filter(|(last, ..)| now.duration_since(*last) < THEME_POLL_INTERVAL)
+    let cached = ctx.data(|data| data.get_temp::<(Instant, f32, Arc<WindowAppearance>)>(id));
+    if let Some(values) = cached
+        .as_ref()
+        .filter(|(last, ..)| now.duration_since(*last) < THEME_POLL_INTERVAL)
     {
-        return values;
+        return values.clone();
     }
     let values = match read() {
         Some([scale, effects]) => (
             now,
             interface_scale::from_preference(scale.as_deref()),
-            WindowEffects::from_preference(effects.as_deref()),
+            Arc::new(WindowAppearance::from_preference(effects.as_deref())),
         ),
         None => match cached {
             Some((_, scale, effects)) => (now, scale, effects),
-            None => (now, interface_scale::DEFAULT, WindowEffects::default()),
+            None => (now, interface_scale::DEFAULT, Arc::default()),
         },
     };
-    ctx.data_mut(|data| data.insert_temp(id, values));
+    ctx.data_mut(|data| data.insert_temp(id, values.clone()));
     crate::ui::theme::effects::poll_system_settings(ctx);
     values
 }
@@ -271,16 +272,16 @@ mod tests {
     fn appearance_poll_keeps_last_values_on_read_error_and_accepts_missing_keys() {
         let ctx = egui::Context::default();
         let conn = Connection::open_in_memory().unwrap();
-        let keys = [interface_scale::PREFERENCE_KEY, WindowEffects::KEY];
-        let effect = WindowEffects {
-            kind: crate::domain::window_effects::Effect::MicaAlt,
-            intensity: 87,
-        };
+        let keys = [interface_scale::PREFERENCE_KEY, WindowAppearance::KEY];
+        let effect = Arc::new(WindowAppearance::from_preference(Some(
+            r#"{"kind":"mica_alt","intensity":87,"background":{"source":"image","path":"image.png","blur":35}}"#,
+        )));
         let start = Instant::now();
         let initial = poll_appearance(&ctx, start, || {
             Some([Some("1.5".into()), Some(effect.preference().1)])
         });
-        assert_eq!(initial, (start, 1.5, effect));
+        assert_eq!(initial, (start, 1.5, effect.clone()));
+        assert_eq!(initial.2.background.blur, 35);
 
         let retry = start + THEME_POLL_INTERVAL;
         let failed = poll_appearance(&ctx, retry, || query_prefs(&conn, keys).ok());
@@ -292,11 +293,7 @@ mod tests {
         let recovered = retry + THEME_POLL_INTERVAL;
         assert_eq!(
             poll_appearance(&ctx, recovered, || query_prefs(&conn, keys).ok()),
-            (
-                recovered,
-                interface_scale::DEFAULT,
-                WindowEffects::default()
-            )
+            (recovered, interface_scale::DEFAULT, Arc::default())
         );
     }
 

@@ -33,7 +33,7 @@ pub(super) struct StartupPreferences {
     pub(super) show_tags: bool,
     pub(super) language: String,
     pub(super) theme_mode: ThemeMode,
-    pub(super) window_effects: crate::domain::window_effects::WindowEffects,
+    pub(super) window_effects: crate::domain::window_effects::WindowAppearance,
     pub(super) folder_appearance: crate::domain::folder_appearance::FolderAppearance,
     pub(super) icon_pack: crate::domain::icon_pack::IconPack,
     pub(super) icon_weight: crate::domain::icon_pack::IconWeight,
@@ -469,9 +469,9 @@ impl StartupPreferences {
             show_tags,
             language,
             theme_mode,
-            window_effects: crate::domain::window_effects::WindowEffects::from_preference(
+            window_effects: crate::domain::window_effects::WindowAppearance::from_preference(
                 prefs
-                    .get(crate::domain::window_effects::WindowEffects::KEY)
+                    .get(crate::domain::window_effects::WindowAppearance::KEY)
                     .map(String::as_str),
             ),
             folder_appearance,

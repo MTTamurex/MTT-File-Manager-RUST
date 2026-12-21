@@ -298,14 +298,15 @@ impl eframe::App for ImageViewerApp {
             .wgpu_render_state()
             .filter(|_| !self.is_vulkan_backend())
             .map(|state| &state.root_alpha);
-        if crate::ui::theme::effects::sync_root(
+        let active = crate::ui::theme::effects::sync_root(
             ui.ctx(),
             self.native_hwnd,
-            self.window_effects,
+            &self.window_effects,
             alpha,
             crate::ui::theme::effects::TitleBar::Tabs,
-        ) {
-            crate::ui::theme::effects::paint_glass(ui);
+        );
+        if active || self.window_effects.image_active() {
+            crate::ui::theme::effects::paint_backdrop(ui);
         } else {
             crate::ui::tab_drag_preview::paint_root_background(ui);
         }

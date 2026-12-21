@@ -4,6 +4,15 @@ use crate::domain::window_effects::{Effect, WindowEffects};
 use crate::infrastructure::windows::system_tray::{popup, tests::NativeWindow};
 
 #[test]
+fn image_backed_tray_blends_the_tint_over_the_image_and_preserves_controls() {
+    let mut row = [0x0020_2020, 0x0000_ff00, 0x0020_2020];
+    let tint = Color32::from_black_alpha(128);
+    let picture = [Color32::RED, Color32::BLUE, Color32::BLUE];
+    composite(&mut row, COLORREF(0x0020_2020), tint, Some(&picture));
+    assert_eq!(row, [0xff7f_0000, 0xff00_ff00, 0xff00_007f]);
+}
+
+#[test]
 fn tray_repaints_the_entire_physical_edge_when_clipped_at_fractional_dpi() {
     let owner = NativeWindow::new();
     let mut state = popup::tests::state(owner.0);

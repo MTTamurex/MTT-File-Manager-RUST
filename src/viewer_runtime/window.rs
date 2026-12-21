@@ -1,5 +1,7 @@
-//! Hide standalone DX12 windows after accepted exit, before renderer teardown.
+//! All backends can paint a custom image. Only DX12 uses native transparency
+//! and hides the window after accepted exit, before renderer teardown.
 
+use crate::domain::window_effects::BackgroundSource;
 use crate::ui::theme::effects;
 use eframe::{egui, App};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -10,25 +12,29 @@ use winit::platform::windows::WindowExtWindows;
 pub(super) fn wrap<'app>(
     app: Box<dyn App + 'app>,
     cc: &eframe::CreationContext<'_>,
+    dx12: bool,
 ) -> Box<dyn App + 'app> {
-    if let Some(window) = cc.winit_window() {
-        window.set_present_before_resize(true);
-    }
-    let hwnd = cc
-        .window_handle()
-        .ok()
-        .and_then(|handle| match handle.as_raw() {
-            RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as _)),
-            _ => None,
-        });
-    Box::new(Dx12WindowApp {
+    let hwnd = if dx12 {
+        if let Some(window) = cc.winit_window() {
+            window.set_present_before_resize(true);
+        }
+        cc.window_handle()
+            .ok()
+            .and_then(|handle| match handle.as_raw() {
+                RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as _)),
+                _ => None,
+            })
+    } else {
+        None
+    };
+    Box::new(ViewerWindow {
         app,
         hwnd,
         translucent: false,
     })
 }
 
-struct Dx12WindowApp<'app> {
+struct ViewerWindow<'app> {
     app: Box<dyn App + 'app>,
     // Borrowed handle only: do not retain an Arc<Window> across renderer teardown.
     hwnd: Option<HWND>,
@@ -42,23 +48,27 @@ fn exit_app(app: &mut dyn App, gl: Option<&eframe::glow::Context>, hide: impl Fn
     app.on_exit(gl);
 }
 
-impl App for Dx12WindowApp<'_> {
+impl App for ViewerWindow<'_> {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.app.logic(ctx, frame);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        if let Some(state) = frame.wgpu_render_state() {
+        if frame.wgpu_render_state().is_some() || frame.gl().is_some() {
             let (_, _, requested) = super::saved_appearance(ui.ctx());
-            self.translucent = effects::sync_root(
+            let alpha = self
+                .hwnd
+                .and_then(|_| frame.wgpu_render_state().map(|s| &s.root_alpha));
+            let active = effects::sync_root(
                 ui.ctx(),
                 self.hwnd,
-                requested,
-                Some(&state.root_alpha),
+                &requested,
+                alpha,
                 effects::TitleBar::Native,
             );
-            if self.translucent {
-                effects::paint_glass(ui);
+            self.translucent = active && requested.background.source == BackgroundSource::System;
+            if active || requested.image_active() {
+                effects::paint_backdrop(ui);
             }
         }
         self.app.ui(ui, frame);

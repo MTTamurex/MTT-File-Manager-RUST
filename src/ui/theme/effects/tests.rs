@@ -157,24 +157,28 @@ fn opacity_is_bounded_and_decreases_with_intensity() {
 fn zero_intensity_restores_the_opaque_frame_and_keeps_the_selected_effect() {
     let ctx = egui::Context::default();
     theme::apply_theme_visuals(&ctx, ThemeMode::Dark);
-    let mut requested = WindowEffects {
-        kind: Effect::MicaAlt,
-        intensity: 75,
-    };
-    simulate(&ctx, requested.kind, requested.intensity);
-    requested.intensity = 0;
+    let mut requested = WindowAppearance::default();
+    requested.effect.kind = Effect::MicaAlt;
+    simulate(&ctx, requested.effect.kind, 75);
+    requested.effect.intensity = 0;
     let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
-        assert!(!sync_root(&ctx, None, requested, None, TitleBar::Tabs));
-        assert_eq!(issue(&ctx, requested.kind), None);
-        assert_eq!(state(&ctx, egui::ViewportId::ROOT).requested, requested);
+        assert!(!sync_root(&ctx, None, &requested, None, TitleBar::Tabs));
+        assert_eq!(issue(&ctx, requested.effect.kind), None);
+        assert_eq!(
+            state(&ctx, egui::ViewportId::ROOT).requested,
+            requested.effect
+        );
         assert_ne!(tab_strip(ui), navigation_bar(ui));
         assert!(crate::ui::tab_bar::TabBackgrounds::main(ui)
             .inactive
             .is_opaque());
     });
-    requested.intensity = 1;
-    assert!(!sync_root(&ctx, None, requested, None, TitleBar::Tabs));
-    assert_eq!(issue(&ctx, requested.kind), Some(Unavailable::Renderer));
+    requested.effect.intensity = 1;
+    assert!(!sync_root(&ctx, None, &requested, None, TitleBar::Tabs));
+    assert_eq!(
+        issue(&ctx, requested.effect.kind),
+        Some(Unavailable::Renderer)
+    );
 }
 
 #[test]
@@ -312,23 +316,28 @@ fn closing_properties_releases_its_composition_state_only() {
 #[test]
 fn unavailable_renderer_keeps_the_request_but_paints_opaque_until_recovered() {
     let ctx = egui::Context::default();
-    let request = WindowEffects {
-        kind: Effect::Mica,
-        intensity: 80,
-    };
-    assert!(!sync_root(&ctx, None, request, None, TitleBar::Tabs));
-    assert_eq!(issue(&ctx, request.kind), Some(Unavailable::Renderer));
+    let mut request = WindowAppearance::default();
+    request.effect.kind = Effect::Mica;
+    request.effect.intensity = 80;
+    assert!(!sync_root(&ctx, None, &request, None, TitleBar::Tabs));
+    assert_eq!(
+        issue(&ctx, request.effect.kind),
+        Some(Unavailable::Renderer)
+    );
     assert_eq!(issue(&ctx, Effect::Glass), None);
-    assert_eq!(state(&ctx, egui::ViewportId::ROOT).requested, request);
+    assert_eq!(
+        state(&ctx, egui::ViewportId::ROOT).requested,
+        request.effect
+    );
     assert_eq!(bar(&ctx, Color32::WHITE), Color32::WHITE);
     assert!(!sync_root(
         &ctx,
         None,
-        WindowEffects::default(),
+        &WindowAppearance::default(),
         None,
         TitleBar::Tabs
     ));
-    assert_eq!(issue(&ctx, request.kind), None);
+    assert_eq!(issue(&ctx, request.effect.kind), None);
 }
 
 #[test]
@@ -387,7 +396,7 @@ fn only_glass_adds_reflections_and_floating_tabs_do_not_inherit_them() {
         (Effect::Glass, 60, true),
     ] {
         simulate(&ctx, kind, strength);
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| paint_glass(ui));
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| paint_backdrop(ui));
         assert_eq!(
             output
                 .shapes

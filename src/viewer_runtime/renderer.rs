@@ -61,11 +61,7 @@ fn run_with<'app>(
                     log::info!("[VIEWER-RENDERER] initialized={}", actual.key());
                     let app = create(cc)?;
                     #[cfg(target_os = "windows")]
-                    let app = if actual == GraphicsBackend::Dx12 {
-                        super::dx12_window::wrap(app, cc)
-                    } else {
-                        app
-                    };
+                    let app = super::window::wrap(app, cc, actual == GraphicsBackend::Dx12);
                     Ok(app)
                 }),
             )

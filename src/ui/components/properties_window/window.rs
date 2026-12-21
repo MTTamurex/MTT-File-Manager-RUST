@@ -104,7 +104,7 @@ fn layout(
     // (the account list's border, the Edit button).
     ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
     let background = theme::palette::background(&ctx, ctx.global_style().visuals.panel_fill);
-    theme::effects::paint_glass(ui);
+    theme::effects::paint_backdrop(ui);
     ui.painter()
         .rect_filled(ui.max_rect(), 0.0, theme::effects::base(&ctx, background));
     let plain = egui::Frame::new().fill(theme::effects::bar(&ctx, background));

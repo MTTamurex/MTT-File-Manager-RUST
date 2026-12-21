@@ -200,7 +200,10 @@ fn window_effects_switch_on_live_dx12_surfaces() {
                 let active = sync_root(
                     &ctx,
                     Some(hwnd),
-                    requested,
+                    &WindowAppearance {
+                        effect: requested,
+                        ..Default::default()
+                    },
                     Some(&state.root_alpha),
                     title_bar,
                 );
@@ -213,7 +216,7 @@ fn window_effects_switch_on_live_dx12_surfaces() {
                 if active {
                     assert_eq!(current(&ctx), requested);
                 }
-                paint_glass(ui);
+                paint_backdrop(ui);
                 ui.painter()
                     .rect_filled(ui.max_rect(), 0, bar(&ctx, egui::Color32::GRAY));
                 ui.label("Test");

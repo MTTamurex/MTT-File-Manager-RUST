@@ -818,7 +818,7 @@ pub struct ImageViewerApp {
     pub session_volume: f32,
     // User-selected theme (Light / Dark / System)
     pub theme_mode: ThemeMode,
-    pub(crate) window_effects: crate::domain::window_effects::WindowEffects,
+    pub(crate) window_effects: crate::domain::window_effects::WindowAppearance,
     pub folder_appearance: crate::domain::folder_appearance::FolderAppearance,
     pub icon_pack: crate::domain::icon_pack::IconPack,
     pub icon_weight: crate::domain::icon_pack::IconWeight,
