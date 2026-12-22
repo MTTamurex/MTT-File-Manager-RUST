@@ -1,4 +1,4 @@
-use eframe::egui;
+use eframe::egui::{self, epaint::RectShape, layers::PaintList, Shape};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct VideoOverlay {
@@ -6,17 +6,42 @@ pub(crate) struct VideoOverlay {
     pub corner_radius: f32,
 }
 
-fn video_rect_id() -> egui::Id {
-    egui::Id::new("docked_video_rect")
+impl VideoOverlay {
+    fn new(frame: &RectShape) -> Self {
+        let radius = frame.corner_radius;
+        Self {
+            rect: frame.rect,
+            corner_radius: radius.nw.max(radius.ne).max(radius.sw).max(radius.se) as f32,
+        }
+    }
+}
+
+/// The docked video and the layer it is laid out in: the main window, or the
+/// details panel while auto-hide draws it over the content.
+#[derive(Clone, Copy)]
+struct DockedVideo {
+    rect: egui::Rect,
+    layer: egui::LayerId,
+}
+
+impl DockedVideo {
+    fn covered_by(&self, frame: &RectShape) -> bool {
+        frame.fill.a() > 0 && self.rect.intersect(frame.rect).is_positive()
+    }
+}
+
+fn video_id() -> egui::Id {
+    egui::Id::new("docked_video")
 }
 
 pub fn begin_frame(ctx: &egui::Context) {
-    ctx.data_mut(|data| data.remove::<egui::Rect>(video_rect_id()));
+    ctx.data_mut(|data| data.remove::<DockedVideo>(video_id()));
 }
 
-pub fn set_video_rect(ctx: &egui::Context, rect: egui::Rect) {
+pub fn set_video_rect(ui: &egui::Ui, rect: egui::Rect) {
     if rect.is_positive() {
-        ctx.data_mut(|data| data.insert_temp(video_rect_id(), rect));
+        let layer = ui.layer_id();
+        ui.data_mut(|data| data.insert_temp(video_id(), DockedVideo { rect, layer }));
     }
 }
 
@@ -27,18 +52,60 @@ pub(crate) fn hover_text(response: &egui::Response, text: &str) {
     });
 }
 
-/// Collect after layout, when both the popup and the docked preview are known.
+/// Windows, dialogs, notifications and auto-hidden sidebars above the video.
+/// Tooltip order is left out: it is also used for drag feedback.
+fn layers_above(ctx: &egui::Context, video: egui::LayerId) -> Vec<egui::LayerId> {
+    ctx.memory(|memory| {
+        // Back to front, but a layer added in this pass is still at the end.
+        let position = memory.layer_ids().position(|layer| layer == video);
+        memory
+            .layer_ids()
+            .enumerate()
+            .filter(|(index, layer)| {
+                layer.order < egui::Order::Tooltip
+                    && (layer.order > video.order
+                        || layer.order == video.order
+                            && position.is_some_and(|position| *index > position))
+            })
+            .map(|(_, layer)| layer)
+            .collect()
+    })
+}
+
+/// The first shape of a floating layer is its frame, alone or after its
+/// shadow. A modal paints its backdrop first, and a backdrop is no cutout:
+/// it only dims the app.
+fn painted_frame(shapes: &PaintList, viewport: egui::Rect) -> Option<&RectShape> {
+    let mut frames = shapes.all_entries().map(|entry| match &entry.shape {
+        Shape::Rect(frame) => Some(frame),
+        Shape::Vec(parts) => match parts.as_slice() {
+            [Shape::Rect(_shadow), Shape::Rect(frame)] => Some(frame),
+            _ => None,
+        },
+        _ => None,
+    });
+    // Layout rounds a backdrop to whole pixels.
+    let is_backdrop = |frame: &RectShape| frame.rect.expand(1.0).contains_rect(viewport);
+    let first = frames.next()??;
+    if is_backdrop(first) {
+        frames.next()?
+    } else {
+        Some(first)
+    }
+}
+
+/// Collect after layout, when the floating frames and the docked preview are known.
 /// Native video covers the egui framebuffer, even with window effects off.
 pub fn current_rects(ctx: &egui::Context) -> Vec<VideoOverlay> {
-    let Some(video) = ctx.data(|data| data.get_temp::<egui::Rect>(video_rect_id())) else {
+    let Some(video) = ctx.data(|data| data.get_temp::<DockedVideo>(video_id())) else {
         return Vec::new();
     };
     let mut overlays = Vec::new();
     crate::ui::theme::effects::visit_popup_frames(ctx, |frame, shadow| {
-        let egui::Shape::Rect(frame) = frame else {
+        let Shape::Rect(frame) = frame else {
             return;
         };
-        if frame.fill.a() == 0 || !video.intersect(frame.rect).is_positive() {
+        if !video.covered_by(frame) {
             return;
         }
         // A blurred shadow cannot cross the native window boundary. Suppress
@@ -46,13 +113,21 @@ pub fn current_rects(ctx: &egui::Context) -> Vec<VideoOverlay> {
         if let Some(shadow) = shadow {
             shadow.fill = egui::Color32::TRANSPARENT;
         }
-        let radius = frame.corner_radius;
-        overlays.push(VideoOverlay {
-            rect: frame.rect,
-            corner_radius: radius.nw.max(radius.ne).max(radius.sw).max(radius.se) as f32,
-        });
+        overlays.push(VideoOverlay::new(frame));
     });
-    // Layer ids come from a set. Keep the native region cache stable.
+    let layers = layers_above(ctx, video.layer);
+    let viewport = ctx.viewport_rect();
+    ctx.graphics(|graphics| {
+        overlays.extend(
+            layers
+                .into_iter()
+                .filter_map(|layer| painted_frame(graphics.get(layer)?, viewport))
+                .filter(|frame| video.covered_by(frame))
+                .map(VideoOverlay::new),
+        );
+    });
+    // Layer ids come from a set. Keep the native region cache stable, and
+    // count a popup found by both searches once.
     overlays.sort_unstable_by(|a, b| {
         a.rect
             .left()
@@ -67,51 +142,4 @@ pub fn current_rects(ctx: &egui::Context) -> Vec<VideoOverlay> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_popups_crossing_video_lose_their_shadow_in_the_same_pass() {
-        let ctx = egui::Context::default();
-        crate::ui::theme::apply_popup_style(&ctx);
-        let shadow = ctx.global_style().visuals.popup_shadow;
-        for video in [None, Some(30.), Some(240.), None] {
-            let mut overlays = Vec::new();
-            let output = ctx.run_ui(egui::RawInput::default(), |_| {
-                begin_frame(&ctx);
-                for x in [30, 240] {
-                    egui::Area::new(egui::Id::new(x))
-                        .order(egui::Order::Foreground)
-                        .fixed_pos(egui::pos2(x as f32, 30.))
-                        .fade_in(false)
-                        .show(&ctx, |ui| {
-                            crate::ui::theme::effects::popup_frame(ui).show(ui, |ui| {
-                                ui.set_min_size(egui::vec2(100., 40.));
-                            });
-                        });
-                }
-                if let Some(x) = video {
-                    set_video_rect(
-                        &ctx,
-                        egui::Rect::from_min_size(egui::pos2(x, 30.), egui::Vec2::splat(60.)),
-                    );
-                }
-                overlays = current_rects(&ctx);
-            });
-            assert_eq!(ctx.global_style().visuals.popup_shadow, shadow);
-            assert_eq!(overlays.first().map(|cut| cut.rect.left()), video);
-            let mut visible_shadows = 0;
-            for entry in output.shapes {
-                if let egui::Shape::Vec(parts) = entry.shape {
-                    if let [egui::Shape::Rect(s), egui::Shape::Rect(body)] = parts.as_slice() {
-                        assert_eq!(s.fill.a() == 0, Some(body.rect.left()) == video);
-                        visible_shadows += usize::from(s.fill.a() > 0);
-                    }
-                }
-            }
-            if video.is_some() {
-                assert_eq!(visible_shadows, 1);
-            }
-        }
-    }
-}
+mod tests;

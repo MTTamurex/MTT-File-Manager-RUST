@@ -343,7 +343,7 @@ mod tests {
                 },
                 |ui| {
                     video_overlay::begin_frame(&ctx);
-                    video_overlay::set_video_rect(&ctx, video_rect);
+                    video_overlay::set_video_rect(ui, video_rect);
                     button_rect =
                         icon_toggle_button(ui, SettingsIcon::Table, false, "Compact rows").rect;
                     overlays = video_overlay::current_rects(&ctx);

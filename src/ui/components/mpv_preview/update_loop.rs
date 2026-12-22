@@ -27,7 +27,7 @@ impl MpvPreview {
         // Also cover initialization failures and time before the native surface appears.
         ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
         if self.is_docked() {
-            crate::ui::video_overlay::set_video_rect(ui.ctx(), rect);
+            crate::ui::video_overlay::set_video_rect(ui, rect);
         }
 
         // Track mouse activity for autohide controls (movement-based)

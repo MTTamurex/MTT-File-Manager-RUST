@@ -78,7 +78,7 @@ fn file_menu_and_hovered_submenu_blend_over_the_thumbnail_and_keep_video_cutouts
             let output = render(&ctx, |ui| {
                 video_overlay::begin_frame(ui.ctx());
                 if video {
-                    video_overlay::set_video_rect(ui.ctx(), ui.max_rect());
+                    video_overlay::set_video_rect(ui, ui.max_rect());
                 }
                 ui.painter().image(
                     thumbnail.id(),
@@ -134,7 +134,7 @@ fn docked_video_leaves_room_for_builtin_menus_and_hints_until_they_close() {
                 .fixed_pos(pos2(210., 110.))
                 .show(&ctx, |ui| frame.show(ui, |ui| ui.label("Drag")));
             // The toolbars are drawn before the preview's location is known.
-            video_overlay::set_video_rect(&ctx, video);
+            video_overlay::set_video_rect(ui, video);
             cutouts = video_overlay::current_rects(&ctx);
         });
         assert_eq!(cutouts.len(), 2, "{kind:?}");
@@ -152,9 +152,9 @@ fn docked_video_leaves_room_for_builtin_menus_and_hints_until_they_close() {
             translucent_frames(&output).len(),
             if kind == Effect::Off { 0 } else { 2 }
         );
-        let _ = ctx.run_ui(egui::RawInput::default(), |_| {
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
             video_overlay::begin_frame(&ctx);
-            video_overlay::set_video_rect(&ctx, video);
+            video_overlay::set_video_rect(ui, video);
             assert!(video_overlay::current_rects(&ctx).is_empty());
         });
     }
