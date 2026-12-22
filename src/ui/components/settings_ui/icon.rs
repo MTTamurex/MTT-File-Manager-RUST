@@ -62,6 +62,7 @@ settings_icons! {
     Document => "file_document", "\u{ed0f}"; // file-text-line
     Drive => "drive", "\u{edf9}"; // hard-drive-2-line
     DualPanel => "dual_panel", "\u{ee8d}"; // layout-column-line
+    Eraser => "eraser", "\u{ec9f}"; // eraser-line (no pack art yet)
     Export => "export_listing", "\u{ed15}"; // file-upload-line
     ExternalLink => "external-link", "\u{ecaf}"; // external-link-line
     Eye => "eye", "\u{ecb5}"; // eye-line
@@ -70,6 +71,7 @@ settings_icons! {
     Folder => "folder", "\u{ed54}"; // folder-3-line
     FolderFilled => "folder_filled", "\u{ed61}"; // folder-fill
     FolderNew => "folder_new", "\u{ed5a}"; // folder-add-line
+    FolderTransfer => "folder_transfer", "\u{ed7e}"; // folder-transfer-line (no pack art yet)
     Folders => "folders", "\u{ed8a}"; // folders-line
     Font => "file_font", "\u{ed8d}"; // font-size
     Forward => "nav_forward", "\u{ea6e}"; // arrow-right-line
@@ -104,6 +106,7 @@ settings_icons! {
     Refresh => "refresh", "\u{f064}"; // refresh-line
     Rename => "rename", "\u{ec86}"; // edit-line
     Settings => "settings", "\u{f0ee}"; // settings-line
+    Shelf => "shelf", "\u{ee4f}"; // inbox-line (no pack art yet)
     Sort => "sort", "\u{ea74}"; // arrow-up-down-line
     ShieldCheck => "shield_check", "\u{f100}"; // shield-check-line
     Sidebar => "sidebar_left_panel", "\u{ee94}"; // layout-left-line
@@ -299,7 +302,14 @@ mod tests {
     fn every_pack_backed_settings_icon_exists_in_the_packs() {
         let names = crate::embedded_assets::icon_packs::NAMES;
         for &icon in SettingsIcon::ALL {
-            if icon == SettingsIcon::Mouse {
+            // These draw the Remix glyph until the packs provide them.
+            if matches!(
+                icon,
+                SettingsIcon::Mouse
+                    | SettingsIcon::Shelf
+                    | SettingsIcon::Eraser
+                    | SettingsIcon::FolderTransfer
+            ) {
                 continue;
             }
             assert!(names.contains(&icon.pack_name()), "{icon:?}");

@@ -680,6 +680,18 @@ impl GlobalSearchState {
         }
     }
 
+    /// Every result at hand, in no particular order: the virtual list's
+    /// pinned and loaded rows, or all results of the MTT engine.
+    pub(crate) fn results_at_hand(
+        &self,
+    ) -> Box<dyn Iterator<Item = &mtt_search_protocol::SearchResultItem> + '_> {
+        if self.everything_view.is_active() {
+            Box::new(self.everything_view.rows_at_hand().map(|row| &row.item))
+        } else {
+            Box::new(self.results.iter())
+        }
+    }
+
     /// The result showing `path`.
     pub(crate) fn index_of_path(&self, path: &std::path::Path) -> Option<usize> {
         if self.everything_view.is_active() {

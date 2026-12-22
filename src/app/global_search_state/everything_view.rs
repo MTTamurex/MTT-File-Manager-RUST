@@ -250,6 +250,13 @@ impl EverythingView {
             })
     }
 
+    /// Every row at hand, pinned or loaded, in no particular order.
+    pub(crate) fn rows_at_hand(&self) -> impl Iterator<Item = &ViewRow> {
+        self.pinned
+            .values()
+            .chain(self.loaded_rows().map(|(_, row)| row))
+    }
+
     /// Loaded rows, for actions that need every row at hand.
     pub(crate) fn loaded_rows(&self) -> impl Iterator<Item = (usize, &ViewRow)> {
         let page_rows = PAGE_ROWS as usize;

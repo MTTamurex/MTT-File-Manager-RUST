@@ -4,7 +4,7 @@
 //! Low-level thread/resource monitoring stays in the background, but those
 //! process metrics are intentionally not exposed in the UI.
 
-use crate::ui::components::selection_controls::{self, SelectionControlAction};
+use crate::ui::components::shelf_dock::status_button::{self, ShelfButton, ShelfButtonAction};
 use crate::ui::svg_icons::SvgIconManager;
 use crate::ui::theme;
 use crate::ui::widgets;
@@ -32,6 +32,10 @@ pub enum StatusBarAction {
     ClearSelection,
     /// Invert selection in the active panel's current listing
     InvertSelection,
+    /// Show or hide the shelf dock
+    ToggleShelf,
+    /// The dragged items were released on the shelf button
+    DropOnShelf,
     /// No action
     None,
 }
@@ -39,13 +43,12 @@ pub enum StatusBarAction {
 /// Renders the application status bar.
 /// Returns an action that needs to be handled by the caller.
 #[allow(clippy::too_many_arguments)]
-pub fn render_status_bar(
+pub(crate) fn render_status_bar(
     ui: &mut egui::Ui,
     svg_manager: &mut SvgIconManager,
     is_loading_folder: &mut bool,
     total_items: usize,
-    current_item_count: usize,
-    has_selection: bool,
+    shelf: ShelfButton,
     is_computer_view: bool,
     is_recycle_bin_view: bool,
     show_hidden_files: &mut bool,
@@ -188,7 +191,9 @@ pub fn render_status_bar(
             }); // end Frame
         });
 
-        let selection_row_rect = if compact_layout {
+        // The shelf button sits in the middle of the bar, on its own row in
+        // the compact layout.
+        let shelf_row_rect = if compact_layout {
             egui::Rect::from_min_max(
                 bar_rect.min,
                 egui::pos2(bar_rect.right(), main_row_rect.top()),
@@ -196,24 +201,19 @@ pub fn render_status_bar(
         } else {
             bar_rect
         };
-        if let Some(selection_action) = selection_controls::render(
-            ui,
-            selection_row_rect,
-            svg_manager,
-            current_item_count,
-            has_selection,
-            shortcuts,
-        ) {
-            action = match selection_action {
-                SelectionControlAction::SelectAll => StatusBarAction::SelectAll,
-                SelectionControlAction::Clear => StatusBarAction::ClearSelection,
-                SelectionControlAction::Invert => StatusBarAction::InvertSelection,
+        if let Some(shelf_action) = status_button::render(ui, shelf_row_rect, shelf) {
+            action = match shelf_action {
+                ShelfButtonAction::Toggle => StatusBarAction::ToggleShelf,
+                ShelfButtonAction::Drop => StatusBarAction::DropOnShelf,
             };
         }
     });
 
     action
 }
+
+/// Width of the bulk thumbnail button: its icon plus 1 px padding per side.
+pub(crate) const BULK_BUTTON_WIDTH: f32 = theme::ICON_SIZE_SM + 2.0;
 
 /// Renders the bulk thumbnail extraction button in its fixed right-edge slot.
 /// Returns true when clicked.

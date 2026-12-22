@@ -5,6 +5,7 @@ pub enum ItemDragOrigin {
     #[default]
     FileView,
     GlobalSearch,
+    Shelf,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -57,6 +57,7 @@ fn manual_move_dispatch_and_clipboard_move_report_actual_pairs_and_success_token
                 dest_folder: target.clone(),
                 hwnd: super::super::SendHwnd(windows::Win32::Foundation::HWND::default()),
                 clipboard_paste_token: Some(7),
+                shelf_token: None,
             }
         };
         assert!(try_handle(&request, &sender, &runtime));
@@ -176,6 +177,7 @@ fn skipped_or_cancelled_clipboard_move_keeps_source_and_releases_token_without_m
             dest_folder: target.clone(),
             hwnd: super::super::SendHwnd(windows::Win32::Foundation::HWND::default()),
             clipboard_paste_token: Some(9),
+            shelf_token: None,
         };
         let (sender, receiver) = std::sync::mpsc::channel();
         let control = runtime.clone();

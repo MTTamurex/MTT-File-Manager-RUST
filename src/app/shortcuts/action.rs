@@ -37,10 +37,11 @@ pub enum ShortcutAction {
     ToggleDualPanel,
     Undo,
     ToggleCommandBar,
+    AddToShelf,
 }
 
 impl ShortcutAction {
-    pub const COUNT: usize = 33;
+    pub const COUNT: usize = 34;
     pub const ALL: [Self; Self::COUNT] = [
         Self::NewTab,
         Self::CloseTab,
@@ -75,8 +76,9 @@ impl ShortcutAction {
         Self::ToggleDualPanel,
         Self::Undo,
         Self::ToggleCommandBar,
+        Self::AddToShelf,
     ];
-    pub const CONFIGURABLE_COUNT: usize = 24;
+    pub const CONFIGURABLE_COUNT: usize = 25;
     pub const CONFIGURABLE: [Self; Self::CONFIGURABLE_COUNT] = [
         Self::NewTab,
         Self::CloseTab,
@@ -98,6 +100,7 @@ impl ShortcutAction {
         Self::OpenSettings,
         Self::InvertSelection,
         Self::Undo,
+        Self::AddToShelf,
         Self::TogglePreviewPanel,
         Self::ToggleLeftSidebar,
         Self::ToggleCommandBar,
@@ -143,6 +146,7 @@ impl ShortcutAction {
             Self::GoForward => "shortcut_go_forward",
             Self::GoUp => "shortcut_go_up",
             Self::Undo => "shortcut_undo",
+            Self::AddToShelf => "shortcut_add_to_shelf",
         }
     }
 
@@ -181,6 +185,7 @@ impl ShortcutAction {
             Self::GoForward => "settings.shortcut_go_forward",
             Self::GoUp => "settings.shortcut_go_up",
             Self::Undo => "command_palette.undo",
+            Self::AddToShelf => "command_palette.add_to_shelf",
         }
     }
 
@@ -223,4 +228,5 @@ pub(super) const DEFAULT_BINDINGS: [ShortcutBinding; ShortcutAction::COUNT] = [
     ShortcutBinding::ctrl_shift(Key::D),
     ShortcutBinding::ctrl(Key::Z),
     ShortcutBinding::ctrl_shift(Key::B),
+    ShortcutBinding::ctrl_shift(Key::S),
 ];

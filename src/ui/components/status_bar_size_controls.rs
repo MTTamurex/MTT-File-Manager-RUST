@@ -5,16 +5,20 @@ use rust_i18n::t;
 
 const BUTTON_WIDTH: f32 = 28.0;
 const BUTTON_GAP: f32 = 4.0;
+/// Room for the rule between the selection buttons and the buttons right of it.
+const SEPARATOR_SPACE: f32 = 9.0;
+const SELECTION_WIDTH: f32 = crate::ui::components::selection_controls::GROUP_WIDTH;
 
 /// Width kept free at the right edge for the fixed buttons.
 pub(crate) fn reserved_width(with_bulk_button: bool) -> f32 {
     let slots = if with_bulk_button { 2.0 } else { 1.0 };
-    slots * (BUTTON_WIDTH + BUTTON_GAP)
+    slots * (BUTTON_WIDTH + BUTTON_GAP) + SEPARATOR_SPACE + SELECTION_WIDTH + BUTTON_GAP
 }
 
 pub(crate) fn compact_width(_ui: &egui::Ui) -> f32 {
-    // Space for the remaining status controls and the centered selection group.
-    560.0
+    // Space for the remaining status controls and the centered shelf button.
+    // The selection buttons are part of `reserved_width`, not of this space.
+    530.0
 }
 
 /// Fixed right-edge slots of the status bar.
@@ -25,6 +29,10 @@ pub(crate) struct Rects {
     pub size_controls: egui::Rect,
     /// Slot just left of the size controls, when the bulk thumbnail button is shown.
     pub bulk_button: Option<egui::Rect>,
+    /// The selection buttons, left of a rule before the buttons above.
+    pub selection: egui::Rect,
+    /// Where the rule is drawn.
+    pub separator_x: f32,
 }
 
 /// Reserve the rightmost slots before placing the minimized operations indicator.
@@ -42,6 +50,14 @@ pub(crate) fn rects(full: egui::Rect, row_height: f32, with_bulk_button: bool) -
         content_right = left - BUTTON_GAP;
         rect
     });
+    let separator_x = (content_right + BUTTON_GAP - SEPARATOR_SPACE / 2.0).max(full.left());
+    let selection_right = (content_right + BUTTON_GAP - SEPARATOR_SPACE).max(full.left());
+    let selection_left = (selection_right - SELECTION_WIDTH).max(full.left());
+    let selection = egui::Rect::from_min_max(
+        egui::pos2(selection_left, top),
+        egui::pos2(selection_right, full.bottom()),
+    );
+    content_right = selection_left - BUTTON_GAP;
     Rects {
         content: egui::Rect::from_min_max(
             full.min,
@@ -49,6 +65,8 @@ pub(crate) fn rects(full: egui::Rect, row_height: f32, with_bulk_button: bool) -
         ),
         size_controls,
         bulk_button,
+        selection,
+        separator_x,
     }
 }
 

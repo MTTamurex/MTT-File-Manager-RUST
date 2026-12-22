@@ -6,13 +6,16 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{mpsc::Sender, Arc};
 
+/// Runs a copy through the MTT engine. `None` when the request is left to
+/// the Shell; otherwise whether every item was copied, with nothing failed,
+/// skipped or cancelled.
 pub(super) fn try_handle(
     request: &FileOperationRequest,
     sender: &Sender<FileOperationResult>,
     runtime: &Arc<CopyRuntime>,
-) -> bool {
+) -> Option<bool> {
     if !runtime.enabled.load(Ordering::Relaxed) {
-        return false;
+        return None;
     }
     let (paths, destination) = match request {
         FileOperationRequest::Copy {
@@ -21,11 +24,11 @@ pub(super) fn try_handle(
         FileOperationRequest::CopyBatch {
             paths, dest_folder, ..
         } => (paths.as_slice(), dest_folder),
-        _ => return false,
+        _ => return None,
     };
     // Whole mixed batches retain their existing extraction/Shell semantics.
     if !super::shell_transfers::is_filesystem_transfer(paths, destination) {
-        return false;
+        return None;
     }
     // The engine refuses links; the Shell moves or copies a selected link
     // itself, as Explorer does.
@@ -33,7 +36,7 @@ pub(super) fn try_handle(
         .iter()
         .any(|path| super::handlers::is_reparse_point(path))
     {
-        return false;
+        return None;
     }
     let validated = native_transfer::validate(paths, destination);
     // The engine reports paths under the validated destination.
@@ -46,6 +49,10 @@ pub(super) fn try_handle(
     let _monitor =
         crate::infrastructure::copy_engine::diagnostics::Monitor::start(job.operation.clone());
     let (result, outcome) = native_transfer::run(&job.operation, validated);
+    let clean = outcome.kind == crate::infrastructure::copy_engine::OutcomeKind::Completed
+        && result
+            .as_ref()
+            .is_some_and(|summary| summary.failures == 0 && summary.items_skipped == 0);
     // Refresh even after partial failure/cancellation. Never retry an attempted
     // native job through Shell: some destination files may already exist.
     let copied_dests = result
@@ -61,7 +68,7 @@ pub(super) fn try_handle(
     });
     super::undo_copies::record_copies(created, 0, &occupied, sender);
     job.finish(outcome);
-    true
+    Some(clean)
 }
 
 /// The engine reports every file it published plus each folder root; the
@@ -95,7 +102,7 @@ mod tests {
             PathBuf::from(r"D:\target"),
             windows::Win32::Foundation::HWND::default(),
         );
-        assert!(!try_handle(&request, &sender, &runtime));
+        assert!(try_handle(&request, &sender, &runtime).is_none());
         assert!(receiver.try_recv().is_err());
         assert!(runtime.jobs().is_empty());
     }
@@ -108,17 +115,19 @@ mod tests {
         let paths = vec![PathBuf::from(r"C:\source\file.txt")];
         let destination = PathBuf::from(r"D:\target");
         let hwnd = windows::Win32::Foundation::HWND::default();
-        assert!(!try_handle(
+        assert!(try_handle(
             &FileOperationRequest::move_batch(paths.clone(), destination.clone(), hwnd),
             &sender,
             &runtime
-        ));
-        assert!(!try_handle(
+        )
+        .is_none());
+        assert!(try_handle(
             &FileOperationRequest::delete(paths, hwnd),
             &sender,
             &runtime
-        ));
-        assert!(!try_handle(
+        )
+        .is_none());
+        assert!(try_handle(
             &FileOperationRequest::copy_batch(
                 vec![PathBuf::from("shell:Downloads")],
                 destination,
@@ -126,7 +135,8 @@ mod tests {
             ),
             &sender,
             &runtime
-        ));
+        )
+        .is_none());
         assert!(receiver.try_recv().is_err());
     }
 
@@ -145,7 +155,7 @@ mod tests {
         let runtime = Arc::new(CopyRuntime::default());
         runtime.enabled.store(true, Ordering::Relaxed);
         let (sender, receiver) = std::sync::mpsc::channel();
-        assert!(try_handle(&request, &sender, &runtime));
+        assert_eq!(try_handle(&request, &sender, &runtime), Some(true));
         assert!(matches!(
             receiver.try_recv().unwrap(),
             FileOperationResult::CopyCompleted { .. }
@@ -198,7 +208,8 @@ mod tests {
             );
             std::thread::yield_now();
         }
-        assert!(worker.join().unwrap());
+        // A skipped conflict is not a clean copy: the shelf keeps its items.
+        assert_eq!(worker.join().unwrap(), Some(false));
         assert!(matches!(
             receiver.try_recv().unwrap(),
             FileOperationResult::CopyCompleted { .. }
@@ -241,7 +252,7 @@ mod tests {
         let runtime = Arc::new(CopyRuntime::default());
         runtime.enabled.store(true, Ordering::Relaxed);
         let (sender, receiver) = std::sync::mpsc::channel();
-        assert!(!try_handle(&request, &sender, &runtime));
+        assert!(try_handle(&request, &sender, &runtime).is_none());
         assert!(receiver.try_recv().is_err());
         assert_eq!(std::fs::read_dir(destination).unwrap().count(), 0);
     }

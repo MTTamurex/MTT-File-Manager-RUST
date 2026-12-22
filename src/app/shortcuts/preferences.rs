@@ -3,7 +3,7 @@ use eframe::egui::Key;
 use std::collections::HashMap;
 
 // Older installations may already use the defaults added with these actions.
-const ADDED_ACTIONS: [ShortcutAction; 8] = [
+const ADDED_ACTIONS: [ShortcutAction; 9] = [
     ShortcutAction::CommandPalette,
     ShortcutAction::OpenSettings,
     ShortcutAction::InvertSelection,
@@ -12,6 +12,7 @@ const ADDED_ACTIONS: [ShortcutAction; 8] = [
     ShortcutAction::ToggleDualPanel,
     ShortcutAction::Undo,
     ShortcutAction::ToggleCommandBar,
+    ShortcutAction::AddToShelf,
 ];
 
 impl ShortcutBindings {

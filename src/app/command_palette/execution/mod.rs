@@ -140,6 +140,7 @@ impl ImageViewerApp {
             | Command::DeletePermanently
             | Command::CopyPath
             | Command::MoveTo
+            | Command::AddToShelf
             | Command::CompressZip
             | Command::OpenWith
             | Command::OpenItemLocation

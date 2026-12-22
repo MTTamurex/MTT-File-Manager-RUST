@@ -637,6 +637,7 @@ impl ImageViewerApp {
             renaming_state: None,
             focus_rename: false,
             batch_rename_state: None,
+            shelf: Default::default(),
             properties_windows: Default::default(),
             folder_export: None,
             sidebar_renaming: None,

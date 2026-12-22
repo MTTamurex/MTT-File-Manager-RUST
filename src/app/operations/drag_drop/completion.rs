@@ -56,21 +56,26 @@ impl ImageViewerApp {
             return;
         }
         let hwnd = self.shell_op_hwnd();
+        let sources = paths.clone();
         let request = match operation {
             DragDropOperation::Copy => FileOperationRequest::copy_batch(paths, dest_folder, hwnd),
             DragDropOperation::Move => FileOperationRequest::move_batch(paths, dest_folder, hwnd),
             DragDropOperation::Link => FileOperationRequest::CreateShortcuts { paths, dest_folder },
         };
-        if !self.dispatch_drag_file_operation(request) {
+        if !self.dispatch_drop_request(drag_origin, operation, &sources, request) {
             self.cancel_item_drag();
             self.ui_ctx.request_repaint();
             return;
         }
-        if drag_origin == ItemDragOrigin::GlobalSearch {
-            self.cancel_item_drag();
-            self.close_global_search();
-        } else {
-            self.clear_selection_after_drag_file_operation(Some(&source_folder));
+        match drag_origin {
+            ItemDragOrigin::GlobalSearch => {
+                self.cancel_item_drag();
+                self.close_global_search();
+            }
+            ItemDragOrigin::Shelf => self.cancel_item_drag(),
+            ItemDragOrigin::FileView => {
+                self.clear_selection_after_drag_file_operation(Some(&source_folder))
+            }
         }
         self.ui_ctx.request_repaint();
     }

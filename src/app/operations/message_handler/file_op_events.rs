@@ -135,6 +135,9 @@ impl ImageViewerApp {
                             self.request_global_search_refresh();
                             self.restore_app_focus();
                         }
+                        FileOperationResult::ShelfTransferSettled { token, settlement } => {
+                            self.shelf.settle(token, settlement);
+                        }
                         FileOperationResult::ClipboardMoveFailed { token, message } => {
                             crate::app::file_operation_state::release_pending_clipboard_move(
                                 &mut self.file_operation_state.pending_clipboard_move,

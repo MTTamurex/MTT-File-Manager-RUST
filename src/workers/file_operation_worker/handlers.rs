@@ -1037,6 +1037,22 @@ pub(super) fn handle_organizer_move(
     persist_and_send_organizer_result(app_state_db, operation_id, result, result_sender);
 }
 
+/// A Shell copy that succeeded and reported a final path for every requested
+/// item. An untracked copy, or one that skipped an item, does not count.
+fn copied_every_item(outcome: &shell_operations::ShellTransferOutcome, paths: &[PathBuf]) -> bool {
+    use shell_operations::comparable_path;
+    let copied: std::collections::HashSet<String> = outcome
+        .transferred
+        .iter()
+        .map(|(source, _)| comparable_path(source))
+        .collect();
+    outcome.succeeded
+        && outcome.tracked
+        && paths
+            .iter()
+            .all(|path| copied.contains(&comparable_path(path)))
+}
+
 pub(super) fn is_reparse_point(path: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
 
@@ -1045,12 +1061,15 @@ pub(super) fn is_reparse_point(path: &Path) -> bool {
         .is_ok_and(|metadata| metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
 }
 
+/// `clean` receives whether a Shell copy transferred every requested item.
+/// It stays `None` when the copy did not run here.
 pub(super) fn handle_copy_batch(
     paths: Vec<PathBuf>,
     dest_folder: PathBuf,
     hwnd: SendHwnd,
     result_sender: &Sender<FileOperationResult>,
     archive_extract_sender: &Sender<ArchiveExtractionRequest>,
+    clean: &mut Option<bool>,
 ) -> HandlerCompletion {
     let valid_paths = sanitize_operation_paths(&paths);
     let valid_dest = sanitize_destination_folder(&dest_folder);
@@ -1098,6 +1117,7 @@ pub(super) fn handle_copy_batch(
             let outcome = shell_operations::copy_items_with_file_op(&paths, &dest_folder, hwnd.0);
             let success = outcome.succeeded;
             log::debug!("[FileOps] handle_copy_batch result: success={}", success);
+            *clean = Some(copied_every_item(&outcome, &paths));
             let untracked =
                 super::undo_copies::untracked_copies(&outcome, paths.len(), &copied_dests);
             super::undo_copies::record_copies(
@@ -1161,6 +1181,7 @@ pub(super) fn handle_move_batch(
                 hwnd,
                 result_sender,
                 archive_extract_sender,
+                &mut None,
             );
         }
 
@@ -1184,6 +1205,7 @@ pub(super) fn handle_move_batch(
             hwnd,
             result_sender,
             archive_extract_sender,
+            &mut None,
         );
 
         return if matches!(move_completion, HandlerCompletion::DispatchedAsync)

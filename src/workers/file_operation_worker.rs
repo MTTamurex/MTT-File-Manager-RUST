@@ -23,6 +23,7 @@ mod native_move;
 mod native_transfer;
 mod recycle_restore;
 mod search_delete;
+mod shelf_report;
 mod shell_transfers;
 mod shortcuts;
 mod undo_copies;
@@ -126,6 +127,12 @@ pub enum FileOperationResult {
     },
     OrganizerOperationRecovered {
         operation_id: OrganizerOperationId,
+    },
+    /// A copy or move started from the shelf finished, or was handed to
+    /// another program.
+    ShelfTransferSettled {
+        token: u64,
+        settlement: crate::app::shelf_state::ShelfSettlement,
     },
     /// Copy operation completed - dest folder needs reload if active
     CopyCompleted {
@@ -419,6 +426,8 @@ pub(crate) enum FileOperationRequest {
         paths: Vec<PathBuf>,
         dest_folder: PathBuf,
         hwnd: SendHwnd,
+        /// Present only for a copy started from the shelf.
+        shelf_token: Option<u64>,
     },
     CreateShortcuts {
         paths: Vec<PathBuf>,
@@ -434,6 +443,8 @@ pub(crate) enum FileOperationRequest {
         dest_folder: PathBuf,
         hwnd: SendHwnd,
         clipboard_paste_token: Option<u64>,
+        /// Present only for a move started from the shelf.
+        shelf_token: Option<u64>,
     },
     RestoreFromRecycleBin {
         items: Vec<(PathBuf, PathBuf)>,
@@ -569,6 +580,7 @@ impl FileOperationRequest {
             paths,
             dest_folder,
             hwnd: SendHwnd(hwnd),
+            shelf_token: None,
         }
     }
     pub fn move_batch(paths: Vec<PathBuf>, dest_folder: PathBuf, hwnd: HWND) -> Self {
@@ -577,7 +589,17 @@ impl FileOperationRequest {
             dest_folder,
             hwnd: SendHwnd(hwnd),
             clipboard_paste_token: None,
+            shelf_token: None,
         }
+    }
+    /// Asks a batch copy or move to report its result to the shelf. Other
+    /// requests are returned unchanged.
+    pub fn with_shelf_token(mut self, token: u64) -> Self {
+        if let Self::CopyBatch { shelf_token, .. } | Self::MoveBatch { shelf_token, .. } = &mut self
+        {
+            *shelf_token = Some(token);
+        }
+        self
     }
     pub fn clipboard_move_batch(
         paths: Vec<PathBuf>,
@@ -590,6 +612,7 @@ impl FileOperationRequest {
             dest_folder,
             hwnd: SendHwnd(hwnd),
             clipboard_paste_token: Some(clipboard_paste_token),
+            shelf_token: None,
         }
     }
     pub fn show_properties(paths: Vec<PathBuf>, hwnd: HWND) -> Self {
@@ -681,22 +704,28 @@ impl FileOperationRequest {
                 shutdown,
             },
             Self::CopyBatch {
-                paths, dest_folder, ..
+                paths,
+                dest_folder,
+                shelf_token,
+                ..
             } => Self::CopyBatch {
                 paths,
                 dest_folder,
                 hwnd,
+                shelf_token,
             },
             Self::MoveBatch {
                 paths,
                 dest_folder,
                 clipboard_paste_token,
+                shelf_token,
                 ..
             } => Self::MoveBatch {
                 paths,
                 dest_folder,
                 hwnd,
                 clipboard_paste_token,
+                shelf_token,
             },
             Self::RestoreFromRecycleBin { items } => Self::RestoreFromRecycleBin { items },
             Self::CreateShortcuts { paths, dest_folder } => {
@@ -931,6 +960,8 @@ fn run_file_operation_loop(
             None => request,
         };
         let clipboard_paste_token = request.clipboard_paste_token();
+        let shelf_report = shelf_report::ShelfReport::for_request(&request);
+        let mut copy_clean = None;
         let organizer_operation = request.organizer_operation_context();
         let is_organizer_operation = organizer_operation.is_some();
         // A cleanup run reports its own completion, also on panic (its
@@ -938,7 +969,8 @@ fn run_file_operation_loop(
         let is_cleanup_delete = matches!(request, FileOperationRequest::CleanupDelete { .. });
 
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            if native_copy::try_handle(&request, &result_sender, &copy_runtime) {
+            if let Some(clean) = native_copy::try_handle(&request, &result_sender, &copy_runtime) {
+                copy_clean = Some(clean);
                 return CompletionBehavior::SendFinishedNoRefresh;
             }
             if native_move::try_handle(&request, &result_sender, &copy_runtime) {
@@ -1073,6 +1105,7 @@ fn run_file_operation_loop(
                     paths,
                     dest_folder,
                     hwnd,
+                    ..
                 } => {
                     let completion = handlers::handle_copy_batch(
                         paths,
@@ -1080,6 +1113,7 @@ fn run_file_operation_loop(
                         hwnd,
                         &result_sender,
                         &archive_extract_sender,
+                        &mut copy_clean,
                     );
                     // handle_copy_completed already reloads the destination view.
                     return match completion {
@@ -1104,6 +1138,7 @@ fn run_file_operation_loop(
                     dest_folder,
                     hwnd,
                     clipboard_paste_token,
+                    ..
                 } => {
                     let completion = handlers::handle_move_batch(
                         paths,
@@ -1185,6 +1220,13 @@ fn run_file_operation_loop(
             CompletionBehavior::SendFinished
         }));
 
+        if let Some(report) = shelf_report {
+            let finished_here = matches!(
+                result,
+                Ok(CompletionBehavior::SendFinished | CompletionBehavior::SendFinishedNoRefresh)
+            );
+            report.send(finished_here, copy_clean, &result_sender);
+        }
         match result {
             Ok(CompletionBehavior::SendFinished) => {
                 // Notify general completion for other operations.

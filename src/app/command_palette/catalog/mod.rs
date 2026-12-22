@@ -104,6 +104,7 @@ pub(crate) enum Command {
     DeletePermanently,
     CopyPath,
     MoveTo,
+    AddToShelf,
     CompressZip,
     OpenWith,
     OpenItemLocation,

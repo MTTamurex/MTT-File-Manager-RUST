@@ -20,6 +20,7 @@ pub(super) const CATEGORY: Category = Category {
         spec!(Properties, "properties", Sliders, Properties),
         spec!(CopyPath, "copy_path", Copy),
         spec!(MoveTo, "move_to", Transfer),
+        spec!(AddToShelf, "add_to_shelf", Layers, AddToShelf),
         spec!(CompressZip, "compress_zip", Archive),
         spec!(OpenWith, "open_with", Application),
         spec!(OpenItemLocation, "open_item_location", Folder),

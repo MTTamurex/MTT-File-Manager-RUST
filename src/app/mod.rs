@@ -51,6 +51,7 @@ pub mod organizer_state;
 pub mod properties;
 pub mod recycle_bin_repair_state;
 pub mod settings_window_geometry;
+pub mod shelf_state;
 pub mod shortcuts;
 pub(crate) mod sidebar_autohide;
 pub(crate) mod sidebar_mode;

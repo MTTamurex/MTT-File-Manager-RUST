@@ -56,6 +56,22 @@ impl ImageViewerApp {
         )
     }
 
+    /// Whether `paths` can be copied, or moved when `moving`, into `target`
+    /// under the same rules as a drop.
+    pub(crate) fn is_valid_transfer_target(
+        &self,
+        paths: &[PathBuf],
+        target: &Path,
+        moving: bool,
+    ) -> bool {
+        let operation = if moving {
+            DragDropOperation::Move
+        } else {
+            DragDropOperation::Copy
+        };
+        is_valid_drop_target_for_operation(paths, target, operation)
+    }
+
     pub(super) fn resolve_drag_operation(
         &self,
         dest_folder: &Path,

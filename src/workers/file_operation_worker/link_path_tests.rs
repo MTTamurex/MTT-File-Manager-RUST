@@ -183,11 +183,12 @@ fn native_engine_leaves_a_selected_junction_to_the_shell() {
         &sender,
         &runtime
     ));
-    assert!(!native_copy::try_handle(
+    assert!(native_copy::try_handle(
         &FileOperationRequest::copy_batch(paths, destination, HWND::default()),
         &sender,
         &runtime
-    ));
+    )
+    .is_none());
 
     assert!(receiver.try_recv().is_err());
     assert!(runtime.jobs().is_empty());
@@ -215,7 +216,7 @@ fn native_copy_into_a_junction_lands_in_its_target() {
     let request =
         FileOperationRequest::copy_batch(vec![file], fixture.link.clone(), HWND::default());
 
-    assert!(native_copy::try_handle(&request, &sender, &runtime));
+    assert!(native_copy::try_handle(&request, &sender, &runtime).is_some());
 
     assert_eq!(
         std::fs::read(fixture.target.join("file.txt")).unwrap(),

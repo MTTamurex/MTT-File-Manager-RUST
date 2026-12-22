@@ -56,6 +56,7 @@ pub(super) fn execute(app: &mut ImageViewerApp, command: Command) {
         }
         Command::CopyPath => app.copy_paths_as_text_to_clipboard(&paths),
         Command::MoveTo => app.move_paths_to_folder(&paths),
+        Command::AddToShelf => app.add_paths_to_shelf(paths),
         Command::CompressZip => app.begin_compression(&paths, CompressionFormat::Zip),
         Command::RestoreFromRecycleBin => app.restore_from_recycle_bin(&paths),
         Command::EmptyRecycleBin => app.empty_recycle_bin(),

@@ -5,6 +5,7 @@
 //! - items from inside archives are copied because Shell move is not supported
 
 mod completion;
+mod list_drag;
 mod outbound;
 mod rendering;
 mod validation;
@@ -126,41 +127,6 @@ impl ImageViewerApp {
         self.ui_ctx.request_repaint();
     }
 
-    pub(crate) fn begin_global_search_drag(
-        &mut self,
-        paths: Vec<PathBuf>,
-        primary_is_directory: bool,
-        icon: Option<eframe::egui::TextureHandle>,
-    ) {
-        if paths.is_empty()
-            || self.is_item_dragging
-            || self.outbound_drag_input_guard != OutboundDragInputGuard::Inactive
-            || self.file_panel_input_blocked_by_drag_move_confirmation()
-            || !self
-                .ui_ctx
-                .input(|i| i.pointer.button_down(eframe::egui::PointerButton::Primary))
-        {
-            return;
-        }
-
-        self.is_item_dragging = true;
-        self.item_drag_origin = ItemDragOrigin::GlobalSearch;
-        self.drag_payload_is_single_directory = paths.len() == 1 && primary_is_directory;
-        self.drag_source_folder = paths
-            .first()
-            .and_then(|path| path.parent().map(Path::to_path_buf));
-        self.drag_payload_paths = paths;
-        self.drag_target_folder = None;
-        self.drag_hovered_folder = None;
-        self.drag_cross_panel_target = None;
-        self.drag_source_cross_panel_context = false;
-        self.drag_icon_cache = icon;
-        self.global_search.suspended_for_drag = true;
-        self.global_search.rename_state = None;
-        self.context_menu.close();
-        self.ui_ctx.request_repaint();
-    }
-
     /// Updates the current drop target based on hovered item index.
     pub fn update_item_drag_target_from_hover(&mut self, hovered_idx: Option<usize>) {
         if self.file_panel_input_blocked_by_drag_move_confirmation() {
@@ -203,7 +169,9 @@ impl ImageViewerApp {
     }
 
     pub fn can_drop_drag_payload_to_recycle_bin(&self) -> bool {
+        // Deleting from the shelf by accident would be easy; it is not a source.
         self.is_item_dragging
+            && self.item_drag_origin != ItemDragOrigin::Shelf
             && !self.file_panel_input_blocked_by_drag_move_confirmation()
             && self.can_delete_with_shell_paths(&self.drag_payload_paths)
     }
@@ -247,22 +215,26 @@ impl ImageViewerApp {
         }
 
         let hwnd = self.shell_op_hwnd();
+        let paths = pending.paths.clone();
         let request = crate::workers::file_operation_worker::FileOperationRequest::move_batch(
             pending.paths,
             pending.dest_folder,
             hwnd,
         );
-        if !self.dispatch_drag_file_operation(request) {
+        let operation = validation::DragDropOperation::Move;
+        if !self.dispatch_drop_request(pending.origin, operation, &paths, request) {
             if pending.origin == ItemDragOrigin::GlobalSearch {
                 self.global_search.suspended_for_drag = false;
             }
             self.ui_ctx.request_repaint();
             return;
         }
-        if pending.origin == ItemDragOrigin::GlobalSearch {
-            self.close_global_search();
-        } else {
-            self.clear_selection_after_drag_file_operation(pending.source_folder.as_deref());
+        match pending.origin {
+            ItemDragOrigin::GlobalSearch => self.close_global_search(),
+            ItemDragOrigin::Shelf => {}
+            ItemDragOrigin::FileView => {
+                self.clear_selection_after_drag_file_operation(pending.source_folder.as_deref())
+            }
         }
         self.ui_ctx.request_repaint();
     }
@@ -289,7 +261,7 @@ impl ImageViewerApp {
         )
     }
 
-    fn dispatch_drag_file_operation(
+    pub(super) fn dispatch_drag_file_operation(
         &mut self,
         request: crate::workers::file_operation_worker::FileOperationRequest,
     ) -> bool {

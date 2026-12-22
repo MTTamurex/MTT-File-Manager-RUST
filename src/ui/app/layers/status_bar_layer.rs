@@ -170,7 +170,14 @@ pub(crate) fn render_status_bar_layer(app: &mut ImageViewerApp, root_ui: &mut eg
                 &mut app.thumbnail_size,
                 &mut app.interface_scale,
             );
-            let bulk_clicked = slots.bulk_button.is_some_and(|rect| {
+            let bulk_clicked = slots.bulk_button.is_some_and(|slot| {
+                // Centred in its slot, like the selection buttons in theirs,
+                // so the rule between them has equal space on each side.
+                let width = crate::ui::status_bar::BULK_BUTTON_WIDTH;
+                let rect = egui::Rect::from_center_size(
+                    slot.center(),
+                    egui::vec2(width.min(slot.width()), slot.height()),
+                );
                 let mut bulk_ui = ui.new_child(
                     egui::UiBuilder::new()
                         .id_salt("status_bulk_thumbnails")
@@ -183,16 +190,36 @@ pub(crate) fn render_status_bar_layer(app: &mut ImageViewerApp, root_ui: &mut eg
                     bulk_active || is_scanning,
                 )
             });
+            // Selection buttons, left of a rule before the buttons at the edge.
+            let rule = slots.selection.y_range().shrink(5.0);
+            ui.painter().vline(
+                slots.separator_x,
+                rule,
+                ui.visuals().widgets.noninteractive.bg_stroke,
+            );
+            let selection_action = crate::ui::components::selection_controls::render(
+                ui,
+                slots.selection,
+                &mut app.svg_icon_manager,
+                app.items.len(),
+                app.selected_item.is_some()
+                    || app.selected_file.is_some()
+                    || !app.multi_selection.is_empty(),
+                &app.shortcuts,
+            );
+            let shelf = crate::ui::components::shelf_dock::status_button::ShelfButton {
+                count: app.shelf.len(),
+                open: app.shelf.open,
+                dragging_in: app.is_item_dragging
+                    && app.item_drag_origin != crate::app::drag_drop_state::ItemDragOrigin::Shelf,
+            };
             let search_truncated = app.search_view_truncated();
             let mut action = render_status_bar(
                 &mut status_ui,
                 &mut app.svg_icon_manager,
                 &mut app.is_loading_folder,
                 app.total_items,
-                app.items.len(),
-                app.selected_item.is_some()
-                    || app.selected_file.is_some()
-                    || !app.multi_selection.is_empty(),
+                shelf,
                 app.navigation_state.is_computer_view,
                 app.navigation_state.is_recycle_bin_view,
                 &mut app.show_hidden_files,
@@ -204,6 +231,17 @@ pub(crate) fn render_status_bar_layer(app: &mut ImageViewerApp, root_ui: &mut eg
             );
             if bulk_clicked {
                 action = StatusBarAction::BulkThumbnailScan;
+            }
+            {
+                use crate::ui::components::selection_controls::SelectionControlAction;
+                match selection_action {
+                    Some(SelectionControlAction::SelectAll) => action = StatusBarAction::SelectAll,
+                    Some(SelectionControlAction::Clear) => action = StatusBarAction::ClearSelection,
+                    Some(SelectionControlAction::Invert) => {
+                        action = StatusBarAction::InvertSelection
+                    }
+                    None => {}
+                }
             }
             if app.interface_scale != previous_scale {
                 crate::ui::interface_scale::apply(&ctx, app.interface_scale);
@@ -233,6 +271,14 @@ pub(crate) fn render_status_bar_layer(app: &mut ImageViewerApp, root_ui: &mut eg
                 StatusBarAction::InvertSelection => {
                     app.invert_current_items_selection();
                 }
+                StatusBarAction::ToggleShelf => crate::ui::components::shelf_dock::apply(
+                    app,
+                    crate::ui::components::shelf_dock::ShelfAction::ToggleOpen,
+                ),
+                StatusBarAction::DropOnShelf => crate::ui::components::shelf_dock::apply(
+                    app,
+                    crate::ui::components::shelf_dock::ShelfAction::AddDragged,
+                ),
                 _ => {}
             }
         });

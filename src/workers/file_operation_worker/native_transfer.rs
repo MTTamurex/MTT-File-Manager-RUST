@@ -124,7 +124,7 @@ mod tests {
                 assert!(native_move::try_handle(&request, &sender, &runtime));
             } else {
                 let request = FileOperationRequest::copy_batch(paths, target.clone(), hwnd);
-                assert!(native_copy::try_handle(&request, &sender, &runtime));
+                assert!(native_copy::try_handle(&request, &sender, &runtime).is_some());
             }
             let outcome = runtime.jobs()[0].1.outcome().unwrap();
             assert_eq!(outcome.kind, OutcomeKind::Failed);

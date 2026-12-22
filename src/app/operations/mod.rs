@@ -73,6 +73,7 @@ pub mod recycle_bin_ops;
 pub mod recycle_bin_repair_ops;
 pub mod selection;
 mod selection_size;
+pub(crate) mod shelf_ops;
 mod shell_shortcut;
 pub mod shutdown;
 mod sidebar_tree;

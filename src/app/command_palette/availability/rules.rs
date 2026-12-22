@@ -76,6 +76,7 @@ pub(crate) fn disabled_reason(command: Command, context: &CommandContext) -> Opt
         | DeletePermanently
         | CopyPath
         | MoveTo
+        | AddToShelf
         | CompressZip
         | OpenWith
         | OpenItemLocation
@@ -101,6 +102,7 @@ pub(crate) fn disabled_reason(command: Command, context: &CommandContext) -> Opt
         Delete | DeletePermanently => unavailable(!context.can_delete),
         MoveTo => unavailable(!context.can_move_to),
         CopyPath => unavailable(!context.can_copy_path),
+        AddToShelf => unavailable(!context.can_copy),
         CompressZip => unavailable(!context.can_compress),
         OpenWith => unavailable(!context.can_open_with),
         OpenItemLocation => unavailable(!context.can_open_item_location),

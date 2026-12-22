@@ -331,6 +331,15 @@ pub fn handle_input(app: &mut ImageViewerApp, ctx: &egui::Context) {
             user_active = true;
         }
 
+        if !text_input_active
+            && app
+                .shortcuts
+                .consume_pressed(ShortcutAction::AddToShelf, ctx)
+        {
+            app.command_add_to_shelf();
+            user_active = true;
+        }
+
         // Same guards as the palette: never while a modal, popup, text field
         // or shortcut capture could own the key. Once per press: a held key
         // would otherwise undo one older operation after another.

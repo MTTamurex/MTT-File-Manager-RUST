@@ -12,19 +12,20 @@ pub(crate) enum SelectionControlAction {
 
 const BUTTON_SIZE: egui::Vec2 = egui::vec2(28.0, 24.0);
 const BUTTON_SPACING: f32 = 4.0;
-const GROUP_WIDTH: f32 = BUTTON_SIZE.x * 3.0 + BUTTON_SPACING * 2.0;
+pub(crate) const GROUP_WIDTH: f32 = BUTTON_SIZE.x * 3.0 + BUTTON_SPACING * 2.0;
 
-/// Draws the selection controls in a fixed-width region centered in the status bar.
+/// Draws the selection controls centered in `slot`, their place in the
+/// status bar.
 pub(crate) fn render(
     ui: &mut egui::Ui,
-    bar_rect: egui::Rect,
+    slot: egui::Rect,
     svg_manager: &mut SvgIconManager,
     current_item_count: usize,
     has_selection: bool,
     shortcuts: &crate::app::shortcuts::ShortcutBindings,
 ) -> Option<SelectionControlAction> {
     let controls_rect =
-        egui::Rect::from_center_size(bar_rect.center(), egui::vec2(GROUP_WIDTH, BUTTON_SIZE.y));
+        egui::Rect::from_center_size(slot.center(), egui::vec2(GROUP_WIDTH, BUTTON_SIZE.y));
     let mut controls_ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(controls_rect)

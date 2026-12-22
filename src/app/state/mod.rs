@@ -465,6 +465,8 @@ pub struct ImageViewerApp {
 
     // BATCH RENAME STATE
     pub batch_rename_state: Option<crate::app::batch_rename::BatchRenameState>,
+    /// Items collected for a later copy, move or drag; kept for the session.
+    pub shelf: crate::app::shelf_state::ShelfState,
     /// MTT's own Properties windows.
     pub properties_windows: crate::app::properties::PropertiesWindows,
     pub(crate) folder_export: Option<crate::app::folder_export_state::FolderExportState>,

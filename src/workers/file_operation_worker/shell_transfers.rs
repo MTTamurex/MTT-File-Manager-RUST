@@ -54,6 +54,7 @@ pub(super) fn try_delegate(
             paths,
             dest_folder,
             hwnd,
+            ..
         } => (
             paths.as_slice(),
             dest_folder,
@@ -66,6 +67,7 @@ pub(super) fn try_delegate(
             dest_folder,
             hwnd,
             clipboard_paste_token,
+            ..
         } => (
             paths.as_slice(),
             dest_folder,

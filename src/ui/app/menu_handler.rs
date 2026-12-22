@@ -574,6 +574,7 @@ pub fn handle_context_menu(app: &mut ImageViewerApp, ctx: &egui::Context) {
                     }
                 }
                 -92 => app.move_paths_to_folder(&context_menu.target_paths),
+                -93 => app.add_paths_to_shelf(context_menu.target_paths.clone()),
                 -20 | crate::application::context_menu::OPEN_IN_MTT_ID => {
                     let ctrl = ctx.input(|input| input.modifiers.ctrl);
                     if context_menu.target_paths.len() > 1

@@ -100,7 +100,7 @@ fn operations_stay_left_of_the_fixed_rightmost_button_in_both_layouts() {
         for with_bulk in [false, true] {
             let slots = rects(full, 24.0, with_bulk);
             let button = slots.size_controls;
-            let leftmost = slots.bulk_button.unwrap_or(button);
+            let leftmost = slots.selection;
             let (status, badge) = crate::ui::components::copy_progress_panel::indicator::rects(
                 slots.content,
                 180.0,
@@ -115,6 +115,12 @@ fn operations_stay_left_of_the_fixed_rightmost_button_in_both_layouts() {
                 assert_eq!(badge.bottom(), button.bottom());
             }
             assert_eq!(slots.bulk_button.is_some(), with_bulk);
+            // The selection buttons sit left of the rule, the rule left of
+            // the button after it.
+            let next = slots.bulk_button.unwrap_or(button);
+            assert!(slots.selection.right() < slots.separator_x);
+            assert!(slots.separator_x < next.left());
+            assert_eq!(slots.selection.bottom(), button.bottom());
             if let Some(bulk) = slots.bulk_button {
                 assert!(bulk.right() < button.left());
                 assert_eq!(bulk.top(), button.top());
