@@ -230,6 +230,7 @@ fn choices<T: PartialEq>(
         .icon(chevron)
         .width(ui.available_width())
         .truncate()
+        .popup_style(theme::stable_menu_rows.into())
         .show_ui(ui, |ui| {
             for option in options {
                 let name = display(&option);

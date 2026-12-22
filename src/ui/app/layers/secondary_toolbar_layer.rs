@@ -16,6 +16,7 @@ mod view_zoom_controls;
 mod menu_tests;
 
 fn menu_popup_style(style: &mut egui::Style) {
+    theme::stable_menu_rows(style);
     // Floating bars otherwise share their expanded hit target with menu rows.
     // Reserve a lane only when the ComboBox actually needs to scroll.
     let scroll = &mut style.spacing.scroll;

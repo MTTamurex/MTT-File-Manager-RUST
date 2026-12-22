@@ -27,6 +27,7 @@ pub fn render_language_row(ui: &mut egui::Ui) -> bool {
                     .map_or(LANGUAGES[0].1, |&(_, name)| name);
                 let mut chosen = None;
                 egui::ComboBox::from_id_salt("settings_language")
+                    .popup_style(crate::ui::theme::stable_menu_rows.into())
                     .selected_text(current)
                     .show_ui(ui, |ui| {
                         for &(code, name) in LANGUAGES {

@@ -104,6 +104,7 @@ pub(super) fn render(
         .fold(0.0, f32::max);
     let original = search.sort_mode;
     egui::ComboBox::from_id_salt("global_search_sort_mode")
+        .popup_style(theme::stable_menu_rows.into())
         .width(widest + 2.0 * ui.spacing().button_padding.x + ui.spacing().icon_width + 4.0)
         .selected_text(sort_label(original))
         .show_ui(ui, |ui| {

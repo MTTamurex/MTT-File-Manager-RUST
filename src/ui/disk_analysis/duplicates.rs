@@ -240,6 +240,7 @@ fn read_mode_control(state: &mut DiskAnalysisState, ui: &mut egui::Ui) {
         let salt = "duplicate_read_mode";
         let id = ui.make_persistent_id(egui::IdSalt::new(salt));
         let response = egui::ComboBox::from_id_salt(salt)
+            .popup_style(crate::ui::theme::stable_menu_rows.into())
             .selected_text(read_mode_label(state.duplicates.read_mode))
             .show_ui(ui, |ui| {
                 for mode in [DuplicateReadMode::Conservative, DuplicateReadMode::Parallel] {

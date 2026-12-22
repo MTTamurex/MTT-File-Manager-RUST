@@ -59,6 +59,7 @@ fn parent_combo(
         None => t!("tags.parent_root").to_string(),
     };
     egui::ComboBox::from_id_salt(id_salt)
+        .popup_style(crate::ui::theme::stable_menu_rows.into())
         .selected_text(selected_text)
         .width(ui.available_width())
         .truncate()

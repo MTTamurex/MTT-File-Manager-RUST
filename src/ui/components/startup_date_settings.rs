@@ -32,6 +32,7 @@ pub fn render_startup_row(ui: &mut egui::Ui, app: &mut ImageViewerApp) -> bool {
                     .find(|(value, _)| *value == app.startup_location)
                     .unwrap();
                 egui::ComboBox::from_id_salt("startup_location")
+                    .popup_style(crate::ui::theme::stable_menu_rows.into())
                     .selected_text(selected.1.as_ref())
                     .show_ui(ui, |ui| {
                         for (value, label) in &choices {

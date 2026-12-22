@@ -297,6 +297,16 @@ pub fn apply_popup_style(ctx: &egui::Context) {
     });
 }
 
+/// Keeps combo box rows the same size at rest and under the pointer.
+///
+/// egui takes the resting border's width out of a row's margin but only paints
+/// that border on highlighted rows. Themes with a resting border would make
+/// each row grow on hover, past the height the popup was measured with.
+/// Pass to `ComboBox::popup_style`; `Popup::menu` already drops these borders.
+pub fn stable_menu_rows(style: &mut egui::Style) {
+    style.visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
+}
+
 /// (bar fill, separator stroke) for viewer toolbars/sidebars.
 pub fn viewer_bar_colors(ctx: &egui::Context) -> (Color32, Color32) {
     let (fill, border) = if let Some(p) = current_palette(ctx) {

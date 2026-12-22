@@ -19,6 +19,7 @@ pub fn show(ui: &mut egui::Ui, model: &mut WindowModel, intents: &mut Vec<Intent
         let row_layout = egui::Layout::left_to_right(egui::Align::Center);
         ui.allocate_ui_with_layout(row_size, row_layout, |ui| {
             egui::ComboBox::from_id_salt("properties_algorithm")
+                .popup_style(crate::ui::theme::stable_menu_rows.into())
                 .selected_text(hashes.algorithm.label())
                 .show_ui(ui, |ui| {
                     for algorithm in Algorithm::ALL {

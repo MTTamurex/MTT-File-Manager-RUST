@@ -174,6 +174,7 @@ fn drive_choice(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
     // The ID includes the drives so egui creates a fresh popup (no cached
     // size) whenever the drive list changes.
     egui::ComboBox::from_id_salt(egui::Id::new("global_search_drive_filter").with(&drives))
+        .popup_style(theme::stable_menu_rows.into())
         .width(ui.available_width())
         .height(800.0)
         .selected_text(match search.drive_filter {

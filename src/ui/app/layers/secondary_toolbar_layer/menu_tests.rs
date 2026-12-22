@@ -94,12 +94,17 @@ fn overflowing_menus_keep_a_working_scrollbar() {
 
 #[test]
 fn short_menus_do_not_scroll_at_fractional_text_and_display_scales() {
-    for text_scale in [1.0, 1.05, 1.2] {
+    use crate::app::navigation_state::ThemeMode;
+
+    for (mode, text_scale) in [ThemeMode::Dark, ThemeMode::GitHubDark, ThemeMode::WarmIvory]
+        .into_iter()
+        .flat_map(|mode| [1.0, 1.05, 1.2].map(|text_scale| (mode, text_scale)))
+    {
         for dpi in [1.0, 1.25, 1.5, 1.75, 2.0] {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
             ctx.set_pixels_per_point(dpi);
-            crate::ui::theme::apply_scroll_style(&ctx);
+            crate::ui::theme::apply_theme_visuals(&ctx, mode);
             let mut fonts = egui::FontDefinitions::default();
             crate::ui::fonts::install_system_fonts(&mut fonts);
             crate::ui::fonts::sizing::apply(&mut fonts, text_scale);
@@ -142,7 +147,7 @@ fn short_menus_do_not_scroll_at_fractional_text_and_display_scales() {
                 if frame > 8 {
                     assert!(
                         !has_scrollbar(&output),
-                        "unnecessary scrollbar at text={text_scale}, dpi={dpi}"
+                        "unnecessary scrollbar in {mode:?} at text={text_scale}, dpi={dpi}"
                     );
                     assert_eq!(rows, previous_rows, "hover must not move menu items");
                 }

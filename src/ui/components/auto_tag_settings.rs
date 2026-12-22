@@ -250,6 +250,7 @@ fn render_tag_combo(
         .unwrap_or_else(|| placeholder.to_string());
     let mut new_selection = selected;
     egui::ComboBox::from_id_salt(id_salt)
+        .popup_style(theme::stable_menu_rows.into())
         .selected_text(selected_text)
         .width(ui.available_width())
         .truncate()

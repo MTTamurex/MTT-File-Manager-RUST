@@ -77,6 +77,7 @@ fn render_retention(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
                 .color(theme::secondary_text_color(ui.ctx())),
         );
         egui::ComboBox::from_id_salt("organizer_history_retention")
+            .popup_style(theme::stable_menu_rows.into())
             .selected_text(format_retention_label(current))
             .show_ui(ui, |ui| {
                 for days in RECOMMENDED_RETENTION_DAYS {

@@ -43,6 +43,7 @@ fn contents(ui: &mut egui::Ui, state: &mut FolderExportState) {
         Contents::Folders => t!("export_listing.folders"),
     };
     egui::ComboBox::from_id_salt("export_contents")
+        .popup_style(theme::stable_menu_rows.into())
         .width(ui.available_width())
         .selected_text(label(state.options.contents))
         .show_ui(ui, |ui| {
@@ -123,6 +124,7 @@ fn output(ui: &mut egui::Ui, state: &mut FolderExportState) {
             CsvSeparator::Semicolon => t!("export_listing.semicolon"),
         };
         egui::ComboBox::from_id_salt("export_separator")
+            .popup_style(theme::stable_menu_rows.into())
             .width(ui.available_width())
             .selected_text(label(state.options.csv_separator))
             .show_ui(ui, |ui| {

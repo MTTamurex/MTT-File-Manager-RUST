@@ -95,6 +95,7 @@ fn controls(state: &mut DiskAnalysisState, ui: &mut egui::Ui) {
         let width = combo_width(ui, &GROUPINGS.map(grouping_label));
         control_group(ui, t!("disk_analysis.sort_show").to_string(), width, |ui| {
             egui::ComboBox::from_id_salt("largest_grouping")
+                .popup_style(crate::ui::theme::stable_menu_rows.into())
                 .width(width)
                 .selected_text(grouping_label(state.largest_sort.grouping))
                 .show_ui(ui, |ui| {
@@ -110,6 +111,7 @@ fn controls(state: &mut DiskAnalysisState, ui: &mut egui::Ui) {
         let width = combo_width(ui, &LargestColumn::SORTABLE.map(column_label));
         control_group(ui, t!("disk_analysis.sort_by").to_string(), width, |ui| {
             egui::ComboBox::from_id_salt("largest_sort_column")
+                .popup_style(crate::ui::theme::stable_menu_rows.into())
                 .width(width)
                 .selected_text(column_label(state.largest_sort.column))
                 .show_ui(ui, |ui| {
@@ -156,6 +158,7 @@ fn controls(state: &mut DiskAnalysisState, ui: &mut egui::Ui) {
             width,
             |ui| {
                 egui::ComboBox::from_id_salt("largest_sort_direction")
+                    .popup_style(crate::ui::theme::stable_menu_rows.into())
                     .width(width)
                     .selected_text(if state.largest_sort.ascending {
                         ascending.to_string()

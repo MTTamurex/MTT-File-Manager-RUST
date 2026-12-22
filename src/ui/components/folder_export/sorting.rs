@@ -27,6 +27,7 @@ pub(super) fn render(ui: &mut egui::Ui, state: &mut FolderExportState) {
     ui.horizontal(|ui| {
         let direction = 26.0 + ui.spacing().item_spacing.x;
         egui::ComboBox::from_id_salt("export_sort")
+            .popup_style(crate::ui::theme::stable_menu_rows.into())
             .width((ui.available_width() - direction).max(60.0))
             .selected_text(label)
             .truncate()
@@ -78,6 +79,7 @@ pub(super) fn render(ui: &mut egui::Ui, state: &mut FolderExportState) {
         .unwrap_or(0);
     ui.label(t!("export_listing.folder_position"));
     egui::ComboBox::from_id_salt("export_folder_position")
+        .popup_style(crate::ui::theme::stable_menu_rows.into())
         .width(ui.available_width())
         .selected_text(labels[selected].as_ref())
         .show_ui(ui, |ui| {

@@ -26,6 +26,7 @@ pub fn render_location_row(ui: &mut egui::Ui, prefs: &mut TabPreferences) -> boo
                     .find(|(value, _)| *value == prefs.location)
                     .unwrap();
                 egui::ComboBox::from_id_salt("new_tab_location")
+                    .popup_style(crate::ui::theme::stable_menu_rows.into())
                     .selected_text(selected.1.as_ref())
                     .show_ui(ui, |ui| {
                         for (value, label) in &choices {
@@ -76,6 +77,7 @@ pub fn render_archives_row(ui: &mut egui::Ui, prefs: &mut TabPreferences) -> boo
                 .find(|(value, _)| *value == prefs.archive_open)
                 .unwrap();
             egui::ComboBox::from_id_salt("archive_open_mode")
+                .popup_style(crate::ui::theme::stable_menu_rows.into())
                 .selected_text(selected.1.as_ref())
                 .show_ui(ui, |ui| {
                     for (value, label) in &choices {

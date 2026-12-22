@@ -57,6 +57,7 @@ pub(super) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
     // Room for the button padding and the drop-down arrow.
     let width = widest + 2.0 * ui.spacing().button_padding.x + ui.spacing().icon_width + 4.0;
     egui::ComboBox::from_id_salt("global_search_engine")
+        .popup_style(crate::ui::theme::stable_menu_rows.into())
         .width(width)
         .selected_text(engine_name(original))
         .show_ui(ui, |ui| {

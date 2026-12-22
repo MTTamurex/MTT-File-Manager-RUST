@@ -233,6 +233,7 @@ fn selector(
     let id = ui.make_persistent_id(egui::IdSalt::new(salt));
     let was_open = egui::ComboBox::is_open(ui.ctx(), id);
     let response = egui::ComboBox::from_id_salt(salt)
+        .popup_style(crate::ui::theme::stable_menu_rows.into())
         .selected_text(RichText::new(title.as_ref()).strong())
         .width(ui.available_width())
         .truncate()

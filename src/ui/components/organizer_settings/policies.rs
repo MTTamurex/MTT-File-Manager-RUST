@@ -16,6 +16,7 @@ pub(super) fn render_conflict_policy(ui: &mut egui::Ui, app: &mut ImageViewerApp
         ui.horizontal_wrapped(|ui| {
             let selected = policy_label(&app.organizer_state.conflict_policy);
             egui::ComboBox::from_id_salt("organizer_conflict_policy")
+                .popup_style(theme::stable_menu_rows.into())
                 .selected_text(selected)
                 .show_ui(ui, |ui| {
                     if ui
