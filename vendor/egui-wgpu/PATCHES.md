@@ -80,3 +80,33 @@ showing the previous, smaller frame after the reveal.
 `Painter::paint_and_update_textures` records the surface size of every frame
 presented on the root viewport (`src/present_record.rs`), and
 `winit::last_root_present_size` exposes it to the host.
+
+# Windows interactive resize
+
+The manager scopes `winit::live_resize::prepare` to the root window's early
+resize callback. DX12 renders to its DirectComposition swapchain and holds
+the completed frame until the native client rectangle matches. The visual
+is clipped by the window, so the backing buffers can grow in steps. During
+the drag the swapchain allows three frames in flight to avoid stalling on a
+buffer still held by the compositor. The viewport and the root present record
+use the client size. The first regular paint restores an exact-size swapchain
+and the configured frame latency. The experimental HWND swapchain
+stays on its ordinary path because it scales buffers to fit the window.
+
+When Windows exposes the compositor clock, the manager waits for the next
+interval with the frame ready, before committing the window geometry.
+
+On Windows a Vulkan swapchain may require the current HWND extent. Using
+the proposed extent too early can stretch the frame to the old width, and
+recreating the swapchain after each native change can leave a blank strip.
+For the manager's BGRA or RGBA surface, the early pass renders into a texture
+and supplies padded rows for an opaque child window below the video. The
+texture, readback buffer and bitmap are reused while the requested size fits.
+Anchoring the image to the bottom-right corner lets Windows move it with the
+client edges, even when the allocation stays the same.
+
+On release the manager copies the last image to the owner's redirection
+bitmap, queues a normal paint to configure the final size, then uncovers the
+client for one more paint. A copy-based present can skip pixels covered by
+the child. Secondary viewports and standalone viewers keep their normal
+presentation paths.

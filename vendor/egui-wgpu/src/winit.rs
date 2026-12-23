@@ -11,6 +11,8 @@ use crate::{
 use egui::{Context, Event, UserData, ViewportId, ViewportIdMap, ViewportIdSet};
 use std::{num::NonZeroU32, sync::Arc};
 
+#[cfg(target_os = "windows")]
+pub mod live_resize;
 mod root_alpha;
 mod surface_recovery;
 mod texture_updates;
@@ -23,6 +25,8 @@ struct SurfaceState {
     height: u32,
     resizing: bool,
     needs_reconfigure: bool,
+    #[cfg(target_os = "windows")]
+    resize_buffers: Option<Arc<live_resize::Buffers>>,
     recreate_at: Option<web_time::Instant>,
     /// MTT patch: signature of the frame currently shown by this surface, or
     /// `None` when its contents are unknown (new or reconfigured swapchain).
@@ -288,6 +292,8 @@ impl Painter {
                 alpha_mode,
                 resizing,
                 needs_reconfigure: false,
+                #[cfg(target_os = "windows")]
+                resize_buffers: None,
                 recreate_at: None,
                 last_presented: std::cell::Cell::new(None),
             },
@@ -336,6 +342,14 @@ impl Painter {
             return;
         }
 
+        #[cfg(target_os = "windows")]
+        if live_resize::begin_frame(viewport_id, &self.options).is_some() {
+            // The HWND still has its previous extent. Defer the exact-size
+            // configuration until the first regular paint after the drag.
+            surface_state.last_presented.set(None);
+            surface_state.needs_reconfigure = true;
+            return;
+        }
         Self::configure_surface(surface_state, render_state, &self.config.surface);
 
         if let Some(depth_format) = self.options.depth_stencil_format {
@@ -484,6 +498,8 @@ impl Painter {
 
         let capture = !capture_data.is_empty();
         let mut vsync_sec = 0.0;
+        #[cfg(target_os = "windows")]
+        let resize = live_resize::begin_frame(viewport_id, &self.options).filter(|_| !capture);
         let ready = self.prepare_surface(viewport_id, window);
 
         // Apply any runtime changes requested via `RenderState::surface_config`.
@@ -576,7 +592,32 @@ impl Painter {
             )
         };
 
-        if surface_state.needs_reconfigure {
+        #[cfg(target_os = "windows")]
+        if resize == Some(live_resize::Target::Bitmap) {
+            surface_state.needs_reconfigure = true;
+            live_resize::render_bitmap(
+                &mut surface_state.resize_buffers,
+                render_state,
+                &screen_descriptor,
+                clipped_primitives,
+                clear_color,
+                encoder,
+                user_cmd_bufs,
+            );
+            updates.submitted();
+            return vsync_sec;
+        }
+
+        let configure = surface_state.needs_reconfigure;
+        #[cfg(target_os = "windows")]
+        let configure = configure
+            && !(resize == Some(live_resize::Target::Swapchain)
+                && live_resize::reuse_visual(surface_state, &render_state.device));
+        if configure {
+            #[cfg(target_os = "windows")]
+            {
+                surface_state.resize_buffers = None;
+            }
             Self::configure_surface(surface_state, render_state, &self.config.surface);
             surface_state.needs_reconfigure = false;
         }
@@ -709,14 +750,15 @@ impl Painter {
         };
 
         // Submit the commands: both the main buffer and user-defined ones.
-        {
+        let _submission = {
             profiling::scope!("Queue::submit");
             // wgpu doesn't document where vsync can happen. Maybe here?
             let start = web_time::Instant::now();
-            render_state
+            let submission = render_state
                 .queue
                 .submit(std::iter::chain(user_cmd_bufs, [encoded]));
             vsync_sec += start.elapsed().as_secs_f32();
+            submission
         };
 
         updates.submitted();
@@ -733,6 +775,18 @@ impl Painter {
             );
         }
 
+        #[cfg(target_os = "windows")]
+        if resize == Some(live_resize::Target::Swapchain) {
+            // A deferred frame must not count as a successful present until
+            // the host accepts the corresponding native size.
+            live_resize::defer(
+                &render_state.device,
+                _submission,
+                output_frame,
+                screen_descriptor.size_in_pixels,
+            );
+            return vsync_sec;
+        }
         window.pre_present_notify();
 
         {

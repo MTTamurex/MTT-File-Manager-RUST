@@ -26,8 +26,10 @@ The file `src/platform_impl/windows/live_resize.rs` contains the implementation
 and tests. Existing Windows source files contain only API/state wiring and the
 notification after non-client calculation. Non-Windows backends are unchanged.
 
-The application enables this only for standalone DX12 viewers and uses a
-DirectComposition swapchain. The manager, Vulkan and OpenGL do not opt in.
+Standalone DX12 viewers present their DirectComposition frame directly in the
+callback. During an edge resize the manager prepares the DX12 or Vulkan frame
+there and publishes it on `WM_WINDOWPOSCHANGED` (see `egui-wgpu/PATCHES.md`).
+Caption moves and the OpenGL manager keep ordinary event ordering.
 
 `with_direct_composition_window` scopes window creation on the calling thread
 to set `WS_EX_NOREDIRECTIONBITMAP` at creation time (Windows rejects setting it

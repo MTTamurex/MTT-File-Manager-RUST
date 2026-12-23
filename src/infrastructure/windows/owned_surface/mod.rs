@@ -167,6 +167,14 @@ pub fn on_owner_geometry(owner: HWND) {
     }
 }
 
+/// The early resize pass laid out children while GetClientRect still reported
+/// the previous size. Apply their new anchors as soon as that size takes effect.
+pub(super) fn on_prepared_resize(owner: HWND) {
+    for hwnd in owned_by(owner, true) {
+        follow(hwnd);
+    }
+}
+
 /// Owner `WM_SHOWWINDOW`.
 pub fn on_owner_visibility(visible: bool) {
     OWNER_HIDDEN.store(!visible, Ordering::Release);

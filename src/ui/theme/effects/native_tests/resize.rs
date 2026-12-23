@@ -17,6 +17,7 @@ use winit::platform::windows::WindowAttributesExtWindows;
 use winit::window::WindowLevel;
 
 mod background;
+mod deferred;
 
 fn sample(window: &Window, x: i32, y: i32) -> [u8; 3] {
     let origin = window.inner_position().unwrap();
@@ -165,6 +166,7 @@ pub(super) fn check_resize(events: &EventLoop<()>) {
         egui::TextureOptions::NEAREST,
     );
     window.set_visible(true);
+    deferred::check(&ctx, &mut painter, &window);
     let mut draw = |kind| {
         let size = window.inner_size();
         let maximized = window.is_maximized();

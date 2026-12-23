@@ -1203,6 +1203,14 @@ impl ImageViewerApp {
         // Log GPU adapter info to file for diagnostics (works without console).
         if let Some(render_state) = &cc.wgpu_render_state {
             let info = render_state.adapter.get_info();
+            #[cfg(target_os = "windows")]
+            if let Some(window) = cc.winit_window() {
+                crate::infrastructure::windows::window_subclass::configure_live_resize(
+                    window,
+                    info.backend,
+                    render_state.target_format,
+                );
+            }
             app.active_gpu_backend = format!("{:?}", info.backend);
             app.active_gpu_device = format!("{} ({:?})", info.name, info.device_type);
             let has_console = {

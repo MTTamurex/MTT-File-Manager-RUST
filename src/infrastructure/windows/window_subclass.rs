@@ -20,6 +20,10 @@
 mod background;
 mod edge_hover;
 mod hit_test;
+mod live_resize;
+pub use live_resize::configure as configure_live_resize;
+#[cfg(test)]
+pub(crate) use live_resize::wait_for_compositor;
 mod present_invalidation;
 pub use present_invalidation::set_cross_adapter_presentation;
 mod redraw_suppression;
@@ -278,6 +282,7 @@ pub fn install_borderless_subclass(hwnd: HWND) -> bool {
 ///
 /// Call this on window close to clean up.
 pub fn remove_borderless_subclass(hwnd: HWND) {
+    live_resize::reset();
     track_resize_edges(false);
     IS_IN_SIZE_MOVE.store(false, Ordering::SeqCst);
     SIZE_MOVE_STARTED.store(false, Ordering::SeqCst);
@@ -310,6 +315,7 @@ extern "system" fn borderless_subclass_proc(
     _dw_ref_data: usize,
 ) -> LRESULT {
     if msg == WM_NCDESTROY {
+        live_resize::reset();
         track_resize_edges(false);
         crate::infrastructure::windows::recycle_bin::unregister_change_notifications();
         super::association_changes::unregister();
@@ -328,6 +334,9 @@ extern "system" fn borderless_subclass_proc(
 
     present_invalidation::observe(hwnd, msg);
     edge_hover::observe(hwnd, msg, wparam, lparam);
+    if let Some(result) = live_resize::handle(hwnd, msg, wparam, lparam) {
+        return result;
+    }
 
     if matches!(
         msg,
@@ -474,6 +483,7 @@ extern "system" fn borderless_subclass_proc(
     if msg == WM_EXITSIZEMOVE {
         let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
         IS_IN_SIZE_MOVE.store(false, Ordering::SeqCst);
+        live_resize::end(hwnd);
         super::owned_surface::schedule_end_size_transition(hwnd);
         redraw_suppression::end_caption_move(hwnd);
         return result;
