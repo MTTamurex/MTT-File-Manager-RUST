@@ -43,12 +43,12 @@ fn dragging_settings_clips_only_the_painted_window_until_it_closes() {
                         let mut keep_open = true;
                         render_settings_title_bar(ui, &mut icons, true, &mut keep_open);
                         show_body(ui, keep_open, |_| {});
-                        overlay = WindowOverlay::from_body(ui, frame);
+                        overlay = WindowOverlay::from_body(ui, frame, frame.fill);
                     })
                     .unwrap();
                 saved = SettingsWindowGeometry::from_rect(response.response.rect);
             }
-            cuts = video_overlay::current_rects(&ctx, overlay);
+            cuts = video_overlay::current_rects(&ctx, overlay, None);
         });
         let painted = output.shapes.iter().find_map(|entry| match &entry.shape {
             Shape::Vec(parts) => match parts.as_slice() {

@@ -933,9 +933,20 @@ impl eframe::App for ImageViewerApp {
 
         #[cfg(feature = "online-updates")]
         crate::ui::components::update_settings::dialog(ctx, self);
-        if let Some(preview) = self.media_preview.as_mut() {
+        // A discarded layout never reaches the root swapchain. Do not expose
+        // its temporary window positions through the native video surface.
+        if let Some(preview) = self.media_preview.as_mut().filter(|_| !ctx.will_discard()) {
+            #[cfg(target_os = "windows")]
+            let drag_owner = self.native_hwnd.filter(|_| {
+                preview.is_visible()
+                    && !preview.is_detached()
+                    && preview.get_hwnd().is_some()
+                    && (settings_overlay.is_none() || self.navigation_state.show_settings_window)
+            });
+            #[cfg(not(target_os = "windows"))]
+            let drag_owner = None;
             let video_overlay_rects =
-                crate::ui::video_overlay::current_rects(ctx, settings_overlay);
+                crate::ui::video_overlay::current_rects(ctx, settings_overlay, drag_owner);
             preview.set_overlay_rects(&video_overlay_rects, ctx.pixels_per_point());
         }
         crate::ui::tab_drag_preview::finish_frame(ctx);

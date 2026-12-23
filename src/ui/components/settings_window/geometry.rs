@@ -10,7 +10,7 @@ pub(super) fn window_layer() -> egui::LayerId {
     egui::LayerId::new(egui::Order::Foreground, egui::Id::new("settings_window"))
 }
 
-pub(super) fn window(
+pub(crate) fn window(
     ctx: &egui::Context,
     saved: Option<SettingsWindowGeometry>,
 ) -> egui::Window<'static> {

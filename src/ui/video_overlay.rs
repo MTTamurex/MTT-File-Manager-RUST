@@ -1,4 +1,10 @@
 use eframe::egui::{self, epaint::RectShape, layers::PaintList, Shape};
+use windows::Win32::Foundation::HWND;
+
+#[cfg(target_os = "windows")]
+mod drag_preview;
+#[cfg(target_os = "windows")]
+pub(crate) use drag_preview::repaint_drag_preview_after;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct VideoOverlay {
@@ -24,17 +30,23 @@ impl VideoOverlay {
 pub(crate) struct WindowOverlay {
     layer: egui::LayerId,
     frame: VideoOverlay,
+    background: egui::Color32,
 }
 
 impl WindowOverlay {
     /// Capture the frame after laying out the body. A centered pivot can move
     /// the area's reported bounds during resize, after the frame was painted.
-    pub(crate) fn from_body(ui: &egui::Ui, frame: egui::Frame) -> Option<Self> {
+    pub(crate) fn from_body(
+        ui: &egui::Ui,
+        frame: egui::Frame,
+        background: egui::Color32,
+    ) -> Option<Self> {
         let rect = frame.widget_rect(ui.min_rect());
         ui.is_rect_visible(rect).then(|| Self {
             layer: ui.layer_id(),
             // Frame paints an inside stroke snapped to the nearest pixel.
             frame: VideoOverlay::rounded(rect, frame.corner_radius, true),
+            background,
         })
     }
 }
@@ -86,6 +98,7 @@ fn layers_above(ctx: &egui::Context, video: egui::LayerId) -> Vec<egui::LayerId>
             .enumerate()
             .filter(|(index, layer)| {
                 layer.order < egui::Order::Tooltip
+                    && memory.areas().is_visible(layer)
                     && (layer.order > video.order
                         || layer.order == video.order
                             && position.is_some_and(|position| *index > position))
@@ -119,8 +132,23 @@ fn painted_frame(shapes: &PaintList, viewport: egui::Rect) -> Option<&RectShape>
 
 /// Collect after layout, when the floating frames and the docked preview are known.
 /// Native video covers the egui framebuffer, even with window effects off.
-pub fn current_rects(ctx: &egui::Context, window: Option<WindowOverlay>) -> Vec<VideoOverlay> {
-    let Some(video) = ctx.data(|data| data.get_temp::<DockedVideo>(video_id())) else {
+pub fn current_rects(
+    ctx: &egui::Context,
+    window: Option<WindowOverlay>,
+    drag_owner: Option<HWND>,
+) -> Vec<VideoOverlay> {
+    let video = ctx.data(|data| data.get_temp::<DockedVideo>(video_id()));
+    let mut layers = video.map_or_else(Vec::new, |video| layers_above(ctx, video.layer));
+    #[cfg(target_os = "windows")]
+    let window = {
+        let moving =
+            drag_owner.and_then(|owner| drag_preview::show(ctx, owner, window.as_ref(), &layers));
+        if let Some(moving) = moving {
+            layers.retain(|layer| *layer != moving);
+        }
+        window.filter(|w| Some(w.layer) != moving)
+    };
+    let Some(video) = video else {
         // A native preview can retain its previous bounds across a skipped layout.
         // The docked surface checks these against its actual bounds before clipping.
         return window.into_iter().map(|window| window.frame).collect();
@@ -140,7 +168,6 @@ pub fn current_rects(ctx: &egui::Context, window: Option<WindowOverlay>) -> Vec<
         }
         overlays.push(VideoOverlay::new(frame));
     });
-    let mut layers = layers_above(ctx, video.layer);
     if let Some(window) = window {
         // A window that supplies its own geometry need not paint its frame first.
         layers.retain(|layer| *layer != window.layer);
@@ -149,15 +176,21 @@ pub fn current_rects(ctx: &egui::Context, window: Option<WindowOverlay>) -> Vec<
         }
     }
     let viewport = ctx.viewport_rect();
-    ctx.graphics(|graphics| {
-        overlays.extend(
-            layers
-                .into_iter()
-                .filter_map(|layer| painted_frame(graphics.get(layer)?, viewport))
+    for layer in layers {
+        let Some(mut overlay) = ctx.graphics(|graphics| {
+            painted_frame(graphics.get(layer)?, viewport)
                 .filter(|frame| video.covered_by(frame))
-                .map(VideoOverlay::new),
-        );
-    });
+                .map(VideoOverlay::new)
+        }) else {
+            continue;
+        };
+        // Match the native preview's pixel bounds when the inside stroke
+        // returns to the main window, including at fractional DPI.
+        overlay.round_to_pixels = ctx
+            .read_response(layer.id.with("move"))
+            .is_some_and(|r| r.sense.senses_drag());
+        overlays.push(overlay);
+    }
     // Layer ids come from a set. Keep the native region cache stable, and
     // count a popup found by both searches once.
     overlays.sort_unstable_by(|a, b| {

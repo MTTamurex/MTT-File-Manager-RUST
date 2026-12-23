@@ -6,18 +6,21 @@ use std::cell::Cell;
 use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
-use windows::Win32::Graphics::Gdi::{ClientToScreen, DeleteObject, SetWindowRgn};
+use windows::Win32::Graphics::Gdi::{
+    ClientToScreen, DeleteObject, RedrawWindow, SetWindowRgn, RDW_INTERNALPAINT,
+};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, EnumThreadWindows, GetWindowLongPtrW, GetWindowTextW, SetWindowLongPtrW,
     SetWindowPos, GWLP_HWNDPARENT, GWL_EXSTYLE, GWL_STYLE, HTTRANSPARENT, HWND_TOP, HWND_TOPMOST,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WINDOWPOS,
-    WM_ERASEBKGND, WM_NCDESTROY, WM_NCHITTEST, WM_WINDOWPOSCHANGED, WS_CAPTION, WS_EX_APPWINDOW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_WINDOWEDGE, WS_THICKFRAME, WS_VISIBLE,
+    WM_ERASEBKGND, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_WINDOWPOSCHANGED, WS_CAPTION,
+    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_WINDOWEDGE,
+    WS_THICKFRAME, WS_VISIBLE,
 };
 
-pub(super) const TITLE: &str = "MTT Settings Drag Preview";
+pub(super) const TITLE: &str = "MTT Window Drag Preview";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Phase {
@@ -31,8 +34,9 @@ pub(super) enum Phase {
 #[derive(Clone, Copy)]
 pub(super) struct Preview {
     owner: HWND,
+    pub(super) handle: egui::Id,
     pub(super) hwnd: HWND,
-    size_px: egui::Vec2,
+    pub(super) size_px: egui::Vec2,
     scale: f32,
     pub(super) phase: Phase,
 }
@@ -45,9 +49,38 @@ pub(super) fn active(owner: HWND) -> Option<Preview> {
     ACTIVE.get().filter(|preview| preview.owner == owner)
 }
 
+pub(super) fn moving() -> Option<Preview> {
+    ACTIVE
+        .get()
+        .filter(|p| matches!(p.phase, Phase::Handoff | Phase::Moving { .. }))
+}
+
 impl Preview {
+    pub(super) fn request_redraw(self) {
+        // Queue a paint for winit without erasing or synchronously presenting.
+        unsafe {
+            let _ = RedrawWindow(Some(self.hwnd), None, None, RDW_INTERNALPAINT);
+        }
+    }
+
     pub(super) fn fits(self, size: egui::Vec2, scale: f32) -> bool {
-        self.scale == scale && self.size_px == (size * scale).round()
+        // The same layout can straddle a half-pixel as egui rounds the
+        // position and content separately. Keep the original physical size.
+        self.scale == scale && (self.size_px - size * scale).abs().max_elem() < 1.0
+    }
+
+    pub(super) fn resize(&mut self, size_px: egui::Vec2, scale: f32, radius: f32) -> bool {
+        // Progress can reflow while the pointer is held. Update the region
+        // and let eframe resize the existing viewport with the new layout.
+        if self.scale != scale
+            || !matches!(self.phase, Phase::Handoff | Phase::Moving { .. })
+            || !set_region(self.hwnd, size_px, scale, radius)
+        {
+            return false;
+        }
+        self.size_px = size_px;
+        ACTIVE.set(Some(*self));
+        true
     }
 
     pub(super) fn set_phase(mut self, phase: Phase) -> bool {
@@ -125,7 +158,11 @@ unsafe extern "system" fn preview_proc(
     _: usize,
 ) -> LRESULT {
     match msg {
-        WM_NCHITTEST => LRESULT(HTTRANSPARENT as i32 as isize),
+        // egui-winit enables the undecorated shadow on Windows even with
+        // has_shadow(false). Its one-pixel client offset exposes a white
+        // strip above the frame. The preview owns the entire window rect.
+        WM_NCCALCSIZE => LRESULT(0),
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
         WM_ERASEBKGND => LRESULT(1),
         WM_NCDESTROY => {
             if ACTIVE.get().is_some_and(|preview| preview.hwnd == hwnd) {
@@ -147,10 +184,27 @@ unsafe extern "system" fn preview_proc(
     }
 }
 
+fn set_region(hwnd: HWND, size_px: egui::Vec2, scale: f32, radius: f32) -> bool {
+    let diameter = (2.0 * radius * scale).round() as i32;
+    let region = surface_region::rounded_region(0, 0, size_px.x as i32, size_px.y as i32, diameter);
+    if region.is_invalid() {
+        return false;
+    }
+    // Windows takes ownership only on success.
+    unsafe {
+        if SetWindowRgn(hwnd, Some(region), false) == 0 {
+            let _ = DeleteObject(region.into());
+            return false;
+        }
+    }
+    true
+}
+
 pub(super) fn prepare(
     owner: HWND,
+    handle: egui::Id,
     position: POINT,
-    size: egui::Vec2,
+    size_px: egui::Vec2,
     scale: f32,
     radius: f32,
 ) -> Option<Preview> {
@@ -158,9 +212,6 @@ pub(super) fn prepare(
     if !set_window_cloaked(hwnd, true) {
         return None;
     }
-    let size_px = (size * scale).round();
-    let (width, height) = (size_px.x as i32, size_px.y as i32);
-    let diameter = (2.0 * radius * scale).round() as i32;
     // SAFETY: only the hidden preview on this thread is modified. The subclass
     // stores no borrowed state and dies with the viewport.
     unsafe {
@@ -180,12 +231,7 @@ pub(super) fn prepare(
             GWL_EXSTYLE,
             ex | (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW).0 as isize,
         );
-        let region = surface_region::rounded_region(0, 0, width, height, diameter);
-        if region.is_invalid() {
-            return None;
-        }
-        if SetWindowRgn(hwnd, Some(region), false) == 0 {
-            let _ = DeleteObject(region.into());
+        if !set_region(hwnd, size_px, scale, radius) {
             return None;
         }
         let above = if GetWindowLongPtrW(owner, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0 {
@@ -198,14 +244,15 @@ pub(super) fn prepare(
             Some(above),
             position.x,
             position.y,
-            width,
-            height,
+            size_px.x as i32,
+            size_px.y as i32,
             SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
         )
         .ok()?;
     }
     Some(Preview {
         owner,
+        handle,
         hwnd,
         size_px,
         scale,

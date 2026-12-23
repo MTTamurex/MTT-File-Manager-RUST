@@ -20,7 +20,7 @@ fn pass(
     let output = ctx.run_ui(input, |ui| {
         begin_frame(ctx);
         show(ui);
-        overlays = current_rects(ctx, None);
+        overlays = current_rects(ctx, None, None);
     });
     (overlays, output)
 }
@@ -99,6 +99,26 @@ fn window_stays_above_the_video_while_dragged_and_resized_until_it_closes() {
     assert!(pass(&ctx, vec![], |ui| set_video_rect(ui, VIDEO))
         .0
         .is_empty());
+}
+
+#[test]
+fn only_movable_window_cutouts_snap_to_the_painted_edges() {
+    let ctx = egui::Context::default();
+    ctx.set_zoom_factor(1.25);
+    let overlays = settled(&ctx, |ui| {
+        set_video_rect(ui, VIDEO);
+        window(egui::Order::Middle, egui::pos2(300., 100.)).show(ui.ctx(), fill);
+        egui::Area::new("fixed".into())
+            .fixed_pos(egui::pos2(510., 100.))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::new()
+                    .fill(egui::Color32::BLUE)
+                    .show(ui, |ui| ui.set_min_size(egui::vec2(60., 40.)));
+            });
+    });
+    assert_eq!(overlays.len(), 2);
+    assert!(overlays[0].round_to_pixels);
+    assert!(!overlays[1].round_to_pixels);
 }
 
 #[test]
@@ -214,7 +234,7 @@ fn only_popups_crossing_video_lose_their_shadow_in_the_same_pass() {
                     egui::Rect::from_min_size(egui::pos2(x, 30.), egui::Vec2::splat(60.)),
                 );
             }
-            overlays = current_rects(&ctx, None);
+            overlays = current_rects(&ctx, None, None);
         });
         assert_eq!(ctx.global_style().visuals.popup_shadow, shadow);
         assert_eq!(overlays.first().map(|cut| cut.rect.left()), video);

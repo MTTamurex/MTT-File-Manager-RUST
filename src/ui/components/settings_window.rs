@@ -11,9 +11,9 @@ const WINDOW_RADIUS: f32 = 10.0;
 mod background;
 mod body_scroll;
 mod content_scroll;
-#[cfg(target_os = "windows")]
-mod drag_preview;
 mod geometry;
+#[cfg(all(test, target_os = "windows"))]
+pub(crate) use geometry::window as window_for_test;
 mod keyboard;
 mod sidebar;
 mod title_bar;
@@ -326,25 +326,13 @@ pub fn render_settings_window(
                     },
                 );
             }));
-            video_overlay = WindowOverlay::from_body(ui, frame);
+            video_overlay = WindowOverlay::from_body(ui, frame, colors.sidebar);
         });
 
     ctx.set_global_style(original_style);
 
     if let Some(response) = window_response {
         let response = response.response;
-        #[cfg(target_os = "windows")]
-        if keep_open
-            && video_overlay.is_some()
-            && app.media_preview.as_ref().is_some_and(|preview| {
-                preview.is_visible() && !preview.is_detached() && preview.get_hwnd().is_some()
-            })
-            && app
-                .native_hwnd
-                .is_some_and(|owner| drag_preview::show(ctx, &response, owner, colors.sidebar))
-        {
-            video_overlay = None;
-        }
         let geometry =
             crate::app::settings_window_geometry::SettingsWindowGeometry::from_rect(response.rect);
         if geometry.is_some() && app.layout.settings_window_geometry != geometry {

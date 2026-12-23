@@ -219,6 +219,10 @@ pub(super) fn show_with(
         let active = jobs
             .iter()
             .any(|(_, operation)| operation.outcome().is_none());
+        #[cfg(target_os = "windows")]
+        if active {
+            crate::ui::video_overlay::repaint_drag_preview_after(ui, super::PROGRESS_INTERVAL);
+        }
         let close_id = controls::close_id(active, jobs);
         let (minimize, close) = controls::header(ui, &heading, active, close_id, || {
             super::summary::Summary::from_jobs(jobs, panel).map(|s| s.label())

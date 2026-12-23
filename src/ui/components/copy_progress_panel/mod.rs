@@ -31,6 +31,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use work::TransferWork;
 
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+
 /// Returns whether the dashboard owns the global search overlay this frame.
 pub fn render(app: &mut ImageViewerApp, ctx: &egui::Context) -> bool {
     let _stage =
@@ -72,7 +74,7 @@ pub fn render(app: &mut ImageViewerApp, ctx: &egui::Context) -> bool {
         }
     }
     if jobs.iter().any(|(_, job)| job.outcome().is_none()) {
-        ctx.request_repaint_after(Duration::from_millis(100));
+        ctx.request_repaint_after(PROGRESS_INTERVAL);
     }
     let panel = &mut app.file_operation_state.copy_panel;
     if app.pending_tag_cascade.is_some()
