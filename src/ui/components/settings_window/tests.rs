@@ -2,6 +2,8 @@ use super::*;
 use crate::app::shortcuts::ShortcutEditorState;
 use rust_i18n::t;
 
+mod video;
+
 fn frame(
     ctx: &egui::Context,
     section: &mut SettingsSection,

@@ -83,18 +83,28 @@ pub struct VideoSurface {
 
 #[cfg(any(target_os = "windows", test))]
 fn rounded_rect_to_pixels(
-    rect: egui::Rect,
-    corner_radius: f32,
+    overlay: &crate::ui::video_overlay::VideoOverlay,
     video_left: i32,
     video_top: i32,
     pixels_per_point: f32,
 ) -> Cutout {
+    let min = overlay.rect.min * pixels_per_point;
+    let max = overlay.rect.max * pixels_per_point;
+    // Expanding an already pixel-aligned frame outwards can expose a black
+    // column of the host at fractional DPI. Match the frame's rasterization.
+    let (min, max) = if overlay.round_to_pixels {
+        (min.round(), max.round())
+    } else {
+        (min.floor(), max.ceil())
+    };
     Cutout {
-        left: (rect.left() * pixels_per_point).floor() as i32 - video_left,
-        top: (rect.top() * pixels_per_point).floor() as i32 - video_top,
-        right: (rect.right() * pixels_per_point).ceil() as i32 - video_left,
-        bottom: (rect.bottom() * pixels_per_point).ceil() as i32 - video_top,
-        corner_diameter: (corner_radius * 2.0 * pixels_per_point).round().max(1.0) as i32,
+        left: min.x as i32 - video_left,
+        top: min.y as i32 - video_top,
+        right: max.x as i32 - video_left,
+        bottom: max.y as i32 - video_top,
+        corner_diameter: (overlay.corner_radius * 2.0 * pixels_per_point)
+            .round()
+            .max(1.0) as i32,
     }
 }
 
@@ -119,8 +129,7 @@ fn overlay_pixel_regions(
             }
 
             Some(rounded_rect_to_pixels(
-                overlay.rect,
-                overlay.corner_radius,
+                overlay,
                 video_left,
                 video_top,
                 pixels_per_point,

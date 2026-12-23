@@ -346,7 +346,7 @@ mod tests {
                     video_overlay::set_video_rect(ui, video_rect);
                     button_rect =
                         icon_toggle_button(ui, SettingsIcon::Table, false, "Compact rows").rect;
-                    overlays = video_overlay::current_rects(&ctx);
+                    overlays = video_overlay::current_rects(&ctx, None);
                 },
             );
             video_rect = egui::Rect::from_min_max(

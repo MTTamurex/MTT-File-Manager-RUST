@@ -732,7 +732,7 @@ impl eframe::App for ImageViewerApp {
         // 12. Settings window
         self.sync_indexing_settings_status_tracking();
         self.sync_folder_size_availability();
-        if let Some(input) = settings_input {
+        let settings_overlay = if let Some(input) = settings_input {
             input.restore(ctx);
             let output =
                 settings_window::render_settings_window(ctx, self, settings_close_from_backdrop);
@@ -798,7 +798,10 @@ impl eframe::App for ImageViewerApp {
             if let Some(enable) = output.win_e_action {
                 self.start_win_e_action(enable);
             }
-        }
+            output.video_overlay
+        } else {
+            None
+        };
 
         crate::ui::fonts::selection::finish_preview_frame(ctx);
         crate::ui::fonts::selection::flush_font_updates(ctx);
@@ -931,7 +934,8 @@ impl eframe::App for ImageViewerApp {
         #[cfg(feature = "online-updates")]
         crate::ui::components::update_settings::dialog(ctx, self);
         if let Some(preview) = self.media_preview.as_mut() {
-            let video_overlay_rects = crate::ui::video_overlay::current_rects(ctx);
+            let video_overlay_rects =
+                crate::ui::video_overlay::current_rects(ctx, settings_overlay);
             preview.set_overlay_rects(&video_overlay_rects, ctx.pixels_per_point());
         }
         crate::ui::tab_drag_preview::finish_frame(ctx);

@@ -7,6 +7,7 @@ fn popup_overlay(rect: egui::Rect) -> crate::ui::video_overlay::VideoOverlay {
     crate::ui::video_overlay::VideoOverlay {
         rect,
         corner_radius: 6.0,
+        round_to_pixels: false,
     }
 }
 
@@ -25,6 +26,17 @@ fn converts_overlay_intersection_to_video_local_pixels() {
             corner_diameter: 18,
         }]
     );
+}
+
+#[test]
+fn window_cutout_matches_the_inside_stroke_at_fractional_scale() {
+    let video = egui::Rect::from_min_size(egui::pos2(40., 25.), egui::vec2(300., 180.));
+    let frame = egui::Rect::from_min_max(egui::pos2(51.5, 43.5), egui::pos2(178.5, 102.5));
+    let mut overlay = popup_overlay(frame);
+    overlay.round_to_pixels = true;
+    let cut = overlay_pixel_regions(video, &[overlay], 2.5)[0];
+    assert_eq!((cut.left, cut.top), (29, 47));
+    assert_eq!((cut.right, cut.bottom), (346, 194));
 }
 
 #[test]

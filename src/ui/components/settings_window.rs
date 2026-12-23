@@ -1,6 +1,7 @@
 use crate::app::navigation_state::SettingsSection;
 use crate::app::ImageViewerApp;
 use crate::ui::theme;
+use crate::ui::video_overlay::WindowOverlay;
 use eframe::egui::{self, Color32, Margin, Stroke};
 
 const BACKDROP_ALPHA: u8 = 72;
@@ -10,6 +11,8 @@ const WINDOW_RADIUS: f32 = 10.0;
 mod background;
 mod body_scroll;
 mod content_scroll;
+#[cfg(target_os = "windows")]
+mod drag_preview;
 mod geometry;
 mod keyboard;
 mod sidebar;
@@ -24,6 +27,7 @@ mod tests;
 
 pub struct SettingsWindowOutput {
     pub keep_open: bool,
+    pub(crate) video_overlay: Option<WindowOverlay>,
     pub language_changed: bool,
     pub theme_changed: bool,
     pub startup_date_changed: bool,
@@ -122,6 +126,20 @@ fn show_body<R>(ui: &mut egui::Ui, keep_open: bool, contents: impl FnOnce(&mut e
     }
 }
 
+fn window_frame(ctx: &egui::Context, colors: &theme::SettingsColors) -> egui::Frame {
+    egui::Frame::new()
+        .inner_margin(Margin::same(0))
+        .corner_radius(WINDOW_RADIUS)
+        .fill(theme::effects::overlay(ctx, colors.sidebar))
+        .stroke(Stroke::new(1.0, colors.card_border))
+        .shadow(egui::epaint::Shadow {
+            spread: 8,
+            blur: 24,
+            color: Color32::from_black_alpha(70),
+            offset: [0, 8],
+        })
+}
+
 pub fn render_settings_window(
     ctx: &egui::Context,
     app: &mut ImageViewerApp,
@@ -150,18 +168,8 @@ pub fn render_settings_window(
 
     let dark_mode = ctx.global_style().visuals.dark_mode;
     let colors = theme::settings_colors(ctx);
-
-    let frame = egui::Frame::new()
-        .inner_margin(Margin::same(0))
-        .corner_radius(WINDOW_RADIUS)
-        .fill(theme::effects::overlay(ctx, colors.sidebar))
-        .stroke(Stroke::new(1.0, colors.card_border))
-        .shadow(egui::epaint::Shadow {
-            spread: 8,
-            blur: 24,
-            color: Color32::from_black_alpha(70),
-            offset: [0, 8],
-        });
+    let frame = window_frame(ctx, &colors);
+    let mut video_overlay = None;
 
     // Keep resize cursors and interaction without egui's highlighted edge.
     let original_style = ctx.global_style();
@@ -318,22 +326,36 @@ pub fn render_settings_window(
                     },
                 );
             }));
+            video_overlay = WindowOverlay::from_body(ui, frame);
         });
 
+    ctx.set_global_style(original_style);
+
     if let Some(response) = window_response {
-        let geometry = crate::app::settings_window_geometry::SettingsWindowGeometry::from_rect(
-            response.response.rect,
-        );
+        let response = response.response;
+        #[cfg(target_os = "windows")]
+        if keep_open
+            && video_overlay.is_some()
+            && app.media_preview.as_ref().is_some_and(|preview| {
+                preview.is_visible() && !preview.is_detached() && preview.get_hwnd().is_some()
+            })
+            && app
+                .native_hwnd
+                .is_some_and(|owner| drag_preview::show(ctx, &response, owner, colors.sidebar))
+        {
+            video_overlay = None;
+        }
+        let geometry =
+            crate::app::settings_window_geometry::SettingsWindowGeometry::from_rect(response.rect);
         if geometry.is_some() && app.layout.settings_window_geometry != geometry {
             app.layout.settings_window_geometry = geometry;
             app.save_preferences();
         }
     }
 
-    ctx.set_global_style(original_style);
-
     SettingsWindowOutput {
         keep_open,
+        video_overlay,
         language_changed,
         theme_changed,
         startup_date_changed,

@@ -3,7 +3,7 @@
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{
-    CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn, RGN_DIFF,
+    CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn, HRGN, RGN_DIFF,
 };
 
 /// Rounded rectangle in surface coordinates (physical pixels).
@@ -14,6 +14,22 @@ pub struct Cutout {
     pub right: i32,
     pub bottom: i32,
     pub corner_diameter: i32,
+}
+
+/// The moving preview and its stationary cutout must cover identical pixels.
+/// GDI stops one pixel short of the exclusive right and bottom bounds.
+/// The caller owns the region until a successful SetWindowRgn.
+pub(crate) fn rounded_region(left: i32, top: i32, right: i32, bottom: i32, diameter: i32) -> HRGN {
+    unsafe {
+        CreateRoundRectRgn(
+            left,
+            top,
+            right.saturating_add(1),
+            bottom.saturating_add(1),
+            diameter,
+            diameter,
+        )
+    }
 }
 
 /// Visible part `(left, top, right, bottom)` of a surface at client position
@@ -49,12 +65,11 @@ pub fn apply(
             return false;
         }
         for rect in cutouts {
-            let cutout = CreateRoundRectRgn(
+            let cutout = rounded_region(
                 rect.left,
                 rect.top,
                 rect.right,
                 rect.bottom,
-                rect.corner_diameter,
                 rect.corner_diameter,
             );
             if !cutout.is_invalid() {
@@ -84,6 +99,53 @@ mod tests {
     #[test]
     fn surface_inside_the_client_area_needs_no_clip() {
         assert_eq!(clip_to_client((10, 20), (300, 200), (800, 600)), None);
+    }
+
+    #[test]
+    fn rounded_window_covers_the_video_up_to_its_right_and_bottom_edges() {
+        use windows::core::w;
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::Graphics::Gdi::{GetWindowRgnBox, NULLREGION, SIMPLEREGION};
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
+
+        // SAFETY: this thread owns the hidden test window.
+        unsafe {
+            let hwnd = CreateWindowExW(
+                Default::default(),
+                w!("static"),
+                w!(""),
+                WS_POPUP,
+                0,
+                0,
+                200,
+                120,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut bounds = RECT::default();
+            let mut cut = Cutout {
+                left: -300,
+                top: -200,
+                right: 80,
+                bottom: 200,
+                corner_diameter: 40,
+            };
+            assert!(apply(hwnd, (200, 120), None, &[cut]));
+            assert_eq!(GetWindowRgnBox(hwnd, &mut bounds), SIMPLEREGION);
+            assert_eq!((bounds.left, bounds.right), (80, 200));
+            cut.right = 300;
+            cut.bottom = 60;
+            assert!(apply(hwnd, (200, 120), None, &[cut]));
+            assert_eq!(GetWindowRgnBox(hwnd, &mut bounds), SIMPLEREGION);
+            assert_eq!((bounds.top, bounds.bottom), (60, 120));
+            cut.bottom = 120;
+            assert!(apply(hwnd, (200, 120), None, &[cut]));
+            assert_eq!(GetWindowRgnBox(hwnd, &mut bounds), NULLREGION);
+            DestroyWindow(hwnd).unwrap();
+        }
     }
 
     #[test]

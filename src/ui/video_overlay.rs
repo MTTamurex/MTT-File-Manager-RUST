@@ -4,15 +4,38 @@ use eframe::egui::{self, epaint::RectShape, layers::PaintList, Shape};
 pub(crate) struct VideoOverlay {
     pub rect: egui::Rect,
     pub corner_radius: f32,
+    pub round_to_pixels: bool,
 }
 
 impl VideoOverlay {
     fn new(frame: &RectShape) -> Self {
-        let radius = frame.corner_radius;
+        Self::rounded(frame.rect, frame.corner_radius, false)
+    }
+
+    fn rounded(rect: egui::Rect, radius: egui::CornerRadius, round_to_pixels: bool) -> Self {
         Self {
-            rect: frame.rect,
+            rect,
             corner_radius: radius.nw.max(radius.ne).max(radius.sw).max(radius.se) as f32,
+            round_to_pixels,
         }
+    }
+}
+
+pub(crate) struct WindowOverlay {
+    layer: egui::LayerId,
+    frame: VideoOverlay,
+}
+
+impl WindowOverlay {
+    /// Capture the frame after laying out the body. A centered pivot can move
+    /// the area's reported bounds during resize, after the frame was painted.
+    pub(crate) fn from_body(ui: &egui::Ui, frame: egui::Frame) -> Option<Self> {
+        let rect = frame.widget_rect(ui.min_rect());
+        ui.is_rect_visible(rect).then(|| Self {
+            layer: ui.layer_id(),
+            // Frame paints an inside stroke snapped to the nearest pixel.
+            frame: VideoOverlay::rounded(rect, frame.corner_radius, true),
+        })
     }
 }
 
@@ -96,9 +119,11 @@ fn painted_frame(shapes: &PaintList, viewport: egui::Rect) -> Option<&RectShape>
 
 /// Collect after layout, when the floating frames and the docked preview are known.
 /// Native video covers the egui framebuffer, even with window effects off.
-pub fn current_rects(ctx: &egui::Context) -> Vec<VideoOverlay> {
+pub fn current_rects(ctx: &egui::Context, window: Option<WindowOverlay>) -> Vec<VideoOverlay> {
     let Some(video) = ctx.data(|data| data.get_temp::<DockedVideo>(video_id())) else {
-        return Vec::new();
+        // A native preview can retain its previous bounds across a skipped layout.
+        // The docked surface checks these against its actual bounds before clipping.
+        return window.into_iter().map(|window| window.frame).collect();
     };
     let mut overlays = Vec::new();
     crate::ui::theme::effects::visit_popup_frames(ctx, |frame, shadow| {
@@ -115,7 +140,14 @@ pub fn current_rects(ctx: &egui::Context) -> Vec<VideoOverlay> {
         }
         overlays.push(VideoOverlay::new(frame));
     });
-    let layers = layers_above(ctx, video.layer);
+    let mut layers = layers_above(ctx, video.layer);
+    if let Some(window) = window {
+        // A window that supplies its own geometry need not paint its frame first.
+        layers.retain(|layer| *layer != window.layer);
+        if video.rect.intersect(window.frame.rect).is_positive() {
+            overlays.push(window.frame);
+        }
+    }
     let viewport = ctx.viewport_rect();
     ctx.graphics(|graphics| {
         overlays.extend(

@@ -20,7 +20,7 @@ fn pass(
     let output = ctx.run_ui(input, |ui| {
         begin_frame(ctx);
         show(ui);
-        overlays = current_rects(ctx);
+        overlays = current_rects(ctx, None);
     });
     (overlays, output)
 }
@@ -214,7 +214,7 @@ fn only_popups_crossing_video_lose_their_shadow_in_the_same_pass() {
                     egui::Rect::from_min_size(egui::pos2(x, 30.), egui::Vec2::splat(60.)),
                 );
             }
-            overlays = current_rects(&ctx);
+            overlays = current_rects(&ctx, None);
         });
         assert_eq!(ctx.global_style().visuals.popup_shadow, shadow);
         assert_eq!(overlays.first().map(|cut| cut.rect.left()), video);
