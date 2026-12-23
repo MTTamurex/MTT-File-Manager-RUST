@@ -40,18 +40,27 @@ pub(crate) enum ShelfAction {
     },
 }
 
-/// Docks the shelf at the bottom of `ui`, the file panels' area, before the
-/// panels take the remaining height, and applies what the user did with it.
+/// Docks the shelf at the bottom of `ui`, the area between the side panels,
+/// before the file panels take the remaining height, and applies what the
+/// user did with it.
 pub(crate) fn render(app: &mut ImageViewerApp, ui: &mut egui::Ui) {
     if !app.shelf.open {
         return;
     }
-    let colors = theme::settings_colors(ui.ctx());
+    // The same fill as the navigation sidebar and the details panel.
+    let fill = theme::effects::surface(
+        ui.ctx(),
+        if ui.visuals().dark_mode {
+            egui::Color32::from_gray(45)
+        } else {
+            egui::Color32::WHITE
+        },
+    );
     let max_list_height = ui.available_height() * MAX_LIST_SHARE;
     let action = egui::Panel::bottom("shelf_dock")
         .resizable(false)
         .show_separator_line(false)
-        .frame(egui::Frame::NONE.fill(colors.card))
+        .frame(egui::Frame::NONE.fill(fill))
         .show(ui, |ui| contents(app, ui, max_list_height))
         .inner;
     if let Some(action) = action {

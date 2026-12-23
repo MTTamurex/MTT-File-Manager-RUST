@@ -759,6 +759,10 @@ fn render_physical_panel_content(
 }
 
 pub(super) fn render_central_panel_layout(app: &mut ImageViewerApp, root_ui: &mut egui::Ui) {
+    // Docked first, below both file panels, so they fit what remains. Outside
+    // the central panel, whose fill would show through a translucent dock.
+    crate::ui::components::shelf_dock::render(app, root_ui);
+
     let dark_mode = root_ui.visuals().dark_mode;
     let background = crate::ui::theme::palette::background(
         root_ui.ctx(),
@@ -776,8 +780,6 @@ pub(super) fn render_central_panel_layout(app: &mut ImageViewerApp, root_ui: &mu
         .show(root_ui, |ui| {
             // CLIP FIX: Ensure central panel content cannot overflow into sidebars.
             ui.set_clip_rect(ui.max_rect());
-            // Docked first, below both file panels, so they fit what remains.
-            crate::ui::components::shelf_dock::render(app, ui);
 
             if app.dual_panel_enabled {
                 render_dual_panel(app, ui);
