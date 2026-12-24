@@ -524,34 +524,7 @@ impl ImageViewerApp {
                     }
                 }
                 Some(grid_view::GridViewAction::SecondaryClick(idx)) if !is_renaming => {
-                    if let Some(item) = self.items.get(idx) {
-                        // Update selection logic for right-click
-                        if !self.multi_selection.contains(&item.path) {
-                            self.multi_selection.clear();
-                            self.multi_selection.insert(item.path.clone());
-                            self.selected_item = Some(idx);
-                            self.selected_file = Some(item.clone());
-                        } else {
-                            self.selected_item = Some(idx);
-                            self.selected_file = Some(item.clone());
-                        }
-
-                        // Collect all selected paths
-                        let selected_paths =
-                            super::ordered_context_menu_paths(&item.path, &self.multi_selection);
-                        let primary_is_directory = item.is_dir || item.drive_info.is_some();
-                        let operation_directory =
-                            PathBuf::from(&self.navigation_state.current_path);
-
-                        // Use the new styled menu system
-                        let pointer_pos = ui.ctx().pointer_latest_pos().unwrap_or(egui::Pos2::ZERO);
-                        self.populate_context_menu(ui.ctx(), &selected_paths, false, Some(idx));
-                        self.context_menu
-                            .open(pointer_pos, Some(idx), selected_paths, false);
-                        self.context_menu.primary_is_directory = Some(primary_is_directory);
-                        self.context_menu.operation_directory = Some(operation_directory);
-                        self.capture_context_menu_panel_origin();
-                    }
+                    self.open_item_context_menu(ui.ctx(), idx);
                 }
                 Some(grid_view::GridViewAction::EmptyAreaSecondaryClick) if !is_renaming => {
                     let path = PathBuf::from(&self.navigation_state.current_path);
