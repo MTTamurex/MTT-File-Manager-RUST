@@ -1,15 +1,15 @@
 //! Cleanup review selection
 //!
-//! Holds the scanned candidates sorted by category and size (largest first),
-//! so every category is one contiguous range, plus the per-item selection
-//! and per-category totals. Totals are updated on each change instead of
-//! being recomputed per frame, keeping the review list cheap with thousands
-//! of items.
+//! Each category has a contiguous range of candidates. Sorting changes only
+//! the display order; selection, keyboard focus and deletion keep using the
+//! original indices. Totals are updated on each change, never per frame.
+
+mod order;
+pub(crate) use order::{CleanupColumn, CleanupSort};
 
 use crate::domain::cleanup::{CleanupCandidate, CleanupCategoryId};
 use std::cmp::Reverse;
 use std::ops::Range;
-use std::path::PathBuf;
 
 /// How much of a category is selected (drives its tri-state checkbox).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +28,7 @@ pub struct CategoryGroup {
     pub total_bytes: u64,
     pub selected_count: usize,
     pub selected_bytes: u64,
+    pub(crate) sort: CleanupSort,
 }
 
 impl CategoryGroup {
@@ -47,6 +48,7 @@ impl CategoryGroup {
 #[derive(Default)]
 pub struct CleanupSelection {
     candidates: Vec<CleanupCandidate>,
+    display_order: Vec<usize>,
     selected: Vec<bool>,
     groups: Vec<CategoryGroup>,
     selected_count: usize,
@@ -54,8 +56,8 @@ pub struct CleanupSelection {
 }
 
 impl CleanupSelection {
-    /// Sorts the candidates (category order, then largest first) and selects
-    /// everything.
+    /// Sorts candidates by category and size, then applies each category's
+    /// initial selection. Opt-in items still contribute to the available size.
     pub fn new(mut candidates: Vec<CleanupCandidate>) -> Self {
         candidates.sort_by(|a, b| {
             (a.category_id, Reverse(a.size), &a.path).cmp(&(
@@ -77,17 +79,23 @@ impl CleanupSelection {
                     total_bytes: candidate.size,
                     selected_count: 0,
                     selected_bytes: 0,
+                    sort: CleanupSort::default(),
                 }),
             }
         }
+        let mut selected = vec![false; candidates.len()];
         for group in &mut groups {
-            group.selected_count = group.item_count();
-            group.selected_bytes = group.total_bytes;
+            if group.category.selected_by_default() {
+                selected[group.range.clone()].fill(true);
+                group.selected_count = group.item_count();
+                group.selected_bytes = group.total_bytes;
+            }
         }
         Self {
-            selected: vec![true; candidates.len()],
-            selected_count: candidates.len(),
-            selected_bytes: groups.iter().map(|group| group.total_bytes).sum(),
+            selected,
+            selected_count: groups.iter().map(|group| group.selected_count).sum(),
+            selected_bytes: groups.iter().map(|group| group.selected_bytes).sum(),
+            display_order: (0..candidates.len()).collect(),
             candidates,
             groups,
         }
@@ -117,13 +125,13 @@ impl CleanupSelection {
         self.selected_bytes
     }
 
-    /// (path, scan size) of the selected candidates, in list order.
-    pub fn selected_items(&self) -> Vec<(PathBuf, u64)> {
+    /// Carry the reviewed metadata through to the deletion worker.
+    pub fn selected_items(&self) -> Vec<CleanupCandidate> {
         self.candidates
             .iter()
             .zip(&self.selected)
             .filter(|(_, selected)| **selected)
-            .map(|(candidate, _)| (candidate.path.clone(), candidate.size))
+            .map(|(candidate, _)| candidate.clone())
             .collect()
     }
 
@@ -175,16 +183,8 @@ impl CleanupSelection {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn candidate(path: &str, category: CleanupCategoryId, size: u64) -> CleanupCandidate {
-        CleanupCandidate {
-            path: PathBuf::from(path),
-            category_id: category,
-            size,
-            is_dir: false,
-            modified_unix: 0,
-        }
-    }
+    use crate::domain::cleanup::test_candidate as candidate;
+    use std::path::PathBuf;
 
     fn sample() -> CleanupSelection {
         CleanupSelection::new(vec![
@@ -212,7 +212,79 @@ mod tests {
     }
 
     #[test]
-    fn everything_starts_selected() {
+    fn columns_toggle_natural_names_numeric_sizes_and_dates_without_moving_selection() {
+        use CleanupCategoryId::{CrashDumps, UserTemp};
+        use CleanupColumn::{Modified, Name, Size};
+        let mut selection = CleanupSelection::new(
+            [
+                ("other.tmp", UserTemp, 1, 0),
+                ("file10.dmp", CrashDumps, 100, 30),
+                ("File2.dmp", CrashDumps, 9, 100),
+                ("file1.dmp", CrashDumps, 20, 2),
+            ]
+            .into_iter()
+            .map(|(name, category, size, modified_unix)| CleanupCandidate {
+                modified_unix,
+                metadata_stamp: size + 1,
+                ..candidate(name, category, size)
+            })
+            .collect(),
+        );
+        selection.set_selected(2, false);
+        let displayed = |items: &CleanupSelection| {
+            [0, 1, 2, 3].map(|row| items.candidates()[items.candidate_index(row)].size)
+        };
+        assert_eq!(displayed(&selection), [1, 100, 20, 9]);
+        for (column, expected) in [
+            (Size, [1, 9, 20, 100]),
+            (Size, [1, 100, 20, 9]),
+            (Name, [1, 20, 9, 100]),
+            (Name, [1, 100, 9, 20]),
+            (Modified, [1, 9, 100, 20]),
+            (Modified, [1, 20, 100, 9]),
+        ] {
+            selection.sort_category(CrashDumps, column);
+            assert_eq!(displayed(&selection), expected);
+            assert_eq!(selection.groups()[0].sort, CleanupSort::default());
+            assert_eq!(selection.selected_bytes(), 110);
+            assert_eq!(
+                selection
+                    .selected_items()
+                    .iter()
+                    .map(|c| c.metadata_stamp)
+                    .collect::<Vec<_>>(),
+                [2, 101, 10]
+            );
+        }
+        let first = selection.candidate_index(1);
+        assert!(!selection.is_selected(first));
+        selection.set_selected(first, true);
+        assert_eq!(selection.selected_bytes(), 130);
+        assert_eq!(selection.groups()[1].selection(), CategorySelection::All);
+    }
+
+    #[test]
+    fn duplicate_names_use_their_paths_and_a_new_scan_restores_the_default_order() {
+        use CleanupCategoryId::DevelopmentCaches;
+        let items = vec![
+            candidate(r"b\file.bin", DevelopmentCaches, 3),
+            candidate(r"a\file.bin", DevelopmentCaches, 1),
+        ];
+        let mut selection = CleanupSelection::new(items.clone());
+        selection.sort_category(DevelopmentCaches, CleanupColumn::Name);
+        assert_eq!(selection.candidate_index(0), 1);
+        selection.set_selected(1, true);
+        selection.sort_category(DevelopmentCaches, CleanupColumn::Name);
+        assert_eq!(selection.candidate_index(0), 1);
+        assert_eq!(selection.selected_items()[0].path, items[1].path);
+        let fresh = CleanupSelection::new(items);
+        assert_eq!(fresh.candidate_index(0), 0);
+        assert_eq!(fresh.groups()[0].sort, CleanupSort::default());
+        assert_eq!(fresh.selected_count(), 0);
+    }
+
+    #[test]
+    fn original_categories_start_selected() {
         let selection = sample();
         assert_eq!(selection.selected_count(), 3);
         assert_eq!(selection.selected_bytes(), 111);
@@ -220,6 +292,39 @@ mod tests {
             .groups()
             .iter()
             .all(|group| group.selection() == CategorySelection::All));
+    }
+
+    #[test]
+    fn new_categories_require_selection_and_keep_their_available_totals() {
+        use CleanupCategoryId::*;
+        let mut selection = CleanupSelection::new(
+            CleanupCategoryId::ALL
+                .iter()
+                .enumerate()
+                .map(|(index, &id)| candidate(format!("file{index}.tmp"), id, 10))
+                .collect(),
+        );
+        assert_eq!(selection.groups().len(), 10);
+        assert_eq!(selection.selected_count(), 6);
+        assert_eq!(selection.selected_bytes(), 60);
+        for id in [
+            DevelopmentCaches,
+            GpuShaderCache,
+            UserErrorReports,
+            WindowsMinidumps,
+        ] {
+            let group = selection
+                .groups()
+                .iter()
+                .find(|g| g.category == id)
+                .unwrap();
+            assert_eq!((group.item_count(), group.total_bytes), (1, 10));
+            assert_eq!(group.selection(), CategorySelection::None);
+            assert!(!selection.is_selected(group.range.start));
+            selection.set_category_selected(id, true);
+        }
+        assert_eq!(selection.selected_items().len(), 10);
+        assert_eq!(selection.selected_bytes(), 100);
     }
 
     #[test]
@@ -233,7 +338,11 @@ mod tests {
         assert_eq!(group.selection(), CategorySelection::Partial);
         assert_eq!((group.selected_count, group.selected_bytes), (1, 1));
         assert_eq!(
-            selection.selected_items(),
+            selection
+                .selected_items()
+                .into_iter()
+                .map(|item| (item.path, item.size))
+                .collect::<Vec<_>>(),
             vec![
                 (PathBuf::from("small.tmp"), 1),
                 (PathBuf::from("dump.dmp"), 100)

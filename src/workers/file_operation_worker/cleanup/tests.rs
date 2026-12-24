@@ -1,8 +1,19 @@
 use super::*;
-use std::os::windows::fs::FileTimesExt;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use crate::domain::cleanup::CleanupCategoryId;
 
-const HOUR: u64 = 3600;
+mod changes;
+mod validation;
+
+fn evaluate_candidate(
+    path: &Path,
+    item: &CleanupCandidate,
+    cutoff: Option<u64>,
+    permanent: bool,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<CheckedEntry, Rejection> {
+    let links = LinkChanges::default();
+    revalidate(path, item, cutoff, permanent.then_some(&links), cancelled)
+}
 
 fn temp_file(dir: &Path, name: &str) -> PathBuf {
     let path = dir.join(name);
@@ -10,27 +21,8 @@ fn temp_file(dir: &Path, name: &str) -> PathBuf {
     path
 }
 
-/// Sets a file's modified and created times `hours_ago` hours back.
-fn backdate_file(path: &Path, hours_ago: u64) {
-    let past = SystemTime::now() - Duration::from_secs(hours_ago * HOUR);
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .open(path)
-        .expect("open for backdating");
-    file.set_times(
-        std::fs::FileTimes::new()
-            .set_modified(past)
-            .set_created(past),
-    )
-    .expect("set file times");
-}
-
-fn day_cutoff() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0)
-        .saturating_sub(24 * HOUR)
+fn unverified_item(path: &Path, size: u64) -> CleanupCandidate {
+    crate::domain::cleanup::test_candidate(path, CleanupCategoryId::UserTemp, size)
 }
 
 fn test_job(permanent: bool, total: usize) -> (Arc<CopyRuntime>, CopyJob) {
@@ -41,61 +33,6 @@ fn test_job(permanent: bool, total: usize) -> (Arc<CopyRuntime>, CopyJob) {
 
 fn job_progress(job: &CopyJob) -> &DeleteProgress {
     job.operation.deletion.as_ref().expect("deletion job")
-}
-
-#[test]
-fn folder_with_recent_nested_file_is_rejected() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let folder = directory.path().join("folder");
-    let nested = folder.join("nested");
-    std::fs::create_dir_all(&nested).expect("create folders");
-    let old_top = temp_file(&folder, "old.txt");
-    backdate_file(&old_top, 48);
-    // Modifying an existing file deep inside does not touch the top
-    // folder's mtime; only the recursive walk can see it.
-    temp_file(&nested, "fresh.txt");
-    backdate_folder(&nested, 48);
-    backdate_folder(&folder, 48);
-
-    assert!(matches!(
-        evaluate_candidate(&folder, day_cutoff(), &|| false),
-        CandidateStatus::Stale("content_unverified")
-    ));
-}
-
-#[test]
-fn old_folder_with_old_content_is_ready() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let folder = directory.path().join("folder");
-    std::fs::create_dir(&folder).expect("create folder");
-    let old = temp_file(&folder, "old.txt");
-    backdate_file(&old, 48);
-    backdate_folder(&folder, 48);
-
-    assert!(matches!(
-        evaluate_candidate(&folder, day_cutoff(), &|| false),
-        CandidateStatus::Ready { .. }
-    ));
-}
-
-/// Sets a folder's modified and created times `hours_ago` hours back.
-fn backdate_folder(path: &Path, hours_ago: u64) {
-    use std::os::windows::fs::OpenOptionsExt;
-    // FILE_FLAG_BACKUP_SEMANTICS is required to open a directory handle.
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    let past = SystemTime::now() - Duration::from_secs(hours_ago * HOUR);
-    let folder = std::fs::OpenOptions::new()
-        .write(true)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(path)
-        .expect("open folder for backdating");
-    folder
-        .set_times(
-            std::fs::FileTimes::new()
-                .set_modified(past)
-                .set_created(past),
-        )
-        .expect("set folder times");
 }
 
 #[test]
@@ -128,37 +65,42 @@ fn panicking_run_still_reports_completion() {
 }
 
 #[test]
-fn failure_on_vanished_item_counts_as_deleted() {
+fn unconfirmed_recycle_of_vanished_item_is_already_gone() {
     let (sender, receiver) = std::sync::mpsc::channel();
     let directory = tempfile::tempdir().expect("tempdir");
-    let (_runtime, job) = test_job(true, 1);
-    let mut outcome = RunOutcome::new(&sender, &job, true, HashMap::new());
+    let (_runtime, job) = test_job(false, 1);
+    let mut outcome = RunOutcome::new(&sender, &job, false, HashMap::new());
     outcome.record_failure(
         &directory.path().join("ghost"),
         &directory.path().join("ghost"),
         "in_use".to_string(),
-        None,
     );
-    assert_eq!(outcome.deleted_paths.len(), 1);
+    assert!(outcome.deleted_paths.is_empty());
+    assert_eq!(outcome.already_gone, vec![directory.path().join("ghost")]);
+    assert_eq!(job_progress(&job).recycled.load(Ordering::Relaxed), 0);
     assert!(outcome.failed.is_empty());
     outcome.finish(&[]);
     drop(receiver);
 }
 
 #[test]
-fn failure_on_folder_reports_remaining_bytes() {
-    let (sender, _receiver) = std::sync::mpsc::channel();
+fn failed_recycle_does_not_credit_a_folder_shrunk_by_another_program() {
+    let (sender, receiver) = std::sync::mpsc::channel();
     let directory = tempfile::tempdir().expect("tempdir");
     let folder = directory.path().join("folder");
     std::fs::create_dir(&folder).expect("create folder");
     std::fs::write(folder.join("left.bin"), vec![0_u8; 7]).expect("write");
-    let (_runtime, job) = test_job(true, 1);
-    let mut outcome = RunOutcome::new(&sender, &job, true, HashMap::new());
-    outcome.record_failure(&folder, &folder, "in_use".to_string(), Some(100));
-    assert_eq!(outcome.partial_remaining, vec![(folder.clone(), 7)]);
+    let (_runtime, job) = test_job(false, 1);
+    let mut outcome = RunOutcome::new(&sender, &job, false, HashMap::from([(folder.clone(), 100)]));
+    outcome.record_failure(&folder, &folder, "in_use".to_string());
+    assert!(outcome.partial_remaining.is_empty());
     assert_eq!(outcome.failed.len(), 1);
-    assert!(job_progress(&job).child_removed.load(Ordering::Relaxed));
+    assert!(!job_progress(&job).child_removed.load(Ordering::Relaxed));
     outcome.finish(&[]);
+    assert!(matches!(
+        receiver.try_recv(),
+        Ok(FileOperationResult::CleanupDeleteCompleted { freed_bytes: 0, .. })
+    ));
 }
 
 #[test]
@@ -170,7 +112,7 @@ fn untouched_failed_folder_is_not_partial() {
     std::fs::write(folder.join("left.bin"), vec![0_u8; 7]).expect("write");
     let (_runtime, job) = test_job(false, 1);
     let mut outcome = RunOutcome::new(&sender, &job, false, HashMap::new());
-    outcome.record_failure(&folder, &folder, "not_recyclable".to_string(), Some(7));
+    outcome.record_failure(&folder, &folder, "not_recyclable".to_string());
     assert!(outcome.partial_remaining.is_empty());
     assert_eq!(outcome.failed.len(), 1);
     outcome.finish(&[]);
@@ -200,30 +142,8 @@ fn missing_item_is_already_gone() {
     let directory = tempfile::tempdir().expect("tempdir");
     let path = directory.path().join("ghost.txt");
     assert!(matches!(
-        evaluate_candidate(&path, 0, &|| false),
-        CandidateStatus::AlreadyGone
-    ));
-}
-
-#[test]
-fn old_item_older_than_cutoff_is_ready() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let path = temp_file(directory.path(), "item.txt");
-    backdate_file(&path, 48);
-    assert!(matches!(
-        evaluate_candidate(&path, day_cutoff(), &|| false),
-        CandidateStatus::Ready { .. }
-    ));
-}
-
-#[test]
-fn item_modified_after_cutoff_is_stale() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let path = temp_file(directory.path(), "fresh.txt");
-    // Written just now: newer than a 24 h cutoff.
-    assert!(matches!(
-        evaluate_candidate(&path, day_cutoff(), &|| false),
-        CandidateStatus::Stale("modified_since_scan")
+        evaluate_candidate(&path, &unverified_item(&path, 1), None, true, &|| false),
+        Err(Rejection::AlreadyGone)
     ));
 }
 
@@ -234,12 +154,22 @@ fn reparse_point_item_is_stale() {
     let link = directory.path().join("link.txt");
     match std::os::windows::fs::symlink_file(&target, &link) {
         Ok(()) => assert!(matches!(
-            evaluate_candidate(&link, 0, &|| false),
-            CandidateStatus::Stale("reparse_point")
+            evaluate_candidate(&link, &unverified_item(&link, 1), None, true, &|| false),
+            Err(Rejection::Stale("reparse_point"))
         )),
         Err(error) if error.raw_os_error() == Some(1314) => {}
         Err(error) => panic!("unexpected symlink creation failure: {error}"),
     }
+}
+
+fn make_junction(link: &Path, target: &Path) {
+    let made = std::process::Command::new("cmd")
+        .args(["/D", "/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .expect("mklink");
+    assert!(made.status.success(), "junction not created");
 }
 
 /// The run re-checks the validated path, which must still be the junction.
@@ -249,18 +179,14 @@ fn validated_junction_item_is_stale() {
     let target = directory.path().join("target");
     let link = directory.path().join("link");
     std::fs::create_dir(&target).expect("target");
-    let made = std::process::Command::new("cmd")
-        .args(["/C", "mklink", "/J"])
-        .arg(&link)
-        .arg(&target)
-        .output()
-        .expect("mklink");
-    assert!(made.status.success(), "junction not created");
+    make_junction(&link, &target);
     let validated = super::super::sanitize_operation_path(&link).expect("validated");
 
     assert!(matches!(
-        evaluate_candidate(&validated, 0, &|| false),
-        CandidateStatus::Stale("reparse_point")
+        evaluate_candidate(&validated, &unverified_item(&link, 1), None, true, &|| {
+            false
+        }),
+        Err(Rejection::Stale("reparse_point"))
     ));
 }
 
@@ -269,22 +195,16 @@ fn rejected_path_skips_only_that_item() {
     let (sender, receiver) = std::sync::mpsc::channel();
     let directory = tempfile::tempdir().expect("tempdir");
     let device = PathBuf::from(r"\\.\PhysicalDrive0");
-    // Already gone: counts as deleted without any shell call.
-    let missing = directory.path().join("ghost.tmp");
+    // Already gone: reported separately without any shell call.
+    let missing = temp_file(directory.path(), "ghost.tmp");
+    let reviewed = validation::scan(&directory);
+    std::fs::rename(&missing, directory.path().join("moved.tmp")).unwrap();
     let runtime = Arc::new(CopyRuntime::default());
     handle_cleanup_delete(CleanupDeleteContext {
-        items: vec![
-            CleanupDeleteItem {
-                path: device.clone(),
-                size: 1,
-            },
-            CleanupDeleteItem {
-                path: missing.clone(),
-                size: 2,
-            },
-        ],
+        items: vec![unverified_item(&device, 1), reviewed],
+        open_paths: Vec::new(),
         permanent: true,
-        cutoff_unix: u64::MAX,
+        cutoff_unix: None,
         label: OperationText::Key("cleanup.title"),
         hwnd: SendHwnd(windows::Win32::Foundation::HWND::default()),
         result_sender: &sender,
@@ -329,34 +249,12 @@ fn rejected_path_skips_only_that_item() {
 }
 
 #[test]
-fn cancel_during_folder_revalidation_is_reported_as_cancelled() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let folder = directory.path().join("folder");
-    std::fs::create_dir(&folder).expect("create folder");
-    let old = temp_file(&folder, "old.txt");
-    backdate_file(&old, 48);
-    backdate_folder(&folder, 48);
-
-    assert!(matches!(
-        evaluate_candidate(&folder, day_cutoff(), &|| true),
-        CandidateStatus::Cancelled
-    ));
-    assert!(matches!(
-        evaluate_candidate(&old, day_cutoff(), &|| true),
-        CandidateStatus::Cancelled
-    ));
-}
-
-#[test]
 fn cancelling_the_last_item_keeps_it_pending_in_the_panel_and_in_the_report() {
     let (sender, receiver) = std::sync::mpsc::channel();
     let (_runtime, job) = test_job(false, 2);
     let mut outcome = RunOutcome::new(&sender, &job, false, HashMap::new());
     outcome.deleted(Path::new("first.tmp"));
-    outcome.finish(&[CleanupDeleteItem {
-        path: "last.tmp".into(),
-        size: 1,
-    }]);
+    outcome.finish(&[unverified_item(Path::new("last.tmp"), 1)]);
     assert_eq!(
         job.operation.outcome().unwrap().kind,
         OutcomeKind::Cancelled

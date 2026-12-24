@@ -11,7 +11,37 @@ use crate::infrastructure::virtual_drive_config::{self, DiskTypeOverride, Virtua
 #[derive(Debug, Clone, Copy)]
 struct DriveProfile {
     is_ssd: bool,
-    is_virtual: bool,
+    source: DriveSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DriveSource {
+    Physical,
+    Virtual,
+    Unknown,
+}
+
+impl DriveProfile {
+    fn from_probe(available: bool, ssd: Option<bool>) -> Self {
+        Self {
+            // Keep the existing scheduling default when the device cannot
+            // be opened. Parallel filesystem operations need positive evidence.
+            is_ssd: ssd.unwrap_or(true),
+            source: if available && ssd.is_some() {
+                DriveSource::Physical
+            } else {
+                DriveSource::Unknown
+            },
+        }
+    }
+
+    fn physical_ssd(self) -> bool {
+        self.source == DriveSource::Physical && self.is_ssd
+    }
+}
+
+pub(in crate::infrastructure) fn confirmed_physical_ssd(letter: char) -> bool {
+    drive_profile(letter.to_ascii_uppercase()).physical_ssd()
 }
 
 /// Cache of drive profiles (drive letter -> profile).
@@ -67,12 +97,13 @@ pub(super) fn is_virtual_drive_path(path: &Path) -> bool {
         return true;
     }
 
-    extract_drive_letter(path).is_some_and(|letter| drive_profile(letter).is_virtual)
+    extract_drive_letter(path)
+        .is_some_and(|letter| drive_profile(letter).source == DriveSource::Virtual)
 }
 
 /// Non-blocking virtual-drive check from the cached profile only.
 pub(super) fn try_is_virtual_cached(path: &Path) -> Option<bool> {
-    cached_profile(path).map(|profile| profile.is_virtual)
+    cached_profile(path).map(|profile| profile.source == DriveSource::Virtual)
 }
 
 /// Detect if a path is on an SSD (no seek penalty) or HDD (has seek penalty).
@@ -89,7 +120,7 @@ pub(super) fn is_ssd(path: &Path) -> bool {
 pub(super) fn background_io_useful(path: &Path) -> bool {
     extract_drive_letter(path).is_some_and(|letter| {
         let profile = drive_profile(letter);
-        !profile.is_ssd && !profile.is_virtual
+        !profile.is_ssd && profile.source != DriveSource::Virtual
     })
 }
 
@@ -108,7 +139,7 @@ fn determine_profile(drive_letter: char) -> (DriveProfile, bool) {
     if let Some(override_type) = virtual_drive_config::get_drive_override(drive_letter) {
         let profile = DriveProfile {
             is_ssd: override_type == DiskTypeOverride::SSD,
-            is_virtual: true,
+            source: DriveSource::Virtual,
         };
         return (profile, true);
     }
@@ -118,23 +149,14 @@ fn determine_profile(drive_letter: char) -> (DriveProfile, bool) {
             let profile = DriveProfile {
                 // Default to SSD when the backing disk is unknown (safe default).
                 is_ssd: auto_detect_virtual_is_ssd(drive_letter, &drive.label).unwrap_or(true),
-                is_virtual: true,
+                source: DriveSource::Virtual,
             };
             (profile, true)
         }
-        VirtualDriveProbe::NotVirtual => {
-            let profile = DriveProfile {
-                is_ssd: query_disk_seek_penalty(drive_letter),
-                is_virtual: false,
-            };
-            (profile, true)
-        }
-        VirtualDriveProbe::Unavailable => {
-            let profile = DriveProfile {
-                is_ssd: query_disk_seek_penalty(drive_letter),
-                is_virtual: false,
-            };
-            (profile, false)
+        probe => {
+            let available = probe == VirtualDriveProbe::NotVirtual;
+            let ssd = query_disk_seek_penalty(drive_letter);
+            (DriveProfile::from_probe(available, ssd), available)
         }
     }
 }
@@ -153,7 +175,7 @@ pub(super) fn auto_detect_virtual_is_ssd(drive_letter: char, volume_label: &str)
     {
         return None;
     }
-    let is_ssd = query_disk_seek_penalty(backing);
+    let is_ssd = query_disk_seek_penalty(backing).unwrap_or(true);
     log::debug!(
         "[DISK-DETECT] Virtual drive {}: vault on drive {}, is_ssd={}",
         drive_letter,
@@ -170,8 +192,9 @@ pub(super) fn invalidate_drive_cache(drive_letter: char) {
     cache.remove(&drive_letter.to_ascii_uppercase());
 }
 
-/// Query Windows for whether a disk has seek penalty (HDD) or not (SSD).
-fn query_disk_seek_penalty(drive_letter: char) -> bool {
+/// True only for a successful no-seek-penalty reply. None when the
+/// device cannot be opened, as can happen on mapped drives.
+fn query_disk_seek_penalty(drive_letter: char) -> Option<bool> {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows::Win32::Storage::FileSystem::{
@@ -199,7 +222,7 @@ fn query_disk_seek_penalty(drive_letter: char) -> bool {
 
         let handle = match handle {
             Ok(h) if h != INVALID_HANDLE_VALUE => h,
-            _ => return true,
+            _ => return None,
         };
 
         const STORAGE_DEVICE_SEEK_PENALTY_PROPERTY: u32 = 7;
@@ -246,17 +269,37 @@ fn query_disk_seek_penalty(drive_letter: char) -> bool {
 
         let _ = CloseHandle(handle);
 
-        if success.is_ok() && bytes_returned > 0 {
+        if success.is_ok() && bytes_returned as usize >= std::mem::size_of_val(&result) {
             let is_ssd = result.incurs_seek_penalty == 0;
             log::debug!(
                 "[DISK-DETECT] Drive {}: DeviceIoControl succeeded, is_ssd={}",
                 drive_letter,
                 is_ssd
             );
-            is_ssd
+            Some(is_ssd)
         } else {
             // Query failed - default to HDD for safer performance behavior on unknown devices.
-            false
+            Some(false)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parallel_access_requires_a_confirmed_physical_ssd() {
+        assert!(DriveProfile::from_probe(true, Some(true)).physical_ssd());
+        assert!(!DriveProfile::from_probe(true, Some(false)).physical_ssd());
+        assert!(!DriveProfile::from_probe(false, Some(true)).physical_ssd());
+        let inaccessible = DriveProfile::from_probe(true, None);
+        assert!(inaccessible.is_ssd);
+        assert!(!inaccessible.physical_ssd());
+        let virtual_ssd = DriveProfile {
+            is_ssd: true,
+            source: DriveSource::Virtual,
+        };
+        assert!(!virtual_ssd.physical_ssd());
     }
 }

@@ -6,13 +6,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::HWND;
 
+use crate::domain::cleanup::CleanupCandidate;
 use crate::domain::organizer_operation::OrganizerOperationId;
 use crate::domain::organizer_rule::OrganizerConflictPolicy;
 mod batch_outcome;
 mod batch_rename;
 mod cleanup;
 mod clipboard_file;
-pub(crate) use cleanup::CleanupDeleteItem;
 mod handlers;
 #[cfg(test)]
 mod link_path_tests;
@@ -489,11 +489,12 @@ pub(crate) enum FileOperationRequest {
     /// shown as a deletion job in the operations panel. Finishes with
     /// `CleanupDeleteCompleted` (no generic Finished follows).
     CleanupDelete {
-        items: Vec<cleanup::CleanupDeleteItem>,
+        items: Vec<CleanupCandidate>,
+        /// Physical aliases are resolved off the UI thread.
+        open_paths: Vec<PathBuf>,
         permanent: bool,
-        /// Revalidation cutoff: items modified at/after this unix second are
-        /// skipped as "changed since the scan".
-        cutoff_unix: u64,
+        /// Optional age limit, independent of the per-item metadata checks.
+        cutoff_unix: Option<u64>,
         label: OperationText,
         hwnd: SendHwnd,
     },
@@ -622,14 +623,16 @@ impl FileOperationRequest {
         }
     }
     pub(crate) fn cleanup_delete(
-        items: Vec<CleanupDeleteItem>,
+        items: Vec<CleanupCandidate>,
+        open_paths: Vec<PathBuf>,
         permanent: bool,
-        cutoff_unix: u64,
+        cutoff_unix: Option<u64>,
         label: OperationText,
         hwnd: HWND,
     ) -> Self {
         Self::CleanupDelete {
             items,
+            open_paths,
             permanent,
             cutoff_unix,
             label,
@@ -752,12 +755,14 @@ impl FileOperationRequest {
             Self::ShowProperties { paths, hwnd } => Self::ShowProperties { paths, hwnd },
             Self::CleanupDelete {
                 items,
+                open_paths,
                 permanent,
                 cutoff_unix,
                 label,
                 ..
             } => Self::CleanupDelete {
                 items,
+                open_paths,
                 permanent,
                 cutoff_unix,
                 label,
@@ -1199,6 +1204,7 @@ fn run_file_operation_loop(
                 }
                 FileOperationRequest::CleanupDelete {
                     items,
+                    open_paths,
                     permanent,
                     cutoff_unix,
                     label,
@@ -1206,6 +1212,7 @@ fn run_file_operation_loop(
                 } => {
                     cleanup::handle_cleanup_delete(cleanup::CleanupDeleteContext {
                         items,
+                        open_paths,
                         permanent,
                         cutoff_unix,
                         label,

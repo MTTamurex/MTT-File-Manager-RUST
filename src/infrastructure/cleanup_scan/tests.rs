@@ -1,9 +1,13 @@
 use super::*;
 use crate::domain::cleanup::{CleanupCategoryId, CleanupScanProgress};
-use std::os::windows::fs::FileTimesExt;
+use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::sync::mpsc::channel;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+mod benchmark;
+mod expanded;
+mod progress;
 
 const HOUR: u64 = 3600;
 
@@ -19,11 +23,13 @@ fn now_unix() -> u64 {
         .unwrap_or(0)
 }
 
-/// Sets a file's modified and created times `hours_ago` hours back.
+/// Also works on folders so their own activity can be tested separately.
 fn backdate_file(path: &Path, hours_ago: u64) {
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     let past = SystemTime::now() - Duration::from_secs(hours_ago * HOUR);
     let file = std::fs::OpenOptions::new()
         .write(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)
         .expect("open for backdating");
     file.set_times(
@@ -35,7 +41,7 @@ fn backdate_file(path: &Path, hours_ago: u64) {
 }
 
 fn make_job(
-    cutoff: u64,
+    cutoff: Option<u64>,
     cancel: Arc<AtomicBool>,
     categories: Vec<CleanupCategory>,
 ) -> CleanupScanJob {
@@ -55,7 +61,6 @@ fn category_for(root: PathBuf) -> CleanupCategory {
     CleanupCategory {
         id: CleanupCategoryId::UserTemp,
         roots: vec![root],
-        file_patterns: None,
     }
 }
 
@@ -65,7 +70,7 @@ fn cancel_flag() -> Arc<AtomicBool> {
 
 #[test]
 fn empty_category_list_yields_no_candidates() {
-    let job = make_job(u64::MAX, cancel_flag(), Vec::new());
+    let job = make_job(None, cancel_flag(), Vec::new());
     let candidates = scan_all(&job).expect("scan should not fail").candidates;
     assert!(candidates.is_empty());
 }
@@ -76,7 +81,7 @@ fn cutoff_zero_rejects_every_item() {
     std::fs::write(temp.path().join("file.txt"), b"data").expect("write");
 
     let job = make_job(
-        0,
+        Some(0),
         cancel_flag(),
         vec![category_for(temp.path().to_path_buf())],
     );
@@ -96,7 +101,7 @@ fn only_old_files_qualify_with_age_cutoff() {
     std::fs::write(temp.path().join("fresh.txt"), b"fresh").expect("write");
 
     let job = make_job(
-        day_cutoff(),
+        Some(day_cutoff()),
         cancel_flag(),
         vec![category_for(temp.path().to_path_buf())],
     );
@@ -122,7 +127,7 @@ fn freshly_created_file_with_old_mtime_is_not_candidate() {
         .expect("set_modified");
 
     let job = make_job(
-        day_cutoff(),
+        Some(day_cutoff()),
         cancel_flag(),
         vec![category_for(temp.path().to_path_buf())],
     );
@@ -145,7 +150,7 @@ fn folder_with_fresh_mtime_is_not_candidate() {
     // Conservative rule: the folder's own mtime (just created = now)
     // must also be older than the cutoff, so no directory candidate.
     let job = make_job(
-        day_cutoff(),
+        Some(day_cutoff()),
         cancel_flag(),
         vec![category_for(temp.path().to_path_buf())],
     );
@@ -166,9 +171,10 @@ fn measure_directory_rejects_folder_with_recent_content() {
     backdate_file(&old, 48);
     std::fs::write(dir.join("fresh.bin"), b"fresh").expect("write fresh");
 
-    let job = make_job(day_cutoff(), cancel_flag(), Vec::new());
+    backdate_file(&dir, 48);
+    let metadata = std::fs::symlink_metadata(&dir).unwrap();
     assert!(
-        measure_directory(&dir, &|| false, job.cutoff_unix).is_none(),
+        measure_entry(&dir, &metadata, &|| false, Some(day_cutoff())).is_err(),
         "folder containing a recent file must not be measurable as a candidate"
     );
 }
@@ -185,10 +191,12 @@ fn measure_directory_sums_old_content() {
     std::fs::write(&b, vec![0_u8; 5]).expect("write b");
     backdate_file(&b, 48);
 
-    let job = make_job(day_cutoff(), cancel_flag(), Vec::new());
-    let (size, newest) = measure_directory(&dir, &|| false, job.cutoff_unix).expect("measurable");
-    assert_eq!(size, 15);
-    assert!(newest < job.cutoff_unix);
+    backdate_file(&dir, 48);
+    let metadata = std::fs::symlink_metadata(&dir).unwrap();
+    let cutoff = day_cutoff();
+    let measured = measure_entry(&dir, &metadata, &|| false, Some(cutoff)).expect("measurable");
+    assert_eq!(measured.size, 15);
+    assert!(measured.entry.modified_unix() < cutoff);
 }
 
 #[test]
@@ -198,11 +206,7 @@ fn cancel_flag_stops_collection() {
         std::fs::write(temp.path().join(format!("file{index}.tmp")), b"x").expect("write");
     }
     let cancel = Arc::new(AtomicBool::new(true));
-    let job = make_job(
-        u64::MAX,
-        cancel,
-        vec![category_for(temp.path().to_path_buf())],
-    );
+    let job = make_job(None, cancel, vec![category_for(temp.path().to_path_buf())]);
     let candidates = scan_all(&job).expect("scan should not fail").candidates;
     assert!(candidates.is_empty(), "cancelled scan collects nothing");
 }
@@ -215,7 +219,7 @@ fn entries_outside_declared_root_are_never_candidates() {
     // Root points at a non-existent subfolder; the real file lives in the
     // parent, outside the declared root.
     let job = make_job(
-        u64::MAX,
+        None,
         cancel_flag(),
         vec![category_for(temp.path().join("nested_root"))],
     );
@@ -232,12 +236,11 @@ fn pattern_roots_accept_only_matching_files() {
     std::fs::create_dir(temp.path().join("subdir")).expect("mkdir");
 
     let job = make_job(
-        u64::MAX,
+        None,
         cancel_flag(),
         vec![CleanupCategory {
             id: CleanupCategoryId::ExplorerThumbnailCache,
             roots: vec![temp.path().to_path_buf()],
-            file_patterns: Some(vec!["thumbcache_", "iconcache_"]),
         }],
     );
     let candidates = scan_all(&job).expect("scan should not fail").candidates;
@@ -252,7 +255,6 @@ fn pattern_roots_accept_only_matching_files() {
 
 #[test]
 fn pattern_roots_skip_files_locked_by_another_process() {
-    use std::os::windows::fs::OpenOptionsExt;
     const FILE_SHARE_READ: u32 = 0x1;
     let temp = tempfile::tempdir().expect("tempdir");
     let locked_path = temp.path().join("thumbcache_locked.db");
@@ -266,12 +268,11 @@ fn pattern_roots_skip_files_locked_by_another_process() {
         .expect("hold file");
 
     let job = make_job(
-        u64::MAX,
+        None,
         cancel_flag(),
         vec![CleanupCategory {
             id: CleanupCategoryId::ExplorerThumbnailCache,
             roots: vec![temp.path().to_path_buf()],
-            file_patterns: Some(vec!["thumbcache_"]),
         }],
     );
     let candidates = scan_all(&job).expect("scan should not fail").candidates;
@@ -291,7 +292,7 @@ fn run_cleanup_scan_sends_completed_message() {
     let (sender, receiver) = channel();
     let job = CleanupScanJob {
         categories: vec![category_for(temp.path().to_path_buf())],
-        cutoff_unix: u64::MAX,
+        cutoff_unix: None,
         cancel: cancel_flag(),
         progress: Arc::new(std::sync::Mutex::new(CleanupScanProgress::default())),
         sender,

@@ -3,15 +3,15 @@
 //! Pure data types for the file/folder cleanup feature. The scanner is
 //! read-only; deletion goes through the shell operation worker. Safety rules:
 //! only built-in category roots are scanned, reparse points are never
-//! traversed or deleted, and an age filter is applied at scan time and
-//! re-validated at delete time.
+//! traversed or deleted, and the reviewed items are revalidated before
+//! deletion even when there is no minimum age.
 
+use crate::domain::undo::FileIdentity;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-/// Built-in cleanup categories. Each variant maps to curated, rebuildable
-/// junk locations. Never extend this with arbitrary user input in v1.
+/// Built-in cleanup categories. Each variant maps to curated locations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum CleanupCategoryId {
     UserTemp,
@@ -20,37 +20,56 @@ pub enum CleanupCategoryId {
     ErrorReports,
     CrashDumps,
     ExplorerThumbnailCache,
+    DevelopmentCaches,
+    GpuShaderCache,
+    UserErrorReports,
+    WindowsMinidumps,
 }
 
 impl CleanupCategoryId {
     /// Fixed display order for the review UI.
-    pub const ALL: [CleanupCategoryId; 6] = [
-        CleanupCategoryId::UserTemp,
-        CleanupCategoryId::SystemTemp,
-        CleanupCategoryId::DirectXShaderCache,
-        CleanupCategoryId::ErrorReports,
-        CleanupCategoryId::CrashDumps,
-        CleanupCategoryId::ExplorerThumbnailCache,
+    pub const ALL: [Self; 10] = [
+        Self::UserTemp,
+        Self::SystemTemp,
+        Self::DirectXShaderCache,
+        Self::ErrorReports,
+        Self::CrashDumps,
+        Self::ExplorerThumbnailCache,
+        Self::DevelopmentCaches,
+        Self::GpuShaderCache,
+        Self::UserErrorReports,
+        Self::WindowsMinidumps,
     ];
+
+    /// Expanding the catalog must not silently expand the default deletion.
+    pub fn selected_by_default(self) -> bool {
+        matches!(
+            self,
+            Self::UserTemp
+                | Self::SystemTemp
+                | Self::DirectXShaderCache
+                | Self::ErrorReports
+                | Self::CrashDumps
+                | Self::ExplorerThumbnailCache
+        )
+    }
 }
 
-/// A built-in cleanup category: the roots it may scan (first-level entries
-/// only) and, optionally, file-name patterns restricted to the root itself.
+/// A built-in cleanup category and the roots it may scan (first-level entries only).
 #[derive(Clone, Debug)]
 pub struct CleanupCategory {
     pub id: CleanupCategoryId,
     pub roots: Vec<PathBuf>,
-    /// When set, only first-level files whose lower-cased name starts with
-    /// one of these prefixes are candidates; directories are skipped.
-    pub file_patterns: Option<Vec<&'static str>>,
 }
 
 impl CleanupCategory {
-    /// True when `path` is lexically inside one of this category's roots
-    /// (after normalization performed by the scanner). This is the final
-    /// containment guard before a candidate is accepted.
+    /// Only direct children are reviewable. A root itself or a path deeper
+    /// than its first level must never become a separate deletion candidate.
     pub fn contains_path(&self, path: &std::path::Path) -> bool {
-        self.roots.iter().any(|root| path.starts_with(root))
+        path.file_name().is_some()
+            && path
+                .parent()
+                .is_some_and(|parent| self.roots.iter().any(|root| parent == root))
     }
 }
 
@@ -59,18 +78,63 @@ impl CleanupCategory {
 pub struct CleanupCandidate {
     pub path: PathBuf,
     pub category_id: CleanupCategoryId,
-    /// Total bytes of the entry (file size, or recursive folder size when
-    /// computable; 0 when the folder could not be fully measured).
+    /// File size or total size of a fully measured folder.
     pub size: u64,
     pub is_dir: bool,
-    /// Last activity (newest of modified and created) as unix seconds. For
-    /// folders this includes everything inside.
+    /// The displayed item's own modification time, in Unix seconds.
+    /// The age filter also considers creation and all descendants.
     pub modified_unix: u64,
+    /// A different folder can contain another link to the same file under
+    /// the same name, with identical metadata. Keep the reviewed parent too.
+    #[serde(skip)]
+    pub(crate) root_identity: FileIdentity,
+    /// In-memory comparison of the reviewed metadata, including descendants.
+    /// The display time alone loses subsecond changes.
+    #[serde(skip)]
+    pub(crate) metadata_stamp: u64,
+}
+
+#[cfg(test)]
+pub(crate) fn test_candidate(
+    path: impl Into<PathBuf>,
+    category_id: CleanupCategoryId,
+    size: u64,
+) -> CleanupCandidate {
+    CleanupCandidate {
+        path: path.into(),
+        category_id,
+        size,
+        is_dir: false,
+        modified_unix: 0,
+        root_identity: FileIdentity {
+            volume_serial: 0,
+            file_index: 0,
+        },
+        metadata_stamp: 0,
+    }
+}
+
+impl CleanupCandidate {
+    pub(crate) fn file_name(&self) -> std::borrow::Cow<'_, str> {
+        self.path
+            .file_name()
+            .unwrap_or(self.path.as_os_str())
+            .to_string_lossy()
+    }
 }
 
 /// Mutable scan progress shared with the UI thread via `Arc<Mutex<..>>`.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct CleanupScanProgress {
+    /// Index in this drive's category list. None while checking the roots.
+    pub category_index: Option<usize>,
+    /// All entries visited, including descendants and items rejected by filters.
+    pub examined: u64,
+    /// Examined count at the start of this category.
+    pub category_start: u64,
+    /// Files and folders in the index, before pruning by age or safety rules.
+    pub category_indexed: Option<u64>,
+    /// Only the top-level items that can actually be reviewed.
     pub entries_seen: u64,
     pub bytes_found: u64,
 }
@@ -89,9 +153,8 @@ pub enum CleanupPhase {
     Failed(String),
 }
 
-/// Deletion mode for a cleanup run. Permanent is the default (cleanup targets
-/// are rebuildable caches, and recycling them frees no space); the Recycle
-/// Bin is an opt-in toggle in the review step.
+/// Permanent deletion is the default. The user can opt into the Recycle Bin
+/// during review; this leaves the space occupied until the bin is emptied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CleanupDeleteMode {
     RecycleBin,
@@ -158,8 +221,7 @@ impl CleanupRunSummary {
         serde_json::from_str::<Vec<CleanupRunSummary>>(json).unwrap_or_default()
     }
 
-    /// Bytes freed by folders the shell removed only partly: scan size minus
-    /// what is still inside.
+    /// Reviewed bytes removed before a permanent deletion stopped mid-folder.
     pub fn partial_bytes_from(
         partial_remaining: &[(PathBuf, u64)],
         sizes: &HashMap<PathBuf, u64>,

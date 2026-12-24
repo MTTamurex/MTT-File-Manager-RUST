@@ -55,6 +55,20 @@ fn connected() -> (FolderSizeClient, File) {
     (client, pair.server)
 }
 
+impl FolderSizeClient {
+    /// Exercise a consumer with a negotiated session on the local test pipe.
+    /// Keep the server alive until all its replies have been read.
+    pub(in crate::infrastructure) fn with_test_replies(
+        replies: impl IntoIterator<Item = SearchResponse>,
+    ) -> (Self, File) {
+        let (client, mut server) = connected();
+        for reply in replies {
+            send(&mut server, reply);
+        }
+        (client, server)
+    }
+}
+
 #[test]
 fn batches_singles_and_retryable_errors_share_one_verified_connection() {
     let (client, mut server) = connected();

@@ -65,6 +65,54 @@ impl View {
 }
 
 #[test]
+fn keyboard_can_request_any_age_without_confirming_the_selection() {
+    let state = review(2);
+    let mut view = View::new(&state, vec2(400., 260.), 2.);
+    view.tab_to(&state, &t!("cleanup.age_24h"));
+    let choice = view.press(&state, Key::ArrowLeft);
+    assert_eq!(choice.rescan_age, Some(CleanupAge::Any));
+    assert!(!choice.confirm && !choice.list.changes_selection());
+}
+
+#[test]
+fn keyboard_sorting_reverses_the_order_and_returns_a_scrolled_table_to_the_top() {
+    let mut state = review(1000);
+    state.active_category = Some(Category::CrashDumps);
+    let mut view = View::new(&state, vec2(960., 720.), 1.);
+    view.tab_to(&state, &t!("list_view.name"));
+    let first = view.find("file00002.tmp");
+    view.wheel(&state, first.center(), -400.);
+    assert!(!view.texts().any(|(text, _)| text == "file00002.tmp"));
+    for (key, expected) in [(Key::Space, "file00002.tmp"), (Key::Enter, "file00999.tmp")] {
+        let action = view.press(&state, key);
+        assert!(!action.confirm && !action.list.changes_selection());
+        action.list.apply(&mut state);
+        view.frame(&state, vec![]);
+        assert_eq!(view.find(expected).top(), first.top());
+        assert_eq!(state.selection.selected_count(), 1000);
+    }
+}
+
+#[test]
+fn reordering_during_a_mouse_press_does_not_toggle_a_different_row() {
+    let mut state = review(2);
+    let mut view = View::new(&state, vec2(960., 720.), 1.);
+    view.tab_to(&state, &t!("list_view.name"));
+    view.press(&state, Key::Enter).list.apply(&mut state);
+    view.frame(&state, vec![]);
+    let pos = view.find("file00000.tmp").center();
+    view.pointer(&state, pos, true);
+    view.press(&state, Key::Enter).list.apply(&mut state);
+    view.frame(&state, vec![]);
+    assert!(view.find("file00001.tmp").contains(pos));
+    let released = view.pointer(&state, pos, false);
+    assert!(!released.confirm && !released.list.changes_selection());
+    view.click(&state, pos).list.apply(&mut state);
+    assert!(state.selection.is_selected(0));
+    assert!(!state.selection.is_selected(1));
+}
+
+#[test]
 fn wheel_scrolls_each_pane_independently_in_a_zoomed_window() {
     let mut state = review(1000);
     state.active_category = Some(Category::CrashDumps);
@@ -147,6 +195,47 @@ fn a_click_in_progress_cannot_confirm_an_expanded_selection() {
     assert_eq!(state.selection.selected_count(), 2);
     assert!(!view.pointer(&state, pos, false).confirm);
     assert!(view.click(&state, pos).confirm);
+}
+
+#[test]
+fn changing_the_selected_file_during_a_press_invalidates_confirmation_even_with_equal_totals() {
+    let mut state = review(2);
+    state.selection.set_selected(1, false);
+    let mut view = View::new(&state, vec2(960., 720.), 1.);
+    view.tab_to(&state, "file00000.tmp");
+    let pos = view.find(&t!("delete_engine.confirm_permanent")).center();
+    view.pointer(&state, pos, true);
+    view.press(&state, Key::Space).list.apply(&mut state);
+    view.press(&state, Key::Tab);
+    view.press(&state, Key::Space).list.apply(&mut state);
+    view.frame(&state, vec![]);
+    assert!(!state.selection.is_selected(0));
+    assert!(state.selection.is_selected(1));
+    assert_eq!(state.selection.selected_bytes(), 1024);
+    assert!(!view.pointer(&state, pos, false).confirm);
+    assert!(view.click(&state, pos).confirm);
+}
+
+#[test]
+fn releasing_outside_the_moved_confirmation_or_cancel_button_keeps_the_review_open() {
+    let state = review(2);
+    for (label, confirm) in [
+        (t!("delete_engine.confirm_permanent"), true),
+        (t!("cleanup.cancel"), false),
+    ] {
+        let mut view = View::new(&state, vec2(960., 720.), 1.);
+        let pos = view.find(&label).center();
+        view.pointer(&state, pos, true);
+        view.size = vec2(1300., 920.);
+        view.frame(&state, vec![]);
+        view.frame(&state, vec![]);
+        let moved = view.find(&label);
+        assert!(!moved.contains(pos));
+        let released = view.pointer(&state, pos, false);
+        assert!(!released.confirm && !released.close);
+        let clicked = view.click(&state, moved.center());
+        assert_eq!((clicked.confirm, clicked.close), (confirm, !confirm));
+    }
 }
 
 #[test]

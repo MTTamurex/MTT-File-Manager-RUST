@@ -1,6 +1,7 @@
 use crate::app::ImageViewerApp;
 use crate::domain::file_entry::ViewMode;
 use crate::ui::theme;
+use crate::ui::toolbar::layout_buttons;
 use crate::ui::widgets;
 use eframe::egui;
 use rust_i18n::t;
@@ -73,30 +74,15 @@ pub(super) fn render_view_and_zoom_controls(ui: &mut egui::Ui, app: &mut ImageVi
 
     ui.separator();
 
-    // Dual panel toggle button
+    if layout_buttons::dual_panel_button(
+        ui,
+        &mut app.svg_icon_manager,
+        app.dual_panel_enabled,
+        &app.shortcuts,
+    )
+    .clicked()
     {
-        let dual_active = app.dual_panel_enabled;
-        let tooltip_text = format!(
-            "{} ({})",
-            if dual_active {
-                t!("secondary_toolbar.dual_panel_disable")
-            } else {
-                t!("secondary_toolbar.dual_panel_enable")
-            },
-            app.shortcuts
-                .label(crate::app::shortcuts::ShortcutAction::ToggleDualPanel)
-        );
-        if widgets::toggle_icon_button(
-            ui,
-            &mut app.svg_icon_manager,
-            "dual_panel",
-            dual_active,
-            &tooltip_text,
-        )
-        .clicked()
-        {
-            app.dual_panel_toggle();
-        }
+        app.dual_panel_toggle();
     }
 
     ui.separator();

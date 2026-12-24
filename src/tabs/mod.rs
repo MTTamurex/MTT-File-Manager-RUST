@@ -23,6 +23,8 @@ pub(crate) mod quick_access;
 mod reopen;
 mod reorder;
 pub use actions::TabAction;
+#[cfg(test)]
+pub(crate) use panel_tabs::snapshot_sync_tests::snapshot as test_panel_snapshot;
 pub use panel_tabs::{DualPanelTabs, PanelTab, PanelTabSet, MAX_PANEL_TABS};
 mod session;
 #[cfg(test)]

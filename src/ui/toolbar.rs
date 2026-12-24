@@ -9,10 +9,12 @@ mod address_bar;
 mod address_popup;
 mod breadcrumb_view;
 mod breadcrumbs;
+pub(crate) mod layout_buttons;
 mod navigation_buttons;
 mod search_input;
 pub use address_bar::AddressBar;
 use breadcrumbs::breadcrumb_segments;
+use layout_buttons::LayoutButtons;
 
 #[derive(Debug, Clone)]
 pub enum ToolbarAction {
@@ -27,6 +29,8 @@ pub enum ToolbarAction {
     ToggleViewMode,
     TogglePreviewPanel,
     TogglePreviewPanelAutoHide,
+    CycleSidebarMode,
+    ToggleDualPanel,
     ChangeSortMode(SortMode),
     ToggleSortDescending,
     ChangeZoom(f32),
@@ -68,6 +72,7 @@ pub fn render_toolbar(
     _thumbnail_size: &mut f32,
     show_preview_panel: bool,
     preview_panel_autohide: bool,
+    layout_buttons: Option<LayoutButtons>,
     _is_renaming: bool,
     computer_icon: Option<&egui::TextureHandle>,
     svg_manager: &mut SvgIconManager,
@@ -79,16 +84,20 @@ pub fn render_toolbar(
         address.prepare_focus(ui, address_id, shortcuts);
     }
 
+    let layout_buttons = layout_buttons::fitting(ui, layout_buttons);
     ui.horizontal(|ui| {
         ui.style_mut().spacing.item_spacing.x = 8.0;
 
+        let sidebar_action =
+            layout_buttons::render_sidebar(ui, svg_manager, layout_buttons, shortcuts);
         action = navigation_buttons::render(
             ui,
             svg_manager,
             [can_go_back, can_go_forward, can_go_up],
             _is_renaming,
             shortcuts,
-        );
+        )
+        .or(sidebar_action);
 
         if widgets::icon_button(
             ui,
@@ -156,6 +165,11 @@ pub fn render_toolbar(
                     ui.close();
                 }
             });
+            if let Some(toggle) =
+                layout_buttons::render_dual_panel(ui, svg_manager, layout_buttons, shortcuts)
+            {
+                action = Some(toggle);
+            }
 
             ui.separator();
 

@@ -12,13 +12,16 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tree::{Context, Folder};
-use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_TRAVERSE};
 
 /// Selected items handled by one task, when they are files.
 const ROOT_BATCH: usize = 64;
 
 /// A pinned folder above selected items, or why it could not be pinned.
 type Pinned = Result<File, (io::ErrorKind, String)>;
+
+/// Keep the handles alive while accessing the paths they protect.
+pub(crate) type FolderPins = HashMap<PathBuf, Pinned>;
 
 /// Deletes each of `paths` (none inside another) and returns each one's
 /// result, in order: `Interrupted` for what a cancellation left.
@@ -34,7 +37,7 @@ pub(crate) fn delete_all(
     };
     // Every ancestor stays pinned until the end, so none can be swapped for a
     // link while items under it are removed. Each folder is pinned once.
-    let mut ancestors: HashMap<PathBuf, Pinned> = HashMap::new();
+    let mut ancestors = FolderPins::new();
     let mut work = Vec::new();
     for (index, path) in paths.iter().enumerate() {
         let parent = path.parent().unwrap_or(Path::new(""));
@@ -101,7 +104,10 @@ fn start<'s>(scope: &rayon::Scope<'s>, path: &Path, index: usize, ctx: &'s Conte
 
 /// Pins `parent` and every folder above it, top-down, reusing the pins of
 /// earlier items. Refuses a link among them.
-fn pin_ancestors(parent: &Path, pinned: &mut HashMap<PathBuf, Pinned>) -> io::Result<()> {
+pub(crate) fn pin_ancestors(parent: &Path, pinned: &mut FolderPins) -> io::Result<()> {
+    if matches!(pinned.get(parent), Some(Ok(_))) {
+        return Ok(());
+    }
     let mut ancestors: Vec<_> = parent
         .ancestors()
         .filter(|ancestor| !ancestor.as_os_str().is_empty())
@@ -119,8 +125,10 @@ fn pin_ancestors(parent: &Path, pinned: &mut HashMap<PathBuf, Pinned>) -> io::Re
 }
 
 fn pin_folder(folder: &Path) -> io::Result<File> {
-    let (pin, metadata) = tree::open_entry(folder)?;
-    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+    // Windows ignores the share mask on a zero-access metadata handle.
+    // Request traversal so denying delete sharing actually blocks renames.
+    let (pin, metadata) = tree::open_entry_with_access(folder, FILE_TRAVERSE.0)?;
+    if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "Reparse ancestor refused",
@@ -150,7 +158,7 @@ fn deleter_count(paths: &[PathBuf]) -> usize {
 /// seek penalty.
 /// The SSD probe alone answers "yes" for places it cannot probe, such as
 /// network shares, so the drive type is checked first.
-fn on_local_solid_state(path: &Path) -> bool {
+pub(crate) fn on_local_solid_state(path: &Path) -> bool {
     use std::path::{Component, Prefix};
     const DRIVE_FIXED: u32 = 3;
     let Some(Component::Prefix(prefix)) = path.components().next() else {
@@ -159,8 +167,7 @@ fn on_local_solid_state(path: &Path) -> bool {
     let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
         return false;
     };
-    // Probes take the plain root: `\\?\X:\...` paths carry no drive letter
-    // at the start, and the profile probes would treat them as unknown.
+    // GetDriveTypeW expects the plain root even for verbatim paths.
     let root_path = format!("{}:\\", char::from(letter));
     let root: Vec<u16> = root_path.encode_utf16().chain(Some(0)).collect();
     // SAFETY: a NUL-terminated root path.
@@ -169,10 +176,8 @@ fn on_local_solid_state(path: &Path) -> bool {
     };
     // Virtual drives (Cryptomator/WinFsp) stay sequential whatever disk backs
     // them: their user-mode driver is known to fail under parallel I/O.
-    let root_path = Path::new(&root_path);
     kind == DRIVE_FIXED
-        && !crate::infrastructure::io_priority::is_virtual_drive_path(root_path)
-        && crate::infrastructure::io_priority::is_ssd(root_path)
+        && crate::infrastructure::io_priority::confirmed_physical_ssd(char::from(letter))
 }
 
 /// Measured with the `benchmark` test on an NVMe drive, 20,000 files in 40

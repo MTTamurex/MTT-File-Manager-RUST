@@ -40,7 +40,9 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
             use crate::domain::special_paths::{
                 COMPUTER_VIEW_ID, RECYCLE_BIN_VIEW_ID, TAG_VIEW_PREFIX,
             };
-            use crate::ui::toolbar::{render_toolbar, AddressBar, ToolbarAction};
+            use crate::ui::toolbar::{
+                layout_buttons::LayoutButtons, render_toolbar, AddressBar, ToolbarAction,
+            };
             // A debounced subfolder search navigates and replaces path_input.
             // Keep it pending until the address editor releases the field.
             if !app.is_address_editing {
@@ -86,6 +88,11 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                     .and_then(|tabs| tabs.panel(app.dual_panel_active).active());
                 (app.dual_panel_active, inner.map(|tab| tab.id))
             });
+            let prefs = &app.explorer_preferences;
+            let layout_buttons = prefs.hide_command_bar.then_some(LayoutButtons {
+                sidebar_mode: prefs.sidebar_mode,
+                dual_panel: app.dual_panel_enabled,
+            });
             let action = render_toolbar(
                 ui,
                 &app.navigation_state.current_path,
@@ -120,6 +127,7 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                 &mut app.thumbnail_size,
                 app.show_preview_panel,
                 app.explorer_preferences.autohide_preview_panel,
+                layout_buttons,
                 app.renaming_state.is_some(),
                 computer_icon.as_ref(),
                 &mut app.svg_icon_manager,
@@ -182,6 +190,8 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                     ToolbarAction::TogglePreviewPanelAutoHide => {
                         app.toggle_preview_panel_autohide();
                     }
+                    ToolbarAction::CycleSidebarMode => app.cycle_sidebar_mode(),
+                    ToolbarAction::ToggleDualPanel => app.dual_panel_toggle(),
                     ToolbarAction::ChangeSortMode(mode) => {
                         app.change_sort_mode(mode);
                     }

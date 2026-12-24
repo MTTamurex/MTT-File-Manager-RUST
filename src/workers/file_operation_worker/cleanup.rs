@@ -4,45 +4,39 @@
 //! (progress, current item, minimize to the indicator, Cancel), like other
 //! file deletions. Each item is still deleted on its own with revalidation.
 //! Safety layers, in order:
-//! 1. Every path re-passes `sanitize_operation_path` (drive whitelist, UNC,
-//!    device namespace rejection); a rejected path skips only that item.
-//! 2. Every item is re-statted: missing = already gone, reparse point =
-//!    skipped, modified since the scan cutoff = skipped (stale rejection —
-//!    the user confirmed a snapshot, not the live filesystem). Folders are
-//!    re-walked: any descendant newer than the cutoff, or one that cannot be
-//!    read, skips the whole folder.
-//! 3. Deletion is per item with no native UI, so one locked file becomes a
-//!    skip, never a dialog storm or an aborted batch. Recycling refuses items
-//!    the shell could only delete permanently.
+//! 1. Pin the original parents before `sanitize_operation_path` can resolve
+//!    them. A rejected path skips only that item.
+//! 2. Every item is re-statted. Missing items are already gone. Links, changed
+//!    items and unverifiable folders are skipped, including in any-age mode.
+//! 3. Permanent removal uses the verified handles. Recycling refuses items
+//!    the Shell could only delete permanently.
+
+mod paths;
+mod permanent;
+mod recycle;
 
 use std::collections::HashMap;
-use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use super::{FileOperationResult, SendHwnd};
-use crate::domain::cleanup::CleanupRunSummary;
-use crate::infrastructure::cleanup_scan::{last_activity_unix, measure_directory};
+use crate::domain::cleanup::{CleanupCandidate, CleanupRunSummary};
+use crate::infrastructure::cleanup_scan::{
+    is_reparse_point, measure_entry, prepare_removal, CheckedEntry, LinkChanges, MeasureError,
+};
 use crate::infrastructure::copy_engine::{
     CopyJob, CopyRuntime, OperationText, Outcome, OutcomeKind,
 };
+use crate::infrastructure::delete_engine::permanent::FolderPins;
 use crate::infrastructure::delete_engine::DeleteProgress;
-
-/// Never follow (or delete) reparse points; junctions need the raw bit.
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-
-/// One confirmed candidate and its size at scan time.
-#[derive(Clone, Debug)]
-pub(crate) struct CleanupDeleteItem {
-    pub path: PathBuf,
-    pub size: u64,
-}
+use paths::{resolved_open_paths, validated_path};
 
 pub(crate) struct CleanupDeleteContext<'a> {
-    pub items: Vec<CleanupDeleteItem>,
+    pub items: Vec<CleanupCandidate>,
+    pub open_paths: Vec<PathBuf>,
     pub permanent: bool,
-    pub cutoff_unix: u64,
+    pub cutoff_unix: Option<u64>,
     /// Title of the job in the operations panel (e.g. "Clean up files — C:").
     pub label: OperationText,
     pub hwnd: SendHwnd,
@@ -50,15 +44,11 @@ pub(crate) struct CleanupDeleteContext<'a> {
     pub runtime: &'a Arc<CopyRuntime>,
 }
 
-enum CandidateStatus {
+#[derive(Clone, Copy, Debug)]
+enum Rejection {
     Cancelled,
     AlreadyGone,
     Stale(&'static str),
-    /// Safe to delete. `folder_bytes` is the folder size measured during
-    /// revalidation (`None` for files).
-    Ready {
-        folder_bytes: Option<u64>,
-    },
 }
 
 pub(crate) fn handle_cleanup_delete(context: CleanupDeleteContext<'_>) {
@@ -72,7 +62,10 @@ pub(crate) fn handle_cleanup_delete(context: CleanupDeleteContext<'_>) {
         .map(|item| (item.path.clone(), item.size))
         .collect();
     let mut outcome = RunOutcome::new(context.result_sender, &job, context.permanent, sizes);
+    let mut pins = FolderPins::new();
+    let mut removal = permanent::Removal::default();
     let mut pending = context.items.as_slice();
+    let protected = resolved_open_paths(&context.open_paths, pending.first(), &cancelled);
     while let Some((item, rest)) = pending.split_first() {
         if cancelled() {
             break;
@@ -82,24 +75,26 @@ pub(crate) fn handle_cleanup_delete(context: CleanupDeleteContext<'_>) {
 
         // Results are reported by the candidate path the UI knows; the
         // sanitized form is only used to operate.
-        match super::sanitize_operation_path(path) {
-            Err(error) => {
-                log::warn!("[Cleanup] Path sanitization rejected an item: {error}");
-                outcome.skip(path, "rejected".to_string());
+        match validated_path(item, &mut pins) {
+            Err(reason) => outcome.skip(path, reason.to_string()),
+            Ok(None) => outcome.gone(path),
+            Ok(Some(safe_path)) if protected.contains(&safe_path) => {
+                outcome.skip(path, "open_panel".into());
             }
-            Ok(safe_path) => {
-                match evaluate_candidate(&safe_path, context.cutoff_unix, &cancelled) {
-                    CandidateStatus::Cancelled => break,
-                    CandidateStatus::AlreadyGone => outcome.gone(path),
-                    CandidateStatus::Stale(reason) => outcome.skip(path, reason.to_string()),
-                    CandidateStatus::Ready { folder_bytes } => {
-                        match delete_item(&safe_path, context.hwnd, context.permanent) {
-                            Ok(()) => outcome.deleted(path),
-                            Err(reason) => {
-                                outcome.record_failure(path, &safe_path, reason, folder_bytes)
-                            }
-                        }
-                    }
+            Ok(Some(safe_path)) if !context.permanent => {
+                if !outcome.recycle(item, &safe_path, context.cutoff_unix, context.hwnd) {
+                    break;
+                }
+            }
+            Ok(Some(safe_path)) => {
+                if !outcome.remove_permanently(
+                    item,
+                    &safe_path,
+                    context.cutoff_unix,
+                    &mut removal,
+                    &cancelled,
+                ) {
+                    break;
                 }
             }
         }
@@ -109,31 +104,13 @@ pub(crate) fn handle_cleanup_delete(context: CleanupDeleteContext<'_>) {
     outcome.finish(pending);
 }
 
-/// Deletes one revalidated item. Recycling never falls back to a silent
-/// permanent delete: unrecyclable items are reported instead.
-fn delete_item(path: &Path, hwnd: SendHwnd, permanent: bool) -> Result<(), String> {
-    use crate::infrastructure::windows::shell_operations::{
-        delete_single_permanently_silent, recycle_single_item, RecycleSingleError,
-    };
-    if permanent {
-        return delete_single_permanently_silent(path, hwnd.0)
-            .map_err(|code| shell_failure_reason(code as u32));
-    }
-    recycle_single_item(path, hwnd.0).map_err(|error| match error {
-        RecycleSingleError::NotRecyclable => "not_recyclable".to_string(),
-        RecycleSingleError::Failed(code) => hresult_failure_reason(code.0 as u32),
-    })
-}
-
-/// Skip reason for a failed `SHFileOperationW` delete (Win32 or legacy
-/// `DE_*` code): common causes get readable reasons, the rest a hex code.
+/// Common Win32 errors get readable reasons, the rest a hex code.
 fn shell_failure_reason(code: u32) -> String {
     const ERROR_ACCESS_DENIED: u32 = 5;
     const ERROR_SHARING_VIOLATION: u32 = 32;
     const ERROR_LOCK_VIOLATION: u32 = 33;
-    const DE_ACCESSDENIEDSRC: u32 = 0x78;
     match code {
-        ERROR_ACCESS_DENIED | DE_ACCESSDENIEDSRC => "access_denied".to_string(),
+        ERROR_ACCESS_DENIED => "access_denied".to_string(),
         ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION => "in_use".to_string(),
         other => format!("shell_error_{other:#X}"),
     }
@@ -178,13 +155,13 @@ struct RunOutcome<'a> {
     sender: &'a std::sync::mpsc::Sender<FileOperationResult>,
     job: &'a CopyJob,
     permanent: bool,
-    /// Scan-time sizes, for the freed-bytes total.
+    /// Reviewed sizes less bytes retained through other hard links.
     sizes: HashMap<PathBuf, u64>,
     deleted_paths: Vec<PathBuf>,
     /// Items another process removed before the run reached them.
     already_gone: Vec<PathBuf>,
     failed: Vec<(PathBuf, String)>,
-    /// Folders the shell removed only partly, with the bytes still left.
+    /// Partially removed folders, with the reviewed bytes still left.
     partial_remaining: Vec<(PathBuf, u64)>,
     sent: bool,
 }
@@ -238,35 +215,22 @@ impl<'a> RunOutcome<'a> {
         self.failed.push((path.to_path_buf(), reason));
     }
 
-    /// Records a failed delete. The shell may have removed part of a folder
-    /// (or all of it) before failing, so the item is re-checked; a folder is
-    /// reported as partial only when it actually shrank from `folder_bytes`.
-    /// `path` is the reported candidate path, `safe_path` its sanitized form.
-    fn record_failure(
-        &mut self,
-        path: &Path,
-        safe_path: &Path,
-        reason: String,
-        folder_bytes: Option<u64>,
-    ) {
-        if let Err(error) = std::fs::symlink_metadata(safe_path) {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                self.deleted(path);
-                return;
-            }
+    /// Cancellation leaves this item in the pending list.
+    fn rejected(&mut self, path: &Path, reason: Rejection) -> bool {
+        match reason {
+            Rejection::Cancelled => return false,
+            Rejection::AlreadyGone => self.gone(path),
+            Rejection::Stale(reason) => self.skip(path, reason.into()),
         }
-        if let Some(before) = folder_bytes {
-            if let Some(remaining) =
-                remaining_bytes(safe_path).filter(|remaining| *remaining < before)
-            {
-                self.progress().child_removed.store(true, Ordering::Relaxed);
-                self.partial_remaining.push((path.to_path_buf(), remaining));
-            }
-        }
-        self.skip(path, reason);
+        true
     }
 
-    fn finish(mut self, pending: &[CleanupDeleteItem]) {
+    fn partial(&mut self, path: &Path, remaining: u64) {
+        self.progress().child_removed.store(true, Ordering::Relaxed);
+        self.partial_remaining.push((path.to_path_buf(), remaining));
+    }
+
+    fn finish(mut self, pending: &[CleanupCandidate]) {
         // The detailed report includes cancelled items, but the dashboard
         // counts them as unprocessed, not as failed deletion attempts.
         self.failed.extend(
@@ -320,45 +284,54 @@ impl Drop for RunOutcome<'_> {
     }
 }
 
-/// Bytes still inside a folder after a failed delete; `None` when it cannot
-/// be fully measured (no partial credit is given then).
-fn remaining_bytes(dir: &Path) -> Option<u64> {
-    measure_directory(dir, &|| false, u64::MAX).map(|(size, _)| size)
+/// Check the final component itself before letting the Shell parse a path.
+fn candidate_metadata(
+    path: &Path,
+    reviewed: &CleanupCandidate,
+) -> Result<std::fs::Metadata, Rejection> {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(Rejection::AlreadyGone),
+        Err(_) => Err(Rejection::Stale("unavailable")),
+        Ok(metadata) if is_reparse_point(&metadata) => Err(Rejection::Stale("reparse_point")),
+        Ok(metadata) if metadata.is_dir() != reviewed.is_dir => {
+            Err(Rejection::Stale("modified_since_scan"))
+        }
+        Ok(metadata) => Ok(metadata),
+    }
 }
 
 /// Re-validates one scanned candidate at delete time.
-fn evaluate_candidate(
+fn revalidate(
     path: &Path,
-    cutoff_unix: u64,
+    reviewed: &CleanupCandidate,
+    cutoff_unix: Option<u64>,
+    permanent: Option<&LinkChanges>,
     cancelled: &dyn Fn() -> bool,
-) -> CandidateStatus {
-    let status = match std::fs::symlink_metadata(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => CandidateStatus::AlreadyGone,
-        Err(error) => {
-            log::debug!("[Cleanup] '{}' unavailable: {}", path.display(), error);
-            CandidateStatus::Stale("unavailable")
+) -> Result<CheckedEntry, Rejection> {
+    let status = candidate_metadata(path, reviewed).and_then(|metadata| {
+        let measurement = match permanent {
+            Some(links) => prepare_removal(path, &metadata, cancelled, cutoff_unix, links),
+            None => measure_entry(path, &metadata, cancelled, cutoff_unix),
+        };
+        match measurement {
+            Ok(current)
+                if current.size == reviewed.size
+                    && current.metadata_stamp == reviewed.metadata_stamp =>
+            {
+                Ok(current.entry)
+            }
+            Err(MeasureError::InUse) => Err(Rejection::Stale("in_use")),
+            Err(MeasureError::AccessDenied) => Err(Rejection::Stale("access_denied")),
+            Err(MeasureError::Unverified) if reviewed.is_dir => {
+                Err(Rejection::Stale("content_unverified"))
+            }
+            _ => Err(Rejection::Stale("modified_since_scan")),
         }
-        Ok(metadata)
-            if metadata.file_type().is_symlink()
-                || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 =>
-        {
-            CandidateStatus::Stale("reparse_point")
-        }
-        Ok(metadata) if last_activity_unix(&metadata) >= cutoff_unix => {
-            CandidateStatus::Stale("modified_since_scan")
-        }
-        Ok(metadata) if !metadata.is_dir() => CandidateStatus::Ready { folder_bytes: None },
-        Ok(_) => match measure_directory(path, cancelled, cutoff_unix) {
-            Some((size, _)) => CandidateStatus::Ready {
-                folder_bytes: Some(size),
-            },
-            None => CandidateStatus::Stale("content_unverified"),
-        },
-    };
+    });
     // Cancellation can arrive during metadata I/O or the last directory entry.
-    // Recheck before the caller hands the item to the shell.
+    // Recheck before the caller starts the removal.
     if cancelled() {
-        CandidateStatus::Cancelled
+        Err(Rejection::Cancelled)
     } else {
         status
     }

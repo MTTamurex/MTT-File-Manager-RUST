@@ -3,8 +3,9 @@
 
 use super::cleanup_review_list::{render_list, ListActions};
 use super::copy_progress_panel::presentation;
+use super::settings_ui::interaction::clicked_inside;
 use super::settings_ui::{self, SettingsIcon};
-use crate::app::cleanup_state::{CleanupState, CLEANUP_AGE_CHOICES_HOURS};
+use crate::app::cleanup_state::{CleanupAge, CleanupState};
 use crate::app::state::ImageViewerApp;
 use crate::domain::cleanup::CleanupDeleteMode;
 use crate::infrastructure::windows::formatting::format_size;
@@ -18,14 +19,14 @@ pub(super) struct ReviewActions {
     pub close: bool,
     pub confirm: bool,
     pub mode: Option<CleanupDeleteMode>,
-    pub rescan_age: Option<u64>,
+    pub rescan_age: Option<CleanupAge>,
     pub list: ListActions,
 }
 
 impl ReviewActions {
     pub fn apply(self, app: &mut ImageViewerApp) {
-        if let Some(hours) = self.rescan_age {
-            app.set_cleanup_age_hours(hours);
+        if let Some(age) = self.rescan_age {
+            app.set_cleanup_age(age);
         } else if let Some(mode) = self.mode {
             app.set_cleanup_delete_mode(mode);
         } else if self.confirm {
@@ -62,7 +63,7 @@ pub(super) fn review_ui(ui: &mut Ui, state: &CleanupState, compact: bool) -> Rev
             .id(egui::Id::new("cleanup_review_panes"))
             .max_rect(panes.with_max_y(panes.bottom() - gap)),
     );
-    actions.rescan_age = age_filter(&mut main, state.age_hours, compact);
+    actions.rescan_age = age_filter(&mut main, state.age_filter(), compact);
     if state.scan_truncated {
         main.add_space(4.0);
         main.label(
@@ -78,14 +79,19 @@ pub(super) fn review_ui(ui: &mut Ui, state: &CleanupState, compact: bool) -> Rev
     actions
 }
 
-fn age_filter(ui: &mut Ui, hours: u64, compact: bool) -> Option<u64> {
-    let labels = CLEANUP_AGE_CHOICES_HOURS.map(|choice| match choice {
-        24 => t!("cleanup.age_24h").into_owned(),
-        168 => t!("cleanup.age_7d").into_owned(),
-        other => format!("{other} h"),
+fn age_filter(ui: &mut Ui, age: CleanupAge, compact: bool) -> Option<CleanupAge> {
+    let labels = CleanupAge::ALL.map(|choice| match choice {
+        CleanupAge::Any => t!("cleanup.age_any"),
+        CleanupAge::Day => t!("cleanup.age_24h"),
+        CleanupAge::Week => t!("cleanup.age_7d"),
     });
-    let selected = CLEANUP_AGE_CHOICES_HOURS.iter().position(|&h| h == hours);
+    let selected = CleanupAge::ALL.iter().position(|&choice| choice == age);
     let colors = theme::settings_colors(ui.ctx());
+    let (hint, hint_color) = if age == CleanupAge::Any {
+        (t!("cleanup.age_any_label"), colors.warning)
+    } else {
+        (t!("cleanup.age_filter_label"), colors.secondary)
+    };
     settings_ui::row_frame(ui.ctx())
         .inner_margin(egui::Margin::symmetric(12, if compact { 5 } else { 9 }))
         .show(ui, |ui| {
@@ -105,22 +111,18 @@ fn age_filter(ui: &mut Ui, hours: u64, compact: bool) -> Option<u64> {
                                         .strong()
                                         .color(colors.text),
                                 )
-                                .truncate(),
+                                .wrap(),
                             );
                             ui.add(
-                                egui::Label::new(
-                                    RichText::new(t!("cleanup.age_filter_label"))
-                                        .size(12.5)
-                                        .color(colors.secondary),
-                                )
-                                .wrap(),
+                                egui::Label::new(RichText::new(hint).size(12.5).color(hint_color))
+                                    .wrap(),
                             );
                         });
                     },
                     |ui| {
-                        settings_ui::segmented_choice(
+                        settings_ui::segmented_choice_by_content(
                             ui,
-                            &labels.each_ref().map(String::as_str),
+                            &labels.each_ref().map(|label| label.as_ref()),
                             selected.unwrap_or(usize::MAX),
                         )
                     },
@@ -128,7 +130,7 @@ fn age_filter(ui: &mut Ui, hours: u64, compact: bool) -> Option<u64> {
                 .1
         })
         .inner
-        .map(|index| CLEANUP_AGE_CHOICES_HOURS[index])
+        .map(|index| CleanupAge::ALL[index])
 }
 
 fn mode_text_height(ui: &Ui) -> f32 {
@@ -155,15 +157,14 @@ fn delete_mode(ui: &mut Ui, rect: Rect, mode: CleanupDeleteMode) -> Option<Clean
     row.spacing_mut().item_spacing.y = 2.0;
     let mut recycle = mode == CleanupDeleteMode::RecycleBin;
     super::cleanup_modal_frame::checkbox_style(&mut row, recycle);
-    let changed = row
-        .checkbox(
-            &mut recycle,
-            RichText::new(t!("cleanup.recycle_toggle"))
-                .size(14.0)
-                .strong()
-                .color(colors.text),
-        )
-        .changed();
+    let toggle = row.checkbox(
+        &mut recycle,
+        RichText::new(t!("cleanup.recycle_toggle"))
+            .size(14.0)
+            .strong()
+            .color(colors.text),
+    );
+    let changed = clicked_inside(&toggle);
     row.horizontal(|ui| {
         let (icon, _) = ui.allocate_exact_size(egui::Vec2::splat(15.0), egui::Sense::hover());
         let (note, color) = if recycle {
@@ -245,9 +246,8 @@ fn render_footer(
                 ui.spacing_mut().interact_size.y = 36.0;
                 actions.confirm =
                     confirm_button(ui, state, permanent, actions.list.changes_selection());
-                actions.close = ui
-                    .add(egui::Button::new(t!("cleanup.cancel")).corner_radius(6))
-                    .clicked();
+                let cancel = ui.add(egui::Button::new(t!("cleanup.cancel")).corner_radius(6));
+                actions.close = clicked_inside(&cancel);
             },
         );
 }
@@ -287,7 +287,8 @@ fn confirm_button(ui: &mut Ui, state: &CleanupState, permanent: bool, changing: 
         if button.response.has_focus() || button.response.hovered() {
             settings_ui::paint_focus_outline(ui, button.response.rect, 6.0);
         }
-        !changing && presentation::decision_clicked(ui, &button.response)
+        let clicked = clicked_inside(&button.response);
+        !changing && presentation::decision_clicked(ui, &button.response) && clicked
     })
     .inner
 }

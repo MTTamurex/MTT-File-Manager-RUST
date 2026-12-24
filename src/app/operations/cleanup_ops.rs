@@ -5,12 +5,17 @@
 //! the per-item delete through the shell operation worker, and completion
 //! bookkeeping (summary, history, view refresh).
 
+#[cfg(test)]
+mod catalog_tests;
+mod open_folders;
+
+use crate::app::cleanup_state::CleanupAge;
 use crate::app::state::ImageViewerApp;
 use crate::application::{AppNotification, NotificationAction};
 use crate::domain::cleanup::{CleanupDeleteMode, CleanupPhase, CleanupRunSummary};
 use crate::infrastructure::cleanup_rules::categories_for_drive;
 use crate::infrastructure::cleanup_scan::{run_cleanup_scan, CleanupScanJob, CleanupScanMessage};
-use crate::workers::file_operation_worker::{CleanupDeleteItem, FileOperationRequest};
+use crate::workers::file_operation_worker::FileOperationRequest;
 use rust_i18n::t;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -65,9 +70,9 @@ impl ImageViewerApp {
             return;
         }
 
-        let cutoff_unix = now_unix().saturating_sub(self.cleanup_state.age_hours * 3600);
         let generation = self.cleanup_state.next_scan_generation();
-        self.cleanup_state.begin_scan(cutoff_unix);
+        self.cleanup_state.begin_scan(now_unix());
+        let cutoff_unix = self.cleanup_state.scan_cutoff_unix;
         self.cleanup_state.review_categories =
             categories.iter().map(|category| category.id).collect();
         let (sender, receiver) = mpsc::channel();
@@ -97,12 +102,14 @@ impl ImageViewerApp {
     }
 
     /// Re-scans when the age filter changes from the review UI.
-    pub fn set_cleanup_age_hours(&mut self, hours: u64) {
-        if self.cleanup_state.age_hours == hours {
+    pub fn set_cleanup_age(&mut self, age: CleanupAge) {
+        if self.cleanup_state.age_filter() == age {
             return;
         }
-        self.cleanup_state.age_hours = hours;
-        self.save_preferences();
+        self.cleanup_state.set_age_filter(age);
+        if age != CleanupAge::Any {
+            self.save_preferences();
+        }
         self.start_cleanup_scan();
     }
 
@@ -149,27 +156,21 @@ impl ImageViewerApp {
 
         // Guard: never delete anything that is (an ancestor of) a folder
         // currently open in a panel or any tab.
-        if selected
-            .iter()
-            .any(|(path, _)| self.path_is_same_or_ancestor_of_any_open_folder(path))
-        {
+        let open_paths = open_folders::open_paths(self);
+        if open_folders::includes_open_folder(&open_paths, &selected) {
             self.notifications
                 .warning(t!("cleanup.guard_open_panel").to_string());
             return;
         }
 
         let permanent = self.cleanup_state.delete_mode == CleanupDeleteMode::Permanent;
-        // The cutoff captured at scan time is reused so the worker's stale
-        // rejection matches what the user reviewed.
+        // A bounded age uses the original cutoff, even after a long review.
         let cutoff_unix = self.cleanup_state.scan_cutoff_unix;
-        let items = selected
-            .into_iter()
-            .map(|(path, size)| CleanupDeleteItem { path, size })
-            .collect();
 
         self.file_operation_state.file_ops_in_progress += 1;
         let request = FileOperationRequest::cleanup_delete(
-            items,
+            selected,
+            open_paths,
             permanent,
             cutoff_unix,
             self.cleanup_state.operation_label(),

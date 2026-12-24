@@ -10,14 +10,16 @@ use rust_i18n::t;
 
 use super::cleanup_modal_frame::{button_row, scroll_area_with_bar_space, secondary_button};
 use super::cleanup_modal_review::{review_ui, ReviewActions};
+use super::cleanup_review_list::category_info;
 use super::copy_progress_panel::presentation;
-use super::settings_ui::{self, SettingsIcon, StatusVisual, Tone};
+use super::settings_ui::{self, SettingsIcon};
 use crate::ui::fonts::layout::row_height;
 use crate::ui::svg_icons::SvgIconManager;
 use crate::ui::theme;
 
 const MAX_SHOWN_SKIPPED: usize = 50;
 
+mod scanning;
 #[cfg(test)]
 mod tests;
 
@@ -34,6 +36,7 @@ fn skip_reason_label(reason: &str) -> String {
         "modified_since_scan" => t!("cleanup.skip.modified_since_scan").to_string(),
         "content_unverified" => t!("cleanup.skip.content_unverified").to_string(),
         "not_recyclable" => t!("cleanup.skip.not_recyclable").to_string(),
+        "open_panel" => t!("cleanup.guard_open_panel").to_string(),
         "in_use" => t!("cleanup.skip.in_use").to_string(),
         "access_denied" => t!("cleanup.skip.access_denied").to_string(),
         other => other.to_string(),
@@ -108,15 +111,17 @@ fn dialog(
             ui.set_height(cap.y.min(670.0));
             return fitted_review(ui, state, drive, icons);
         }
+        if *phase == CleanupPhase::Scanning {
+            return scanning::show(ui, state, drive, icons, cap.y);
+        }
         let mut close = header(ui, phase, drive, icons, cap.y < 520.0);
-        // Keep the close/cancel row reachable even for a long error or summary.
+        // Keep the close row reachable even for a long error or summary.
         let body_height = (cap.y - ui.min_rect().height() - 80.0).max(1.0);
         egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(16, 14))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 scroll_area_with_bar_space(ui, body_height, "cleanup_status", |ui| match phase {
-                    CleanupPhase::Scanning => render_scanning(state, ui),
                     CleanupPhase::Completed => render_completed(state, ui),
                     CleanupPhase::Failed(message) => {
                         ui.colored_label(colors.error, message);
@@ -125,12 +130,7 @@ fn dialog(
                 });
                 ui.add_space(12.0);
                 button_row(ui, |ui| {
-                    let label = if state.is_working() {
-                        t!("cleanup.cancel")
-                    } else {
-                        t!("cleanup.close")
-                    };
-                    close |= secondary_button(ui, &label);
+                    close |= secondary_button(ui, &t!("cleanup.close"));
                 });
             });
         ReviewActions {
@@ -144,27 +144,36 @@ fn dialog(
     actions
 }
 
-/// At high interface zoom even the minimum desktop window can have only
-/// 400 × 260 logical points. Fit the contents and hit targets together;
-/// the backdrop and the app's zoom remain in viewport coordinates.
 fn fitted_review(
     ui: &mut Ui,
     state: &CleanupState,
     drive: &str,
     icons: &mut SvgIconManager,
 ) -> ReviewActions {
-    let rect = ui.available_rect_before_wrap();
     // The header, notices and totals also grow with the selected UI font.
     let line = row_height(ui, 0.0, 12.5, 0.0);
-    let minimum = vec2(640.0, 410.0).max(vec2(32.0, 21.0) * line);
-    let scale = (rect.size() / minimum).min_elem();
-    let mut contents = |ui: &mut Ui| {
-        let compact = ui.available_height() < (24.0 * line).max(530.0);
+    // The scan-limit notice can wrap to two lines above the file list.
+    let notice_rows = if state.scan_truncated { 2.0 } else { 0.0 };
+    let minimum = vec2(640.0, 410.0).max(vec2(32.0, 21.0 + notice_rows) * line);
+    fitted(ui, minimum, |ui| {
+        let compact = ui.available_height() < ((24.0 + notice_rows) * line).max(530.0);
         let close = header(ui, &state.phase, drive, icons, compact);
         let mut actions = review_ui(ui, state, compact);
         actions.close |= close;
         actions
-    };
+    })
+}
+
+/// At high interface zoom even the minimum desktop window can have only
+/// 400 × 260 logical points. Fit the contents and hit targets together;
+/// the backdrop and the app's zoom remain in viewport coordinates.
+fn fitted(
+    ui: &mut Ui,
+    minimum: egui::Vec2,
+    contents: impl FnOnce(&mut Ui) -> ReviewActions,
+) -> ReviewActions {
+    let rect = ui.available_rect_before_wrap();
+    let scale = (rect.size() / minimum).min_elem();
     if scale >= 1.0 {
         return contents(ui);
     }
@@ -248,33 +257,14 @@ fn header(
                         }
                     },
                     |ui| {
-                        settings_ui::icon_button(ui, SettingsIcon::Close, &t!("cleanup.close"))
-                            .clicked()
+                        let close =
+                            settings_ui::icon_button(ui, SettingsIcon::Close, &t!("cleanup.close"));
+                        settings_ui::interaction::clicked_inside(&close)
                     },
                 )
                 .1
         })
         .inner
-}
-
-fn render_scanning(state: &CleanupState, ui: &mut egui::Ui) {
-    let progress_snapshot = state
-        .scan_progress
-        .lock()
-        .map(|progress| (progress.entries_seen, progress.bytes_found))
-        .unwrap_or((0, 0));
-
-    settings_ui::status_message(
-        ui,
-        StatusVisual::Spinner,
-        Tone::Accent,
-        &t!("cleanup.scanning"),
-        &t!(
-            "cleanup.scan_progress",
-            count = progress_snapshot.0,
-            size = crate::infrastructure::windows::formatting::format_size(progress_snapshot.1)
-        ),
-    );
 }
 
 fn render_completed(state: &CleanupState, ui: &mut egui::Ui) {

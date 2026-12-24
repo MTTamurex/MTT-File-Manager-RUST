@@ -38,7 +38,7 @@ fn open_item(path: &Path, access: u32) -> std::io::Result<std::fs::File> {
 /// The 128-bit file ID where the file system has one: the 64-bit index is not
 /// unique on ReFS. FAT and exFAT have no 128-bit ID and report zero, and some
 /// network file systems refuse the query; those use the 64-bit index.
-fn identity_of(file: &std::fs::File) -> std::io::Result<FileIdentity> {
+pub(crate) fn identity_of(file: &std::fs::File) -> std::io::Result<FileIdentity> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Storage::FileSystem::{

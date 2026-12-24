@@ -1,13 +1,16 @@
 use super::*;
 use crate::app::cleanup_selection::CategorySelection;
+use crate::app::cleanup_state::CleanupAge;
 use crate::app::navigation_state::ThemeMode;
-use crate::domain::cleanup::{CleanupCandidate, CleanupCategoryId as Category, CleanupDeleteMode};
+use crate::domain::cleanup::{test_candidate, CleanupCategoryId as Category, CleanupDeleteMode};
 use crate::domain::icon_area::IconAreas;
 use crate::domain::icon_pack::{IconPack, IconStyle};
 use crate::infrastructure::windows::formatting::format_size;
 use eframe::egui::{pos2, vec2, Event, Pos2, Rect, Vec2};
 
+mod filters;
 mod input;
+mod review_table;
 
 fn review(count: usize) -> CleanupState {
     let mut state = CleanupState::new();
@@ -19,16 +22,15 @@ fn review(count: usize) -> CleanupState {
     ];
     state.accept_scan_result(
         (0..count)
-            .map(|index| CleanupCandidate {
-                path: format!("file{index:05}.tmp").into(),
-                category_id: if index < 2 {
+            .map(|index| {
+                let category = if index < 2 {
                     Category::UserTemp
                 } else {
                     Category::CrashDumps
-                },
-                size: 1024,
-                is_dir: false,
-                modified_unix: 1_700_000_000,
+                };
+                let mut item = test_candidate(format!("file{index:05}.tmp"), category, 1024);
+                item.modified_unix = 1_700_000_000;
+                item
             })
             .collect(),
         false,
@@ -93,6 +95,18 @@ impl View {
             .find(|(s, _)| *s == text)
             .unwrap_or_else(|| panic!("Missing {text}"))
             .1
+    }
+
+    fn enlarge_text(&mut self, state: &CleanupState) {
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.families.insert(
+            egui::FontFamily::Name("icons".into()),
+            fonts.families[&egui::FontFamily::Proportional].clone(),
+        );
+        crate::ui::fonts::sizing::apply(&mut fonts, crate::ui::fonts::sizing::MAX);
+        self.ctx.set_fonts(fonts);
+        self.frame(state, vec![]);
+        self.frame(state, vec![]);
     }
 
     fn pointer(&mut self, state: &CleanupState, pos: Pos2, pressed: bool) -> ReviewActions {
@@ -174,7 +188,10 @@ fn empty_categories_leave_age_filter_and_other_selections_available() {
     view.frame(&empty, vec![]);
     view.find(&t!("cleanup.no_candidates"));
     let age = view.find(&t!("cleanup.age_24h"));
-    assert_eq!(view.click(&empty, age.center()).rescan_age, Some(24));
+    assert_eq!(
+        view.click(&empty, age.center()).rescan_age,
+        Some(CleanupAge::Day)
+    );
 }
 
 #[test]
@@ -189,17 +206,12 @@ fn smallest_zoomed_window_keeps_files_visible_and_clicks_on_target() {
     action.list.apply(&mut state);
     assert_eq!(state.selection.selected_count(), 44);
     let age = view.find(&t!("cleanup.age_24h"));
-    assert_eq!(view.click(&state, age.center()).rescan_age, Some(24));
-
-    let mut fonts = egui::FontDefinitions::default();
-    fonts.families.insert(
-        egui::FontFamily::Name("icons".into()),
-        fonts.families[&egui::FontFamily::Proportional].clone(),
+    assert_eq!(
+        view.click(&state, age.center()).rescan_age,
+        Some(CleanupAge::Day)
     );
-    crate::ui::fonts::sizing::apply(&mut fonts, 1.5);
-    view.ctx.set_fonts(fonts);
-    view.frame(&state, vec![]);
-    view.frame(&state, vec![]);
+
+    view.enlarge_text(&state);
     let first = view.find("file00000.tmp");
     let toggle = view.find(&t!("cleanup.recycle_toggle"));
     assert!(first.bottom() < toggle.top());

@@ -5,6 +5,7 @@ use crate::infrastructure::directory_dirty_registry::DirectoryDirtyRegistry;
 use egui::{Event, PointerButton, Pos2, RawInput, Rect, Vec2};
 use std::sync::Arc;
 
+mod layout_buttons;
 mod suggestions;
 
 #[test]
@@ -19,6 +20,7 @@ fn network_server_breadcrumb_preserves_the_unc_navigation_target() {
 
 struct ToolbarTestState {
     ctx: egui::Context,
+    width: f32,
     tab_id: usize,
     path_input: String,
     is_editing_path: bool,
@@ -29,6 +31,7 @@ struct ToolbarTestState {
     items_revision: u64,
     directory_changes: DirectoryDirtyRegistry,
     search_query: String,
+    layout_buttons: Option<LayoutButtons>,
     recent_paths: Vec<(String, String)>,
     svg_manager: SvgIconManager,
     copied_text: Option<String>,
@@ -39,6 +42,7 @@ impl Default for ToolbarTestState {
     fn default() -> Self {
         Self {
             ctx: crate::ui::components::settings_ui::context_with_icon_font(),
+            width: 1000.0,
             tab_id: 0,
             path_input: String::new(),
             is_editing_path: false,
@@ -49,6 +53,7 @@ impl Default for ToolbarTestState {
             items_revision: 0,
             directory_changes: DirectoryDirtyRegistry::default(),
             search_query: String::new(),
+            layout_buttons: None,
             recent_paths: vec![("Folder".to_owned(), "C:\\Folder".to_owned())],
             svg_manager: SvgIconManager::default(),
             copied_text: None,
@@ -65,6 +70,7 @@ impl ToolbarTestState {
     fn render_at(&mut self, current: &str, events: Vec<Event>) -> Option<ToolbarAction> {
         let Self {
             ctx,
+            width,
             tab_id,
             path_input,
             is_editing_path,
@@ -75,6 +81,7 @@ impl ToolbarTestState {
             items_revision,
             directory_changes,
             search_query,
+            layout_buttons,
             recent_paths,
             svg_manager,
             copied_text,
@@ -83,7 +90,7 @@ impl ToolbarTestState {
         let mut action = None;
         let output = ctx.run_ui(
             RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 400.0))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(*width, 400.0))),
                 events,
                 ..RawInput::default()
             },
@@ -122,6 +129,7 @@ impl ToolbarTestState {
                     &mut thumbnail_size,
                     false,
                     false,
+                    *layout_buttons,
                     false,
                     None,
                     svg_manager,

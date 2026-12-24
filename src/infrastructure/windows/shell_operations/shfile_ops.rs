@@ -115,23 +115,24 @@ pub fn delete_items_permanently_with_shell(paths: &[PathBuf], hwnd: HWND) -> boo
     result == 0 && op.fAnyOperationsAborted.0 == 0
 }
 
-/// Permanently deletes exactly one item with no native UI (silent,
-/// auto-confirm, no error dialogs). Used by the cleanup worker so a locked
-/// item becomes a per-item failure instead of a native dialog storm. Recycling
-/// goes through `recycle_single_item`, which refuses silent permanent
-/// fallback. `Err` carries the `SHFileOperationW` return code.
-pub fn delete_single_permanently_silent(path: &Path, hwnd: HWND) -> Result<(), i32> {
-    let path_str = path.to_string_lossy();
-    let from_vec = to_double_null_terminated(&path_str);
+fn single_permanent_flags() -> FILEOPERATION_FLAGS {
+    // A saved web page and its asset folder are separate review selections.
+    FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_NO_CONNECTED_ELEMENTS
+}
 
-    let flags = FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI;
+/// Permanently deletes exactly one item with no native UI (silent,
+/// auto-confirm, no error dialogs). `Err` carries the `SHFileOperationW`
+/// return code. Reviewed cleanup items use their checked handles instead.
+pub fn delete_single_permanently_silent(path: &Path, hwnd: HWND) -> Result<(), i32> {
+    use std::os::windows::ffi::OsStrExt;
+    let from_vec: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
 
     let mut op = SHFILEOPSTRUCTW {
         hwnd,
         wFunc: FO_DELETE,
         pFrom: PCWSTR(from_vec.as_ptr()),
         pTo: PCWSTR::default(),
-        fFlags: flags.0 as u16,
+        fFlags: single_permanent_flags().0 as u16,
         ..Default::default()
     };
 
@@ -308,6 +309,15 @@ pub fn move_item_with_shell(path: &Path, dest_folder: &Path, hwnd: HWND) -> bool
 mod tests {
     use super::{is_case_only_rename, rename_without_replacement};
     use std::path::Path;
+
+    #[test]
+    fn cleanup_permanent_delete_excludes_unselected_connected_items() {
+        use windows::Win32::UI::Shell::{FOF_ALLOWUNDO, FOF_NO_CONNECTED_ELEMENTS};
+
+        let flags = super::single_permanent_flags().0 as u16;
+        assert_ne!(flags & FOF_NO_CONNECTED_ELEMENTS.0 as u16, 0);
+        assert_eq!(flags & FOF_ALLOWUNDO.0 as u16, 0);
+    }
 
     #[test]
     fn detects_case_only_rename() {

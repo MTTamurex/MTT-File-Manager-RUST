@@ -43,6 +43,20 @@ pub fn indexes_nothing() -> bool {
     TO_INDEX.load(Ordering::Acquire) == 0
 }
 
+/// Only try optional queries on drives the service has already discovered.
+pub(crate) fn covers_path(path: &Path) -> bool {
+    covered_by(
+        path,
+        TO_INDEX.load(Ordering::Acquire),
+        DISABLED.load(Ordering::Acquire),
+    )
+}
+
+fn covered_by(path: &Path, mask: u64, disabled: u32) -> bool {
+    mask != NOT_DISCOVERED
+        && path_bit(path).is_some_and(|bit| mask & u64::from(bit) != 0 && disabled & bit == 0)
+}
+
 /// Drives whose indexing is off, one bit per letter.
 pub fn disabled_mask() -> u32 {
     DISABLED.load(Ordering::Acquire)
@@ -125,4 +139,22 @@ fn lock_selection() -> MutexGuard<'static, IndexingDriveSelection> {
 
 fn path_bit(path: &Path) -> Option<u32> {
     crate::infrastructure::windows::extract_drive_letter(path).and_then(drive_bit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn optional_queries_require_a_discovered_drive_that_is_still_enabled() {
+        let path = Path::new(r"x:\folder");
+        let bit = drive_bit('X').unwrap();
+        let mask = u64::from(bit);
+        assert!(covered_by(path, mask, 0));
+        assert!(!covered_by(path, mask, bit));
+        assert!(!covered_by(path, NOT_DISCOVERED, 0));
+        assert!(!covered_by(path, 0, 0));
+        assert!(!covered_by(Path::new(r"Y:\"), mask, 0));
+        assert!(!covered_by(Path::new(r"\\server\share"), mask, 0));
+    }
 }

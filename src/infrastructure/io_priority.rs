@@ -11,6 +11,7 @@ mod detection;
 mod grouped_queue;
 mod threading;
 
+pub(super) use detection::confirmed_physical_ssd;
 pub use grouped_queue::DirectoryGroupedQueue;
 
 /// Priority levels for I/O operations.

@@ -576,7 +576,7 @@ impl ImageViewerApp {
         // Cleanup feature preferences + run history (local audit trail)
         prefs.push((
             "cleanup_age_hours",
-            self.cleanup_state.age_hours.to_string(),
+            self.cleanup_state.preferred_age_hours.to_string(),
         ));
         prefs.push((
             "cleanup_delete_mode",

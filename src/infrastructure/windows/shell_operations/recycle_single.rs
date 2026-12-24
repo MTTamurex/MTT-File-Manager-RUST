@@ -6,11 +6,13 @@
 //! mirroring the guard in `delete_engine::recycle` without its batch and
 //! progress bookkeeping. Must run on a COM-initialized (STA) thread.
 
+use super::transfer_tracking::{comparable_path, completed, item_path};
+use crate::infrastructure::delete_engine::recycle::is_unavailable;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use windows::core::{implement, Ref, Result, HRESULT, PCWSTR};
+use std::sync::{Arc, OnceLock};
+use windows::core::{implement, Interface, Ref, Result, HRESULT, PCWSTR};
 use windows::Win32::Foundation::{E_ABORT, HWND};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Shell::*;
@@ -26,28 +28,87 @@ pub enum RecycleSingleError {
 
 /// Moves `path` to the Recycle Bin, or refuses when that is not possible.
 pub fn recycle_single_item(path: &Path, hwnd: HWND) -> std::result::Result<(), RecycleSingleError> {
-    let refused = Arc::new(AtomicBool::new(false));
-    let failure = Arc::new(std::sync::Mutex::new(None::<HRESULT>));
-    let outcome = unsafe { perform(path, hwnd, &refused, &failure) };
-    if refused.load(Ordering::Relaxed) {
-        return Err(RecycleSingleError::NotRecyclable);
+    recycle(path, hwnd, None)
+}
+
+type Guard = Box<dyn Fn(&Path) -> bool + Send + Sync>;
+
+/// Revalidate the item the Shell actually resolved, immediately before it
+/// acts. The caller can also stop the operation during Shell preparation.
+pub(crate) fn recycle_single_item_if(
+    path: &Path,
+    hwnd: HWND,
+    check: impl Fn(&Path) -> bool + Send + Sync + 'static,
+) -> std::result::Result<(), RecycleSingleError> {
+    recycle(path, hwnd, Some(Box::new(check)))
+}
+
+#[derive(Default)]
+struct Status {
+    refused: AtomicBool,
+    confirmed: AtomicBool,
+    approved: OnceLock<(usize, String)>,
+    failure: OnceLock<HRESULT>,
+}
+
+impl Status {
+    /// A folder can generate child callbacks. Match the original Shell item
+    /// even if its path can no longer be queried after the move.
+    fn matches_approved(&self, item: Ref<IShellItem>) -> bool {
+        let Some((key, expected)) = self.approved.get() else {
+            return false;
+        };
+        item.as_ref()
+            .is_some_and(|item| item.as_raw() as usize == *key)
+            || item_path(item).is_some_and(|actual| comparable_path(&actual) == *expected)
     }
-    let item_failure = failure.lock().ok().and_then(|failure| *failure);
-    match (outcome, item_failure) {
-        (_, Some(code)) => Err(RecycleSingleError::Failed(code)),
-        (Err(error), None) => Err(RecycleSingleError::Failed(error.code())),
-        (Ok(true), None) => Err(RecycleSingleError::Failed(E_ABORT)),
-        (Ok(false), None) => Ok(()),
+
+    fn finish(
+        &self,
+        path: &Path,
+        result: Result<()>,
+    ) -> std::result::Result<(), RecycleSingleError> {
+        if self.refused.load(Ordering::Relaxed) {
+            return Err(RecycleSingleError::NotRecyclable);
+        }
+        // PerformOperations can succeed when the Shell skipped the item.
+        if self.confirmed.load(Ordering::Relaxed)
+            && path
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Ok(());
+        }
+        let code = self
+            .failure
+            .get()
+            .copied()
+            .or_else(|| result.err().map(|error| error.code()))
+            .unwrap_or(E_ABORT);
+        if is_unavailable(code) {
+            Err(RecycleSingleError::NotRecyclable)
+        } else {
+            Err(RecycleSingleError::Failed(code))
+        }
     }
 }
 
-/// Runs the operation; `Ok(aborted)` reports `GetAnyOperationsAborted`.
-unsafe fn perform(
+fn recycle(
     path: &Path,
     hwnd: HWND,
-    refused: &Arc<AtomicBool>,
-    failure: &Arc<std::sync::Mutex<Option<HRESULT>>>,
-) -> Result<bool> {
+    check: Option<Guard>,
+) -> std::result::Result<(), RecycleSingleError> {
+    let status = Arc::new(Status::default());
+    let sink: IFileOperationProgressSink = Sink {
+        status: status.clone(),
+        check,
+    }
+    .into();
+    let result = unsafe { perform(path, hwnd, &sink) };
+    status.finish(path, result)
+}
+
+unsafe fn perform(path: &Path, hwnd: HWND, sink: &IFileOperationProgressSink) -> Result<()> {
     let shell: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
     shell.SetOwnerWindow(hwnd)?;
     shell.SetOperationFlags(
@@ -60,20 +121,18 @@ unsafe fn perform(
     )?;
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None)?;
-    let sink: IFileOperationProgressSink = Sink {
-        refused: refused.clone(),
-        failure: failure.clone(),
-    }
-    .into();
-    shell.DeleteItem(&item, &sink)?;
+    shell.DeleteItem(&item, sink)?;
     shell.PerformOperations()?;
-    Ok(shell.GetAnyOperationsAborted()?.as_bool())
+    if shell.GetAnyOperationsAborted()?.as_bool() {
+        return Err(E_ABORT.into());
+    }
+    Ok(())
 }
 
 #[implement(IFileOperationProgressSink)]
 struct Sink {
-    refused: Arc<AtomicBool>,
-    failure: Arc<std::sync::Mutex<Option<HRESULT>>>,
+    status: Arc<Status>,
+    check: Option<Guard>,
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -82,14 +141,28 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
         Ok(())
     }
     fn FinishOperations(&self, hrresult: HRESULT) -> Result<()> {
+        if hrresult.is_err() {
+            let _ = self.status.failure.set(hrresult);
+        }
         Ok(())
     }
     fn PreDeleteItem(&self, dwflags: u32, psiitem: Ref<IShellItem>) -> Result<()> {
         // Shell sets the recycle flag per item; without it the delete would
         // be permanent.
         if dwflags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 == 0 {
-            self.refused.store(true, Ordering::Relaxed);
+            self.status.refused.store(true, Ordering::Relaxed);
             return Err(E_ABORT.into());
+        }
+        if let Some(check) = &self.check {
+            let key = psiitem.as_ref().ok_or(E_ABORT)?.as_raw() as usize;
+            let actual = item_path(psiitem).ok_or(E_ABORT)?;
+            if !check(&actual) {
+                return Err(E_ABORT.into());
+            }
+            self.status
+                .approved
+                .set((key, comparable_path(&actual)))
+                .map_err(|_| E_ABORT)?;
         }
         Ok(())
     }
@@ -100,10 +173,14 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
         hrdelete: HRESULT,
         psinewlycreated: Ref<IShellItem>,
     ) -> Result<()> {
-        if hrdelete.is_err() {
-            if let Ok(mut failure) = self.failure.lock() {
-                failure.get_or_insert(hrdelete);
-            }
+        // A null destination means the callback did not report a bin entry.
+        if completed(hrdelete)
+            && psinewlycreated.as_ref().is_some()
+            && (self.check.is_none() || self.status.matches_approved(psiitem))
+        {
+            self.status.confirmed.store(true, Ordering::Relaxed);
+        } else if hrdelete.is_err() {
+            let _ = self.status.failure.set(hrdelete);
         }
         Ok(())
     }
@@ -198,3 +275,6 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

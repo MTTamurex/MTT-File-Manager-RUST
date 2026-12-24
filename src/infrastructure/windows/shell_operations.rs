@@ -16,6 +16,7 @@ pub(crate) use rename_paths::{
 pub(crate) use shfile_ops::rename_to_with_shell_after_destination_check;
 pub(crate) use transfer_tracking::comparable_path;
 pub use transfer_tracking::ShellTransferOutcome;
+pub(crate) use undo_move::identity_of as item_identity_from_handle;
 pub use undo_move::{item_identity, move_back, MoveBackError};
 mod working_directory;
 
@@ -39,6 +40,7 @@ pub use organizer_move::{
 pub(crate) use organizer_move::{
     move_organizer_file_without_replace_journaled, remove_organizer_file_if_matches,
 };
+pub(crate) use recycle_single::recycle_single_item_if;
 pub use recycle_single::{recycle_single_item, RecycleSingleError};
 pub(crate) use search_delete::delete_search_selection;
 pub use shfile_ops::{
@@ -46,6 +48,38 @@ pub use shfile_ops::{
     delete_items_permanently_with_shell, delete_items_with_shell, delete_single_permanently_silent,
     move_item_with_shell, move_items_with_shell, rename_item_with_shell,
 };
+
+/// Delete the opened file or empty directory on close. For a read-only
+/// cache entry, leave the attribute of any other hard links untouched.
+pub(crate) fn delete_checked_entry(file: &std::fs::File, read_only: bool) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        FileDispositionInfoEx, SetFileInformationByHandle, FILE_DISPOSITION_FLAG_DELETE,
+        FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_INFO_EX,
+        FILE_DISPOSITION_INFO_EX_FLAGS,
+    };
+
+    if !read_only {
+        return organizer_move::mark_file_for_deletion(file);
+    }
+    let disposition = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_INFO_EX_FLAGS(
+            FILE_DISPOSITION_FLAG_DELETE.0 | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE.0,
+        ),
+    };
+    // SAFETY: the checked handle and the matching disposition buffer are
+    // valid for this call. No path is resolved again on error.
+    unsafe {
+        SetFileInformationByHandle(
+            HANDLE(file.as_raw_handle()),
+            FileDispositionInfoEx,
+            std::ptr::addr_of!(disposition).cast(),
+            std::mem::size_of_val(&disposition) as u32,
+        )
+        .map_err(|_| std::io::Error::last_os_error())
+    }
+}
 
 /// Creates a hidden, unowned top-level popup window used as the owner for Shell
 /// file-operation progress dialogs (copy, move, delete).

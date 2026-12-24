@@ -3,7 +3,7 @@ use crate::app::operations::folder_lock_ops::is_lockable_view_path;
 use crate::app::ImageViewerApp;
 use crate::domain::folder_lock::FolderLockScope;
 use crate::domain::special_paths::is_virtual_path;
-use crate::ui::{theme, widgets};
+use crate::ui::{theme, toolbar::layout_buttons, widgets};
 use eframe::egui;
 
 mod actions;
@@ -83,38 +83,13 @@ pub(crate) fn render_secondary_toolbar_layer(app: &mut ImageViewerApp, root_ui: 
             // controls are added and centres the earlier ones on less).
             let row = egui::Layout::left_to_right(egui::Align::Center);
             ui.allocate_ui_with_layout(ui.available_size(), row, |ui| {
-                let sidebar_mode = app.explorer_preferences.sidebar_mode;
-                // Same size and column as the compact sidebar's icons, in
-                // every mode, so the button never moves under the pointer.
-                let toggle_icon_size = crate::ui::sidebar::COMPACT_ICON_SIZE;
-                let toggle_padding = 1.0;
-                let toggle_lead = crate::ui::sidebar::ICON_CENTER_X
-                    - ui.max_rect().left()
-                    - toggle_icon_size / 2.0
-                    - toggle_padding;
-                let toggle_button_width = toggle_lead + toggle_icon_size + toggle_padding * 2.0;
+                let row_left = ui.max_rect().left();
                 let toggle_gap = 12.0;
-                let sidebar_tooltip = format!(
-                    "{} ({})",
-                    rust_i18n::t!(
-                        "secondary_toolbar.sidebar_mode",
-                        current = sidebar_mode.label(),
-                        next = sidebar_mode.next().label()
-                    ),
-                    app.shortcuts
-                        .label(crate::app::shortcuts::ShortcutAction::ToggleLeftSidebar)
-                );
-
-                ui.add_space(toggle_lead);
-                let sidebar_button = widgets::toggle_icon_button_sized(
+                let sidebar_button = layout_buttons::sidebar_button(
                     ui,
                     &mut app.svg_icon_manager,
-                    "sidebar_left_panel",
-                    sidebar_mode.is_docked(),
-                    &sidebar_tooltip,
-                    toggle_icon_size,
-                    toggle_padding,
-                    1.0,
+                    app.explorer_preferences.sidebar_mode,
+                    &app.shortcuts,
                 );
                 if sidebar_button.clicked() {
                     app.cycle_sidebar_mode();
@@ -146,7 +121,7 @@ pub(crate) fn render_secondary_toolbar_layer(app: &mut ImageViewerApp, root_ui: 
                     + if show_media_play_button { 28.0 } else { 0.0 }
                     + separator_count * 8.0
                     + gap_count * 12.0;
-                let reserved_left_width = toggle_button_width + toggle_gap;
+                let reserved_left_width = sidebar_button.rect.right() - row_left + toggle_gap;
                 let total_available = ui.available_width() + reserved_left_width;
                 let command_group_left_shift = 56.0;
                 let left_pad = ((total_available - content_width) / 2.0

@@ -396,7 +396,7 @@ pub(super) fn rename_file_handle(file: &std::fs::File, destination: &Path) -> st
     }
 }
 
-fn mark_file_for_deletion(file: &std::fs::File) -> std::io::Result<()> {
+pub(super) fn mark_file_for_deletion(file: &std::fs::File) -> std::io::Result<()> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
 

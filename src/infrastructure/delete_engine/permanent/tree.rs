@@ -96,8 +96,12 @@ impl Folder {
 
 /// An entry of a folder, opened without following it.
 pub(super) fn open_entry(path: &Path) -> io::Result<(File, Metadata)> {
+    open_entry_with_access(path, 0)
+}
+
+pub(super) fn open_entry_with_access(path: &Path, access: u32) -> io::Result<(File, Metadata)> {
     let pin = OpenOptions::new()
-        .access_mode(0)
+        .access_mode(access)
         .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
         .open(path)?;

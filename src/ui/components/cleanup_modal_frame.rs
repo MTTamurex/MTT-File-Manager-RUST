@@ -102,7 +102,7 @@ pub(crate) fn title_label(ui: &mut egui::Ui, text: impl Into<String>) {
 }
 
 pub(crate) fn secondary_button(ui: &mut egui::Ui, text: &str) -> bool {
-    ui.add_sized(
+    let button = ui.add_sized(
         Vec2::new(110.0, 34.0),
         egui::Button::new(
             RichText::new(text)
@@ -114,12 +114,12 @@ pub(crate) fn secondary_button(ui: &mut egui::Ui, text: &str) -> bool {
             1.0,
             theme::secondary_text_color(ui.ctx()),
         )),
-    )
-    .clicked()
+    );
+    super::settings_ui::interaction::clicked_inside(&button)
 }
 
 /// Height of the modal's footer button row.
-const BUTTON_ROW_HEIGHT: f32 = 34.0;
+pub(super) const BUTTON_ROW_HEIGHT: f32 = 34.0;
 
 /// Right-aligned footer row with a fixed height. A plain `with_layout`
 /// would claim all the height the `Area` had last frame, so the card could

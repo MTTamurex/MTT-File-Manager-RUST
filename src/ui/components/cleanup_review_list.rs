@@ -4,8 +4,9 @@
 mod files;
 
 use super::cleanup_modal_frame::SCROLLBAR_GUTTER;
+use super::settings_ui::interaction::clicked_inside;
 use super::settings_ui::{self, SettingsIcon};
-use crate::app::cleanup_selection::{CategoryGroup, CategorySelection};
+use crate::app::cleanup_selection::{CategoryGroup, CategorySelection, CleanupColumn};
 use crate::app::cleanup_state::CleanupState;
 use crate::domain::cleanup::CleanupCategoryId;
 use crate::infrastructure::windows::formatting::format_size;
@@ -16,6 +17,7 @@ use rust_i18n::t;
 #[derive(Default)]
 pub(super) struct ListActions {
     activate: Option<CleanupCategoryId>,
+    sort: Option<(CleanupCategoryId, CleanupColumn)>,
     set_category: Option<(CleanupCategoryId, bool)>,
     set_item: Option<(usize, bool)>,
 }
@@ -29,6 +31,9 @@ impl ListActions {
         if let Some(category) = self.activate {
             state.active_category = Some(category);
         }
+        if let Some((category, column)) = self.sort {
+            state.selection.sort_category(category, column);
+        }
         if let Some((category, selected)) = self.set_category {
             state.selection.set_category_selected(category, selected);
         }
@@ -38,7 +43,7 @@ impl ListActions {
     }
 }
 
-fn category_info(category: CleanupCategoryId) -> (SettingsIcon, String) {
+pub(super) fn category_info(category: CleanupCategoryId) -> (SettingsIcon, String) {
     use CleanupCategoryId::*;
     let (icon, label) = match category {
         UserTemp => (SettingsIcon::Folder, t!("cleanup.category.user_temp")),
@@ -53,8 +58,37 @@ fn category_info(category: CleanupCategoryId) -> (SettingsIcon, String) {
             SettingsIcon::Image,
             t!("cleanup.category.explorer_thumbnail_cache"),
         ),
+        DevelopmentCaches => (
+            SettingsIcon::Code,
+            t!("cleanup.category.development_caches"),
+        ),
+        GpuShaderCache => (SettingsIcon::Cpu, t!("cleanup.category.gpu_shader_cache")),
+        UserErrorReports => (
+            SettingsIcon::Message,
+            t!("cleanup.category.user_error_reports"),
+        ),
+        WindowsMinidumps => (
+            SettingsIcon::Activity,
+            t!("cleanup.category.windows_minidumps"),
+        ),
     };
     (icon, label.into_owned())
+}
+
+pub(super) fn category_description(category: CleanupCategoryId) -> std::borrow::Cow<'static, str> {
+    use CleanupCategoryId::*;
+    match category {
+        UserTemp => t!("cleanup.description.user_temp"),
+        SystemTemp => t!("cleanup.description.system_temp"),
+        DirectXShaderCache => t!("cleanup.description.directx_shader_cache"),
+        ErrorReports => t!("cleanup.description.error_reports"),
+        CrashDumps => t!("cleanup.description.crash_dumps"),
+        ExplorerThumbnailCache => t!("cleanup.description.explorer_thumbnail_cache"),
+        DevelopmentCaches => t!("cleanup.description.development_caches"),
+        GpuShaderCache => t!("cleanup.description.gpu_shader_cache"),
+        UserErrorReports => t!("cleanup.description.user_error_reports"),
+        WindowsMinidumps => t!("cleanup.description.windows_minidumps"),
+    }
 }
 
 /// The selection model contains only nonempty ranges. Empty rows are
@@ -72,6 +106,7 @@ fn group_for(state: &CleanupState, category: CleanupCategoryId) -> CategoryGroup
             total_bytes: 0,
             selected_count: 0,
             selected_bytes: 0,
+            sort: Default::default(),
         })
 }
 
@@ -199,7 +234,7 @@ fn group_checkbox(ui: &mut Ui, rect: Rect, group: &CategoryGroup, actions: &mut 
     if response.gained_focus() {
         response.scroll_to_me(None);
     }
-    if response.changed() {
+    if clicked_inside(&response) {
         // An indeterminate checkbox, like an unchecked one, selects all.
         actions.set_category = Some((group.category, checked));
     }
@@ -299,7 +334,7 @@ fn category_row(
     if response.has_focus() {
         settings_ui::paint_focus_outline(ui, rect, 6.0);
     }
-    if response.clicked() && response.interact_rect.is_positive() {
+    if clicked_inside(&response) && response.interact_rect.is_positive() {
         actions.activate = Some(group.category);
     }
     let top = rect.center().y - text_height / 2.0;
@@ -324,5 +359,10 @@ fn category_row(
         colors.secondary,
     );
     ui.painter().galley(origin, name, colors.text);
-    response
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_description(category_description(group.category).as_ref());
+    });
+    response.on_hover_ui(|ui| {
+        ui.label(category_description(group.category));
+    })
 }

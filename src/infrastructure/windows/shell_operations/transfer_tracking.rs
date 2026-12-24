@@ -46,7 +46,7 @@ pub(crate) fn comparable_path(path: &Path) -> String {
 
 /// Whether Shell finished an item. Several success codes are not completions:
 /// a skipped, pending or retried item also reports one.
-fn completed(result: HRESULT) -> bool {
+pub(super) fn completed(result: HRESULT) -> bool {
     result.is_ok()
         && ![
             S_FALSE,
@@ -128,7 +128,7 @@ impl TransferSink {
 
 /// The file system path of an item. A Recycle Bin entry has none of its own
 /// kind, but its parsing name is the physical `$R…` path.
-fn item_path(item: Ref<IShellItem>) -> Option<PathBuf> {
+pub(super) fn item_path(item: Ref<IShellItem>) -> Option<PathBuf> {
     let item = item.as_ref()?;
     [SIGDN_FILESYSPATH, SIGDN_DESKTOPABSOLUTEPARSING]
         .into_iter()

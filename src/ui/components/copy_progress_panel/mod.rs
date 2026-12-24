@@ -213,7 +213,7 @@ fn format_percent(fraction: f64) -> String {
     format!("{percent:.0}%")
 }
 
-fn format_duration(duration: Duration) -> String {
+pub(super) fn format_duration(duration: Duration) -> String {
     let seconds = duration.as_secs();
     if seconds == 0 && !duration.is_zero() {
         return format!("< 1 {}", t!("operation_ui.second"));

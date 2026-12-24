@@ -103,7 +103,7 @@ fn item_path(item: Ref<IShellItem>) -> Option<PathBuf> {
     }
 }
 
-fn is_unavailable(result: HRESULT) -> bool {
+pub(crate) fn is_unavailable(result: HRESULT) -> bool {
     [
         COPYENGINE_E_RECYCLE_BIN_NOT_FOUND,
         COPYENGINE_E_RECYCLE_FORCE_NUKE,

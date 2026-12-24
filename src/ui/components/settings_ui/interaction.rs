@@ -291,6 +291,13 @@ impl Control {
     }
 }
 
+/// Call on every frame, including the press. A pointer release only counts
+/// if both ends hit the control, even when it moved between frames.
+pub(in crate::ui::components) fn clicked_inside(response: &Response) -> bool {
+    let pointer = pointer_clicked_inside(response, response.enabled());
+    response.clicked() && (!response.clicked_by(egui::PointerButton::Primary) || pointer.is_some())
+}
+
 fn pointer_clicked_inside(response: &Response, enabled: bool) -> Option<usize> {
     let ctx = &response.ctx;
     let id = response.id.with("pressed_inside");

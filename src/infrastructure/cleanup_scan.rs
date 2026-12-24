@@ -2,30 +2,36 @@
 //!
 //! Walks the built-in category roots and produces first-level deletion
 //! candidates. The scanner never writes, never follows reparse points, and
-//! applies the age filter conservatively: a directory only qualifies when
-//! nothing inside it was modified after the cutoff, so deleting the folder
-//! can never take a recently-touched file with it.
+//! applies the optional age filter to each entry and all its descendants.
 
-use crate::domain::cleanup::{CleanupCandidate, CleanupCategory, SharedCleanupScanProgress};
-use std::os::windows::fs::MetadataExt;
-use std::path::Path;
+mod estimate;
+mod measurement;
+mod walk;
+
+use crate::domain::cleanup::{
+    CleanupCandidate, CleanupCategory, CleanupCategoryId, SharedCleanupScanProgress,
+};
+use crate::domain::undo::FileIdentity;
+use crate::infrastructure::cleanup_rules::valid_cleanup_root;
+use crate::infrastructure::delete_engine::permanent::{pin_ancestors, FolderPins};
+use crate::infrastructure::security::normalize_for_shell_apis;
+use crate::infrastructure::windows::shell_operations::{
+    comparable_path, item_identity_from_handle,
+};
+pub(crate) use measurement::{
+    is_reparse_point, measure_entry, prepare_removal, CheckedEntry, LinkChanges, MeasureError,
+};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
-use std::time::UNIX_EPOCH;
-
-/// Never follow (or delete) reparse points. Junctions are not reported as
-/// symlinks by `std`, so the raw attribute bit is the only reliable signal.
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+use walk::{Level, Scan};
 
 /// Cap on candidates per category. First-level entries of temp/cache roots
 /// are expected in the hundreds; this only guards pathological systems. It
-/// is per category so one huge root cannot starve the others, and hitting it
-/// is reported to the UI (`truncated`).
+/// is per category so one huge root cannot starve the others. Report a
+/// truncated list only when another eligible item actually had to be omitted.
 const MAX_CANDIDATES_PER_CATEGORY: usize = 5_000;
-
-/// Depth limit for measuring folder sizes.
-const MAX_MEASURE_DEPTH: usize = 16;
 
 /// Final message from the scan worker to the UI thread. The generation id
 /// lets the UI reject results from a superseded scan job.
@@ -34,7 +40,7 @@ pub enum CleanupScanMessage {
     Completed {
         generation: u64,
         candidates: Vec<CleanupCandidate>,
-        /// True when at least one category hit the per-category cap.
+        /// True when at least one category exceeded the per-category cap.
         truncated: bool,
     },
     Failed {
@@ -43,12 +49,11 @@ pub enum CleanupScanMessage {
     },
 }
 
-/// Everything the scan job needs. `cutoff_unix` = "modified before this
-/// moment" (unix seconds): only entries strictly older than the cutoff
-/// qualify.
+/// `cutoff_unix` is an exclusive upper bound on creation and modification
+/// time. `None` includes items of any age, even in the current second.
 pub struct CleanupScanJob {
     pub categories: Vec<CleanupCategory>,
-    pub cutoff_unix: u64,
+    pub cutoff_unix: Option<u64>,
     pub cancel: Arc<AtomicBool>,
     pub progress: SharedCleanupScanProgress,
     pub sender: Sender<CleanupScanMessage>,
@@ -72,6 +77,10 @@ pub fn run_cleanup_scan(job: CleanupScanJob) {
         Err(error) => CleanupScanMessage::Failed { generation, error },
     };
     let _ = job.sender.send(message);
+    if let Ok(mut progress) = job.progress.lock() {
+        progress.category_index = None;
+        progress.category_indexed = None;
+    }
 }
 
 struct ScanResult {
@@ -82,14 +91,32 @@ struct ScanResult {
 fn scan_all(job: &CleanupScanJob) -> Result<ScanResult, String> {
     let mut candidates = Vec::new();
     let mut truncated = false;
-    'outer: for category in &job.categories {
-        let category_start = candidates.len();
+    let mut pins = FolderPins::new();
+    let (categories, index_roots) = verified_categories(job, &mut pins);
+    let estimates = estimate::Estimates::start(job, index_roots);
+    let pool = walk::scan_pool(&categories);
+    let scan = Scan {
+        job,
+        pool: pool.as_ref(),
+    };
+    'outer: for (index, category) in categories.iter().enumerate() {
+        if job.cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        if let Ok(mut progress) = job.progress.lock() {
+            progress.category_index = Some(index);
+            progress.category_start = progress.examined;
+            progress.category_indexed = None;
+        }
+        if let Some(estimates) = &estimates {
+            estimates.request(index);
+        }
+        let category_end = candidates.len() + MAX_CANDIDATES_PER_CATEGORY;
         for root in &category.roots {
             if job.cancel.load(Ordering::Relaxed) {
                 break 'outer;
             }
-            scan_root(job, category, root, category_start, &mut candidates);
-            if candidates.len() - category_start >= MAX_CANDIDATES_PER_CATEGORY {
+            if scan_root(scan, category, root, &pins, category_end, &mut candidates) {
                 truncated = true;
                 break;
             }
@@ -101,193 +128,108 @@ fn scan_all(job: &CleanupScanJob) -> Result<ScanResult, String> {
     })
 }
 
-fn scan_root(
+/// A redirected TEMP can overlap another category, including via a short
+/// Windows name. Reserve opt-in roots first and the generic user TEMP last,
+/// without changing the order in which the categories are scanned. Keep the
+/// original paths for review and the resolved drive paths for the index.
+fn verified_categories(
     job: &CleanupScanJob,
+    pins: &mut FolderPins,
+) -> (Vec<CleanupCategory>, Vec<Vec<PathBuf>>) {
+    let mut categories = job.categories.clone();
+    let mut index_roots = vec![Vec::new(); categories.len()];
+    let mut priority: Vec<_> = categories.iter_mut().enumerate().collect();
+    priority.sort_by_key(|(_, category)| {
+        (
+            category.id.selected_by_default(),
+            category.id == CleanupCategoryId::UserTemp,
+        )
+    });
+    let mut reserved = Vec::<PathBuf>::new();
+    for (index, category) in priority {
+        category.roots.retain(|root| {
+            if job.cancel.load(Ordering::Relaxed) || !valid_cleanup_root(root) {
+                return false;
+            }
+            let Ok(canonical) = pin_ancestors(root, pins).and_then(|_| root.canonicalize()) else {
+                // Even an absent or inaccessible cache reserves its location.
+                // Resolve only an already pinned ancestor, never a refused link.
+                let protected = root
+                    .ancestors()
+                    .skip(1)
+                    .find(|p| matches!(pins.get(*p), Some(Ok(_))))
+                    .and_then(|p| Some(p.canonicalize().ok()?.join(root.strip_prefix(p).ok()?)));
+                reserved.push(PathBuf::from(comparable_path(
+                    protected.as_deref().unwrap_or(root),
+                )));
+                return false;
+            };
+            let key = PathBuf::from(comparable_path(&canonical));
+            if reserved
+                .iter()
+                .any(|other| key.starts_with(other) || other.starts_with(&key))
+            {
+                return false;
+            }
+            reserved.push(key);
+            if !valid_cleanup_root(&canonical) {
+                return false;
+            }
+            index_roots[index].push(normalize_for_shell_apis(&canonical));
+            true
+        });
+    }
+    (categories, index_roots)
+}
+
+/// Read from the same handle that prevents the root from being renamed.
+/// Its timestamps can change legitimately as files are added or removed.
+pub(crate) fn pinned_root_identity(root: &Path, pins: &FolderPins) -> Option<FileIdentity> {
+    let folder = pins.get(root)?.as_ref().ok()?;
+    item_identity_from_handle(folder).ok()
+}
+
+/// Returns true if an eligible item could not fit in this category's list.
+fn scan_root(
+    scan: Scan<'_>,
     category: &CleanupCategory,
     root: &Path,
-    category_start: usize,
+    pins: &FolderPins,
+    category_end: usize,
     candidates: &mut Vec<CleanupCandidate>,
-) {
+) -> bool {
+    let Some(root_identity) = pinned_root_identity(root, pins) else {
+        return false;
+    };
     let entries = match std::fs::read_dir(root) {
         Ok(entries) => entries,
         // Unreadable root (missing, no permission): no candidates, not fatal.
         Err(error) => {
-            log::debug!("[Cleanup] Root '{}' unreadable: {}", root.display(), error);
-            return;
+            log::debug!("[Cleanup] Unreadable category root: {:?}", error.kind());
+            return false;
         }
     };
 
-    for entry in entries.flatten() {
-        if candidates.len() - category_start >= MAX_CANDIDATES_PER_CATEGORY
-            || job.cancel.load(Ordering::Relaxed)
-        {
-            return;
-        }
-        let path = entry.path();
-        // Containment guard: the entry must remain inside the declared root.
-        if !category.contains_path(&path) {
-            continue;
-        }
-        let metadata = match entry.metadata() {
-            Ok(metadata) => metadata,
-            Err(_) => continue,
-        };
-        if metadata.file_type().is_symlink()
-            || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        {
-            continue;
-        }
-        let activity_unix = last_activity_unix(&metadata);
-        // Pattern-restricted roots only accept matching first-level files.
-        let passes_pattern = match &category.file_patterns {
-            Some(patterns) => {
-                !metadata.is_dir() && file_matches_patterns(&path, patterns.as_slice())
-            }
-            None => true,
-        };
-        if !passes_pattern {
-            continue;
-        }
-
-        let candidate = if metadata.is_dir() {
-            let Some((size, newest_descendant)) = measure_directory(
-                &path,
-                &|| job.cancel.load(Ordering::Relaxed),
-                job.cutoff_unix,
-            ) else {
-                continue;
-            };
-            // Conservative: the folder's own times must also be older than
-            // the cutoff — a recently active folder may still be in use.
-            let effective_modified = activity_unix.max(newest_descendant);
-            if effective_modified >= job.cutoff_unix || !can_open_for_delete(&path, true) {
-                continue;
-            }
-            CleanupCandidate {
-                path,
-                category_id: category.id,
-                size,
-                is_dir: true,
-                modified_unix: effective_modified,
-            }
-        } else {
-            if activity_unix >= job.cutoff_unix || !can_open_for_delete(&path, false) {
-                continue;
-            }
-            CleanupCandidate {
-                path,
-                category_id: category.id,
-                size: metadata.len(),
-                is_dir: false,
-                modified_unix: activity_unix,
-            }
-        };
-
-        publish_progress(job, &candidate);
-        candidates.push(candidate);
-    }
-}
-
-/// Recursively measures a folder: total size plus the newest activity time
-/// (modified or created) found anywhere inside. Returns `None` when the folder must not be a candidate:
-/// anything inside was modified after the cutoff, or any entry could not be
-/// read (its age is unknown) — conservative: skip rather than risk recent
-/// data. Also used by the delete worker to revalidate folders.
-pub(crate) fn measure_directory(
-    dir: &Path,
-    cancelled: &dyn Fn() -> bool,
-    cutoff_unix: u64,
-) -> Option<(u64, u64)> {
-    measure_directory_at_depth(dir, cancelled, cutoff_unix, 0)
-}
-
-fn measure_directory_at_depth(
-    dir: &Path,
-    cancelled: &dyn Fn() -> bool,
-    cutoff_unix: u64,
-    depth: usize,
-) -> Option<(u64, u64)> {
-    if depth > MAX_MEASURE_DEPTH || cancelled() {
-        return None;
-    }
-    let entries = std::fs::read_dir(dir).ok()?;
-    let mut total = 0_u64;
-    let mut newest = 0_u64;
-    for entry in entries {
-        if cancelled() {
-            return None;
-        }
-        let entry = entry.ok()?;
-        let metadata = entry.metadata().ok()?;
-        if metadata.file_type().is_symlink()
-            || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        {
-            continue;
-        }
-        newest = newest.max(last_activity_unix(&metadata));
-        if metadata.is_dir() {
-            let (child_size, child_newest) =
-                measure_directory_at_depth(&entry.path(), cancelled, cutoff_unix, depth + 1)?;
-            total = total.saturating_add(child_size);
-            newest = newest.max(child_newest);
-        } else {
-            total = total.saturating_add(metadata.len());
-        }
-        if newest >= cutoff_unix {
-            // Something inside is too recent: the folder never qualifies and
-            // continuing to measure only wastes I/O.
-            return None;
-        }
-    }
-    Some((total, newest))
-}
-
-/// Latest of the modified and created times (unix seconds). Extraction and
-/// copies keep an old modified time, so a file that just appeared would look
-/// old without its creation time.
-pub(crate) fn last_activity_unix(metadata: &std::fs::Metadata) -> u64 {
-    system_time_to_unix(metadata.modified().ok()).max(system_time_to_unix(metadata.created().ok()))
-}
-
-/// False when the entry cannot be deleted right now: the user lacks delete
-/// permission (e.g. admin-only error reports) or another process holds it
-/// open without delete sharing (e.g. Explorer's thumbnail cache). The probe
-/// asks only for DELETE access and shares everything, so it never disturbs
-/// other handles.
-fn can_open_for_delete(path: &Path, is_dir: bool) -> bool {
-    use std::os::windows::fs::OpenOptionsExt;
-    const DELETE: u32 = 0x0001_0000;
-    const FILE_SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
-    // Required to open a directory handle.
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    let mut options = std::fs::OpenOptions::new();
-    options.access_mode(DELETE).share_mode(FILE_SHARE_ALL);
-    if is_dir {
-        options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
-    }
-    options.open(path).is_ok()
-}
-
-fn file_matches_patterns(path: &Path, patterns: &[&str]) -> bool {
-    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-        return false;
+    let level = Level::Root {
+        category,
+        remaining: category_end - candidates.len(),
     };
-    let lowered = name.to_ascii_lowercase();
-    patterns.iter().any(|pattern| lowered.starts_with(pattern))
-}
-
-fn system_time_to_unix(time: Option<std::time::SystemTime>) -> u64 {
-    time.and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0)
-}
-
-/// Adds one accepted candidate to the shared progress counters.
-fn publish_progress(job: &CleanupScanJob, candidate: &CleanupCandidate) {
-    if let Ok(mut progress) = job.progress.lock() {
-        progress.entries_seen += 1;
-        progress.bytes_found = progress.bytes_found.saturating_add(candidate.size);
-    }
+    scan.visit(entries, level, |path, is_dir, measured| {
+        if let Ok(mut progress) = scan.job.progress.lock() {
+            progress.entries_seen += 1;
+            progress.bytes_found = progress.bytes_found.saturating_add(measured.size);
+        }
+        candidates.push(CleanupCandidate {
+            path,
+            category_id: category.id,
+            size: measured.size,
+            is_dir,
+            modified_unix: measured.modified_unix,
+            root_identity,
+            metadata_stamp: measured.metadata_stamp,
+        });
+    })
+    .unwrap_or(false)
 }
 
 #[cfg(test)]

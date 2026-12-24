@@ -168,7 +168,7 @@ pub fn is_windows_reserved_name(name: &str) -> bool {
 }
 
 /// Converts Windows verbatim prefixes to regular paths for Shell APIs.
-fn normalize_for_shell_apis(path: &Path) -> PathBuf {
+pub(super) fn normalize_for_shell_apis(path: &Path) -> PathBuf {
     drive::normalize_for_shell_apis(path)
 }
 

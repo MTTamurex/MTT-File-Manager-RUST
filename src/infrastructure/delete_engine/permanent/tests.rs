@@ -342,10 +342,17 @@ fn items_across_folders_are_deleted_and_a_link_above_one_refuses_only_it() {
 #[test]
 fn only_local_solid_state_drives_count_as_measured() {
     assert!(!on_local_solid_state(Path::new(r"\server\share\file.txt")));
+    assert!(!on_local_solid_state(Path::new(r"\\server\share\file.txt")));
     assert!(!on_local_solid_state(Path::new("relative.txt")));
     let temp = tempfile::tempdir().unwrap();
     assert_eq!(
         on_local_solid_state(temp.path()),
-        crate::infrastructure::io_priority::is_ssd(temp.path())
+        on_local_solid_state(&temp.path().canonicalize().unwrap())
     );
+    if on_local_solid_state(temp.path()) {
+        assert!(crate::infrastructure::io_priority::is_ssd(temp.path()));
+        assert!(!crate::infrastructure::io_priority::is_virtual_drive_path(
+            temp.path()
+        ));
+    }
 }

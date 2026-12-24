@@ -118,20 +118,42 @@ pub fn segmented_choice_with_tooltips(
     tooltips: &[&str],
     selected: usize,
 ) -> Option<usize> {
+    show_segments(ui, labels, tooltips, selected, true)
+}
+
+/// Let a long translated option use more space without widening its neighbors.
+pub(super) fn segmented_choice_by_content(
+    ui: &mut egui::Ui,
+    labels: &[&str],
+    selected: usize,
+) -> Option<usize> {
+    show_segments(ui, labels, &[], selected, false)
+}
+
+fn show_segments(
+    ui: &mut egui::Ui,
+    labels: &[&str],
+    tooltips: &[&str],
+    selected: usize,
+    equal_widths: bool,
+) -> Option<usize> {
     let dark_mode = ui.visuals().dark_mode;
     let font_id = egui::FontId::proportional(13.0);
     let text_color = theme::text_color(ui.ctx());
 
-    let mut max_text_width: f32 = 0.0;
+    let mut widths = Vec::with_capacity(labels.len());
     for label in labels {
         let galley = ui
             .painter()
             .layout_no_wrap(label.to_string(), font_id.clone(), text_color);
-        max_text_width = max_text_width.max(galley.rect.width());
+        widths.push(galley.rect.width() + 24.0);
     }
-    let seg_w = max_text_width + 24.0;
+    if equal_widths {
+        let widest = widths.iter().copied().fold(0.0, f32::max);
+        widths.fill(widest);
+    }
     let size = Vec2::new(
-        seg_w * labels.len() as f32 + SEGMENT_PADDING * 2.0,
+        widths.iter().sum::<f32>() + SEGMENT_PADDING * 2.0,
         SEGMENTED_CHOICE_HEIGHT,
     );
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
@@ -148,14 +170,13 @@ pub fn segmented_choice_with_tooltips(
         painter.rect_filled(rect, 7.0, container);
     }
 
-    for (i, label) in labels.iter().enumerate() {
+    let mut left = rect.left() + SEGMENT_PADDING;
+    for (i, (label, width)) in labels.iter().zip(widths).enumerate() {
         let seg_rect = Rect::from_min_size(
-            Pos2::new(
-                rect.min.x + SEGMENT_PADDING + i as f32 * seg_w,
-                rect.min.y + SEGMENT_PADDING,
-            ),
-            Vec2::new(seg_w, SEGMENT_HEIGHT),
+            Pos2::new(left, rect.min.y + SEGMENT_PADDING),
+            Vec2::new(width, SEGMENT_HEIGHT),
         );
+        left += width;
         let mut segment_response = ui
             .interact(seg_rect, response.id.with(i), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -201,7 +222,7 @@ pub fn segmented_choice_with_tooltips(
             }
         }
 
-        if segment_response.clicked() && !is_selected {
+        if interaction::clicked_inside(&segment_response) && !is_selected {
             activated = Some(i);
         }
         if segment_response.has_focus() {
