@@ -1615,6 +1615,8 @@ shelf:
   title: "Shelf"
   copy_here: "Paste here"
   move_here: "Move here"
+  copy_all_here: "Copy all here"
+  move_all_here: "Move all here"
   clear: "Clear shelf"
   remove: "Remove from Shelf"
   drop_here: "Drop items here"

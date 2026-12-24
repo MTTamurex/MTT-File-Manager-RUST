@@ -4,7 +4,7 @@
 
 use super::controls::{destination_label, hint, icon_button};
 use super::{paint_text, ShelfAction};
-use crate::app::shelf_state::ShelfTransferKind;
+use crate::app::shelf_state::{ShelfScope, ShelfTransferKind};
 use crate::app::ImageViewerApp;
 use crate::ui::components::settings_ui::{paint_icon, SettingsIcon};
 use crate::ui::theme::{self, SettingsColors};
@@ -32,8 +32,10 @@ pub(super) fn render(
     drop_hovered: bool,
 ) -> Option<ShelfAction> {
     let colors = theme::settings_colors(ui.ctx());
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), height(ui)),
+    let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), height(ui)));
+    let response = ui.interact(
+        rect,
+        egui::Id::new(super::menu::HEADER_ID),
         Sense::click_and_drag(),
     );
     let count = app.shelf.len();
@@ -98,7 +100,10 @@ pub(super) fn render(
             )
             .clicked()
             {
-                action = Some(ShelfAction::Transfer(ShelfTransferKind::Move));
+                action = Some(ShelfAction::Transfer(
+                    ShelfTransferKind::Move,
+                    ShelfScope::SelectionOrAll,
+                ));
             }
             if icon_button(
                 ui,
@@ -111,7 +116,10 @@ pub(super) fn render(
             )
             .clicked()
             {
-                action = Some(ShelfAction::Transfer(ShelfTransferKind::Copy));
+                action = Some(ShelfAction::Transfer(
+                    ShelfTransferKind::Copy,
+                    ShelfScope::SelectionOrAll,
+                ));
             }
             if dragging_in {
                 hint(ui, &t!("shelf.drop_here"), drop_hovered, &colors);
@@ -122,12 +130,10 @@ pub(super) fn render(
         },
     );
 
-    response.context_menu(|ui| {
-        if let Some(chosen) = menu_items(ui, count, can_transfer) {
-            action = Some(chosen);
-            ui.close();
-        }
-    });
+    action = super::menu::show(&response, count, ShelfScope::SelectionOrAll, || {
+        destination.is_some()
+    })
+    .or(action);
     // Dragging the header takes the selection, or every item, along.
     if !dragging_in && count > 0 && response.drag_started_by(egui::PointerButton::Primary) {
         let paths = app.shelf.targets();
@@ -202,28 +208,4 @@ fn paint_title(
         digits,
     );
     right
-}
-
-/// The header's context menu: the same actions as its buttons, by name.
-fn menu_items(ui: &mut egui::Ui, count: usize, can_transfer: bool) -> Option<ShelfAction> {
-    let mut action = None;
-    for (kind, label) in [
-        (ShelfTransferKind::Copy, t!("shelf.copy_here")),
-        (ShelfTransferKind::Move, t!("shelf.move_here")),
-    ] {
-        if ui
-            .add_enabled(can_transfer, egui::Button::new(label))
-            .clicked()
-        {
-            action = Some(ShelfAction::Transfer(kind));
-        }
-    }
-    ui.separator();
-    if ui
-        .add_enabled(count > 0, egui::Button::new(t!("shelf.clear")))
-        .clicked()
-    {
-        action = Some(ShelfAction::Clear);
-    }
-    action
 }

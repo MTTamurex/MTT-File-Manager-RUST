@@ -115,6 +115,7 @@ pub(crate) fn render_status_bar_layer(app: &mut ImageViewerApp, root_ui: &mut eg
                 )),
         )
         .show(root_ui, |ui| {
+            use crate::ui::components::shelf_dock::{self, ShelfAction};
             use crate::ui::status_bar::{render_status_bar, StatusBarAction};
             let full_rect = ui.max_rect();
             let slots = crate::ui::components::status_bar_size_controls::rects(
@@ -207,14 +208,14 @@ pub(crate) fn render_status_bar_layer(app: &mut ImageViewerApp, root_ui: &mut eg
                     || !app.multi_selection.is_empty(),
                 &app.shortcuts,
             );
-            let shelf = crate::ui::components::shelf_dock::status_button::ShelfButton {
+            let shelf = shelf_dock::status_button::ShelfButton {
                 count: app.shelf.len(),
                 open: app.shelf.open,
                 dragging_in: app.is_item_dragging
                     && app.item_drag_origin != crate::app::drag_drop_state::ItemDragOrigin::Shelf,
             };
             let search_truncated = app.search_view_truncated();
-            let mut action = render_status_bar(
+            let (mut action, shelf_response) = render_status_bar(
                 &mut status_ui,
                 &mut app.svg_icon_manager,
                 &mut app.is_loading_folder,
@@ -271,15 +272,15 @@ pub(crate) fn render_status_bar_layer(app: &mut ImageViewerApp, root_ui: &mut eg
                 StatusBarAction::InvertSelection => {
                     app.invert_current_items_selection();
                 }
-                StatusBarAction::ToggleShelf => crate::ui::components::shelf_dock::apply(
-                    app,
-                    crate::ui::components::shelf_dock::ShelfAction::ToggleOpen,
-                ),
-                StatusBarAction::DropOnShelf => crate::ui::components::shelf_dock::apply(
-                    app,
-                    crate::ui::components::shelf_dock::ShelfAction::AddDragged,
-                ),
-                _ => {}
+                StatusBarAction::ToggleShelf => shelf_dock::apply(app, ShelfAction::ToggleOpen),
+                StatusBarAction::DropOnShelf => shelf_dock::apply(app, ShelfAction::AddDragged),
+                StatusBarAction::None => {
+                    if let Some(command) =
+                        shelf.context_menu(&shelf_response, || app.shelf_destination().is_some())
+                    {
+                        shelf_dock::apply(app, command);
+                    }
+                }
             }
         });
 }

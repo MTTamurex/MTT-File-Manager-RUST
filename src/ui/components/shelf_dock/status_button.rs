@@ -1,6 +1,8 @@
-//! The status bar's shelf button: shows or hides the dock, and receives
-//! items dropped on it, over a zone a little wider than the button itself.
+//! The status bar's shelf button toggles the dock, accepts drops and offers
+//! commands for the entire shelf.
 
+use super::ShelfAction;
+use crate::app::shelf_state::ShelfScope;
 use crate::ui::components::settings_ui::{paint_icon, SettingsIcon};
 use crate::ui::theme;
 use eframe::egui::{self, Rect, Sense};
@@ -29,12 +31,25 @@ pub(crate) enum ShelfButtonAction {
     Drop,
 }
 
+impl ShelfButton {
+    pub(crate) fn context_menu(
+        self,
+        response: &egui::Response,
+        has_destination: impl FnOnce() -> bool,
+    ) -> Option<ShelfAction> {
+        if self.dragging_in {
+            return None;
+        }
+        super::menu::show(response, self.count, ShelfScope::All, has_destination)
+    }
+}
+
 /// Draws the button centred in `slot`.
 pub(crate) fn render(
     ui: &mut egui::Ui,
     slot: Rect,
     button: ShelfButton,
-) -> Option<ShelfButtonAction> {
+) -> (egui::Response, Option<ShelfButtonAction>) {
     let colors = theme::settings_colors(ui.ctx());
     // Icon and count share one colour: the accent, or the selection's text
     // colour on the highlighted button of an open dock.
@@ -58,7 +73,11 @@ pub(crate) fn render(
     } else {
         t!("shelf.show", count = button.count)
     };
-    let response = ui.interact(rect, ui.id().with("status_shelf_button"), Sense::click());
+    let response = ui.interact(
+        rect,
+        egui::Id::new(super::menu::STATUS_BUTTON_ID),
+        Sense::click(),
+    );
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.as_ref()));
 
@@ -115,12 +134,16 @@ pub(crate) fn render(
     }
 
     if drop_hovered && ui.input(|input| input.pointer.primary_released()) {
-        return Some(ShelfButtonAction::Drop);
+        return (response, Some(ShelfButtonAction::Drop));
     }
     let response = if button.dragging_in {
         response
     } else {
         response.on_hover_text(label.as_ref())
     };
-    response.clicked().then_some(ShelfButtonAction::Toggle)
+    let action = response.clicked().then_some(ShelfButtonAction::Toggle);
+    (response, action)
 }
+
+#[cfg(test)]
+mod tests;

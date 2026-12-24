@@ -1615,6 +1615,8 @@ shelf:
   title: "Bandeja"
   copy_here: "Colar aqui"
   move_here: "Mover para cá"
+  copy_all_here: "Copiar tudo para cá"
+  move_all_here: "Mover tudo para cá"
   clear: "Esvaziar bandeja"
   remove: "Remover da bandeja"
   drop_here: "Solte os itens aqui"

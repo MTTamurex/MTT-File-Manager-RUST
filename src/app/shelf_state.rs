@@ -15,6 +15,12 @@ pub enum ShelfTransferKind {
     Move,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShelfScope {
+    SelectionOrAll,
+    All,
+}
+
 /// What a finished transfer tells the shelf.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShelfSettlement {
@@ -52,8 +58,7 @@ pub struct ShelfState {
     next_token: u64,
     /// The dock is shown below the file panels; the status bar opens it.
     pub open: bool,
-    /// Comparable keys of the selected items. Operations take the selection,
-    /// or every item when nothing is selected.
+    /// Comparable keys of the items selected in the dock.
     selected: HashSet<String>,
     /// Where a range selection starts.
     anchor: Option<usize>,

@@ -1,6 +1,6 @@
 //! Selecting shelf items, so an operation can take only some of them.
 
-use super::{comparable_path, ShelfState};
+use super::{comparable_path, ShelfScope, ShelfState};
 use std::path::{Path, PathBuf};
 
 impl ShelfState {
@@ -61,9 +61,14 @@ impl ShelfState {
     /// What an operation takes: the selected items, or all of them when
     /// nothing is selected. In shelf order.
     pub fn targets(&self) -> Vec<PathBuf> {
+        self.targets_for(ShelfScope::SelectionOrAll)
+    }
+
+    pub(crate) fn targets_for(&self, scope: ShelfScope) -> Vec<PathBuf> {
+        let take_all = scope == ShelfScope::All || self.selected.is_empty();
         self.items
             .iter()
-            .filter(|item| self.selected.is_empty() || self.is_selected(&item.path))
+            .filter(|item| take_all || self.is_selected(&item.path))
             .map(|item| item.path.clone())
             .collect()
     }
@@ -100,7 +105,7 @@ impl ShelfState {
 
 #[cfg(test)]
 mod tests {
-    use crate::app::shelf_state::{ShelfItem, ShelfState};
+    use crate::app::shelf_state::{ShelfItem, ShelfScope, ShelfState};
     use std::path::PathBuf;
 
     fn shelf(names: &[&str]) -> ShelfState {
@@ -123,6 +128,14 @@ mod tests {
     #[test]
     fn without_a_selection_operations_take_every_item() {
         assert_eq!(names(shelf(&["a", "b"]).targets()), ["a", "b"]);
+    }
+
+    #[test]
+    fn taking_every_item_preserves_the_dock_selection() {
+        let mut shelf = shelf(&["a", "b", "c"]);
+        shelf.click(1, false, false);
+        assert_eq!(names(shelf.targets_for(ShelfScope::All)), ["a", "b", "c"]);
+        assert_eq!(names(shelf.targets()), ["b"]);
     }
 
     #[test]

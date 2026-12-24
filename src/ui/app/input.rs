@@ -114,7 +114,10 @@ fn handle_delete_permanently_shortcut(
 pub fn handle_input(app: &mut ImageViewerApp, ctx: &egui::Context) {
     // Settings owns Space and the arrows even when the player polls the
     // hardware keys directly, before egui processes the focused control.
-    if app.command_palette.active || app.navigation_state.show_settings_window {
+    if app.command_palette.active
+        || app.navigation_state.show_settings_window
+        || crate::ui::components::shelf_dock::block_panel_shortcuts(ctx)
+    {
         if ctx.input(|input| !input.events.is_empty()) {
             record_user_activity(app);
         }

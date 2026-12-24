@@ -41,7 +41,7 @@ pub enum StatusBarAction {
 }
 
 /// Renders the application status bar.
-/// Returns an action that needs to be handled by the caller.
+/// Returns the action and the shelf button response for its context menu.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_status_bar(
     ui: &mut egui::Ui,
@@ -57,10 +57,10 @@ pub(crate) fn render_status_bar(
     search_truncated: bool,
     compact_layout: bool,
     shortcuts: &crate::app::shortcuts::ShortcutBindings,
-) -> StatusBarAction {
+) -> (StatusBarAction, egui::Response) {
     let mut action = StatusBarAction::None;
 
-    ui.scope(|ui| {
+    let shelf_response = ui.scope(|ui| {
         apply_button_visuals(ui);
 
         // Keep the background thread-leak monitor alive without exposing
@@ -201,15 +201,17 @@ pub(crate) fn render_status_bar(
         } else {
             bar_rect
         };
-        if let Some(shelf_action) = status_button::render(ui, shelf_row_rect, shelf) {
+        let (response, shelf_action) = status_button::render(ui, shelf_row_rect, shelf);
+        if let Some(shelf_action) = shelf_action {
             action = match shelf_action {
                 ShelfButtonAction::Toggle => StatusBarAction::ToggleShelf,
                 ShelfButtonAction::Drop => StatusBarAction::DropOnShelf,
             };
         }
+        response
     });
 
-    action
+    (action, shelf_response.inner)
 }
 
 /// Width of the bulk thumbnail button: its icon plus 1 px padding per side.

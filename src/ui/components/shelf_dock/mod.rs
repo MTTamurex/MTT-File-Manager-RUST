@@ -4,10 +4,13 @@
 mod controls;
 mod header;
 mod list;
+mod menu;
 pub(crate) mod status_button;
 
+pub(crate) use menu::block_panel_shortcuts;
+
 use crate::app::drag_drop_state::ItemDragOrigin;
-use crate::app::shelf_state::ShelfTransferKind;
+use crate::app::shelf_state::{ShelfScope, ShelfTransferKind};
 use crate::app::ImageViewerApp;
 use crate::ui::theme;
 use eframe::egui;
@@ -29,7 +32,7 @@ pub(crate) enum ShelfAction {
         shift: bool,
     },
     ClearSelection,
-    Transfer(ShelfTransferKind),
+    Transfer(ShelfTransferKind, ShelfScope),
     /// The dragged items were released over the shelf.
     AddDragged,
     /// Items dragged from the shelf were released back over it.
@@ -126,7 +129,7 @@ pub(crate) fn apply(app: &mut ImageViewerApp, action: ShelfAction) {
         ShelfAction::RemoveTargets => app.shelf.remove_targets(),
         ShelfAction::Select { index, ctrl, shift } => app.shelf.click(index, ctrl, shift),
         ShelfAction::ClearSelection => app.shelf.clear_selection(),
-        ShelfAction::Transfer(kind) => app.transfer_shelf_here(kind),
+        ShelfAction::Transfer(kind, scope) => app.transfer_shelf_here(kind, scope),
         ShelfAction::AddDragged => {
             let paths = std::mem::take(&mut app.drag_payload_paths);
             app.cancel_item_drag();

@@ -1614,6 +1614,8 @@ shelf:
   title: "暂存区"
   copy_here: "粘贴到此处"
   move_here: "移动到此处"
+  copy_all_here: "全部复制到此处"
+  move_all_here: "全部移动到此处"
   clear: "清空暂存区"
   remove: "从暂存区移除"
   drop_here: "将项目拖放到此处"

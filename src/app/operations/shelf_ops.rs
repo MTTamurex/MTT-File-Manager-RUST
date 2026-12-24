@@ -1,6 +1,6 @@
 //! Shelf commands: collecting items and transferring them to a folder.
 
-use crate::app::shelf_state::{ShelfItem, ShelfTransferKind};
+use crate::app::shelf_state::{ShelfItem, ShelfScope, ShelfTransferKind};
 use crate::app::state::ImageViewerApp;
 use crate::domain::file_entry::is_path_inside_existing_archive_file;
 use crate::domain::network_path::is_network_location_root;
@@ -126,16 +126,15 @@ impl ImageViewerApp {
         super::file_operation_policy::path_accepts_file_children(&target).then_some(target)
     }
 
-    /// Copies or moves the selected shelf items, or every item when none is
-    /// selected, to the active panel's folder.
-    pub(crate) fn transfer_shelf_here(&mut self, kind: ShelfTransferKind) {
+    /// Copies or moves the requested shelf items to the active panel's folder.
+    pub(crate) fn transfer_shelf_here(&mut self, kind: ShelfTransferKind, scope: ShelfScope) {
         let Some(target) = self.shelf_destination().filter(|_| !self.shelf.is_empty()) else {
             return;
         };
         // A move leaves out items already in the folder; they stay on the shelf.
         let paths: Vec<PathBuf> = self
             .shelf
-            .targets()
+            .targets_for(scope)
             .into_iter()
             .filter(|path| {
                 kind == ShelfTransferKind::Copy || !self.is_same_folder(path.parent(), &target)
