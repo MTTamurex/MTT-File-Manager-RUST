@@ -115,6 +115,23 @@ fn nested_junction_is_removed_without_touching_its_target() {
 }
 
 #[test]
+fn only_a_failed_listing_pin_can_retry_with_traversal() {
+    use windows::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_UNEXP_NET_ERR,
+    };
+
+    for code in [ERROR_ACCESS_DENIED, ERROR_UNEXP_NET_ERR] {
+        let error = io::Error::from_raw_os_error(code.0 as i32);
+        assert!(retry_with_traverse(FILE_LIST_DIRECTORY, &error));
+        assert!(!retry_with_traverse(FILE_TRAVERSE, &error));
+    }
+    let busy = io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION.0 as i32);
+    assert!(!retry_with_traverse(FILE_LIST_DIRECTORY, &busy));
+    let missing = io::ErrorKind::NotFound.into();
+    assert!(!retry_with_traverse(FILE_LIST_DIRECTORY, &missing));
+}
+
+#[test]
 fn reparse_ancestor_is_refused_before_removing_children() {
     let temp = tempfile::tempdir().unwrap();
     let target = temp.path().join("target");
@@ -133,6 +150,10 @@ fn reparse_ancestor_is_refused_before_removing_children() {
         "Could not create synthetic junction"
     );
     let path = junction.join("file.txt");
+    assert_eq!(
+        pin_read_ancestors(&junction).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
     let runtime = CopyRuntime::default();
     let job = runtime.start_delete(vec![path.clone()], true);
     assert_eq!(

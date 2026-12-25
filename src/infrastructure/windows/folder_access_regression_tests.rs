@@ -125,6 +125,33 @@ fn a_writable_destination_can_be_pinned_without_directory_listing() -> std::io::
 }
 
 #[test]
+fn read_pins_hold_both_listable_and_traverse_only_ancestors() -> std::io::Result<()> {
+    use crate::infrastructure::delete_engine::permanent::pin_read_ancestors;
+    use std::fs;
+
+    let temp = tempfile::tempdir()?;
+    let parent = temp.path().join("parent");
+    let nested = parent.join("nested");
+    let moved = temp.path().join("moved");
+    fs::create_dir_all(&nested)?;
+    fs::write(nested.join("file.txt"), b"data")?;
+    let restore = deny_listing(&parent, &current_user_sid().unwrap());
+    assert_eq!(verify_access(&parent), Err(AccessError::Failed(5)));
+    assert_eq!(verify_access(&nested), Ok(()));
+
+    let pins = pin_read_ancestors(&nested)?;
+    assert!(fs::rename(&parent, &moved).is_err());
+    assert!(fs::rename(&nested, &moved).is_err());
+    assert_eq!(fs::read(nested.join("file.txt"))?, b"data");
+    drop(pins);
+    drop(restore);
+    fs::rename(&parent, &moved)?;
+    fs::rename(moved.join("nested"), &parent)?;
+    assert_eq!(fs::read(parent.join("file.txt"))?, b"data");
+    Ok(())
+}
+
+#[test]
 fn helper_reports_native_errors_for_missing_directories_and_files() {
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("file.txt");

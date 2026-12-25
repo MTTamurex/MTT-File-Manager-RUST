@@ -12,7 +12,9 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tree::{Context, Folder};
-use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_TRAVERSE};
+use windows::Win32::Storage::FileSystem::{
+    FILE_ACCESS_RIGHTS, FILE_ATTRIBUTE_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_TRAVERSE,
+};
 
 /// Selected items handled by one task, when they are files.
 const ROOT_BATCH: usize = 64;
@@ -105,6 +107,22 @@ fn start<'s>(scope: &rayon::Scope<'s>, path: &Path, index: usize, ctx: &'s Conte
 /// Pins `parent` and every folder above it, top-down, reusing the pins of
 /// earlier items. Refuses a link among them.
 pub(crate) fn pin_ancestors(parent: &Path, pinned: &mut FolderPins) -> io::Result<()> {
+    pin_ancestors_with(parent, pinned, FILE_TRAVERSE)
+}
+
+/// Readers that reopen a known file by name keep their own pins. On NTFS
+/// opening for listing can be much faster than requesting traversal alone.
+pub(crate) fn pin_read_ancestors(parent: &Path) -> io::Result<FolderPins> {
+    let mut pins = FolderPins::new();
+    pin_ancestors_with(parent, &mut pins, FILE_LIST_DIRECTORY)?;
+    Ok(pins)
+}
+
+fn pin_ancestors_with(
+    parent: &Path,
+    pinned: &mut FolderPins,
+    preferred: FILE_ACCESS_RIGHTS,
+) -> io::Result<()> {
     if matches!(pinned.get(parent), Some(Ok(_))) {
         return Ok(());
     }
@@ -115,7 +133,7 @@ pub(crate) fn pin_ancestors(parent: &Path, pinned: &mut FolderPins) -> io::Resul
     ancestors.reverse();
     for ancestor in ancestors {
         let pin = pinned.entry(ancestor.to_path_buf()).or_insert_with(|| {
-            pin_folder(ancestor).map_err(|error| (error.kind(), error.to_string()))
+            pin_folder(ancestor, preferred).map_err(|error| (error.kind(), error.to_string()))
         });
         if let Err((kind, text)) = pin {
             return Err(io::Error::new(*kind, text.clone()));
@@ -124,10 +142,25 @@ pub(crate) fn pin_ancestors(parent: &Path, pinned: &mut FolderPins) -> io::Resul
     Ok(())
 }
 
-fn pin_folder(folder: &Path) -> io::Result<File> {
-    // Windows ignores the share mask on a zero-access metadata handle.
-    // Request traversal so denying delete sharing actually blocks renames.
-    let (pin, metadata) = tree::open_entry_with_access(folder, FILE_TRAVERSE.0)?;
+fn retry_with_traverse(access: FILE_ACCESS_RIGHTS, error: &io::Error) -> bool {
+    use windows::Win32::Foundation::ERROR_UNEXP_NET_ERR;
+
+    // On SMB a listing denial can surface as a network error when querying
+    // metadata on the new handle. Retry the full open and metadata check once.
+    access == FILE_LIST_DIRECTORY
+        && (error.kind() == io::ErrorKind::PermissionDenied
+            || error.raw_os_error() == Some(ERROR_UNEXP_NET_ERR.0 as i32))
+}
+
+fn pin_folder(folder: &Path, access: FILE_ACCESS_RIGHTS) -> io::Result<File> {
+    // Both rights enforce delete sharing. A known file can be readable
+    // even when its parent denies directory listing.
+    let (pin, metadata) = match tree::open_entry_with_access(folder, access.0) {
+        Err(e) if retry_with_traverse(access, &e) => {
+            tree::open_entry_with_access(folder, FILE_TRAVERSE.0)?
+        }
+        result => result?,
+    };
     if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,

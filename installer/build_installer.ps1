@@ -39,6 +39,8 @@ $buildTargetDir = Join-Path $RepoRoot "target\$variantDirectory"
 $buildOutputDir = Join-Path $buildTargetDir 'release'
 $buildManifestPath = Join-Path $buildOutputDir 'installer-build.json'
 $binaries = @('mtt-file-manager.exe', 'mtt-search-service.exe')
+. (Join-Path $PSScriptRoot 'build_paths.ps1')
+$buildRoots = @(Get-InstallerBuildRoots $RepoRoot)
 
 Write-Host "`n=== MTT File Manager Installer Build ===" -ForegroundColor Cyan
 Write-Host "Variant: $Variant" -ForegroundColor Cyan
@@ -46,33 +48,47 @@ Write-Host "Variant: $Variant" -ForegroundColor Cyan
 # ── Step 1: Cargo build ────────────────────────────────────────────────
 if (-not $SkipBuild) {
     Write-Host "`n[1/3] Building release binary..." -ForegroundColor Yellow
-    Push-Location $RepoRoot
+    Push-Location -LiteralPath $RepoRoot
     try {
         $cargoArguments = @('build', '--release', '--workspace', '--locked', '--target-dir', $buildTargetDir)
         if ($Variant -eq 'NoUpdate') {
             $cargoArguments += @('--no-default-features', '--features', 'notify-watcher')
         }
-        cargo @cargoArguments
-        if ($LASTEXITCODE -ne 0) { throw "cargo build failed (exit code $LASTEXITCODE)" }
+        Invoke-InstallerCargo $buildRoots $cargoArguments
     } finally {
         Pop-Location
     }
-    $hashes = @{}
-    foreach ($binary in $binaries) {
-        $hashes[$binary] = (Get-FileHash -LiteralPath (Join-Path $buildOutputDir $binary) -Algorithm SHA256).Hash
-    }
-    @{ Variant = $Variant; Binaries = $hashes } | ConvertTo-Json | Set-Content -LiteralPath $buildManifestPath -Encoding UTF8
 } else {
     if (-not (Test-Path -LiteralPath $buildManifestPath -PathType Leaf)) {
         throw 'No verified build exists for this variant. Run without SkipBuild first.'
     }
     $manifest = Get-Content -LiteralPath $buildManifestPath -Raw | ConvertFrom-Json
     if ($manifest.Variant -ne $Variant) { throw 'The existing build is for a different variant.' }
-    foreach ($binary in $binaries) {
-        $actual = (Get-FileHash -LiteralPath (Join-Path $buildOutputDir $binary) -Algorithm SHA256).Hash
-        if ($manifest.Binaries.$binary -ne $actual) { throw "The existing build changed: $binary. Run without SkipBuild." }
+    if (-not $manifest.PSObject.Properties['BuildPathsChecked'] -or
+        $manifest.BuildPathsChecked -isnot [bool] -or -not $manifest.BuildPathsChecked) {
+        throw 'The existing build predates the build path check. Run without -SkipBuild first.'
     }
     Write-Host "`n[1/3] Skipping cargo build (-SkipBuild)" -ForegroundColor DarkGray
+}
+
+$hashes = @{}
+foreach ($binary in $binaries) {
+    $binaryPath = Join-Path $buildOutputDir $binary
+    $stream = [IO.File]::OpenRead($binaryPath)
+    try {
+        $hashes[$binary] = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash
+        if ($SkipBuild -and $manifest.Binaries.$binary -ne $hashes[$binary]) {
+            throw "The existing build changed: $binary. Run without SkipBuild."
+        }
+        $stream.Position = 0
+        Assert-NoInstallerBuildPaths $stream $buildRoots $binary
+    } finally {
+        $stream.Dispose()
+    }
+}
+if (-not $SkipBuild) {
+    @{ Variant = $Variant; Binaries = $hashes; BuildPathsChecked = $true } |
+        ConvertTo-Json | Set-Content -LiteralPath $buildManifestPath -Encoding UTF8
 }
 
 # Runtime DLLs are shared inputs, but each variant packages its own staged copy.
@@ -169,7 +185,7 @@ $requiredFiles = @(
 )
 
 foreach ($dir in $requiredDirectories) {
-    if (-not (Test-Path $dir -PathType Container)) {
+    if (-not (Test-Path -LiteralPath $dir -PathType Container)) {
         throw "Required directory not found: $dir"
     }
 
@@ -178,10 +194,10 @@ foreach ($dir in $requiredDirectories) {
 }
 
 foreach ($file in $requiredFiles) {
-    if (-not (Test-Path $file -PathType Leaf)) {
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
         throw "Required file not found: $file"
     }
-    $size = (Get-Item $file).Length
+    $size = (Get-Item -LiteralPath $file).Length
     $relative = $file.Replace("$RepoRoot\", "")
     Write-Host "  OK  $relative ($([math]::Round($size / 1MB, 1)) MB)" -ForegroundColor Green
 }
@@ -195,7 +211,7 @@ $dllHashes = @{
 
 $hashFailed = $false
 foreach ($entry in $dllHashes.GetEnumerator()) {
-    $actual = (Get-FileHash -Path $entry.Key -Algorithm SHA256).Hash
+    $actual = (Get-FileHash -LiteralPath $entry.Key -Algorithm SHA256).Hash
     $relative = $entry.Key.Replace("$RepoRoot\", "")
     if ($actual -ne $entry.Value) {
         Write-Host "  FAIL  $relative" -ForegroundColor Red
@@ -224,7 +240,7 @@ $isccCandidates = @(
     "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
     "${env:ProgramFiles}\Inno Setup 6\ISCC.exe",
     "${env:LOCALAPPDATA}\Programs\Inno Setup 6\ISCC.exe"
-) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
 
 if (-not $isccCandidates) {
     throw @"

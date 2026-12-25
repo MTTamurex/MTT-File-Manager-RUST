@@ -10,7 +10,7 @@ use unrar_sys as rar;
 
 use super::limits::{EntryWriter, DECODER_KIB, RAR_ENTRY_BYTES};
 use super::{check_cancel, limit_exceeded, Job, Selection};
-use crate::infrastructure::delete_engine::permanent::{pin_ancestors, FolderPins};
+use crate::infrastructure::delete_engine::permanent::pin_read_ancestors;
 use crate::infrastructure::windows::shell_operations::{
     final_path_from_file, item_identity, item_identity_from_handle,
 };
@@ -210,8 +210,7 @@ pub(super) fn extract(job: &mut Job<'_>, file: &File, selection: &mut Selection)
     // of the file whose zone was read, pin its ancestors and verify the
     // leaf again. The caller denies writes and deletion for both passes.
     let path = final_path_from_file(file)?;
-    let mut pins = FolderPins::new();
-    pin_ancestors(path.parent().ok_or(io::ErrorKind::InvalidInput)?, &mut pins)?;
+    let _pins = pin_read_ancestors(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
     if item_identity(&path)? != item_identity_from_handle(file)? {
         return Err(io::ErrorKind::InvalidData.into());
     }

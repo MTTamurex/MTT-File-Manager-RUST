@@ -19,10 +19,12 @@ if (-not $CompilerPath) {
 }
 if (-not $CompilerPath) { throw 'Inno Setup compiler not found.' }
 if (Test-Path -LiteralPath $WorkDirectory) { throw 'WorkDirectory must not already exist.' }
-[void](New-Item -ItemType Directory -Path $WorkDirectory)
+$WorkDirectory = (New-Item -ItemType Directory -Path $WorkDirectory).FullName
 
 function Invoke-CompileCase([string]$Name, [string[]]$Defines, [string]$ExpectedSuffix) {
-    $arguments = @('/O-', "/DBuildOutputDir=$WorkDirectory") + $Defines
+    # ISCC still removes an existing installer from OutputDir with /O-.
+    # Keep both the real script and the filename probe inside the fixture.
+    $arguments = @('/O-', "/O$WorkDirectory", "/DBuildOutputDir=$WorkDirectory") + $Defines
     $previousPreference = $ErrorActionPreference
     try {
         # Windows PowerShell wraps expected native stderr as ErrorRecords.
@@ -54,8 +56,7 @@ Uninstallable=no
 "@
     $probePath = Join-Path $WorkDirectory 'filename-check.iss'
     Set-Content -LiteralPath $probePath -Value $probe -Encoding UTF8
-    $arguments = @('/O-', '/Q', "/DBuildOutputDir=$WorkDirectory") + $Defines + @($probePath)
-    $output = & $CompilerPath @arguments 2>&1
+    $output = & $CompilerPath @arguments '/Q' $probePath 2>&1
     if ($LASTEXITCODE -ne 0) {
         throw "$Name filename check failed: $($output -join [Environment]::NewLine)"
     }
@@ -81,7 +82,7 @@ try {
         throw 'Both installer editions must remove the retired updater from the application directory.'
     }
 
-    Push-Location $repoRoot
+    Push-Location -LiteralPath $repoRoot
     try {
         $json = cargo metadata --format-version 1 --no-deps --locked
         if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed.' }

@@ -30,8 +30,8 @@ Run from the repository root with the usual Rust, native-library, Inno Setup,
 and runtime DLL prerequisites available:
 
 ```powershell
-# Standard edition only (also the default when -Variant is omitted).
-.\installer\build_installer.ps1 -Variant Standard
+# Standard edition (equivalent to -Variant Standard).
+.\installer\build_installer.ps1
 
 # No-update edition only.
 .\installer\build_installer.ps1 -Variant NoUpdate
@@ -55,9 +55,24 @@ removed package-cleanup script during a later uninstall.
 
 The script passes the selected build directory to Inno Setup. Neither package
 includes a helper, even if an unrelated helper exists elsewhere.
-`-SkipBuild` accepts only a prior script-produced build of the same edition whose
-recorded executable/DLL hashes still match. Run without `-SkipBuild` after source
-changes; it intentionally reuses existing binaries rather than recompiling them.
+`-SkipBuild` requires a build of the same edition that passed the path check.
+It rechecks executable and DLL hashes and scans the binaries again. Run without
+`-SkipBuild` after source changes and the first time you use the path check.
+
+### Local paths in release binaries
+
+For installer builds, the script remaps the profile, Cargo home and repository
+prefixes in Rust output and trims native source paths with MSVC. Before starting
+Inno Setup it checks both executables for those prefixes in UTF-8 and UTF-16LE.
+If a compiler leaves a prefix in place, packaging stops. This check covers the
+specified paths only. Keep the Cargo target directories and build logs private.
+
+The script scopes `CARGO_ENCODED_RUSTFLAGS` and `_CL_` to the Cargo invocation.
+Cargo gives the encoded flags precedence over `rustflags` in configuration files.
+Pass any required additional compiler options through `RUSTFLAGS` or
+`CARGO_ENCODED_RUSTFLAGS`. Ordinary Cargo builds are unchanged.
+
+### Installer files
 
 Outputs in `installer/output`:
 
@@ -79,12 +94,14 @@ find this release.
 ```powershell
 cargo check --workspace --all-targets --locked
 cargo check --workspace --all-targets --locked --no-default-features --features notify-watcher
+.\installer\tests\test_build_paths.ps1
 .\installer\tests\test_update_variants.ps1
 .\installer\tests\test_retired_cleanup.ps1
 ```
 
-The installer test uses temporary stand-in files and disables installer output;
-it never installs MTT or changes Windows integration.
+The installer test uses temporary stand-in files and directs both compiler
+checks to the temporary directory. Inno Setup cleans its output directory even
+with `/O-`, so the test must always override `OutputDir`.
 The retired-cleanup test runs minimal installers only inside its temporary
 directory, without registering an installed application or creating services.
 It checks missing files, repeated installation, removal of retired files, and
