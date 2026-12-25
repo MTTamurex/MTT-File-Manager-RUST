@@ -6,5 +6,5 @@ edition = "2021"
 
 [dependencies]
 serde = { workspace = true }
-bincode = { workspace = true }
+serde-wincode = "0.1.2"
 pcre2-oxide = "0.1.1"

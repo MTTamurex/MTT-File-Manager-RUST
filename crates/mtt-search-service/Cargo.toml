@@ -15,7 +15,6 @@ mtt-search-protocol = { path = "../mtt-search-protocol" }
 windows-service = "0.7"
 rusqlite = { workspace = true }
 serde = { workspace = true }
-bincode = { workspace = true }
 parking_lot = "0.12"
 memchr = "2"
 rayon = "1.10"

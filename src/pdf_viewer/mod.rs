@@ -35,16 +35,14 @@ const PDF_VIEWER_LINE_SCROLL_SPEED: f32 = 120.0;
 
 // ── Path validation ───────────────────────────────────────────────────────────────
 
-/// Validate and sanitize the PDF path before any file I/O.
+/// Check the spelling before resolving a relative path or doing file I/O.
 ///
 /// Checks:
 /// 1. No null bytes
 /// 2. No path traversal components (`..`, `.`)
 /// 3. Not a UNC/network path
 /// 4. Extension is `.pdf` (case-insensitive)
-/// 5. File exists and is a regular file
-/// 6. File size does not exceed [`MAX_PDF_FILE_SIZE`]
-fn validate_pdf_path(path: &Path) -> Result<(), String> {
+fn validate_pdf_path_syntax(path: &Path) -> Result<(), String> {
     let path_str = path.to_string_lossy();
 
     // 1. Null bytes
@@ -67,10 +65,7 @@ fn validate_pdf_path(path: &Path) -> Result<(), String> {
     }
 
     // 3. Block UNC / network paths
-    if path_str.starts_with("\\\\")
-        || path_str.starts_with("//")
-        || path_str.starts_with("\\\\?\\UNC\\")
-    {
+    if matches!(path_str.as_bytes(), [b'\\' | b'/', b'\\' | b'/', ..]) {
         return Err(rust_i18n::t!("pdfviewer.network_path").to_string());
     }
 
@@ -80,38 +75,45 @@ fn validate_pdf_path(path: &Path) -> Result<(), String> {
         return Err(rust_i18n::t!("pdfviewer.invalid_extension", ext = ext).to_string());
     }
 
-    // 5. File existence
-    if !path.is_file() {
-        return Err(rust_i18n::t!(
-            "pdfviewer.file_not_found",
-            path = path.display().to_string()
-        )
-        .to_string());
-    }
+    Ok(())
+}
 
-    // 6. File size
-    match std::fs::metadata(path) {
-        Ok(meta) => {
-            if meta.len() > MAX_PDF_FILE_SIZE {
-                return Err(rust_i18n::t!(
-                    "pdfviewer.file_too_large",
-                    size_mb = format!("{:.1}", meta.len() as f64 / (1024.0 * 1024.0)),
-                    max_mb = (MAX_PDF_FILE_SIZE / (1024 * 1024)).to_string()
-                )
-                .to_string());
-            }
-        }
-        Err(e) => {
+fn validate_pdf_path(path: &Path) -> Result<(), String> {
+    validate_pdf_path_syntax(path)?;
+    validate_pdf_metadata(path, std::fs::metadata(path))
+}
+
+fn validate_pdf_metadata(
+    path: &Path,
+    metadata: std::io::Result<std::fs::Metadata>,
+) -> Result<(), String> {
+    let meta = match metadata {
+        Ok(meta) if meta.is_file() => meta,
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
             return Err(
                 rust_i18n::t!("pdfviewer.metadata_read_failed", error = e.to_string()).to_string(),
             )
         }
+        _ => {
+            return Err(rust_i18n::t!(
+                "pdfviewer.file_not_found",
+                path = path.display().to_string()
+            )
+            .to_string())
+        }
+    };
+    if meta.len() > MAX_PDF_FILE_SIZE {
+        return Err(rust_i18n::t!(
+            "pdfviewer.file_too_large",
+            size_mb = format!("{:.1}", meta.len() as f64 / (1024.0 * 1024.0)),
+            max_mb = (MAX_PDF_FILE_SIZE / (1024 * 1024)).to_string()
+        )
+        .to_string());
     }
-
     Ok(())
 }
 
-pub(crate) use renderer::{render_preview_page, PdfPreviewPage};
+pub(crate) use renderer::{render_in_helper, render_preview_page, PdfPreviewPage};
 
 /// Open a PDF in a new standalone viewer process (fire-and-forget).
 pub fn open_pdf_viewer(path: PathBuf) {
@@ -240,4 +242,31 @@ fn show_error_window(message: &str) -> eframe::Result<()> {
         options,
         Box::new(move |_cc| Ok(Box::new(viewer_app::ErrorApp { message: msg }))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn network_prefixes_are_rejected_before_file_access() {
+        for prefix in [r"\\", "//", r"\/", r"/\"] {
+            let path = format!(r"{prefix}server\share\file.pdf");
+            assert!(validate_pdf_path_syntax(Path::new(&path)).is_err());
+        }
+        assert!(validate_pdf_path_syntax(Path::new(r"C:\Folder\file.pdf")).is_ok());
+    }
+
+    #[test]
+    fn size_limit_applies_to_the_open_handle_even_after_a_valid_path_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file.pdf");
+        let file = std::fs::File::create_new(&path).unwrap();
+        validate_pdf_path(&path).unwrap();
+        file.set_len(MAX_PDF_FILE_SIZE).unwrap();
+        validate_pdf_metadata(&path, file.metadata()).unwrap();
+        file.set_len(MAX_PDF_FILE_SIZE + 1).unwrap();
+        assert!(validate_pdf_metadata(&path, file.metadata()).is_err());
+        assert!(validate_pdf_path(&path).is_err());
+    }
 }

@@ -1,7 +1,7 @@
 use crate::image_viewer::loader;
 use crossbeam_channel::{Receiver, Sender};
 use eframe::egui;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,9 +14,20 @@ pub enum LoadPriority {
     Normal,
 }
 
+impl LoadPriority {
+    pub(super) fn decode_priority(self) -> loader::DecodePriority {
+        match self {
+            Self::Urgent => loader::DecodePriority::Interactive,
+            Self::High => loader::DecodePriority::Neighbor,
+            Self::Normal => loader::DecodePriority::Background,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct LoadOutput {
     pub index: usize,
+    pub priority: LoadPriority,
     pub frame: io::Result<loader::DecodedFrame>,
 }
 
@@ -112,6 +123,9 @@ pub struct PrefetchEngine {
     urgent_notify_tx: Option<Sender<()>>,
     results_rx: Receiver<LoadOutput>,
     active_center: Arc<AtomicUsize>,
+    // The UI schedules on every repaint. A failed SVG must not start a
+    // new helper every frame, even when it is only a neighbor.
+    requested_svgs: HashSet<usize>,
     repaint_ctx: Arc<OnceLock<egui::Context>>,
     /// Worker thread handles retained until Drop, then detached without joining.
     /// Channel shutdown lets workers exit and run their COM/WIC cleanup.
@@ -195,6 +209,7 @@ impl PrefetchEngine {
                             // clear the entry from requested_jobs and retry later.
                             let _ = results_tx.try_send(LoadOutput {
                                 index: job.index,
+                                priority: job.priority,
                                 frame: Err(io::Error::new(
                                     io::ErrorKind::Interrupted,
                                     "skipped: too far from center",
@@ -206,14 +221,10 @@ impl PrefetchEngine {
                             continue;
                         }
 
-                        let decode_priority = match job.priority {
-                            LoadPriority::Urgent => loader::DecodePriority::Interactive,
-                            LoadPriority::High => loader::DecodePriority::Interactive,
-                            LoadPriority::Normal => loader::DecodePriority::Background,
-                        };
-
-                        let frame =
-                            loader::decode_full_frame_with_priority(&job.path, decode_priority);
+                        let frame = loader::decode_full_frame_with_priority(
+                            &job.path,
+                            job.priority.decode_priority(),
+                        );
 
                         // Re-check relevance after (potentially slow) decode.
                         let center = active_center.load(Ordering::Relaxed);
@@ -224,6 +235,7 @@ impl PrefetchEngine {
                         if results_tx
                             .send(LoadOutput {
                                 index: job.index,
+                                priority: job.priority,
                                 frame,
                             })
                             .is_err()
@@ -257,6 +269,7 @@ impl PrefetchEngine {
             urgent_notify_tx: Some(urgent_notify_tx),
             results_rx,
             active_center,
+            requested_svgs: HashSet::new(),
             repaint_ctx,
             worker_handles,
         }
@@ -269,18 +282,24 @@ impl PrefetchEngine {
     }
 
     /// Update the center index so workers can skip irrelevant jobs.
-    pub fn set_center(&self, index: usize) {
+    pub fn set_center(&mut self, index: usize) {
+        // Selecting a prefetched SVG must still allow an interactive request.
+        self.requested_svgs.clear();
         self.active_center.store(index, Ordering::Relaxed);
     }
 
-    pub fn request(&self, index: usize, path: PathBuf, priority: LoadPriority) -> bool {
+    pub fn request(&mut self, index: usize, path: PathBuf, priority: LoadPriority) -> bool {
+        let svg = loader::is_svg_path(&path);
+        if svg && self.requested_svgs.contains(&index) {
+            return false;
+        }
         let job = LoadJob {
             index,
             path,
             priority,
         };
 
-        match job.priority {
+        let accepted = match job.priority {
             LoadPriority::Urgent => {
                 if let Ok(mut slot) = self.urgent_job.lock() {
                     slot.replace(job);
@@ -302,7 +321,11 @@ impl PrefetchEngine {
                 .bg_jobs_tx
                 .as_ref()
                 .is_some_and(|tx| tx.try_send(job).is_ok()),
+        };
+        if accepted && svg {
+            self.requested_svgs.insert(index);
         }
+        accepted
     }
 
     pub fn drain_results(&self, max_items: usize) -> Vec<LoadOutput> {

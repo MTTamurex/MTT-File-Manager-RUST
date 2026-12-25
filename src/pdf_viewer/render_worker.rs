@@ -327,10 +327,9 @@ fn worker_loop(
             return;
         }
     };
-    let document = match pdfium.load_pdf_from_file(&path, password.as_deref()) {
+    let document = match super::renderer::open_document(&pdfium, &path, password.as_deref()) {
         Ok(document) => document,
-        Err(err) => {
-            let error = super::renderer::classify_open_error(err);
+        Err(error) => {
             if !error.is_password_required() {
                 log::error!("[PDF-RENDER] failed to load document: {error}");
             }
@@ -340,7 +339,14 @@ fn worker_loop(
         }
     };
 
-    let page_count = u32::from(document.pages().len());
+    let page_count = match super::renderer::page_count(&document) {
+        Ok(count) => u32::from(count),
+        Err(err) => {
+            let _ = event_tx.send(WorkerEvent::Failed(PdfOpenError::Other(err)));
+            repaint.request_repaint();
+            return;
+        }
+    };
     let first_page_size = if page_count == 0 {
         None
     } else {
@@ -920,17 +926,16 @@ fn perform_search(
         return Ok(SearchRun::Complete(Vec::new()));
     }
 
-    let page_count = document.pages().len();
+    let page_count = u32::from(super::renderer::page_count(document)?);
     let mut all_matches = Vec::new();
 
-    for page_idx_u16 in 0..page_count {
-        let page_idx: u32 = page_idx_u16 as u32;
+    for page_idx in 0..page_count {
         match page_text_cache.entry(page_idx) {
             std::collections::hash_map::Entry::Occupied(entry) => {
                 all_matches.extend(search_indexed_text(page_idx, entry.get(), &query_lower));
             }
             std::collections::hash_map::Entry::Vacant(entry) => {
-                let indexed = match extract_page_search_text(document, page_idx_u16, page_idx) {
+                let indexed = match extract_page_search_text(document, page_idx) {
                     Ok(indexed) => indexed,
                     Err(e) => {
                         log::warn!("[PDF-SEARCH] search: cannot index page {page_idx}: {e}");
@@ -952,12 +957,11 @@ fn perform_search(
 
 fn extract_page_search_text(
     document: &pdfium_render::prelude::PdfDocument<'_>,
-    page_idx_u16: pdfium_render::prelude::PdfPageIndex,
     page_idx: u32,
 ) -> Result<SearchText, String> {
     let page = document
         .pages()
-        .get(page_idx_u16)
+        .get(page_idx as pdfium_render::prelude::PdfPageIndex)
         .map_err(|e| e.to_string())?;
 
     let page_w = page.width().value;

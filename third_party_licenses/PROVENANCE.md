@@ -30,6 +30,7 @@ provenance can be recorded.
 | UnRAR 7.01 | `unrar_sys` | `0.5.8` | The Rust bindings are MIT OR Apache-2.0. The embedded UnRAR source uses the upstream UnRAR license and may be used to handle RAR archives, but not to recreate the RAR compression algorithm or develop a RAR-compatible archiver. |
 | SQLite 3.54.1 | `libsqlite3-sys` | `0.39.1` | Bundled SQLite is in the public domain. The bindings and `rusqlite` share the MIT notice in `RUSQLITE-LICENSE.txt`. |
 | Zstandard 1.6.0 | `zstd-sys` | `2.2.1+zstd.1.6.0` | The Rust crates, generated bindings and legacy decoder notices are included in `ZSTD-LICENSE.txt`. |
+| mimalloc 3.3.2 | `libmimalloc-sys` | `0.1.49` | The search service uses the bundled v3 allocator with `mimalloc` `0.1.52`. The MIT notices are in `THIRD_PARTY_NOTICES.md`. |
 
 ## Release Checklist
 

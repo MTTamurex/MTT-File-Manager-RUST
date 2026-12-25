@@ -1366,6 +1366,8 @@ imageviewer:
   current_zoom: "缩放级别"
   dimensions: "%{w} × %{h}"
   no_image: "无可用图片"
+  svg_render_failed: "无法渲染 SVG 图像"
+  svg_timeout: "渲染 SVG 图像超时"
   convert_in_progress: "正在转换为%{format}..."
   convert_success: "图片转换完成：%{name}"
   convert_error: "图片转换失败：%{error}"

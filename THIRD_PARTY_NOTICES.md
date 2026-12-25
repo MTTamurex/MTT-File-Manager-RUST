@@ -254,7 +254,7 @@ Source:
 - https://github.com/bblanchon/pdfium-binaries
 
 License:
-- `pdfium-render` (Rust bindings) is MIT OR Apache-2.0.
+- `pdfium-render` `0.9.8` (Rust bindings, `pdfium_8179` and `thread_safe`) is MIT OR Apache-2.0.
 - PDFium itself remains under its upstream license and third-party notices.
 - The `pdfium-binaries` packaging repository is MIT, but that does not replace
   PDFium's own licensing obligations.
@@ -345,6 +345,61 @@ License texts:
 - The Apache-2.0 text is in the top-level `LICENSE`.
 
 ## Statically linked or embedded code
+
+### Search protocol, syntax highlighting and service allocator
+
+- [serde-wincode](https://crates.io/crates/serde-wincode/0.1.2) `0.1.2` and
+  [wincode](https://crates.io/crates/wincode/0.6.3) `0.6.3` use Apache-2.0.
+  `pastey` `0.2.4` is used under its Apache-2.0 option. The license text is
+  in the top-level `LICENSE`.
+- [syntect](https://github.com/trishume/syntect/tree/8e5b9a72db01a99037efde3e8852e217947d929d)
+  supplies the embedded syntax and theme data. This Git revision uses
+  `serde-wincode`. The syntax definitions come from
+  [Sublime Text Packages](https://github.com/sublimehq/Packages/tree/69457400c2f16440b8b711d28448c5c6fd31c08b).
+  The theme sources and their licenses are in syntect's `testdata` submodules.
+- [mimalloc](https://github.com/microsoft/mimalloc/tree/v3.3.2) `3.3.2` is
+  linked into the search service through the Rust crates `mimalloc` `0.1.52`
+  and `libmimalloc-sys` `0.1.49`.
+
+Sublime Text Packages, except where individual files specify other terms:
+
+```text
+Permission to copy, use, modify, sell and distribute this
+software is granted. This software is provided "as is" without
+express or implied warranty, and with no claim as to its
+suitability for any purpose.
+```
+
+MIT License (syntect, Rust and YAML syntax definitions, bundled themes,
+mimalloc and its Rust bindings):
+
+```text
+Copyright (c) 2017 Tristan Hume, Keith Hall, Google Inc and other contributors
+Copyright (c) 2015 FichteFoll
+Copyright (c) 2015 Seth Lopez
+Copyright (c) 2016 Koen Lageveen
+Copyright (c) 2013 Gadzhi Kharkharov
+Copyright (c) 2018-2025 Microsoft Corporation, Daan Leijen
+Copyright 2019 Octavian Oncescu
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ### Archive and database libraries
 

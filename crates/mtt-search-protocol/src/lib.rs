@@ -8,11 +8,13 @@ pub mod name_query;
 mod pipe_access;
 mod regex_name_query;
 pub mod search_pattern;
+mod wire;
 pub use disk_analysis::*;
 pub use drive_health::*;
 pub use folder_size_batch::{fits_folder_size_batch, FolderMeasurement, MAX_FOLDER_SIZE_BATCH};
 pub use indexing_drives::*;
 pub use pipe_access::PIPE_CLIENT_ACCESS;
+pub use wire::{decode_message, encode_message};
 
 /// Named pipe path for IPC between the search service and the file manager app.
 pub const PIPE_NAME: &str = r"\\.\pipe\MTTFileManagerSearch";
@@ -385,35 +387,6 @@ pub struct VolumeStatus {
     /// for this client is still being prepared. `None` when nothing is pending.
     #[serde(default)]
     pub access_scope_progress: Option<(u64, u64)>,
-}
-
-/// Encode a message with a 4-byte little-endian length prefix for Named Pipe transport.
-pub fn encode_message<T: Serialize>(msg: &T) -> Result<Vec<u8>, String> {
-    use bincode::Options;
-    let payload = bincode::DefaultOptions::new()
-        .with_fixint_encoding()
-        .serialize(msg)
-        .map_err(|e| format!("serialization failed: {}", e))?;
-    let len = (payload.len() as u32).to_le_bytes();
-    let mut buf = Vec::with_capacity(4 + payload.len());
-    buf.extend_from_slice(&len);
-    buf.extend_from_slice(&payload);
-    Ok(buf)
-}
-
-/// Read the length prefix from a buffer and decode the message.
-///
-/// Uses an explicit byte limit to prevent malicious length-prefix inflation
-/// (a small payload declaring multi-GB strings/vecs) from causing OOM panics.
-/// The limit is set to the actual buffer size so bincode will reject any
-/// internal length that exceeds it.
-pub fn decode_message<T: for<'de> Deserialize<'de>>(data: &[u8]) -> Result<T, String> {
-    use bincode::Options;
-    bincode::DefaultOptions::new()
-        .with_fixint_encoding()
-        .with_limit(data.len() as u64)
-        .deserialize(data)
-        .map_err(|e| format!("deserialization failed: {}", e))
 }
 
 #[cfg(test)]

@@ -1366,6 +1366,8 @@ imageviewer:
   current_zoom: "Масштаб"
   dimensions: "%{w} × %{h}"
   no_image: "Нет доступного изображения"
+  svg_render_failed: "Не удалось отобразить изображение SVG"
+  svg_timeout: "Превышено время ожидания отрисовки изображения SVG"
   convert_in_progress: "Преобразование в %{format}..."
   convert_success: "Изображение преобразовано: %{name}"
   convert_error: "Не удалось преобразовать изображение: %{error}"

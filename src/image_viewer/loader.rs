@@ -12,13 +12,15 @@ use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 
-mod svg;
+pub(crate) mod svg;
 use svg::decode_svg_frame;
 pub(crate) use svg::decode_svg_preview;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecodePriority {
     Interactive,
+    /// Read adjacent images promptly, but keep their rendering off the interactive helper.
+    Neighbor,
     Background,
 }
 
@@ -508,7 +510,7 @@ fn decode_preview_from_thumbnail_cache(path: &Path, max_side: u32) -> Option<Dec
     try_fast_preview_from_disk_cache(path, max_side)
 }
 
-fn is_svg_path(path: &Path) -> bool {
+pub(super) fn is_svg_path(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .map(|ext| ext.eq_ignore_ascii_case("svg"))
@@ -584,7 +586,7 @@ fn open_image_file(path: &Path, priority: DecodePriority) -> io::Result<File> {
     #[cfg(target_os = "windows")]
     {
         let open_result = match priority {
-            DecodePriority::Interactive => {
+            DecodePriority::Interactive | DecodePriority::Neighbor => {
                 crate::infrastructure::windows::file_flags::open_sequential(path)
             }
             DecodePriority::Background => {

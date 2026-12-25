@@ -73,7 +73,11 @@ fn internal_references_alpha_and_standalone_gzip_are_preserved() {
     assert!((127..=128).contains(&frame.rgba[7]));
     assert_eq!(frame.rgba[8..], [0; 4]);
     assert!(render(&compressed, PANEL, None).is_err());
-    assert!(decode_svg_bytes(&gzip(&compressed), None).is_err());
+    let error = decode_svg_bytes(&gzip(&compressed), None).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        rust_i18n::t!("imageviewer.svg_render_failed")
+    );
     let small = Limits {
         bytes: DRAWING.len() as u64 - 1,
         ..VIEWER

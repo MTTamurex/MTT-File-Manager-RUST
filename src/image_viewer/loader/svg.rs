@@ -3,9 +3,9 @@ use std::io::{self, Cursor, Read};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 use super::{open_image_file, DecodePriority, DecodedFrame};
+use crate::infrastructure::render_helper::svg_frame;
 
 #[derive(Clone, Copy)]
 struct Limits {
@@ -25,6 +25,41 @@ const VIEWER: Limits = Limits {
     gzip: true,
 };
 const GZIP: &[u8] = &[0x1f, 0x8b];
+
+#[derive(Clone, Copy)]
+pub(crate) enum Target {
+    Panel,
+    Interactive,
+    Background,
+}
+
+impl From<DecodePriority> for Target {
+    fn from(priority: DecodePriority) -> Self {
+        match priority {
+            DecodePriority::Interactive => Self::Interactive,
+            DecodePriority::Neighbor | DecodePriority::Background => Self::Background,
+        }
+    }
+}
+
+impl Target {
+    pub(crate) fn side(self, requested: Option<u32>) -> u32 {
+        let limit = if matches!(self, Self::Panel) {
+            PANEL
+        } else {
+            VIEWER
+        };
+        requested
+            .filter(|&side| side > 0)
+            .unwrap_or(limit.side)
+            .min(limit.side)
+    }
+}
+
+pub(crate) fn valid_input(panel: bool, side: u32, len: usize) -> bool {
+    let limits = if panel { PANEL } else { VIEWER };
+    (1..=limits.side).contains(&side) && len as u64 <= limits.bytes
+}
 
 fn input_error() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "SVG input exceeds policy")
@@ -112,7 +147,7 @@ fn options(limits: Limits) -> usvg::Options<'static> {
 
 pub(crate) fn decode_svg_preview(path: &Path) -> io::Result<DecodedFrame> {
     let bytes = read_svg(path, DecodePriority::Background, PANEL)?;
-    render(&bytes, PANEL, None)
+    svg_frame(bytes, Target::Panel, None)
 }
 
 pub(super) fn decode_svg_frame(
@@ -121,23 +156,19 @@ pub(super) fn decode_svg_frame(
     priority: DecodePriority,
 ) -> io::Result<DecodedFrame> {
     let bytes = read_svg(path, priority, VIEWER)?;
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
-        .name("svg-render".into())
-        .spawn(move || {
-            let _ = tx.send(decode_svg_bytes(&bytes, max_side));
-        })?;
-    // This only bounds the caller's wait. Memory limits also apply in the worker.
-    rx.recv_timeout(Duration::from_secs(10)).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::TimedOut,
-            "SVG rasterization timed out (10s limit)",
-        )
-    })?
+    svg_frame(bytes, priority.into(), max_side)
 }
 
+#[cfg(any(test, not(target_os = "windows")))]
 pub(super) fn decode_svg_bytes(bytes: &[u8], max_side: Option<u32>) -> io::Result<DecodedFrame> {
-    render(bytes, VIEWER, max_side)
+    if bytes.len() as u64 > VIEWER.bytes {
+        return Err(input_error());
+    }
+    svg_frame(bytes.to_vec(), Target::Interactive, max_side)
+}
+
+pub(crate) fn render_in_helper(bytes: &[u8], panel: bool, side: u32) -> io::Result<DecodedFrame> {
+    render(bytes, if panel { PANEL } else { VIEWER }, Some(side))
 }
 
 fn render(bytes: &[u8], limits: Limits, max_side: Option<u32>) -> io::Result<DecodedFrame> {

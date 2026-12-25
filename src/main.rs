@@ -384,6 +384,18 @@ fn main() -> eframe::Result<()> {
         }
     }
 
+    // The rendering helper receives its input only through the private pipe.
+    let mut render_args = std::env::args_os().skip(1);
+    if render_args
+        .next()
+        .is_some_and(|arg| arg == mtt_file_manager::infrastructure::render_helper::HELPER_FLAG)
+    {
+        if render_args.next().is_some() {
+            std::process::exit(87);
+        }
+        std::process::exit(mtt_file_manager::infrastructure::render_helper::run_helper());
+    }
+
     if std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == mtt_file_manager::infrastructure::mpv_thumbnails::HELPER_FLAG)

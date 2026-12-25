@@ -82,21 +82,43 @@ pub struct PdfPreviewPage {
     pub page_count: usize,
 }
 
-/// Open a PDF on the calling worker thread and render only the requested page.
-/// Pdfium may inspect document structure while opening the file, but this
-/// function does not copy the entire PDF into an application-owned buffer.
+/// The details panel never initializes PDFium in the file manager.
 pub fn render_preview_page(
     path: &std::path::Path,
     page_index: usize,
     width: u32,
 ) -> Result<PdfPreviewPage, String> {
-    super::validate_pdf_path(path)?;
-    let pdfium = pdfium()?;
-    let document = pdfium
-        .load_pdf_from_file(path, None)
+    // Leave filesystem access inside the supervised operation.
+    super::validate_pdf_path_syntax(path)?;
+    let path = std::path::absolute(path).map_err(|error| error.to_string())?;
+    crate::infrastructure::render_helper::pdf_preview(&path, page_index, width)
+        .map_err(|error| error.to_string())
+}
+
+/// Check the exact file passed to PDFium, including on each password retry.
+pub(super) fn open_document<'a>(
+    pdfium: &'a Pdfium,
+    path: &std::path::Path,
+    password: Option<&str>,
+) -> Result<PdfDocument<'a>, PdfOpenError> {
+    // Avoid opening a known oversized file, then check the opened handle in
+    // case the file changed between the metadata query and the open.
+    super::validate_pdf_path(path).map_err(PdfOpenError::Other)?;
+    let file = std::fs::File::open(path).map_err(|e| PdfOpenError::Other(e.to_string()))?;
+    super::validate_pdf_metadata(path, file.metadata()).map_err(PdfOpenError::Other)?;
+    pdfium
+        .load_pdf_from_reader(file, password)
         .map_err(classify_open_error)
-        .map_err(|error| error.to_string())?;
-    let page_count = usize::from(document.pages().len());
+}
+
+pub(crate) fn render_in_helper(
+    path: &std::path::Path,
+    page_index: usize,
+    width: u32,
+) -> Result<PdfPreviewPage, String> {
+    let pdfium = pdfium()?;
+    let document = open_document(&pdfium, path, None).map_err(|error| error.to_string())?;
+    let page_count = usize::from(page_count(&document)?);
     if page_index >= page_count {
         return Err("PDF page is out of range".into());
     }
@@ -123,7 +145,7 @@ pub fn render_preview_page(
     })
 }
 
-pub(super) fn classify_open_error(error: PdfiumError) -> PdfOpenError {
+fn classify_open_error(error: PdfiumError) -> PdfOpenError {
     if matches!(
         error,
         PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError)
@@ -134,28 +156,26 @@ pub(super) fn classify_open_error(error: PdfiumError) -> PdfOpenError {
     }
 }
 
-/// Execute an operation with a timeout. Spawns a worker thread and waits
-/// up to `timeout` for the result. Returns an error on timeout.
-#[allow(dead_code)]
-pub fn with_timeout<T: Send + 'static>(
-    timeout: std::time::Duration,
-    op: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
-        .name("pdf-op-timeout".into())
-        .spawn(move || {
-            let _ = tx.send(op());
-        })
-        .map_err(|e| format!("Failed to spawn timeout thread: {e}"))?;
-
-    rx.recv_timeout(timeout)
-        .map_err(|_| format!("PDF operation timed out after {}s", timeout.as_secs()))?
+// pdfium-render 0.9 widened the page count to a signed integer. Keep the
+// existing limit for the panel, metadata arrays and full-document searches.
+pub(super) fn page_count(document: &PdfDocument<'_>) -> Result<u16, String> {
+    u16::try_from(document.pages().len()).map_err(|_| "Invalid PDF page count".into())
 }
 
-pub(super) fn pdfium() -> Result<Pdfium, String> {
-    // Use the actual bindings we selected. Pdfium::default() would start
-    // another search at "./pdfium.dll", even after a successful absolute load.
+pub(super) fn pdfium() -> Result<parking_lot::MappedMutexGuard<'static, Pdfium>, String> {
+    // Version 0.9 binds once per process. Retain the instance loaded by
+    // absolute path and serialize document lifetimes, including password retries.
+    static RUNTIME: parking_lot::Mutex<Option<Pdfium>> = parking_lot::Mutex::new(None);
+    let mut runtime = RUNTIME.lock();
+    if runtime.is_none() {
+        *runtime = Some(load_runtime()?);
+    }
+    Ok(parking_lot::MutexGuard::map(runtime, |slot| {
+        slot.as_mut().unwrap()
+    }))
+}
+
+fn load_runtime() -> Result<Pdfium, String> {
     let exe = std::env::current_exe().map_err(|err| err.to_string())?;
     let installed = exe.parent().map(std::path::Path::to_owned);
     let system = std::iter::once_with(system_directory).filter_map(Result::ok);

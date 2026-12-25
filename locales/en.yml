@@ -1366,6 +1366,8 @@ imageviewer:
   current_zoom: "Zoom level"
   dimensions: "%{w} × %{h}"
   no_image: "No image available"
+  svg_render_failed: "Could not render the SVG image"
+  svg_timeout: "Rendering the SVG image timed out"
   convert_in_progress: "Converting to %{format}..."
   convert_success: "Image converted: %{name}"
   convert_error: "Failed to convert image: %{error}"

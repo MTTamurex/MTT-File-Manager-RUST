@@ -35,6 +35,7 @@ pub mod organizer;
 mod prioritized_receiver;
 #[cfg(feature = "notify-watcher")]
 pub(crate) mod removal_aware_watcher;
+pub mod render_helper;
 pub mod security;
 pub mod shell_menu_worker;
 pub mod threading;

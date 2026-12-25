@@ -334,6 +334,7 @@ AMD integrated GPUs were not tested; they are expected to behave the same, becau
 
 - **Windows 10 or newer, 64-bit** — The installer targets x64-compatible Windows systems.
 - **Rust 1.99 or newer for source builds** — Required by the workspace. The application packages use Rust edition 2021; the pinned BetterOffice DOCX and XLSX crates use edition 2024.
+- **First source build** — Cargo needs access to GitHub for the [pinned syntect revision](https://github.com/trishume/syntect/commit/8e5b9a72db01a99037efde3e8852e217947d929d) and its submodules. Run `cargo fetch --locked --target x86_64-pc-windows-msvc` once to cache the Windows dependencies for offline builds. Installed copies include the highlighting data.
 - **Microsoft Visual C++ Redistributable 2015-2022 (x64)** — Required by the native runtime dependencies. The official Microsoft installer is available at: https://aka.ms/vs/17/release/vc_redist.x64.exe
 - **Administrator permission during installation** — Required to install and start the Global Search and drive telemetry Windows Service (`mtt-search-service.exe`).
 - **No additional video codec pack is needed for the primary thumbnail extractor** — It uses the bundled libmpv runtime. Windows fallback support depends on installed providers/codecs. See [Video Thumbnails](#video-thumbnails).
@@ -346,6 +347,13 @@ The main file manager does not need to run as administrator for normal file brow
 - **Client verification** — Search, folder-size, and change-check requests reject clients identified as using an unexpected executable or installation directory. When client identity cannot be inspected, these requests are subject to the caller's filesystem permissions. Index warm-up, service status, drive health, and Disk Analysis requests require verified clients.
 - **Permission-scoped results** — Disk Analysis and indexed folder sizes only reveal folders the current user can open. Contents of other folders, such as another account's profile, are withheld: those folders appear by name, their combined size is shown as **Restricted items**, and folder size totals exclude them. Elevated administrators see the complete volume.
 - **Bounded connections** — Connection limits, timeouts, and bounded rejection handling prevent clients that stop reading responses from blocking new connections or indefinitely occupying connection slots.
+- **Version compatibility** — The service and application retain the previous fixed-width little-endian message format, so either side can be upgraded first.
+
+### PDF and SVG rendering
+
+The details panel renders PDF pages in a supervised child process. The full PDF viewer continues to run in its own process. MTT also uses separate helpers for SVG previews, interactive viewing and conversion, and background loading. Built-in icons render locally.
+
+Each helper runs with the user's permissions. A Windows Job Object limits it to one process and 1 GiB of committed memory. The render deadline is 15 seconds for PDFs and 10 seconds for SVGs, after reading the size-limited SVG input. On failure MTT discards the helper and can start a fresh one for the next document. Idle helpers exit after five seconds. These limits contain crashes and hangs; the helpers retain the user's file access.
 
 ## Technologies
 
@@ -358,7 +366,7 @@ The main file manager does not need to run as administrator for normal file brow
 | **GPU Backend (Fallback)** | Glow OpenGL via eframe | via eframe | OpenGL fallback; requires app restart |
 | **Windows API** | windows-rs | 0.62 | Native Windows integration |
 | **Video** | libmpv2 / bundled libmpv | 5.0.3 (Rust player wrapper) | Video playback and isolated video thumbnail decoding |
-| **PDF** | pdfium (pdfium-render) | 0.8.37 | Native PDF rendering (requires pdfium.dll) |
+| **PDF** | PDFium (pdfium-render) | 162.0.8230.0 (0.9.8) | Native PDF rendering (requires pdfium.dll) |
 | **DOCX** | BetterOffice DOCX parse/layout/raster | 0.3.0 | Native OOXML pagination and read-only page rendering |
 | **XLSX** | BetterOffice XLSX model/parse/render/raster | 0.3.0 | Native workbook reading and read-only sheet rendering |
 | **Database** | SQLite (rusqlite) | 3.54.1 (0.41.1) | Reliable persistence |
@@ -366,13 +374,13 @@ The main file manager does not need to run as administrator for normal file brow
 | **Archives** | zip + sevenz-rust2 + tar + flate2/bzip2/xz2/zstd | 9.10.1 / 0.30.0 / 0.4 / 1 / 0.5 / 0.1 / 0.13 | Native extraction and ZIP/7Z creation |
 | **RAR** | unrar_sys | 0.5.8 | Streaming extraction with UnRAR 7.01 |
 | **Parallelism** | rayon | 1.10 | Parallel processing |
-| **IPC** | Named Pipes + bincode | 1.3 | App ↔ search service communication |
+| **IPC** | Named pipes + serde-wincode / wincode | 0.1.2 / 0.6.3 | App ↔ search service communication |
 | **Service** | windows-service | 0.7 | Background indexing and on-demand drive telemetry service |
 | **i18n** | rust-i18n | 3 | Multi-language support (en, pt-BR, zh-CN, ru, el) |
 
 ### Runtime Dependencies
 - **libmpv-2.dll** — Bundled runtime used for video playback and primary video thumbnail extraction
-- **pdfium.dll** — Required for PDF viewer
+- **pdfium.dll** — Required for PDF previews and the PDF viewer
 - **Windows video providers/codecs** — Used only by the video thumbnail fallback; not required by the libmpv extraction path
 
 ## Privacy

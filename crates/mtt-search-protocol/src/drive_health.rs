@@ -30,9 +30,13 @@ pub struct DriveHealthSnapshot {
     pub interface: Option<String>,
     pub temperature_celsius: Option<i16>,
     pub life_remaining_percent: Option<u8>,
+    #[serde(serialize_with = "serialize_counter")]
     pub total_host_reads_bytes: Option<u128>,
+    #[serde(serialize_with = "serialize_counter")]
     pub total_host_writes_bytes: Option<u128>,
+    #[serde(serialize_with = "serialize_counter")]
     pub power_cycle_count: Option<u128>,
+    #[serde(serialize_with = "serialize_counter")]
     pub power_on_hours: Option<u128>,
     pub rotation: DriveRotation,
     pub current_transfer_mode: Option<String>,
@@ -41,6 +45,19 @@ pub struct DriveHealthSnapshot {
     pub features: Vec<String>,
     pub health_state: DriveHealthState,
     pub smart_available: bool,
+}
+
+// serde-wincode 0.1.2 reads u128 but doesn't implement serialize_u128.
+// A fixed array has no length prefix and preserves all 16 bytes on the pipe.
+fn serialize_counter<S: serde::Serializer>(
+    value: &Option<u128>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    if serializer.is_human_readable() {
+        value.serialize(serializer)
+    } else {
+        value.map(u128::to_le_bytes).serialize(serializer)
+    }
 }
 
 impl DriveHealthSnapshot {

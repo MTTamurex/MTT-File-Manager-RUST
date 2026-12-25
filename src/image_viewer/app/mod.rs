@@ -15,6 +15,8 @@ mod gif_export;
 mod header;
 mod rendering;
 mod status_bar;
+#[cfg(test)]
+mod svg_tests;
 mod toolbar;
 mod wallpaper;
 
@@ -134,7 +136,7 @@ impl DedicatedImageViewerApp {
             .min(sequence.entries.len().saturating_sub(1));
         let cache = Self::build_initial_cache(&sequence, start_index);
 
-        let app = Self {
+        let mut app = Self {
             current_index: start_index,
             sequence,
             worker_count,
@@ -230,6 +232,14 @@ impl DedicatedImageViewerApp {
             .is_some_and(|current| paths_eq_case_insensitive(current, &path))
         {
             self.retarget_sequence_rx = None;
+            // An explicit reopen can retry a failed SVG even if the selection
+            // hasn't changed. Repainting the window must not do that.
+            if self.last_error.is_some() && loader::is_svg_path(&path) {
+                self.last_error = None;
+                self.prefetch.set_center(self.current_index);
+                self.request_job_if_needed(self.current_index, LoadPriority::Urgent);
+                ctx.request_repaint();
+            }
             // Ignore duplicate retargets for the same image during startup.
             // Rebuilding the sequence and reissuing viewport commands here can
             // look like multiple rapid open/maximize cycles on Windows.
@@ -739,7 +749,21 @@ impl DedicatedImageViewerApp {
                         continue;
                     }
                     if output.index == self.current_index {
-                        self.last_error = Some(format!("{}", err));
+                        if self
+                            .current_path()
+                            .is_some_and(|path| loader::is_svg_path(path))
+                        {
+                            // A late prefetch failure must not hide the interactive result.
+                            if output.priority != LoadPriority::Urgent || self.has_current_texture()
+                            {
+                                continue;
+                            }
+                            // Stop displaying the previous image under the new filename.
+                            self.texture = None;
+                            self.texture_index = None;
+                            self.image_resolution = None;
+                        }
+                        self.last_error = Some(err.to_string());
                     }
                 }
             }

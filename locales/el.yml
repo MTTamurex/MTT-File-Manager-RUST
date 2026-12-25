@@ -1366,6 +1366,8 @@ imageviewer:
   current_zoom: "Επίπεδο μεγέθυνσης"
   dimensions: "%{w} × %{h}"
   no_image: "Δεν υπάρχει διαθέσιμη εικόνα"
+  svg_render_failed: "Δεν ήταν δυνατή η απόδοση της εικόνας SVG"
+  svg_timeout: "Η απόδοση της εικόνας SVG υπερέβη το χρονικό όριο"
   convert_in_progress: "Μετατροπή σε %{format}..."
   convert_success: "Η εικόνα μετατράπηκε: %{name}"
   convert_error: "Αποτυχία μετατροπής εικόνας: %{error}"

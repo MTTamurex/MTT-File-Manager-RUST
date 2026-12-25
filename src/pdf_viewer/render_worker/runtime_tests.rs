@@ -77,6 +77,7 @@ fn check_runtime() {
 fn check_documents() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("file.pdf");
+    assert!(unsafe { GetModuleHandleW(w!("pdfium.dll")) }.is_err());
     fs::write(&path, b"invalid document").unwrap();
     assert!(renderer::render_preview_page(&path, 0, 300).is_err());
     document(&path, 1024, false);
@@ -88,9 +89,15 @@ fn check_documents() {
     let (pixels, remainder) = preview.pixels.as_chunks::<4>();
     assert!(remainder.is_empty());
     assert!(pixels.iter().any(|pixel| pixel[0] < 100));
+    let first = renderer::render_preview_page(&path, 0, 300).unwrap();
+    assert_eq!(first.pixels, preview.pixels);
     assert!(renderer::render_preview_page(&path, 1024, 300).is_err());
 
     document(&path, 2, true);
+    assert!(renderer::render_preview_page(&path, 0, 300).is_err());
+    assert!(unsafe { GetModuleHandleW(w!("pdfium.dll")) }.is_err());
+    // Only the standalone viewer's code should load the DLL in this process.
+    check_runtime();
     let timeout = Duration::from_secs(15);
     let open = |password| RenderWorker::spawn(path.clone(), password, egui::Context::default());
     for password in [None, Some("incorrect".to_owned())] {
@@ -138,7 +145,6 @@ fn check_documents() {
 fn installed_pdfium_handles_preview_zoom_password_and_search() {
     const CHILD: &str = "MTT_TEST_PDFIUM_CHILD";
     if std::env::var_os(CHILD).is_some() {
-        check_runtime();
         check_documents();
         return;
     }

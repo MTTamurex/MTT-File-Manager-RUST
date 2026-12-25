@@ -216,6 +216,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bundled_themes_highlight_unicode_source_and_configuration() {
+        for (path, text) in [
+            ("sample.rs", "let value = \"café 猫\";\r\n"),
+            ("sample.py", "print('café 猫')\n"),
+            ("sample.json", "{\"name\": \"café 猫\"}\n"),
+        ] {
+            let [light, dark] = [false, true].map(|dark| {
+                let job = build_highlight_job(Path::new(path), text, dark).unwrap();
+                assert_eq!(job.text, text);
+                let colors: Vec<_> = job.sections.iter().map(|s| s.format.color).collect();
+                assert!(colors.windows(2).any(|pair| pair[0] != pair[1]));
+                colors
+            });
+            assert_ne!(light, dark);
+        }
+    }
+
+    #[test]
     fn syntax_job_can_be_sliced_into_styled_source_lines() {
         let source = "fn main() {\n    let answer = 42;\n}\n";
         let job = build_highlight_job(Path::new("source.rs"), source, true).unwrap();
