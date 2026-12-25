@@ -27,17 +27,23 @@ impl Drop for OwnedToken {
 unsafe impl Send for OwnedToken {}
 unsafe impl Sync for OwnedToken {}
 
+/// Two tokens from one logon can have different enabled groups, privileges
+/// or restricting SIDs. ModifiedId follows changes to the security context;
+/// TokenId would also change on routine pipe impersonation.
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub(crate) struct ClientKey {
+    pub(crate) logon_id: u64,
+    pub(crate) modified_id: u64,
+    pub(crate) sandbox: u8,
+    /// Administrators is enabled in the token (elevated).
+    pub(crate) is_admin: bool,
+}
+
 /// Impersonation token of a connected client, shareable with worker threads.
 #[derive(Clone)]
 pub(crate) struct ClientToken {
     token: Arc<OwnedToken>,
-    /// Logon session: one scope per signed-in session.
-    pub(crate) logon_id: u64,
-    /// Sandboxing that narrows access within one logon session (restricted
-    /// SIDs, AppContainer). Such tokens never share a scope with full ones.
-    pub(crate) sandbox: u8,
-    /// Administrators is enabled in the token (elevated).
-    pub(crate) is_admin: bool,
+    pub(crate) key: ClientKey,
 }
 
 impl ClientToken {
@@ -55,9 +61,7 @@ impl ClientToken {
         .map_err(|error| format!("OpenThreadToken failed: {error}"))?;
         let token = OwnedToken(handle);
         Ok(Self {
-            logon_id: logon_id(token.0)?,
-            sandbox: sandbox(token.0)?,
-            is_admin: is_admin(token.0)?,
+            key: client_key(token.0)?,
             token: Arc::new(token),
         })
     }
@@ -84,7 +88,7 @@ impl ClientToken {
     }
 }
 
-fn logon_id(token: HANDLE) -> Result<u64, String> {
+fn client_key(token: HANDLE) -> Result<ClientKey, String> {
     let mut stats = TOKEN_STATISTICS::default();
     let mut returned = 0u32;
     unsafe {
@@ -97,8 +101,15 @@ fn logon_id(token: HANDLE) -> Result<u64, String> {
         )
     }
     .map_err(|error| format!("GetTokenInformation(TokenStatistics) failed: {error}"))?;
-    let luid = stats.AuthenticationId;
-    Ok(((luid.HighPart as u32 as u64) << 32) | luid.LowPart as u64)
+    let id = |luid: windows::Win32::Foundation::LUID| {
+        (u64::from(luid.HighPart as u32) << 32) | u64::from(luid.LowPart)
+    };
+    Ok(ClientKey {
+        logon_id: id(stats.AuthenticationId),
+        modified_id: id(stats.ModifiedId),
+        sandbox: sandbox(token)?,
+        is_admin: is_admin(token)?,
+    })
 }
 
 fn sandbox(token: HANDLE) -> Result<u8, String> {

@@ -21,6 +21,7 @@ const PATH_PADDING: f32 = 10.0;
 #[derive(Clone, Copy)]
 pub(super) struct State<'a> {
     pub path: &'a str,
+    pub verified: bool,
     pub can_go_back: bool,
     pub pending: bool,
     pub status: Option<AccessError>,
@@ -83,9 +84,14 @@ fn content(ui: &mut Ui, width: f32, height: f32, state: State<'_>) -> Option<Act
         + (warning.len() - 1) as f32 * ROW_GAP
         + padding * 2.0;
     let actions = actions::Buttons::new(ui, width, colors);
+    let explanation = if state.verified {
+        t!("panels.folder_access_explanation")
+    } else {
+        t!("panels.folder_access_unverified")
+    };
     let note = Row::new(
         ui,
-        &t!("panels.folder_access_explanation"),
+        &explanation,
         width,
         13.0,
         secondary,

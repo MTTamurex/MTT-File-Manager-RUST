@@ -1,4 +1,4 @@
-use super::commit::{commit, entry_suffix, Commit};
+use super::commit::{entry_suffix, Commit};
 use super::index_record::{decode, encode, original_path, FileTime, IndexEntry, VERSION};
 use super::volume::{Volume, VolumeContext};
 use super::*;
@@ -95,8 +95,9 @@ fn names_follow_the_shell_alphabet() {
 
 #[test]
 fn capacity_is_reserved_and_released_without_purging() {
+    let (_temp, bin, _source) = fake_bin();
     let mut volume = Volume::new();
-    let load = || Some(VolumeContext::with_capacity(100, 60));
+    let load = || Some(VolumeContext::with_capacity(&bin, 100, 60));
     assert!(volume.reserve(40, load).is_some());
     assert!(volume.reserve(1, load).is_none());
     volume.finish(40, false);
@@ -108,8 +109,9 @@ fn capacity_is_reserved_and_released_without_purging() {
 
 #[test]
 fn reservations_in_flight_survive_a_reload() {
+    let (_temp, bin, _source) = fake_bin();
     let mut volume = Volume::new();
-    let load = || Some(VolumeContext::with_capacity(100, 0));
+    let load = || Some(VolumeContext::with_capacity(&bin, 100, 0));
     assert!(volume.reserve(70, load).is_some());
     volume.invalidate();
     // Fresh occupancy does not include the item still being moved.
@@ -131,6 +133,14 @@ fn fake_bin() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let source = temp.path().join("file.txt");
     std::fs::write(&source, b"synthetic").unwrap();
     (temp, bin, source)
+}
+
+fn commit(source: &Path, bin: &Path, record: &[u8], cancelled: &dyn Fn() -> bool) -> Commit {
+    let Ok((item, _)) = commit::open_source(source) else {
+        return Commit::Failed;
+    };
+    let folder = crate::infrastructure::windows::relative_file::Directory::open_root(bin).unwrap();
+    commit::commit(source, &item, &folder, record, cancelled)
 }
 
 fn entries(bin: &Path) -> Vec<String> {

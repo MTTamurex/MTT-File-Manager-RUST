@@ -1,11 +1,7 @@
 //! PDF page rendering and text extraction using Pdfium.
 
-use std::path::PathBuf;
-use std::sync::OnceLock;
-
+use crate::infrastructure::windows::command_prompt::system_directory;
 use pdfium_render::prelude::*;
-
-static PDFIUM_BIND_STATUS: OnceLock<Result<(), String>> = OnceLock::new();
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PdfTextBounds {
@@ -158,52 +154,24 @@ pub fn with_timeout<T: Send + 'static>(
 }
 
 pub(super) fn pdfium() -> Result<Pdfium, String> {
-    match PDFIUM_BIND_STATUS.get_or_init(|| bind_pdfium().map(|_| ())) {
-        Ok(()) => Ok(Pdfium::default()),
-        Err(err) => Err(err.clone()),
-    }
-}
-
-fn bind_pdfium() -> Result<Pdfium, String> {
-    for candidate in pdfium_library_candidates() {
-        match Pdfium::bind_to_library(&candidate) {
-            Ok(bindings) => {
-                let pdfium = Pdfium::new(bindings);
-                return Ok(pdfium);
-            }
+    // Use the actual bindings we selected. Pdfium::default() would start
+    // another search at "./pdfium.dll", even after a successful absolute load.
+    let exe = std::env::current_exe().map_err(|err| err.to_string())?;
+    let installed = exe.parent().map(std::path::Path::to_owned);
+    let system = std::iter::once_with(system_directory).filter_map(Result::ok);
+    for dir in installed
+        .into_iter()
+        .chain(system)
+        .filter(|dir| dir.is_absolute())
+    {
+        let path = Pdfium::pdfium_platform_library_name_at_path(&dir);
+        match Pdfium::bind_to_library(path) {
+            Ok(bindings) => return Ok(Pdfium::new(bindings)),
             Err(PdfiumError::LoadLibraryError(_)) => continue,
-            Err(err) => {
-                return Err(format!(
-                    "Failed to load Pdfium from {}: {err}",
-                    candidate.display()
-                ));
-            }
+            Err(err) => return Err(format!("Failed to load Pdfium: {err}")),
         }
     }
-
-    match Pdfium::bind_to_system_library() {
-        Ok(bindings) => {
-            let pdfium = Pdfium::new(bindings);
-            Ok(pdfium)
-        }
-        Err(err) => Err(format!(
-            "Failed to load pdfium.dll. Place a compatible Pdfium runtime next to the executable or install it system-wide. Details: {err}"
-        )),
-    }
-}
-
-fn pdfium_library_candidates() -> Vec<PathBuf> {
-    let mut candidates = Vec::new();
-
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(Pdfium::pdfium_platform_library_name_at_path(dir));
-        }
-    }
-
-    // SEC: Do NOT search the current working directory ("./") for pdfium.dll.
-    // A malicious DLL in CWD would be loaded and executed (DLL planting attack).
-    candidates
+    Err("Failed to load pdfium.dll. Place a compatible Pdfium runtime next to the executable or install it system-wide.".into())
 }
 
 pub(super) fn pdfium_rect_to_bounds(rect: PdfRect) -> PdfTextBounds {

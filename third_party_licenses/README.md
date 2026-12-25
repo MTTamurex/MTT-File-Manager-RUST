@@ -26,7 +26,10 @@ notes, and third-party license texts.
   license files copied from the original PDFium binary package that matches the
   shipped `pdfium.dll` hash.
 - `UNRAR-LICENSE.txt` - Upstream UnRAR license text for the embedded C/C++
-  source used by the `unrar` crate.
+  source used by the `unrar_sys` crate.
+- `RUSQLITE-LICENSE.txt` - MIT license for `rusqlite` and `libsqlite3-sys`.
+- `ZSTD-LICENSE.txt` - BSD notices from `zstd-sys`, including the notices for
+  the Rust crates, generated bindings and legacy decoders.
 - `BETTEROFFICE-NOTICE.txt` - Upstream attribution notice for the BetterOffice
   DOCX and XLSX engines.
 - `YRS-LICENSE.txt` - MIT license for the Yrs source vendored for stable Rust
@@ -34,8 +37,8 @@ notes, and third-party license texts.
 - `DASHMAP-LICENSE.txt` - MIT license for the Yrs dependency graph.
 - `QUICK-XML-LICENSE.txt` - MIT license for the BetterOffice DOCX and XLSX
   parsers.
-- `ZIP-8-LICENSE.txt` - MIT license for the BetterOffice OPC ZIP reader used by
-  both document viewers.
+- `ZIP-8-LICENSE.txt` - MIT license shared by the current ZIP library and
+  the earlier version used by the BetterOffice OPC reader.
 - `TINY-SKIA-LICENSE.txt` - BSD-3-Clause license for BetterOffice's native
   raster backends.
 - `ZLIB-RS-LICENSE.txt` - Zlib license for the BetterOffice OPC ZIP reader.

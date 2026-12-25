@@ -4,18 +4,10 @@
 //! every account, including LocalSystem. A denied listing is permanent, so it
 //! is reported as such instead of a transient failure the client would retry.
 
-use std::ffi::OsStr;
-use std::os::windows::ffi::OsStrExt;
+use windows::Win32::Storage::FileSystem::FILE_LIST_DIRECTORY;
 
-use windows::core::PCWSTR;
-use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, HANDLE};
-use windows::Win32::Storage::FileSystem::{
-    CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    OPEN_EXISTING,
-};
-
+use super::directory_listing;
+use crate::access_scope::{DirectoryIdentity, IndexedVolume};
 use crate::file_index::FRN_MASK;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,79 +41,11 @@ impl LiveCheckError {
     }
 }
 
-#[inline]
-fn file_index_to_frn(high: u32, low: u32) -> u64 {
-    (((high as u64) << 32) | low as u64) & FRN_MASK
-}
-
-fn is_absolute_drive_path(path: &str) -> bool {
-    let bytes = path.as_bytes();
-    bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && (bytes[2] == b'\\' || bytes[2] == b'/')
-}
-
-fn win32_error(context: &str, error: windows::core::Error) -> LiveCheckError {
+fn open_error(error: std::io::Error) -> LiveCheckError {
     LiveCheckError {
-        access_denied: error.code() == E_ACCESSDENIED,
-        message: format!("{context} failed: {error}"),
+        access_denied: error.kind() == std::io::ErrorKind::PermissionDenied,
+        message: format!("Directory open failed: {error}"),
     }
-}
-
-fn live_directory_identity(path: &str) -> Result<(u64, u32, bool), LiveCheckError> {
-    struct HandleGuard(HANDLE);
-
-    impl Drop for HandleGuard {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
-    }
-
-    const FILE_READ_ATTRIBUTES: u32 = 0x0080;
-
-    if !is_absolute_drive_path(path) {
-        return Err(LiveCheckError::other("Path is not an absolute drive path"));
-    }
-
-    let path_wide: Vec<u16> = OsStr::new(path)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-
-    let handle = unsafe {
-        CreateFileW(
-            PCWSTR(path_wide.as_ptr()),
-            FILE_READ_ATTRIBUTES,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            None,
-            OPEN_EXISTING,
-            FILE_FLAGS_AND_ATTRIBUTES(
-                FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0,
-            ),
-            None,
-        )
-    }
-    .map_err(|error| win32_error("CreateFileW", error))?;
-    let _guard = HandleGuard(handle);
-
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    unsafe {
-        GetFileInformationByHandle(handle, &mut info)
-            .map_err(|error| win32_error("GetFileInformationByHandle", error))?;
-    }
-
-    if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
-        return Err(LiveCheckError::other("Path is not a directory"));
-    }
-
-    Ok((
-        file_index_to_frn(info.nFileIndexHigh, info.nFileIndexLow),
-        info.dwVolumeSerialNumber,
-        info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0,
-    ))
 }
 
 fn listing_from_io(result: std::io::Result<bool>) -> Result<Listing, LiveCheckError> {
@@ -133,22 +57,31 @@ fn listing_from_io(result: std::io::Result<bool>) -> Result<Listing, LiveCheckEr
     }
 }
 
-fn live_directory_listing(path: &str) -> Result<Listing, LiveCheckError> {
-    listing_from_io(
-        std::fs::read_dir(path).and_then(|mut entries| match entries.next() {
-            Some(Ok(_)) => Ok(false),
-            Some(Err(error)) => Err(error),
-            None => Ok(true),
-        }),
-    )
-}
-
-pub(super) fn inspect(path: &str) -> Result<LiveDirectory, LiveCheckError> {
-    let (frn, serial, is_reparse) = live_directory_identity(path)?;
-    let listing = live_directory_listing(path)?;
+pub(super) fn inspect(volume: &IndexedVolume, path: &str) -> Result<LiveDirectory, LiveCheckError> {
+    // Open on the indexed volume in either context. Identity and emptiness
+    // must describe one object, even if the name is reused during inspection.
+    let (file, listable) = match volume.open_path(path, FILE_LIST_DIRECTORY.0) {
+        Ok(file) => (file, true),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            // Retain the identity-only fallback for protected directories.
+            (volume.open_path(path, 0).map_err(open_error)?, false)
+        }
+        Err(error) => return Err(open_error(error)),
+    };
+    let (identity, is_reparse) = DirectoryIdentity::inspect(&file)
+        .ok_or_else(|| LiveCheckError::other("Directory identity unavailable"))?;
+    let listing = if !listable {
+        Listing::Denied
+    } else if is_reparse {
+        // A junction's target is counted at its own location. Never follow
+        // it as the service to decide the contents of the link.
+        Listing::Empty
+    } else {
+        listing_from_io(directory_listing::is_empty(&file))?
+    };
     Ok(LiveDirectory {
-        frn,
-        serial,
+        frn: identity.file_id & FRN_MASK,
+        serial: identity.serial,
         is_reparse,
         listing,
     })

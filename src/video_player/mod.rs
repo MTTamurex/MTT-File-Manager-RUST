@@ -7,6 +7,7 @@
 //! mpv creates its own native window (no `wid` embedding), so all native features
 //! work: keyboard shortcuts, OSC, window management via OSC buttons.
 
+pub(crate) mod mpv_config;
 mod optical_disc;
 
 use std::os::windows::ffi::OsStrExt;
@@ -162,7 +163,11 @@ pub(crate) fn current_mpv_osc_language() -> &'static str {
 }
 
 pub(crate) fn build_mpv_osc_script_opts(base_opts: &str) -> String {
-    format!("{base_opts},osc-language={}", current_mpv_osc_language())
+    let mut opts = format!("{base_opts},osc-language={}", current_mpv_osc_language());
+    if let Some((width, height)) = mpv_config::physical_display() {
+        opts.push_str(&format!(",vsr-width={width},vsr-height={height}"));
+    }
+    opts
 }
 
 /// SEC: Validate the video/audio path before opening. Blocks null bytes, path traversal,
@@ -426,32 +431,6 @@ fn open_player(source: PlaybackSource, position: f64, volume: f32) -> Option<Chi
             None
         }
     }
-}
-
-/// Resolve the `mpv_ui/portable_config` directory (same logic as MpvPreview).
-fn resolve_mpv_ui_config_dir() -> Option<PathBuf> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-
-    // SEC: Do NOT search CWD for config — an attacker could plant a malicious
-    // config directory if the app is launched from an untrusted location.
-    // Only search relative to the executable's own directory.
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            candidates.push(exe_dir.join("mpv_ui").join("portable_config"));
-            candidates.push(exe_dir.join("..").join("mpv_ui").join("portable_config"));
-            candidates.push(
-                exe_dir
-                    .join("..")
-                    .join("..")
-                    .join("mpv_ui")
-                    .join("portable_config"),
-            );
-        }
-    }
-    candidates.into_iter().find(|dir| {
-        let scripts = dir.join("scripts");
-        scripts.join("modernH.lua").is_file() && scripts.join("vsr.lua").is_file()
-    })
 }
 
 /// Convert a Windows path to forward-slash form for mpv options.
@@ -815,25 +794,12 @@ fn run_standalone_source(source: PlaybackSource, position: f64, volume: f32) -> 
             .unwrap_or_else(|| "Media Player".to_string())
     };
 
-    let config_dir = resolve_mpv_ui_config_dir();
-    if let Some(dir) = &config_dir {
-        let _ = dir;
-        log::info!("[VIDEO-PLAYER] Using resolved mpv config dir");
-        diag_info(
-            "video_player",
-            "config_dir_resolved",
-            &[field_bool("present", true)],
-        );
-    } else {
-        log::warn!(
-            "[VIDEO-PLAYER] mpv_ui/portable_config not found (with scripts/modernH.lua + scripts/vsr.lua); OSC/VSR may not load"
-        );
-        diag_info(
-            "video_player",
-            "config_dir_resolved",
-            &[field_bool("present", false)],
-        );
-    }
+    let config_dir = mpv_config::resolve();
+    diag_info(
+        "video_player",
+        "config_dir_resolved",
+        &[field_bool("present", config_dir.is_some())],
+    );
 
     let mut osc_script_opts = build_mpv_osc_script_opts(STANDALONE_OSC_BASE_SCRIPT_OPTS);
     if source.is_optical_disc() {
@@ -846,13 +812,7 @@ fn run_standalone_source(source: PlaybackSource, position: f64, volume: f32) -> 
 
     // Create mpv with initializer options (set before mpv_initialize).
     let mpv = mpv::Mpv::with_initializer(|init| {
-        // Load config FIRST so mpv.conf (vo, gpu-api, hwdec, etc.) is applied.
-        // Options set after this will override mpv.conf values.
-        if let Some(dir) = &config_dir {
-            let dir_str = mpv_path_string(dir.as_path());
-            let _ = init.set_option("config", true);
-            let _ = init.set_option("config-dir", dir_str.as_str());
-        }
+        mpv_config::configure(&init, config_dir.as_deref())?;
 
         // Optical input options must be set before mpv_initialize. Setting them
         // as runtime properties leaves dvd:// / bd:// without a device and mpv
@@ -861,9 +821,9 @@ fn run_standalone_source(source: PlaybackSource, position: f64, volume: f32) -> 
             init.set_option(device_option, device.as_str())?;
         }
 
-        // Borderless window — OSC provides the window controls
-        if let Err(e) = init.set_option("border", false) {
-            log::warn!("[VIDEO-PLAYER] Failed to set border=no: {:?}", e);
+        // Keep native window controls and the built-in OSC without ModernH.
+        if let Err(e) = init.set_option("border", config_dir.is_none()) {
+            log::warn!("[VIDEO-PLAYER] Failed to set border: {:?}", e);
         }
 
         // Limit libass caches used by the OSC/OSD. Unsupported on older mpv
@@ -881,12 +841,8 @@ fn run_standalone_source(source: PlaybackSource, position: f64, volume: f32) -> 
             log::warn!("[VIDEO-PLAYER] Failed to set osd-shaper: {:?}", e);
         }
 
-        // Load custom OSC script
-        if let Err(e) = init.set_option("load-scripts", true) {
-            log::warn!("[VIDEO-PLAYER] Failed to set load-scripts: {:?}", e);
-        }
-        if let Err(e) = init.set_option("osc", false) {
-            log::warn!("[VIDEO-PLAYER] Failed to set osc=no: {:?}", e);
+        if let Err(e) = init.set_option("osc", config_dir.is_none()) {
+            log::warn!("[VIDEO-PLAYER] Failed to set osc: {:?}", e);
         }
         if let Err(e) = init.set_option("input-default-bindings", true) {
             log::warn!(

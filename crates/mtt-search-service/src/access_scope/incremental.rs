@@ -36,7 +36,10 @@ fn plan(
 ) -> Option<Plan> {
     let changed: HashSet<u64> = changes
         .into_iter()
-        .filter(|frn| vol.records.get(frn).is_some_and(|record| record.is_dir()))
+        // The implicit volume root can be missing from the record store.
+        .filter(|frn| {
+            *frn == ROOT_FRN || vol.records.get(frn).is_some_and(|record| record.is_dir())
+        })
         .collect();
     if changed.contains(&ROOT_FRN) {
         return None;
@@ -79,10 +82,16 @@ pub(super) fn update(
     let started = Instant::now();
     let planned = {
         let vol = handle.read();
-        (vol.scope_log_id() == entry.log_id)
-            .then(|| vol.scope_changes_since(entry.seq))
+        entry
+            .stamp
+            .volume
+            .matches(&vol)
+            .then(|| vol.scope_changes_since(entry.stamp.seq))
             .flatten()
-            .and_then(|changes| {
+            .and_then(|mut changes| {
+                if started >= entry.retry_at {
+                    changes.extend(entry.retry.iter().copied());
+                }
                 plan(&vol, &entry.restricted, changes, max_changed_roots)
                     .map(|plan| (plan, vol.scope_seq()))
             })
@@ -91,18 +100,32 @@ pub(super) fn update(
         return false;
     };
     let changed_roots = roots.len();
+    // Carry forward only probes outside the trees being rechecked. A failed
+    // retry stays hidden and is scheduled again without rescanning the volume.
+    let mut retry = HashSet::new();
+    if started < entry.retry_at {
+        retry.extend(entry.retry.intersection(&restricted).copied());
+    }
     for (frn, path) in roots {
-        restricted.extend(build::walk_as(
+        let Ok(result) = build::walk_as(
             client,
             handle,
-            drive,
+            &entry.stamp.volume,
             frn,
             &path,
             &mut entry.decisions,
-        ));
+        ) else {
+            return false;
+        };
+        restricted.extend(result.restricted);
+        retry.extend(result.retry);
     }
+    if started >= entry.retry_at || entry.retry.is_empty() {
+        entry.retry_at = Instant::now() + super::LIVE_RETRY_DELAY;
+    }
+    entry.retry = retry;
     entry.restricted = RestrictedDirs::new(restricted);
-    entry.seq = seq;
+    entry.stamp.seq = seq;
     eprintln!(
         "[SCOPE] {drive}:\\ access scope updated changed_roots={changed_roots} ms={}",
         started.elapsed().as_millis()
@@ -208,5 +231,12 @@ mod tests {
     #[test]
     fn a_root_change_needs_a_full_rebuild() {
         assert!(plan(&sample(), &HashSet::new(), vec![ROOT], MAX_CHANGED_ROOTS).is_none());
+        assert!(plan(
+            &VolumeIndex::empty('C'),
+            &HashSet::from([ROOT]),
+            vec![ROOT],
+            1
+        )
+        .is_none());
     }
 }

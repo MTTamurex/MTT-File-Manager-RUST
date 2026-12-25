@@ -14,7 +14,7 @@ fn own_process() -> auth::Requester {
 fn helper_parser_only_accepts_versioned_local_pipe_coordinates() {
     let request = protocol::HelperRequest::new().unwrap();
     let args = [
-        "--ipc-v1".to_owned(),
+        protocol::VERSION.to_owned(),
         request.pipe_name.clone(),
         request.requester_pid.to_string(),
     ];
@@ -22,16 +22,16 @@ fn helper_parser_only_accepts_versioned_local_pipe_coordinates() {
     assert_eq!(parsed.pipe_name, request.pipe_name);
     assert_eq!(parsed.requester_pid, std::process::id());
     for args in [
-        vec!["--ipc-v1", r"C:\Folder", "1"],
+        vec![protocol::VERSION, r"C:\Folder", "1"],
         vec![
-            "--ipc-v1",
+            protocol::VERSION,
             r"\\server\pipe\MTT.FolderAccess.00000000000000000000000000000000",
             "1",
         ],
-        vec!["--ipc-v1", &request.pipe_name, "0"],
-        vec!["--ipc-v1", &request.pipe_name, "S-1-1-0"],
-        vec!["--ipc-v1", &request.pipe_name, "1", "S-1-1-0"],
-        vec!["--ipc-v2", &request.pipe_name, "1"],
+        vec![protocol::VERSION, &request.pipe_name, "0"],
+        vec![protocol::VERSION, &request.pipe_name, "S-1-1-0"],
+        vec![protocol::VERSION, &request.pipe_name, "1", "S-1-1-0"],
+        vec!["--ipc-v1", &request.pipe_name, "1"],
     ] {
         assert!(protocol::HelperRequest::parse(args.into_iter().map(OsString::from)).is_err());
     }
@@ -125,13 +125,18 @@ fn authenticated_channel_can_be_used_with_acl_grants_on_temporary_folders() {
         requester.verify_client(server.as_raw())?;
         let bytes = pipe::receive_path(server.as_raw(), deadline, requester.process())?;
         let sid = requester.client_sid(server.as_raw())?;
-        acl::grant_access(&protocol::decode_path(&bytes)?, &sid)
+        let (path, target) = protocol::decode_grant(&bytes)?;
+        acl::grant_access_detailed(&path, &sid, &target)
     });
     let client = pipe::connect(&endpoint.pipe_name, deadline, peer.process()).unwrap();
     auth::verify_server(client.as_raw(), peer.process()).unwrap();
     pipe::send_path(
         client.as_raw(),
-        &protocol::encode_path(directory.path()).unwrap(),
+        &protocol::encode_grant(
+            directory.path(),
+            &GrantTarget::identify(directory.path()).unwrap(),
+        )
+        .unwrap(),
         deadline,
         peer.process(),
     )
@@ -142,7 +147,7 @@ fn authenticated_channel_can_be_used_with_acl_grants_on_temporary_folders() {
 
 #[test]
 fn malformed_frames_are_rejected_before_a_path_can_be_used() {
-    for size in [0, 1, protocol::MAX_PATH_BYTES as u32 + 2, u32::MAX] {
+    for size in [0, 1, protocol::MAX_GRANT_BYTES as u32 + 2, u32::MAX] {
         let endpoint = protocol::HelperRequest::new().unwrap();
         let server = pipe::create_server(&endpoint.pipe_name).unwrap();
         let requester = own_process();
@@ -166,6 +171,24 @@ fn malformed_frames_are_rejected_before_a_path_can_be_used() {
         assert_eq!(written, 4);
         assert_eq!(worker.join().unwrap(), Err(87));
     }
+}
+
+#[test]
+fn grant_requires_identity_and_two_complete_absolute_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = GrantTarget::identify(dir.path()).unwrap();
+    let path = Path::new(r"C:\Folder\alias");
+    let mut bytes = protocol::encode_grant(path, &target).unwrap();
+    assert_eq!(
+        protocol::decode_grant(&bytes).unwrap(),
+        (path.to_owned(), target)
+    );
+    for length in [0, 8, 24, 27, 28, bytes.len() - 1] {
+        assert!(protocol::decode_grant(&bytes[..length]).is_err());
+    }
+    bytes[24..28].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(protocol::decode_grant(&bytes).is_err());
+    assert!(protocol::decode_grant(&protocol::encode_path(path).unwrap()).is_err());
 }
 
 #[test]

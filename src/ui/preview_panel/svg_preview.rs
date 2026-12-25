@@ -3,13 +3,8 @@ use crate::ui::preview_panel::image_preview::render_texture_with_overlay;
 use crate::ui::svg_icons::SvgIconManager;
 use crossbeam_channel::{bounded, Receiver, Sender};
 use eframe::egui;
-use std::fs::File;
-use std::io::Read;
 use std::path::PathBuf;
 use std::sync::OnceLock;
-
-const MAX_SVG_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_RENDER_SIDE: u32 = 2048;
 
 struct SvgRequest {
     path: PathBuf,
@@ -145,62 +140,12 @@ pub(super) fn render_svg_preview(
 }
 
 fn rasterize(path: &std::path::Path) -> Result<egui::ColorImage, String> {
-    let file = File::open(path).map_err(|_| "SVG preview read failed".to_string())?;
-    let metadata = file
-        .metadata()
-        .map_err(|_| "SVG preview metadata unavailable".to_string())?;
-    if !metadata.is_file() {
-        return Err("SVG preview requires a regular file".into());
-    }
-    let size = metadata.len();
-    if size > MAX_SVG_BYTES {
-        return Err("SVG file exceeds preview limit".into());
-    }
-
-    let mut bytes = Vec::with_capacity(size as usize);
-    file.take(MAX_SVG_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "SVG preview read failed".to_string())?;
-    if bytes.len() as u64 > MAX_SVG_BYTES || bytes.starts_with(&[0x1f, 0x8b]) {
-        return Err("SVG input exceeds preview policy".into());
-    }
-    let options = preview_options();
-    let frame =
-        crate::image_viewer::loader::decode_svg_preview_bytes(&bytes, MAX_RENDER_SIDE, &options)
-            .map_err(|_| "SVG rasterization failed".to_string())?;
+    let frame = crate::image_viewer::loader::decode_svg_preview(path)
+        .map_err(|_| "SVG rasterization failed".to_string())?;
     Ok(egui::ColorImage::from_rgba_unmultiplied(
         [frame.width as usize, frame.height as usize],
         &frame.rgba,
     ))
-}
-
-fn preview_options() -> usvg::Options<'static> {
-    let mut options = usvg::Options::default();
-    // usvg's default resolver reads arbitrary paths, including UNC shares.
-    options.image_href_resolver.resolve_string = Box::new(|_, _| None);
-    let default_data = usvg::ImageHrefResolver::default_data_resolver();
-    let pixels = std::sync::atomic::AtomicU64::new(0);
-    options.image_href_resolver.resolve_data = Box::new(move |mime, data, options| {
-        if data.starts_with(&[0x1f, 0x8b]) {
-            return None;
-        }
-        // Bound embedded raster decoding, not only the final SVG surface.
-        let reader = image::ImageReader::new(std::io::Cursor::new(data.as_slice()))
-            .with_guessed_format()
-            .ok()?;
-        if reader.format().is_some() {
-            let (width, height) = reader.into_dimensions().ok()?;
-            let count = u64::from(width) * u64::from(height);
-            if count > u64::from(MAX_RENDER_SIDE).pow(2)
-                || pixels.fetch_add(count, std::sync::atomic::Ordering::Relaxed) + count
-                    > 4 * u64::from(MAX_RENDER_SIDE).pow(2)
-            {
-                return None;
-            }
-        }
-        default_data(mime, data, options)
-    });
-    options
 }
 
 #[cfg(test)]
@@ -223,31 +168,19 @@ mod tests {
     fn rejects_svg_files_above_the_read_limit() {
         let file = tempfile::NamedTempFile::new().unwrap();
         file.as_file()
-            .set_len(MAX_SVG_BYTES + 1)
+            .set_len(4 * 1024 * 1024 + 1)
             .expect("set generic test file size");
         assert!(rasterize(file.path()).is_err());
     }
 
     #[test]
-    fn preview_resolver_never_reads_external_images() {
-        let options = preview_options();
-        for target in [
-            "image.png",
-            "https://example.org/image.png",
-            r"\\server\share\image.png",
-        ] {
-            assert!((options.image_href_resolver.resolve_string)(target, &options).is_none());
-        }
-    }
-
-    #[test]
     fn oversized_svg_is_scaled_and_transparency_is_preserved() {
-        let options = preview_options();
-        let frame = crate::image_viewer::loader::decode_svg_preview_bytes(
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            file.path(),
             br#"<svg xmlns="http://www.w3.org/2000/svg" width="8192" height="4096"><rect width="4096" height="4096" fill="red"/></svg>"#,
-            MAX_RENDER_SIDE,
-            &options,
         ).unwrap();
+        let frame = crate::image_viewer::loader::decode_svg_preview(file.path()).unwrap();
         assert_eq!((frame.width, frame.height), (2048, 1024));
         assert_eq!(&frame.rgba[..4], &[255, 0, 0, 255]);
         assert_eq!(&frame.rgba[frame.rgba.len() - 4..], &[0, 0, 0, 0]);

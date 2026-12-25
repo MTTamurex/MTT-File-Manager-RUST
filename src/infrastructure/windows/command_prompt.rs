@@ -15,7 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 pub const HELPER_FLAG: &str = "--open-cmd-helper";
 const DIRECTORY_COMMAND: &str = "/d /e:on /v:off /k pushd \"%MTT_CMD_DIRECTORY%\"";
 
-fn system_directory() -> io::Result<PathBuf> {
+pub(crate) fn system_directory() -> io::Result<PathBuf> {
     let mut buffer = vec![0u16; 32_768];
     let len = unsafe { GetSystemDirectoryW(Some(&mut buffer)) } as usize;
     if len == 0 {

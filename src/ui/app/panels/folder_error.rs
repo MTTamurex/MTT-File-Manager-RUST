@@ -10,8 +10,14 @@ pub(super) fn render(app: &mut ImageViewerApp, ui: &mut egui::Ui) -> Option<Back
     let error = app.folder_load_error.as_ref()?;
     let message = match error.kind {
         FolderLoadErrorKind::AccessDenied => {
+            let displayed = error
+                .grant_target
+                .as_ref()
+                .map(|target| target.display_path())
+                .unwrap_or_else(|| error.path.to_string_lossy().into_owned());
             let state = restricted::State {
-                path: &error.path.to_string_lossy(),
+                path: &displayed,
+                verified: error.grant_target.is_some(),
                 can_go_back: app.can_go_back(),
                 pending: app.folder_access_pending(),
                 status: app.folder_access_status(),

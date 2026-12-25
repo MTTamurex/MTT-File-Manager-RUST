@@ -1,133 +1,92 @@
-//! Who owns a per-user bin directory. Folders under `$Recycle.Bin` can be
-//! created by any user, so a directory named after someone's SID is not proof
-//! that Windows made it for them: items renamed into a directory another user
-//! made would be readable by that user. Windows makes these directories owned
-//! by the user they belong to, or by LocalSystem or Administrators when it
-//! acts for them; any other owner sends the item to Shell.
-
-use std::os::windows::fs::OpenOptionsExt;
+//! The name of a per-user bin does not establish who controls it. Only
+//! accept owner and DACL combinations we can prove private to the account,
+//! LocalSystem and Administrators. All other cases go through Shell.
+use crate::infrastructure::windows::ipc_identity::LocalAllocation;
+use std::fs::File;
 use std::os::windows::io::AsRawHandle;
-use std::path::Path;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{LocalFree, HANDLE, HLOCAL};
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Security::Authorization::{
     ConvertStringSidToSidW, GetSecurityInfo, SE_FILE_OBJECT,
 };
 use windows::Win32::Security::{
-    EqualSid, IsWellKnownSid, WinBuiltinAdministratorsSid, WinLocalSystemSid,
-    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    EqualSid, GetAce, IsValidAcl, IsValidSid, IsWellKnownSid, WinBuiltinAdministratorsSid,
+    WinCreatorOwnerSid, WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
+    DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    PSID,
 };
-use windows::Win32::Storage::FileSystem::{
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, READ_CONTROL,
-};
+use windows::Win32::System::SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE};
 
-/// Whether `bin_dir` is owned as Windows owns the bin of `user_sid`.
-pub(super) fn bin_belongs_to(bin_dir: &Path, user_sid: &str) -> bool {
-    let Some(owner) = Owner::of(bin_dir) else {
+pub(super) fn private_to(directory: &File, user_sid: &str) -> bool {
+    let user: Vec<_> = user_sid.encode_utf16().chain(Some(0)).collect();
+    let mut account = PSID::default();
+    let mut owner = PSID::default();
+    let mut acl = std::ptr::null_mut();
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: both SID allocations and the ACL stay live until the checks
+    // finish. The handle also serves as the destination for both bin entries.
+    unsafe {
+        if ConvertStringSidToSidW(PCWSTR(user.as_ptr()), &mut account).is_err() {
+            return false;
+        }
+        let _account = LocalAllocation(account.0);
+        let status = GetSecurityInfo(
+            HANDLE(directory.as_raw_handle()),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            Some(&mut owner),
+            None,
+            Some(&mut acl),
+            None,
+            Some(&mut descriptor),
+        );
+        let _descriptor = LocalAllocation(descriptor.0);
+        status.is_ok() && trusted(owner, account) && private_acl(acl, account)
+    }
+}
+
+/// Both SIDs originate from Windows and must remain allocated for the call.
+unsafe fn trusted(sid: PSID, account: PSID) -> bool {
+    !sid.0.is_null()
+        && IsValidSid(sid).as_bool()
+        && (EqualSid(sid, account).is_ok()
+            || IsWellKnownSid(sid, WinLocalSystemSid).as_bool()
+            || IsWellKnownSid(sid, WinBuiltinAdministratorsSid).as_bool())
+}
+
+/// Check all grants, including ones that would only expose new `$I` files.
+/// We never rely on deny order, group membership or conditional expressions
+/// to neutralize an otherwise unsafe allow. The actual directory open also
+/// requires list, traverse and create rights with the current token.
+unsafe fn private_acl(acl: *const ACL, account: PSID) -> bool {
+    if acl.is_null() || !IsValidAcl(acl).as_bool() || (*acl).AceCount == 0 {
         return false;
-    };
-    owner.is_system_or_administrators() || owner.is(user_sid)
-}
-
-/// The owner SID of an open folder; it lives inside the security descriptor.
-struct Owner {
-    sid: PSID,
-    descriptor: PSECURITY_DESCRIPTOR,
-}
-
-impl Owner {
-    /// Reads the owner from a handle to the folder itself (never a link's
-    /// target), so the answer is about the directory that was checked.
-    fn of(folder: &Path) -> Option<Self> {
-        let handle = std::fs::OpenOptions::new()
-            .access_mode(READ_CONTROL.0)
-            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
-            .open(folder)
-            .ok()?;
-        let mut owner = Self {
-            sid: PSID::default(),
-            descriptor: PSECURITY_DESCRIPTOR::default(),
-        };
-        // SAFETY: the handle is open for READ_CONTROL; both out pointers are
-        // valid, and the descriptor is freed by `Drop`.
-        let status = unsafe {
-            GetSecurityInfo(
-                HANDLE(handle.as_raw_handle()),
-                SE_FILE_OBJECT,
-                OWNER_SECURITY_INFORMATION,
-                Some(&mut owner.sid),
-                None,
-                None,
-                None,
-                Some(&mut owner.descriptor),
-            )
-        };
-        (status.is_ok() && !owner.sid.0.is_null()).then_some(owner)
     }
-
-    fn is_system_or_administrators(&self) -> bool {
-        // SAFETY: `sid` points into the live descriptor.
-        [WinLocalSystemSid, WinBuiltinAdministratorsSid]
-            .into_iter()
-            .any(|kind| unsafe { IsWellKnownSid(self.sid, kind) }.as_bool())
-    }
-
-    /// Whether the owner is the account written as `sid_text` ("S-1-5-…").
-    fn is(&self, sid_text: &str) -> bool {
-        let text: Vec<u16> = sid_text.encode_utf16().chain(Some(0)).collect();
-        let mut account = PSID::default();
-        // SAFETY: NUL-terminated input; the converted SID is freed below.
-        unsafe {
-            if ConvertStringSidToSidW(PCWSTR(text.as_ptr()), &mut account).is_err() {
-                return false;
-            }
-            let same = EqualSid(self.sid, account).is_ok();
-            let _ = LocalFree(Some(HLOCAL(account.0)));
-            same
+    for index in 0..(*acl).AceCount {
+        let mut ace = std::ptr::null_mut();
+        if GetAce(acl, u32::from(index), &mut ace).is_err() || ace.is_null() {
+            return false;
+        }
+        let header = &*ace.cast::<ACE_HEADER>();
+        match u32::from(header.AceType) {
+            ACCESS_DENIED_ACE_TYPE => continue,
+            ACCESS_ALLOWED_ACE_TYPE => {}
+            _ => return false,
+        }
+        if usize::from(header.AceSize) < size_of::<ACCESS_ALLOWED_ACE>() {
+            return false;
+        }
+        let grant = &*ace.cast::<ACCESS_ALLOWED_ACE>();
+        let sid = PSID(std::ptr::addr_of!(grant.SidStart).cast_mut().cast());
+        if !trusted(sid, account)
+            && !(u32::from(header.AceFlags) & INHERIT_ONLY_ACE.0 != 0
+                && IsWellKnownSid(sid, WinCreatorOwnerSid).as_bool())
+        {
+            return false;
         }
     }
-}
-
-impl Drop for Owner {
-    fn drop(&mut self) {
-        // SAFETY: allocated by GetSecurityInfo for this owner.
-        unsafe {
-            let _ = LocalFree(Some(HLOCAL(self.descriptor.0)));
-        }
-    }
+    true
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{bin_belongs_to, Owner};
-    use std::path::Path;
-
-    fn current_user() -> String {
-        crate::infrastructure::windows::folder_access::process_user_sid().unwrap()
-    }
-
-    #[test]
-    fn a_folder_this_process_made_belongs_to_its_user() {
-        let folder = tempfile::tempdir().unwrap();
-        assert!(bin_belongs_to(folder.path(), &current_user()));
-    }
-
-    #[test]
-    fn a_folder_owned_by_another_account_is_refused() {
-        // Windows' own folder belongs to TrustedInstaller.
-        assert!(!bin_belongs_to(Path::new(r"C:\Windows"), &current_user()));
-        let missing = tempfile::tempdir().unwrap().path().join("missing");
-        assert!(!bin_belongs_to(&missing, &current_user()));
-    }
-
-    #[test]
-    fn sid_text_is_compared_as_a_sid() {
-        let folder = tempfile::tempdir().unwrap();
-        let owner = Owner::of(folder.path()).unwrap();
-        assert!(owner.is(&current_user().to_lowercase()));
-        assert!(!owner.is("S-1-5-21-1000-2000-3000-4000"));
-        assert!(!owner.is("not a sid"));
-    }
-}
+pub(super) mod tests;

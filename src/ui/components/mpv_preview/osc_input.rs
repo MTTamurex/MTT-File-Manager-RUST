@@ -6,7 +6,7 @@ impl MpvPreview {
     }
 
     fn desired_osc_enabled(&self) -> bool {
-        if !MPV_OSC_POC_ENABLED {
+        if !MPV_OSC_POC_ENABLED || !self.has_custom_osc {
             return false;
         }
         // Disable native OSC for audio files — the egui control bar handles

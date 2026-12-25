@@ -43,7 +43,8 @@ impl ImageViewerApp {
         };
 
         let stem = default_archive_stem(targets);
-        let dest = unique_archive_path(dest_folder, &stem, format.extension());
+        // The worker chooses any suffix atomically when publishing the archive.
+        let dest = dest_folder.join(format!("{stem}.{}", format.extension()));
         self.file_operation_state.file_ops_in_progress += 1;
         let request = ArchiveCompressionRequest::Compress {
             sources: targets.to_vec(),

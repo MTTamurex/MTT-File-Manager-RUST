@@ -31,7 +31,7 @@ fn parent_key(frn: u64, parent_ref: u64) -> u64 {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ParentMatches {
     pub path: String,
-    pub security: Option<super::DirSecurity>,
+    pub security: super::DirSecurity,
     pub count: u32,
     pub match_error: Option<&'static str>,
 }
@@ -143,10 +143,7 @@ pub(crate) fn visit_match_parents<'a>(
                         path_resolver::resolve_parent_dir_cached(parent, &index, &mut dir_paths)
                             .map(|path| ParentMatches {
                                 path,
-                                security: index
-                                    .dir_security_ids
-                                    .get(&parent)
-                                    .map(|&id| (index.volume_serial, id)),
+                                security: index.dir_security(parent),
                                 count,
                                 match_error,
                             })
@@ -205,13 +202,13 @@ mod tests {
             [
                 ParentMatches {
                     path: r"C:\".into(),
-                    security: None,
+                    security: handle.read().dir_security(ROOT_FRN),
                     count: 1,
                     match_error: None,
                 },
                 ParentMatches {
                     path: r"C:\Data".into(),
-                    security: Some((0x1234, 7)),
+                    security: handle.read().dir_security(20),
                     count: 2,
                     match_error: None,
                 },

@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 
 use super::{next_acl_epoch, VolumeIndex};
+use crate::access_scope::DescriptorCache;
 
 /// Older changes are dropped; a scope built before them is rebuilt in full.
 const MAX_LOGGED_CHANGES: usize = 16_384;
@@ -11,6 +12,9 @@ const MAX_LOGGED_CHANGES: usize = 16_384;
 pub(crate) struct ScopeLog {
     /// Identifies this log: changes apply only to scopes built on it.
     id: u64,
+    /// Security ids are local to one NTFS volume. A replacement index or
+    /// clear gets a fresh cache even if the drive, serial and journal match.
+    descriptors: DescriptorCache,
     /// Sequence of the latest change (or of the log's creation).
     seq: u64,
     /// Parent chains can also change outside the scope log, e.g. when a
@@ -28,6 +32,7 @@ impl ScopeLog {
         let seq = next_acl_epoch();
         Self {
             id: seq,
+            descriptors: DescriptorCache::default(),
             seq,
             tree_revision: 0,
             floor: seq,
@@ -68,6 +73,10 @@ impl VolumeIndex {
     /// this index replaced) is rebuilt instead of updated.
     pub(crate) fn scope_log_id(&self) -> u64 {
         self.scope_log.id
+    }
+
+    pub(crate) fn descriptors(&self) -> &DescriptorCache {
+        &self.scope_log.descriptors
     }
 
     /// Directories changed after `seq`, or `None` when that is no longer

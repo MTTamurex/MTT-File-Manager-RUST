@@ -1,22 +1,42 @@
+//! Windows process and token verification for local MTT pipes.
 use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Foundation::{LocalFree, HANDLE, HLOCAL};
 use windows::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::*;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Pipes::{
     GetNamedPipeClientProcessId, GetNamedPipeClientSessionId, GetNamedPipeServerProcessId,
+    GetNamedPipeServerSessionId,
 };
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::*;
 
-use super::super::owned_handle::OwnedHandle;
-use super::{os_error_code, LocalAllocation};
+use super::owned_handle::OwnedHandle;
 
-pub(super) fn session_id(pid: u32) -> Result<u32, u32> {
+pub(super) fn os_error_code(error: windows::core::Error) -> u32 {
+    let code = error.code().0 as u32;
+    if code & 0xffff_0000 == 0x8007_0000 {
+        code & 0xffff
+    } else {
+        code
+    }
+}
+
+pub(crate) struct LocalAllocation(pub(crate) *mut std::ffi::c_void);
+
+impl Drop for LocalAllocation {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = LocalFree(Some(HLOCAL(self.0)));
+        }
+    }
+}
+
+pub(crate) fn session_id(pid: u32) -> Result<u32, u32> {
     let mut session = 0;
     unsafe { ProcessIdToSessionId(pid, &mut session) }.map_err(os_error_code)?;
     Ok(session)
@@ -79,7 +99,7 @@ fn token_user_sid(token: HANDLE) -> Result<String, u32> {
     }
 }
 
-pub(super) fn current_user_sid() -> Result<String, u32> {
+pub(crate) fn current_user_sid() -> Result<String, u32> {
     token_user_sid(process_token()?.as_raw())
 }
 
@@ -218,6 +238,38 @@ pub(super) fn verify_server(pipe: HANDLE, launched_process: HANDLE) -> Result<()
         return Err(5);
     }
     Ok(())
+}
+
+/// For a long-lived viewer there is no newly launched process to compare
+/// against. Keep the verified process open until the whole frame is sent.
+pub(crate) fn viewer_server(pipe: HANDLE, sid: &str, session: u32) -> Result<OwnedHandle, u32> {
+    let (mut pid, mut pipe_session) = (0, 0);
+    unsafe {
+        GetNamedPipeServerProcessId(pipe, &mut pid).map_err(os_error_code)?;
+        GetNamedPipeServerSessionId(pipe, &mut pipe_session).map_err(os_error_code)?;
+    }
+    if pipe_session != session {
+        return Err(5);
+    }
+    let server = Requester::open(pid)?;
+    if server.session != session {
+        return Err(5);
+    }
+    let mut token = HANDLE::default();
+    unsafe { OpenProcessToken(server.process(), TOKEN_QUERY, &mut token) }
+        .map_err(os_error_code)?;
+    let token = OwnedHandle::new(token).ok_or(6u32)?;
+    if token_user_sid(token.as_raw())? != sid {
+        return Err(5);
+    }
+    verify_server(pipe, server.process())?;
+    let mut status = 0;
+    unsafe { GetExitCodeProcess(server.process(), &mut status) }.map_err(os_error_code)?;
+    if status != 259 {
+        // STILL_ACTIVE
+        return Err(109);
+    }
+    Ok(server.process)
 }
 
 #[cfg(test)]

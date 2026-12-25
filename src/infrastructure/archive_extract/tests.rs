@@ -1,4 +1,33 @@
 use super::*;
+use std::fs;
+
+mod integrity;
+pub(super) mod security;
+mod zip_cases;
+
+fn extract_from_archive(
+    archive_path: &Path,
+    internal_paths: &[&str],
+    destination: &Path,
+    progress: &SharedExtractionProgress,
+    cancel: &ExtractionCancelFlag,
+    extracted: &mut usize,
+    extracted_bytes: &mut u64,
+) -> io::Result<usize> {
+    let mut budget = Budget::default();
+    let before = budget.bytes_left;
+    let result = Job {
+        output: OutputTree::open(destination)?,
+        budget: &mut budget,
+        progress,
+        cancel,
+        zone: None,
+    }
+    .extract(archive_path, internal_paths);
+    *extracted = budget.completed;
+    *extracted_bytes = before - budget.bytes_left;
+    result.map(|()| budget.completed)
+}
 
 fn append_entry(
     builder: &mut tar::Builder<Vec<u8>>,
@@ -116,6 +145,60 @@ fn tar_pax_unselected_entry_does_not_hide_selected_entry() -> io::Result<()> {
 #[test]
 fn tar_regular_entries_extract_without_regression() -> io::Result<()> {
     assert_tar_extraction(false, &["first.txt", "second.txt"])
+}
+
+#[test]
+fn unicode_selection_keeps_only_the_requested_file_or_subtree_in_all_formats() -> io::Result<()> {
+    use crate::infrastructure::archive_create::{self, CompressionFormat};
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let mut tar = tar::Builder::new(Vec::new());
+    for (name, data) in [("a/测试.txt", b"one"), ("b/Área/测试.txt", b"two")] {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, data)?;
+        append_entry(&mut tar, name, b'0', data)?;
+    }
+    fs::write(root.join("例.tar"), tar.into_inner()?)?;
+    // Store-only RAR 5 with the same two synthetic files and no timestamps.
+    let rar = STANDARD
+        .decode(concat!(
+            "UmFyIRoHAQAzkrXlCgEFBgAFAQGAgADMNrHWHAICgwAEgwAg8YZseoAAAAxhL+a1i+ivlS50eHRv",
+            "bmVkGMorIgICgwAEgwAgZorKEYAAABJiL8OBcmVhL+a1i+ivlS50eHR0d28dd1ZRAwUEAA=="
+        ))
+        .unwrap();
+    fs::write(root.join("例.rar"), rar)?;
+    for format in [CompressionFormat::Zip, CompressionFormat::SevenZip] {
+        archive_create::create_archive(
+            &[root.join("a"), root.join("b")],
+            &root.join(format!("例.{}", format.extension())),
+            format,
+            &archive_create::new_shared_progress(),
+            &new_cancel_flag(),
+        )?;
+    }
+
+    for ext in ["zip", "7z", "rar", "tar"] {
+        let archive = root.join(format!("例.{ext}"));
+        for (selected, relative) in [("b/Área/测试.txt", "测试.txt"), ("b/Área", "Área/测试.txt")]
+        {
+            let output = tempfile::tempdir_in(root)?;
+            extract_files_from_archive(
+                &[archive.join(selected)],
+                output.path(),
+                &new_shared_progress(),
+                &new_cancel_flag(),
+            )
+            .unwrap_or_else(|e| panic!("{ext}: {e:?}"));
+            let path = output.path().join(relative);
+            assert_eq!(fs::read(&path)?, b"two", "{ext}");
+            assert_eq!(fs::read_dir(output.path())?.count(), 1, "{ext}");
+            assert_eq!(fs::read_dir(path.parent().unwrap())?.count(), 1, "{ext}");
+        }
+    }
+    Ok(())
 }
 
 fn single_entry_zip() -> Vec<u8> {

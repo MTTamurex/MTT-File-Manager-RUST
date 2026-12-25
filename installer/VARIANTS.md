@@ -7,8 +7,9 @@ from the same source tree.
 ## Cargo feature
 
 `online-updates` is enabled by default. It controls the update state, network
-client, release-note renderer, and update UI. Its
-exclusive dependencies (`reqwest`, `semver`, `egui_commonmark`) are optional.
+client, release-note renderer, and update UI. Its exclusive dependencies
+(`reqwest`, `semver`) are optional. Both editions use `egui_commonmark` in the
+text viewer and preview panel, with external image and HTTP loaders disabled.
 Neither edition builds or packages `mtt-updater.exe`. The standard edition opens
 the official release page only after the user clicks **Download update**.
 

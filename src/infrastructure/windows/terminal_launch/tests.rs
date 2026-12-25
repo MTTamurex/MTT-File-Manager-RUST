@@ -1,7 +1,7 @@
 use super::{
-    base64_encode, powershell_location_script, system_powershell_path, terminal_executables,
-    utf16le_base64, wide_null, windows_parameters, windows_terminal_path_from_local_app_data,
-    TerminalExecutable,
+    base64_encode, powershell_location_script, system_powershell_path, terminal_command,
+    terminal_executables, utf16le_base64, wide_null, windows_parameters,
+    windows_terminal_path_from_local_app_data, TerminalExecutable,
 };
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
@@ -79,6 +79,49 @@ fn terminal_paths_prefer_windows_terminal_and_fall_back_to_powershell() {
         terminal_executables(None, Some(powershell.clone())),
         vec![TerminalExecutable::PowerShell(powershell)]
     );
+}
+
+#[test]
+fn terminal_keeps_the_folder_in_the_child_working_directory_only() {
+    let wt = TerminalExecutable::WindowsTerminal(PathBuf::from("wt.exe"));
+    let fallback = TerminalExecutable::PowerShell(system_powershell_path().unwrap());
+    for directory in [
+        r"C:\",
+        r"C:\Folder; teste ü [01]\",
+        r"\\server\share\folder;a",
+    ] {
+        let dir = std::path::Path::new(directory);
+        let command = terminal_command(&wt, dir);
+        assert_eq!(command.get_current_dir(), Some(dir));
+        assert!(command.get_args().eq(["-d", "."]));
+
+        let command = terminal_command(&fallback, dir);
+        assert_eq!(command.get_current_dir(), Some(dir));
+        assert!(command.get_args().eq([
+            "-NoExit",
+            "-Command",
+            "Set-Location -LiteralPath ([Environment]::CurrentDirectory)",
+        ]));
+    }
+}
+
+#[test]
+fn powershell_fallback_starts_in_the_literal_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let directory = temp.path().join("Folder [01]; ü ` $()");
+    std::fs::create_dir(&directory).unwrap();
+    let fallback = TerminalExecutable::PowerShell(system_powershell_path().unwrap());
+    let command = terminal_command(&fallback, &directory);
+    let output = std::process::Command::new(command.get_program())
+        .current_dir(command.get_current_dir().unwrap())
+        .arg("-NoProfile")
+        .args(command.get_args())
+        .arg(
+            ";if ((Get-Location).Path -ceq [Environment]::CurrentDirectory) {exit 0} else {exit 1}",
+        )
+        .output()
+        .unwrap();
+    assert!(output.status.success());
 }
 
 #[test]

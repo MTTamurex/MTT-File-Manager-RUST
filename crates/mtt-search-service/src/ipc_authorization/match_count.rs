@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HANDLE;
 
 use super::dir_auth_cache::DirAuthorizer;
-use super::{current_client_can_read_path, ensure_client_connected, PipeImpersonationGuard};
+use super::{ensure_client_connected, PipeImpersonationGuard};
 use crate::file_index;
 use crate::volume_indices::VolumeIndexHandle;
 use mtt_search_protocol::search_pattern::SearchPattern;
@@ -28,14 +28,16 @@ pub fn collect_authorized_match_count(
     let mut dirs = DirAuthorizer::for_pipe(pipe, handles);
     let _impersonation = PipeImpersonationGuard::new(pipe)?;
     let deadline = Instant::now() + COUNT_DEADLINE;
-    count_with(
+    let count = count_with(
         handles,
         query,
         &file_index::RecordFilter::new(filter),
         deadline,
         || ensure_client_connected(pipe),
-        |dir, security| dirs.is_allowed(dir, security, current_client_can_read_path),
-    )
+        |dir, security| dirs.is_allowed(dir, security),
+    )?;
+    dirs.validate()?;
+    Ok(count)
 }
 
 fn count_with<'a>(
@@ -44,7 +46,7 @@ fn count_with<'a>(
     filter: &file_index::RecordFilter,
     deadline: Instant,
     check_connection: impl Fn() -> Result<(), String>,
-    mut dir_allowed: impl FnMut(&str, Option<file_index::DirSecurity>) -> bool,
+    mut dir_allowed: impl FnMut(&str, file_index::DirSecurity) -> bool,
 ) -> Result<(u32, bool), String> {
     let mut total = 0u32;
     let mut cut_short = false;

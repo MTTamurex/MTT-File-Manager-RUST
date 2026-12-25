@@ -6,12 +6,11 @@ use std::sync::Arc;
 
 use windows::Win32::Foundation::HANDLE;
 
-use crate::access_scope::{self, ClientScope, ClientToken};
+use crate::access_scope::{self, ClientToken};
 use crate::file_index::IndexState;
 use crate::indexing_progress::IndexingProgress;
 use crate::ipc_authorization::{
-    current_client_can_read_path, inspect_file_manager_client, ClientIdentityError,
-    PipeImpersonationGuard,
+    inspect_file_manager_client, ClientIdentityError, PipeImpersonationGuard,
 };
 use crate::security_policy::IpcSecurityPolicy;
 use crate::volume_indices::{self, SharedVolumeIndices, VolumeIndexHandle};
@@ -363,44 +362,44 @@ fn dispatch(
             let now = std::time::Instant::now();
 
             // ── Snapshot modification times under lock, then release before
-            // authorization ── CreateFileW (inside current_client_can_read_path)
+            // authorization ── a live directory open
             // can block on AV, cloud filters, or FUSE mounts. Holding the
             // RwLock during those calls would block index writers (USN journal
             // incremental updates). Instead we snapshot the cheap index lookups
             // under a short lock and defer the slow I/O authorization to after
             // the lock is released — the same pattern used by
             // collect_authorized_search_page.
-            let candidates: Vec<(String, bool)> = {
-                paths
-                    .iter()
-                    .filter_map(|path_str| {
-                        let drive_letter = match path_str.chars().next() {
-                            Some(c) if c.is_ascii_alphabetic() => c.to_ascii_uppercase(),
-                            _ => return None,
-                        };
-                        let handle = volume_access.find_handle(drive_letter)?;
-                        let vol = handle.read();
-                        if !matches!(vol.state, IndexState::Ready) {
-                            return None;
-                        }
-                        let frn = vol.resolve_path_to_frn(path_str)?;
-                        let &modified_at = vol.dir_modified_at.get(&frn)?;
-                        // A change recorded after the request started is recent too.
-                        let age = now.saturating_duration_since(modified_at);
-                        Some((path_str.clone(), age <= threshold_dur))
-                    })
-                    .collect()
-            }; // per-volume read locks released here
-
-            // SEC: Verify the client has read access to each candidate path
-            // before revealing whether it was recently modified. This runs
-            // WITHOUT the index lock held.
-            let modified: Vec<String> = candidates
+            let mut volumes = BTreeMap::new();
+            let mut candidates: Vec<_> = paths
                 .into_iter()
-                .filter(|(path_str, recently_modified)| {
-                    *recently_modified && current_client_can_read_path(path_str)
+                .filter_map(|path| {
+                    let drive = path.chars().next()?.to_ascii_uppercase();
+                    let handle = volume_access.find_handle(drive)?;
+                    let vol = handle.read();
+                    if !matches!(vol.state, IndexState::Ready) || vol.journal_refresh_in_progress {
+                        return None;
+                    }
+                    let frn = vol.resolve_path_to_frn(&path)?;
+                    let modified = *vol.dir_modified_at.get(&frn)?;
+                    if now.saturating_duration_since(modified) > threshold_dur {
+                        return None;
+                    }
+                    volumes
+                        .entry(drive)
+                        .or_insert_with(|| (handle, access_scope::AccessSnapshot::capture(&vol)));
+                    Some((path, drive, frn))
                 })
-                .map(|(path_str, _)| path_str)
+                .collect();
+            // No index locks during live checks. If permissions or the volume
+            // changed while probing, omit its activity from the response.
+            candidates.retain(|(path, drive, frn)| {
+                volumes[drive].1.volume.can_read(path, *frn) == Some(true)
+            });
+            volumes.retain(|_, (handle, snapshot)| snapshot.current(&handle.read()));
+            let modified = candidates
+                .into_iter()
+                .filter(|(_, drive, _)| volumes.contains_key(drive))
+                .map(|(path, _, _)| path)
                 .collect();
 
             let _ = send_response(pipe, &SearchResponse::PathsModified { modified });
@@ -519,11 +518,11 @@ fn dispatch(
             // collapse this fallback without testing both classes through the
             // installed SCM service. No index operation runs impersonated.
             let live_directory = live_directory::inspect_with_fallback(
-                || live_directory::inspect(&path),
+                || live_directory::inspect(start.volume(), &path),
                 || {
                     let _guard =
                         PipeImpersonationGuard::new(pipe).map_err(LiveCheckError::other)?;
-                    live_directory::inspect(&path)
+                    live_directory::inspect(start.volume(), &path)
                 },
             );
             // A junction can list entries at its target but have none in this index.
@@ -548,7 +547,7 @@ fn dispatch(
                             frn,
                         );
                     }
-                    size_scope.excluded_for(frn).map(|_| (frn, (0, 0, 0, 0)))
+                    size_scope.check_empty(frn).map(|_| (frn, (0, 0, 0, 0)))
                 }
                 LiveLookup::Indexed(frn) => size_scope
                     .excluded_for(frn)
@@ -746,11 +745,7 @@ fn dispatch(
                     return;
                 }
             };
-            let excluded: Option<&HashSet<u64>> = match &scope {
-                ClientScope::Full => None,
-                ClientScope::Restricted(restricted) => Some(restricted),
-            };
-            match crate::disk_analysis::build_snapshot(&handle, excluded) {
+            match crate::disk_analysis::build_snapshot(&handle, &scope) {
                 Ok(snapshot) => {
                     let _ = send_response(pipe, &SearchResponse::DiskAnalysis(Box::new(snapshot)));
                 }

@@ -47,7 +47,7 @@ impl MpvPreview {
         // Init MPV and child window
         if self.mpv.is_none() {
             let video_gpu = crate::ui::components::mpv::video_gpu::VideoGpu::from_settings();
-            match Self::create_mpv_instance() {
+            match self.create_mpv_instance() {
                 Ok(m) => {
                     let m = Arc::new(m);
                     let _ = m.set_property("keep-open", "always");

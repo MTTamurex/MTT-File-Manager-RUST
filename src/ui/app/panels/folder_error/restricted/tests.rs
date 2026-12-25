@@ -6,6 +6,7 @@ use crate::ui::{icon_loader::elevation_shield, icon_pack};
 use egui::{Context, Event, FullOutput, Pos2, RawInput};
 
 const IDLE: State<'static> = State {
+    verified: true,
     path: r"C:\Example\Folder",
     can_go_back: true,
     pending: false,
@@ -208,6 +209,12 @@ fn back_and_grant_are_independent_and_require_an_enabled_click() {
     };
     assert_eq!(click(&ctx, pending, &grant), None);
     assert_eq!(click(&ctx, pending, &back), Some(Action::Back));
+    let unverified = State {
+        verified: false,
+        ..IDLE
+    };
+    assert_eq!(click(&ctx, unverified, &grant), None);
+    assert_eq!(click(&ctx, unverified, &back), Some(Action::Back));
 }
 
 #[test]

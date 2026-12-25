@@ -1,4 +1,5 @@
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::FromRawHandle;
 use std::path::Path;
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Security::Authorization::*;
@@ -7,23 +8,26 @@ use windows::Win32::Security::{
     PSECURITY_DESCRIPTOR, PSID,
 };
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ALL_ACCESS,
-    FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
+    CreateFileW, FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
 };
 
-use super::super::owned_handle::OwnedHandle;
 use super::diagnostics::HelperStage as Stage;
-use super::{os_error_code, LocalAllocation};
+use super::{os_error_code, GrantTarget, LocalAllocation};
 
 #[cfg(test)]
 pub(super) fn grant_access(path: &Path, sid_text: &str) -> Result<(), u32> {
-    grant_access_detailed(path, sid_text).map_err(|code| super::diagnostics::decode(code).1)
+    grant_access_detailed(path, sid_text, &GrantTarget::identify(path)?)
+        .map_err(|code| super::diagnostics::decode(code).1)
 }
 
 /// Internal only: the helper obtains this SID from its authenticated pipe client.
 /// Keep the directory pinned through the ACL read/merge/write operation.
-pub(super) fn grant_access_detailed(path: &Path, sid_text: &str) -> Result<(), u32> {
+pub(super) fn grant_access_detailed(
+    path: &Path,
+    sid_text: &str,
+    confirmed: &GrantTarget,
+) -> Result<(), u32> {
     if !path.is_absolute()
         || path.as_os_str().encode_wide().any(|unit| unit == 0)
         || sid_text.contains('\0')
@@ -43,12 +47,13 @@ pub(super) fn grant_access_detailed(path: &Path, sid_text: &str) -> Result<(), u
             None,
         )
         .map_err(|error| Stage::OpenDirectory.encode(os_error_code(error)))?;
-        let directory = OwnedHandle::new(handle).ok_or_else(|| Stage::OpenDirectory.encode(6))?;
-        let mut information = BY_HANDLE_FILE_INFORMATION::default();
-        GetFileInformationByHandle(directory.as_raw(), &mut information)
-            .map_err(|error| Stage::InspectDirectory.encode(os_error_code(error)))?;
-        if information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
-            return Err(Stage::InspectDirectory.encode(267));
+        // CreateFileW transferred ownership on success. Keep this same file
+        // alive through SetSecurityInfo, including the privilege retry.
+        let directory = std::fs::File::from_raw_handle(handle.0);
+        let actual = GrantTarget::from_file(&directory)
+            .map_err(|code| Stage::InspectDirectory.encode(code))?;
+        if &actual != confirmed {
+            return Err(Stage::InspectDirectory.encode(5));
         }
         let mut sid = PSID::default();
         ConvertStringSidToSidW(PCWSTR(sid_text.as_ptr()), &mut sid).map_err(|_| 87u32)?;
@@ -56,7 +61,7 @@ pub(super) fn grant_access_detailed(path: &Path, sid_text: &str) -> Result<(), u
         let mut old_acl = std::ptr::null_mut::<ACL>();
         let mut descriptor = PSECURITY_DESCRIPTOR::default();
         let status = GetSecurityInfo(
-            directory.as_raw(),
+            handle,
             SE_FILE_OBJECT,
             DACL_SECURITY_INFORMATION,
             None,
@@ -91,7 +96,7 @@ pub(super) fn grant_access_detailed(path: &Path, sid_text: &str) -> Result<(), u
             return Err(Stage::MergeAcl.encode(status.0));
         }
         let status = SetSecurityInfo(
-            directory.as_raw(),
+            handle,
             SE_FILE_OBJECT,
             DACL_SECURITY_INFORMATION,
             None,

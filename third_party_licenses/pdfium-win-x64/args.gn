@@ -1,3 +1,4 @@
+enable_rust = true
 is_component_build = false
 is_debug = false
 pdf_enable_v8 = false

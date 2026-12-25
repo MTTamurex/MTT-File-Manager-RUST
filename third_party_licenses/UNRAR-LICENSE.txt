@@ -27,7 +27,7 @@ The source code of UnRAR utility is freeware. This means:
 5. Installing and using the UnRAR utility signifies acceptance of these terms
    and conditions of the license.
 
-6. If you do not agree with terms of the license you must remove UnRAR files
+6. If you don't agree with terms of the license you must remove UnRAR files
    from your storage devices and cease to use the utility.
 
 Thank you for your interest in RAR and UnRAR.

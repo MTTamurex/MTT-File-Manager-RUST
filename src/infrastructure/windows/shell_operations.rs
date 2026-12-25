@@ -33,12 +33,13 @@ pub use file_op::{
     copy_item_with_file_op, copy_items_with_file_op, move_item_with_file_op,
     move_items_with_file_op, recycle_items_with_file_op, RecycleConfirmation,
 };
+pub(crate) use organizer_move::{
+    final_path_from_file, move_organizer_file_without_replace_journaled,
+    remove_organizer_file_if_matches,
+};
 pub use organizer_move::{
     move_file_without_replace, move_organizer_file_without_replace,
     move_organizer_file_without_replace_guarded_by, organizer_file_snapshot, OrganizerFileSnapshot,
-};
-pub(crate) use organizer_move::{
-    move_organizer_file_without_replace_journaled, remove_organizer_file_if_matches,
 };
 pub(crate) use recycle_single::recycle_single_item_if;
 pub use recycle_single::{recycle_single_item, RecycleSingleError};

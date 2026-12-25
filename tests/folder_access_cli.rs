@@ -59,7 +59,7 @@ fn executable_rejects_sid_appended_to_the_new_protocol() {
     let status = Command::new(env!("CARGO_BIN_EXE_mtt-file-manager"))
         .args([
             "--grant-folder-access",
-            "--ipc-v1",
+            "--ipc-v2",
             r"\\.\pipe\MTT.FolderAccess.00000000000000000000000000000000",
             "1",
             "S-1-1-0",

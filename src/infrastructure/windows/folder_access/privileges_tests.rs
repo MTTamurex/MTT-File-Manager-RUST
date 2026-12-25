@@ -57,7 +57,8 @@ fn backup_restore_scope_never_leaves_a_thread_token_on_success_or_failure() {
 fn ordinary_acl_grants_do_not_require_backup_restore_privileges() {
     let directory = tempfile::tempdir().unwrap();
     let sid = super::super::auth::current_user_sid().unwrap();
-    grant_access(directory.path(), &sid).unwrap();
+    let target = GrantTarget::identify(directory.path()).unwrap();
+    grant_access(directory.path(), &sid, &target).unwrap();
     assert_no_thread_token();
 }
 
@@ -66,7 +67,12 @@ fn missing_directory_does_not_trigger_privilege_retry() {
     let directory = tempfile::tempdir().unwrap();
     let sid = super::super::auth::current_user_sid().unwrap();
     assert_eq!(
-        grant_access(&directory.path().join("missing"), &sid).map_err(diagnostics::decode),
+        grant_access(
+            &directory.path().join("missing"),
+            &sid,
+            &GrantTarget::identify(directory.path()).unwrap()
+        )
+        .map_err(diagnostics::decode),
         Err(("open_directory", 2)),
     );
     assert_no_thread_token();
@@ -186,15 +192,17 @@ fn elevated_retry_opens_restricted_temporary_directory_without_changing_owner() 
             0
         );
 
+        let target = GrantTarget::identify(directory.path()).unwrap();
         assert_eq!(
-            acl::grant_access_detailed(directory.path(), &sid).map_err(diagnostics::decode),
+            acl::grant_access_detailed(directory.path(), &sid, &target)
+                .map_err(diagnostics::decode),
             Err(("open_directory", 5)),
         );
-        grant_access(directory.path(), &sid).unwrap();
+        grant_access(directory.path(), &sid, &target).unwrap();
         // The retry must restore the baseline token, with both privileges disabled.
         // A fresh ordinary open must now succeed using the newly granted ACL.
         assert_backup_restore_disabled();
-        acl::grant_access_detailed(directory.path(), &sid).unwrap();
+        acl::grant_access_detailed(directory.path(), &sid, &target).unwrap();
 
         let mut after_owner = PSID::default();
         let mut after_descriptor = PSECURITY_DESCRIPTOR::default();

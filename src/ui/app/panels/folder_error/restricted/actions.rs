@@ -69,7 +69,14 @@ impl Buttons {
             (area.with_max_x(split), area.with_min_x(split + GAP))
         };
         let go_back = button(ui, back, Action::Back, self.back, state.can_go_back, colors);
-        let proceed = button(ui, grant, Action::Grant, self.grant, !state.pending, colors);
+        let proceed = button(
+            ui,
+            grant,
+            Action::Grant,
+            self.grant,
+            state.verified && !state.pending,
+            colors,
+        );
         go_back.or(proceed)
     }
 }

@@ -51,6 +51,31 @@ fn terminal_executables(
         .collect()
 }
 
+fn terminal_command(terminal: &TerminalExecutable, dir: &Path) -> Command {
+    let mut command = match terminal {
+        TerminalExecutable::WindowsTerminal(program) => {
+            // wt parses semicolons even inside an argv element. Keep the
+            // selected folder out of its command language entirely.
+            let mut command = Command::new(program);
+            command.args(["-d", "."]);
+            command
+        }
+        TerminalExecutable::PowerShell(program) => {
+            let mut command = Command::new(program);
+            // Windows PowerShell 5.1 interprets brackets in its initial
+            // location as wildcards. The process directory is still literal.
+            command.args([
+                "-NoExit",
+                "-Command",
+                "Set-Location -LiteralPath ([Environment]::CurrentDirectory)",
+            ]);
+            command
+        }
+    };
+    command.current_dir(dir);
+    command
+}
+
 /// Launches a terminal in the given directory.
 /// Tries Windows Terminal (`wt.exe`) first; falls back to PowerShell.
 pub fn open_terminal_at(path: &Path) {
@@ -63,16 +88,7 @@ pub fn open_terminal_at(path: &Path) {
     };
 
     for terminal in terminal_executables(windows_terminal_path(), system_powershell_path()) {
-        let result = match terminal {
-            TerminalExecutable::WindowsTerminal(program) => {
-                Command::new(program).arg("-d").arg(&dir).spawn()
-            }
-            TerminalExecutable::PowerShell(program) => Command::new(program)
-                .arg("-NoExit")
-                .current_dir(&dir)
-                .spawn(),
-        };
-        if result.is_ok() {
+        if terminal_command(&terminal, &dir).spawn().is_ok() {
             return;
         }
     }

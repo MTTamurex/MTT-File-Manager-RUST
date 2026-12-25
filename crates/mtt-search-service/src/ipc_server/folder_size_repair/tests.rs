@@ -108,8 +108,16 @@ fn path_fallback_requires_the_same_file_and_volume() {
         .unwrap();
     let frn = ((u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow)) & FRN_MASK;
     let serial = info.dwVolumeSerialNumber;
-    let path = file.path().to_str().unwrap().to_owned();
-    assert_eq!(size_at_path(path.clone(), frn, serial), Some(73));
-    assert_eq!(size_at_path(path.clone(), frn ^ 1, serial), None);
-    assert_eq!(size_at_path(path, frn, serial ^ 1), None);
+    let path = file.path().to_str().unwrap();
+    let mut index = VolumeIndex::empty(path.chars().next().unwrap());
+    index.volume_id = IndexedVolume::test_root(path);
+    let volume = IndexedVolume::of(&index);
+    assert_eq!(size_at_path(&volume, path, frn, serial), Some(73));
+    assert_eq!(size_at_path(&volume, path, frn ^ 1, serial), None);
+    assert_eq!(size_at_path(&volume, path, frn, serial ^ 1), None);
+    index.volume_id.clear();
+    assert_eq!(
+        size_at_path(&IndexedVolume::of(&index), path, frn, serial),
+        None
+    );
 }

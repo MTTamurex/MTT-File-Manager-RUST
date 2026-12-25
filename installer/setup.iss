@@ -11,7 +11,7 @@
 #define MyAppExeName   "mtt-file-manager.exe"
 #define MySearchSvc    "mtt-search-service.exe"
 #define MySearchName   "MTTFileManagerSearch"
-#define MyAppURL       "https://github.com/MTT-File-Manager-RUST"
+#define MyAppURL       "https://github.com/MTTamurex/MTT-File-Manager-RUST"
 
 ; Source root is the repository root (one level above this .iss file)
 #define SrcRoot        ".."

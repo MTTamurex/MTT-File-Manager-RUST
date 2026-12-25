@@ -25,8 +25,7 @@ pub(super) fn assert_no_thread_token() {
     }
 }
 
-pub(super) fn without_admin_rights<T>(operation: impl FnOnce() -> T) -> T {
-    assert_no_thread_token();
+fn restricted_token() -> OwnedHandle {
     let admins = SidGuard::allocate(2, 32, 544).unwrap();
     let mut process_token = HANDLE::default();
     unsafe {
@@ -54,7 +53,16 @@ pub(super) fn without_admin_rights<T>(operation: impl FnOnce() -> T) -> T {
         )
         .unwrap();
     }
-    let restricted = unsafe { OwnedHandle::from_raw_handle(restricted.0) };
+    unsafe { OwnedHandle::from_raw_handle(restricted.0) }
+}
+
+pub(super) fn without_admin_rights<T>(operation: impl FnOnce() -> T) -> T {
+    // Reconnect as the same client. Creating a new restricted token for each
+    // frame would give each request a different Windows token modification ID.
+    static CLIENT: std::sync::OnceLock<OwnedHandle> = std::sync::OnceLock::new();
+    assert_no_thread_token();
+    let restricted = CLIENT.get_or_init(restricted_token);
+    let admins = SidGuard::allocate(2, 32, 544).unwrap();
 
     struct RevertGuard;
     impl Drop for RevertGuard {

@@ -16,7 +16,7 @@ use windows::Win32::System::Pipes::*;
 use windows::Win32::System::Threading::GetExitCodeProcess;
 
 use super::super::owned_handle::OwnedHandle;
-use super::protocol::MAX_PATH_BYTES;
+use super::protocol::MAX_GRANT_BYTES;
 use super::{os_error_code, LocalAllocation};
 
 pub(super) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -78,8 +78,8 @@ pub(super) fn create_server(name: &str) -> Result<OwnedHandle, u32> {
             PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS,
             1,
-            128 * 1024,
-            128 * 1024,
+            MAX_GRANT_BYTES as u32 + 4,
+            MAX_GRANT_BYTES as u32 + 4,
             0,
             Some(&attributes),
         );
@@ -189,7 +189,7 @@ pub(super) fn send_path(
     deadline: Instant,
     peer: HANDLE,
 ) -> Result<(), u32> {
-    if bytes.is_empty() || bytes.len() > MAX_PATH_BYTES || !bytes.len().is_multiple_of(2) {
+    if bytes.is_empty() || bytes.len() > MAX_GRANT_BYTES || !bytes.len().is_multiple_of(2) {
         return Err(87);
     }
     let mut frame = Vec::with_capacity(4 + bytes.len());
@@ -202,7 +202,7 @@ pub(super) fn receive_path(pipe: HANDLE, deadline: Instant, peer: HANDLE) -> Res
     let mut header = [0; 4];
     read_exact(pipe, &mut header, deadline, peer)?;
     let len = u32::from_le_bytes(header) as usize;
-    if len == 0 || len > MAX_PATH_BYTES || !len.is_multiple_of(2) {
+    if len == 0 || len > MAX_GRANT_BYTES || !len.is_multiple_of(2) {
         return Err(87);
     }
     let mut bytes = vec![0; len];

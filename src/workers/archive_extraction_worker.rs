@@ -9,7 +9,7 @@ use std::sync::mpsc::{Receiver, Sender};
 
 use crate::domain::undo::UndoEntry;
 use crate::infrastructure::archive_extract::{
-    self, ExtractionCancelFlag, SharedExtractionProgress,
+    self, ExtractionCancelFlag, ExtractionFailure, ExtractionProblem, SharedExtractionProgress,
 };
 use crate::infrastructure::diagnostic_logger::{diag_error, field_label};
 use crate::workers::file_operation_worker::FileOperationResult;
@@ -38,6 +38,25 @@ pub(crate) enum ArchiveExtractionRequest {
 }
 
 impl ArchiveExtractionRequest {
+    fn extract(
+        &self,
+        progress: &SharedExtractionProgress,
+        cancel: &ExtractionCancelFlag,
+    ) -> Result<(), ExtractionFailure> {
+        let (paths, destination) = match self {
+            Self::Copy {
+                paths, dest_folder, ..
+            }
+            | Self::MoveSingle {
+                paths, dest_folder, ..
+            }
+            | Self::MoveBatch {
+                paths, dest_folder, ..
+            } => (paths, dest_folder),
+        };
+        archive_extract::extract_files_from_archive(paths, destination, progress, cancel)
+    }
+
     /// Extraction does not report the names it writes, so none of its items
     /// can be undone. Its entry is recorded anyway, even after a cancel that
     /// may have written some, so Ctrl+Z says so instead of silently undoing
@@ -54,6 +73,26 @@ impl ArchiveExtractionRequest {
                 left_behind: paths.len(),
             },
         }
+    }
+}
+
+fn failure_message(failure: ExtractionFailure) -> String {
+    let cause = match failure.problem {
+        ExtractionProblem::Cancelled => rust_i18n::t!("operations.extract_cancelled"),
+        ExtractionProblem::Limit => rust_i18n::t!("operations.extract_limit"),
+        ExtractionProblem::InvalidArchive => rust_i18n::t!("operations.extract_invalid"),
+        ExtractionProblem::Zone => rust_i18n::t!("operations.extract_zone"),
+        ExtractionProblem::Io => rust_i18n::t!("operations.extract_io"),
+    };
+    if failure.completed == 0 {
+        cause.to_string()
+    } else {
+        rust_i18n::t!(
+            "operations.extract_partial",
+            cause = cause,
+            count = failure.completed
+        )
+        .to_string()
     }
 }
 
@@ -77,42 +116,30 @@ pub(crate) fn start_archive_extraction_worker(
             let cancel = extraction_cancel.clone();
             let undo_entry = request.undo_entry();
 
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match request {
-                ArchiveExtractionRequest::Copy {
-                    paths,
-                    dest_folder,
-                    copied_dests,
-                } => {
-                    let success = archive_extract::extract_files_from_archive(
-                        &paths,
-                        &dest_folder,
-                        &progress,
-                        &cancel,
-                    );
-                    if success {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if let Err(failure) = request.extract(&progress, &cancel) {
+                    let _ = result_sender.send(FileOperationResult::OperationFailed {
+                        message: failure_message(failure),
+                    });
+                    return;
+                }
+                match request {
+                    ArchiveExtractionRequest::Copy {
+                        dest_folder,
+                        copied_dests,
+                        ..
+                    } => {
                         let _ = result_sender.send(FileOperationResult::CopyCompleted {
                             dest_folder,
                             copied_dests,
                         });
-                    } else {
-                        let _ = result_sender.send(FileOperationResult::OperationFailed {
-                            message: rust_i18n::t!("operations.error_cancelled").to_string(),
-                        });
                     }
-                }
-                ArchiveExtractionRequest::MoveSingle {
-                    paths,
-                    dest_folder,
-                    source_folder,
-                    moved_dest,
-                } => {
-                    let success = archive_extract::extract_files_from_archive(
-                        &paths,
-                        &dest_folder,
-                        &progress,
-                        &cancel,
-                    );
-                    if success {
+                    ArchiveExtractionRequest::MoveSingle {
+                        paths,
+                        dest_folder,
+                        source_folder,
+                        moved_dest,
+                    } => {
                         let source_path = paths
                             .first()
                             .cloned()
@@ -123,27 +150,15 @@ pub(crate) fn start_archive_extraction_worker(
                             source_path,
                             moved_dest,
                         });
-                    } else {
-                        let _ = result_sender.send(FileOperationResult::OperationFailed {
-                            message: rust_i18n::t!("operations.error_cancelled").to_string(),
-                        });
                     }
-                }
-                ArchiveExtractionRequest::MoveBatch {
-                    paths,
-                    dest_folder,
-                    source_folders,
-                    moved_files,
-                    known_moved_pairs,
-                    clipboard_paste_token,
-                } => {
-                    let success = archive_extract::extract_files_from_archive(
-                        &paths,
-                        &dest_folder,
-                        &progress,
-                        &cancel,
-                    );
-                    if success {
+                    ArchiveExtractionRequest::MoveBatch {
+                        dest_folder,
+                        source_folders,
+                        moved_files,
+                        known_moved_pairs,
+                        clipboard_paste_token,
+                        ..
+                    } => {
                         if !source_folders.is_empty() {
                             let _ = result_sender.send(FileOperationResult::MoveBatchCompleted {
                                 source_folders,
@@ -154,10 +169,6 @@ pub(crate) fn start_archive_extraction_worker(
                                 clipboard_paste_token,
                             });
                         }
-                    } else {
-                        let _ = result_sender.send(FileOperationResult::OperationFailed {
-                            message: rust_i18n::t!("operations.error_cancelled").to_string(),
-                        });
                     }
                 }
             }));
@@ -203,6 +214,82 @@ pub(crate) fn start_archive_extraction_worker(
 #[cfg(test)]
 mod undo_tests {
     use super::*;
+
+    #[test]
+    fn each_failure_has_its_own_message_and_keeps_the_partial_count() {
+        let mut messages = std::collections::HashSet::new();
+        for problem in [
+            ExtractionProblem::Cancelled,
+            ExtractionProblem::Limit,
+            ExtractionProblem::InvalidArchive,
+            ExtractionProblem::Zone,
+            ExtractionProblem::Io,
+        ] {
+            let message = failure_message(ExtractionFailure {
+                problem,
+                completed: 7,
+            });
+            assert!(!message.contains("operations.") && !message.contains("%{"));
+            assert!(message.contains('7'));
+            assert!(messages.insert(message));
+        }
+    }
+
+    #[test]
+    fn worker_reports_partial_failure_then_blocks_undo_before_finishing() {
+        use std::io::{Cursor, Write};
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+        let temp = tempfile::tempdir().unwrap();
+        let archive = temp.path().join("archive.zip");
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for name in ["folder/ok.txt", "folder/nested/file.txt"] {
+            writer
+                .start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"contents").unwrap();
+        }
+        std::fs::write(&archive, writer.finish().unwrap().into_inner()).unwrap();
+        let folder = temp.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("nested"), b"existing file").unwrap();
+        let (tx, rx) = channel();
+        let (result_tx, results) = channel();
+        let progress = archive_extract::new_shared_progress();
+        start_archive_extraction_worker(
+            rx,
+            result_tx,
+            progress.clone(),
+            archive_extract::new_cancel_flag(),
+        );
+        tx.send(ArchiveExtractionRequest::Copy {
+            paths: vec![archive.join("folder")],
+            dest_folder: temp.path().to_owned(),
+            copied_dests: Vec::new(),
+        })
+        .unwrap();
+        drop(tx);
+        let next = || results.recv_timeout(Duration::from_secs(15)).unwrap();
+        let FileOperationResult::OperationFailed { message } = next() else {
+            panic!("expected an extraction error");
+        };
+        assert_eq!(
+            message,
+            failure_message(ExtractionFailure {
+                problem: ExtractionProblem::Io,
+                completed: 1
+            })
+        );
+        assert!(matches!(next(), FileOperationResult::UndoRecorded(
+            UndoEntry::Copy { items, left_behind: 1, .. }) if items.is_empty()));
+        assert!(matches!(next(), FileOperationResult::FinishedNoRefresh));
+        assert!(progress.lock().unwrap().is_none());
+        assert_eq!(std::fs::read(folder.join("ok.txt")).unwrap(), b"contents");
+        assert_eq!(
+            std::fs::read(folder.join("nested")).unwrap(),
+            b"existing file"
+        );
+    }
 
     #[test]
     fn every_extraction_records_an_entry_with_nothing_to_undo() {

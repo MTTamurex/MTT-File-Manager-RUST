@@ -218,7 +218,7 @@ fn open_destination_parent(destination: &Path) -> std::io::Result<std::fs::File>
     Ok(parent)
 }
 
-fn final_path_from_file(file: &std::fs::File) -> std::io::Result<std::path::PathBuf> {
+pub(crate) fn final_path_from_file(file: &std::fs::File) -> std::io::Result<std::path::PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;

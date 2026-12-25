@@ -75,6 +75,7 @@ pub struct MpvPreview {
     osc_secondary_down: bool,
     osc_last_mouse_pos_px: Option<(i64, i64)>,
     osc_active: bool,
+    has_custom_osc: bool,
     /// Tracks if app was minimized to force window restoration
     pub was_minimized: bool,
     /// Initial volume to apply when MPV is ready
@@ -123,48 +124,17 @@ impl MpvPreview {
         path.to_string_lossy().replace('\\', "/")
     }
 
-    fn resolve_mpv_ui_config_dir() -> Option<PathBuf> {
-        let mut candidates: Vec<PathBuf> = Vec::new();
+    fn create_mpv_instance(&mut self) -> Result<mpv::Mpv, mpv::Error> {
+        use crate::video_player::mpv_config;
 
-        if let Ok(cwd) = std::env::current_dir() {
-            candidates.push(cwd.join("mpv_ui").join("portable_config"));
-        }
-
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(exe_dir) = exe.parent() {
-                candidates.push(exe_dir.join("mpv_ui").join("portable_config"));
-                candidates.push(exe_dir.join("..").join("mpv_ui").join("portable_config"));
-                candidates.push(
-                    exe_dir
-                        .join("..")
-                        .join("..")
-                        .join("mpv_ui")
-                        .join("portable_config"),
-                );
-            }
-        }
-
-        candidates
-            .into_iter()
-            .find(|dir| dir.join("scripts").join("modernH.lua").is_file())
-    }
-
-    fn create_mpv_instance() -> Result<mpv::Mpv, mpv::Error> {
         if MPV_OSC_POC_ENABLED {
-            let config_dir = Self::resolve_mpv_ui_config_dir();
+            let config_dir = mpv_config::resolve();
+            self.has_custom_osc = config_dir.is_some();
             let osc_script_opts =
                 crate::video_player::build_mpv_osc_script_opts(MPV_OSC_POC_BASE_SCRIPT_OPTS);
-            if config_dir.is_none() {
-                log::warn!(
-                    "[MpvPreview] MPV UI folder not found (expected mpv_ui/portable_config with scripts/modernH.lua)"
-                );
-            }
 
             mpv::Mpv::with_initializer(|init| {
-                // POC: load MPV UI assets from local folder and keep MPV default input bindings.
-                if let Err(e) = init.set_option("load-scripts", true) {
-                    log::warn!("[MpvPreview] Failed to set load-scripts=yes: {:?}", e);
-                }
+                mpv_config::configure(&init, config_dir.as_deref())?;
                 if let Err(e) = init.set_option("osc", false) {
                     log::warn!("[MpvPreview] Failed to set osc=no: {:?}", e);
                 }
@@ -215,31 +185,10 @@ impl MpvPreview {
                     );
                 }
 
-                if let Some(dir) = &config_dir {
-                    let dir_str = Self::mpv_path_string(dir.as_path());
-                    if let Err(e) = init.set_option("config", true) {
-                        log::warn!("[MpvPreview] Failed to set config=yes: {:?}", e);
-                    }
-                    if let Err(e) = init.set_option("config-dir", dir_str.as_str()) {
-                        log::warn!(
-                            "[MpvPreview] Failed to set config-dir={} : {:?}",
-                            dir_str,
-                            e
-                        );
-                    }
-
-                    let osc_script = dir.join("scripts").join("modernH.lua");
-                    if !osc_script.is_file() {
-                        log::warn!(
-                            "[MpvPreview] modernH.lua not found at {}",
-                            osc_script.to_string_lossy()
-                        );
-                    }
-                }
                 Ok(())
             })
         } else {
-            mpv::Mpv::new()
+            mpv::Mpv::with_initializer(|init| mpv_config::configure(&init, None))
         }
     }
 
@@ -266,6 +215,7 @@ impl MpvPreview {
             osc_secondary_down: false,
             osc_last_mouse_pos_px: None,
             osc_active: false,
+            has_custom_osc: false,
             was_minimized: false,
             initial_volume: 1.0,
             is_vsr_enabled: false,

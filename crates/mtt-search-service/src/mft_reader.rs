@@ -65,7 +65,7 @@ const ATTR_TYPE_END: u32 = 0xFFFF_FFFF;
 /// computing folder size via right-click → Properties.  All other reparse
 /// directories (junctions, symlinks, mount points, etc.) are skipped.
 #[inline]
-fn is_cloud_reparse_tag(tag: u32) -> bool {
+pub(crate) fn is_cloud_reparse_tag(tag: u32) -> bool {
     // IO_REPARSE_TAG_CLOUD variants: 0x9000_X01A where X = 0..F
     (tag & 0xFFFF_0FFF == 0x9000_001A)
     // IO_REPARSE_TAG_ONEDRIVE

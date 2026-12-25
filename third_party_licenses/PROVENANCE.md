@@ -8,7 +8,12 @@ to be distributed by the installer or linked into release binaries.
 | Component | Runtime file | Current identity | SHA-256 | License status for public release |
 | --- | --- | --- | --- | --- |
 | libmpv | `target/release/libmpv-2.dll` | Source family: shinchiro mpv Windows libmpv builds. Exact package: `mpv-dev-x86_64-20260419-git-06f4ce7.7z`, from `https://sourceforge.net/projects/mpv-player-windows/files/libmpv/mpv-dev-x86_64-20260419-git-06f4ce7.7z/download`. Version info: `v0.41.0-514-g06f4ce75a`. File size: `117972992` bytes. Embedded `Comments`: `mpv is distributed under the terms of the GNU General Public License Version 2 or later.` | `AE7B7B6B3ECCC7AEEFF3CBEF30FD175F97B27F1B815F89D0BD0CCA926C8C2D99` | Current binary metadata identifies this DLL as GPLv2+. Treat public installers containing this DLL as GPL-involving distributions unless the DLL is replaced with a confirmed LGPLv2.1+ build and the exact source/build evidence is recorded here. The SourceForge binary archive does not include license files; this repository provides upstream GPL/LGPL texts, notices, and source-location records in `third_party_licenses/`. |
-| PDFium | `target/release/pdfium.dll`, `vendor/pdfium.dll` | Original maintainer-retained package directory name: `pdfium-win-x64`; matching license bundle copied to `third_party_licenses/pdfium-win-x64/`. Package `VERSION`: `MAJOR=148`, `MINOR=0`, `BUILD=7749`, `PATCH=0`. Package `args.gn`: `target_cpu = "x64"`, `target_os = "win"`, `pdf_enable_v8 = false`, `pdf_enable_xfa = false`. | `7167AEE6BB3D2724EE62FD83BBEB8883EDC786A6E1999782857D4952536A0ED3` | The original package `bin/pdfium.dll`, `vendor/pdfium.dll`, and `target/release/pdfium.dll` have the same SHA-256. Distribute the copied package `LICENSE` and `licenses/` notices with public installers. |
+| PDFium | `target/release/pdfium.dll`, `vendor/pdfium.dll` | [bblanchon/pdfium-binaries, chromium/8230](https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8230/pdfium-win-x64.tgz), version `162.0.8230.0`, [PDFium revision](https://pdfium.googlesource.com/pdfium/+/2be387ab2df44893ceeafda0a692c20c48bad941) from `revinfo.json`. Windows x64 standalone with Rust enabled, V8 and XFA disabled. `bin/pdfium.dll`: 7,876,608 bytes. | `1E87882FD4E480FC1CED12D6FB5C1B39F0D920F00A228832422CC8BBC128CB8F` | Distribute `third_party_licenses/pdfium-win-x64/` with the matching package `LICENSE`, `VERSION`, `args.gn` and `licenses/` notices. |
+
+The `pdfium-win-x64.tgz` download is 4,169,186 bytes. Its SHA-256 is
+`87e9e231c61305fb571cd18e2fa19f9d95a2f3604bd2214a82153da9bfaebdfa`.
+Verify the archive before extracting `bin/pdfium.dll` to `vendor/pdfium.dll`,
+then compare the DLL with the hash in the table.
 
 The current `libmpv-2.dll` status is a distribution obligation, not a
 distribution prohibition. If this DLL remains in the official installer, keep
@@ -22,7 +27,9 @@ provenance can be recorded.
 
 | Component | Cargo package | Current version | License status for public release |
 | --- | --- | --- | --- |
-| UnRAR C/C++ source | `unrar`, `unrar_sys` | `0.5.8` | The Rust wrapper is MIT OR Apache-2.0. The embedded UnRAR source uses the upstream UnRAR license and may be used to handle RAR archives, but not to recreate the RAR compression algorithm or develop a RAR-compatible archiver. |
+| UnRAR 7.01 | `unrar_sys` | `0.5.8` | The Rust bindings are MIT OR Apache-2.0. The embedded UnRAR source uses the upstream UnRAR license and may be used to handle RAR archives, but not to recreate the RAR compression algorithm or develop a RAR-compatible archiver. |
+| SQLite 3.54.1 | `libsqlite3-sys` | `0.39.1` | Bundled SQLite is in the public domain. The bindings and `rusqlite` share the MIT notice in `RUSQLITE-LICENSE.txt`. |
+| Zstandard 1.6.0 | `zstd-sys` | `2.2.1+zstd.1.6.0` | The Rust crates, generated bindings and legacy decoder notices are included in `ZSTD-LICENSE.txt`. |
 
 ## Release Checklist
 

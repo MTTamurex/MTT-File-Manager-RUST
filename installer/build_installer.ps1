@@ -118,20 +118,27 @@ $requiredFiles = @(
     "$RepoRoot\third_party_licenses\pdfium-win-x64\args.gn",
     "$RepoRoot\third_party_licenses\pdfium-win-x64\licenses\abseil.txt",
     "$RepoRoot\third_party_licenses\pdfium-win-x64\licenses\agg23.txt",
+    "$RepoRoot\third_party_licenses\pdfium-win-x64\licenses\brotli.txt",
+    "$RepoRoot\third_party_licenses\pdfium-win-x64\licenses\dragonbox-Apache2-LLVM.txt",
+    "$RepoRoot\third_party_licenses\pdfium-win-x64\licenses\dragonbox-Boost.txt",
     "$RepoRoot\third_party_licenses\pdfium-win-x64\licenses\fast_float.txt",
     "$RepoRoot\third_party_licenses\pdfium-win-x64\licenses\freetype.txt",
+    "$RepoRoot\third_party_licenses\pdfium-win-x64\licenses\harfbuzz.txt",
+    "$RepoRoot\third_party_licenses\pdfium-win-x64\licenses\highway.txt",
     "$RepoRoot\third_party_licenses\pdfium-win-x64\licenses\icu.txt",
     "$RepoRoot\third_party_licenses\pdfium-win-x64\licenses\lcms.txt",
     "$RepoRoot\third_party_licenses\pdfium-win-x64\licenses\libjpeg_turbo.ijg",
     "$RepoRoot\third_party_licenses\pdfium-win-x64\licenses\libjpeg_turbo.md",
     "$RepoRoot\third_party_licenses\pdfium-win-x64\licenses\libopenjpeg.txt",
-    "$RepoRoot\third_party_licenses\pdfium-win-x64\licenses\libpng.txt",
-    "$RepoRoot\third_party_licenses\pdfium-win-x64\licenses\libtiff.txt",
+    "$RepoRoot\third_party_licenses\pdfium-win-x64\licenses\libyuv.txt",
     "$RepoRoot\third_party_licenses\pdfium-win-x64\licenses\llvm-libc.txt",
     "$RepoRoot\third_party_licenses\pdfium-win-x64\licenses\pdfium.txt",
+    "$RepoRoot\third_party_licenses\pdfium-win-x64\licenses\rust-library.html",
     "$RepoRoot\third_party_licenses\pdfium-win-x64\licenses\simdutf.txt",
     "$RepoRoot\third_party_licenses\pdfium-win-x64\licenses\zlib.txt",
     "$RepoRoot\third_party_licenses\UNRAR-LICENSE.txt",
+    "$RepoRoot\third_party_licenses\RUSQLITE-LICENSE.txt",
+    "$RepoRoot\third_party_licenses\ZSTD-LICENSE.txt",
     "$RepoRoot\third_party_licenses\BETTEROFFICE-NOTICE.txt",
     "$RepoRoot\third_party_licenses\YRS-LICENSE.txt",
     "$RepoRoot\third_party_licenses\DASHMAP-LICENSE.txt",
@@ -182,7 +189,7 @@ foreach ($file in $requiredFiles) {
 # SEC: Verify integrity of third-party DLLs before packaging.
 # Update these hashes when upgrading the corresponding libraries.
 $dllHashes = @{
-    "$buildOutputDir\pdfium.dll"   = "7167AEE6BB3D2724EE62FD83BBEB8883EDC786A6E1999782857D4952536A0ED3"
+    "$buildOutputDir\pdfium.dll"    = "1E87882FD4E480FC1CED12D6FB5C1B39F0D920F00A228832422CC8BBC128CB8F"
     "$buildOutputDir\libmpv-2.dll"  = "AE7B7B6B3ECCC7AEEFF3CBEF30FD175F97B27F1B815F89D0BD0CCA926C8C2D99"
 }
 

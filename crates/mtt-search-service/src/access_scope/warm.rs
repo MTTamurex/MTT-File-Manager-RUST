@@ -20,7 +20,7 @@ fn warming() -> &'static Mutex<HashSet<SlotKey>> {
 pub(crate) fn preparing(client: &ClientToken, handle: &VolumeIndexHandle) -> bool {
     let key = {
         let vol = handle.read();
-        if client.is_admin || vol.journal_id == 0 || !matches!(vol.state, IndexState::Ready) {
+        if client.key.is_admin || vol.journal_id == 0 || !matches!(vol.state, IndexState::Ready) {
             return false;
         }
         SlotKey::new(client, vol.drive_letter, vol.scope_log_id())

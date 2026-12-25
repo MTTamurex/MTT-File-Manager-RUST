@@ -1,8 +1,7 @@
 //! ZIP archive creation via the `zip` crate (deflate).
 
 use std::fs::File;
-use std::io::{self, Read, Write};
-use std::path::Path;
+use std::io::{self, BufWriter, Read, Write};
 
 use super::{
     cancelled_error, is_cancelled, update_progress, CompressionCancelFlag, PendingEntry,
@@ -23,15 +22,16 @@ const COPY_BUFFER_BYTES: usize = 4 * 1024;
 
 pub(super) fn write_archive(
     entries: &[PendingEntry],
-    dest: &Path,
+    file: &File,
     archive_name: &str,
     total: usize,
     total_bytes: u64,
     progress: &SharedCompressionProgress,
     cancel: &CompressionCancelFlag,
 ) -> io::Result<()> {
-    let file = File::create(dest)?;
-    let mut writer = zip::ZipWriter::new(file);
+    // Coalesce the encoder's short writes and the central directory. Header
+    // seeks still flush each entry before the writer patches its sizes.
+    let mut writer = zip::ZipWriter::new(BufWriter::with_capacity(256 * 1024, file));
     let options = zip::write::SimpleFileOptions::default();
 
     let mut processed = 0usize;
@@ -81,6 +81,6 @@ pub(super) fn write_archive(
         bytes_done += entry.size;
     }
 
-    writer.finish().map_err(zip_error)?;
-    Ok(())
+    // A final buffered write can fail even after the ZIP footer was encoded.
+    writer.finish().map_err(zip_error)?.flush()
 }

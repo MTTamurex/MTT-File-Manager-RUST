@@ -1,10 +1,19 @@
-//! NTFS returns the file IDs of `.` and `..` in the same directory page
-//! that tells us whether there is a real entry. Require both identities.
+//! Check emptiness on the handle that established the directory's identity.
+//! Batch probes also require the NTFS IDs of `.` and `..` in these pages.
 
+use std::fs::File;
+use std::io;
 use std::mem::offset_of;
+use std::os::windows::io::AsRawHandle;
 
-use windows::Wdk::Storage::FileSystem::FILE_ID_FULL_DIR_INFORMATION;
+use windows::Wdk::Storage::FileSystem::{
+    FileIdFullDirectoryInformation, NtQueryDirectoryFile, FILE_ID_FULL_DIR_INFORMATION,
+};
+use windows::Win32::Foundation::{
+    RtlNtStatusToDosError, HANDLE, STATUS_NO_MORE_FILES, STATUS_SUCCESS,
+};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT};
+use windows::Win32::System::IO::IO_STATUS_BLOCK;
 
 use crate::file_index::FRN_MASK;
 
@@ -14,15 +23,77 @@ const ID: usize = offset_of!(FILE_ID_FULL_DIR_INFORMATION, FileId);
 const NAME: usize = offset_of!(FILE_ID_FULL_DIR_INFORMATION, FileName);
 
 #[derive(Default)]
-pub(super) struct Listing {
+struct Listing {
     directory: Option<u64>,
     parent: Option<u64>,
+    names_only: bool,
+}
+
+pub(super) fn is_empty(directory: &File) -> io::Result<bool> {
+    Listing {
+        names_only: true,
+        ..Default::default()
+    }
+    .read(directory)
+}
+
+pub(super) fn child(directory: &File, parent_id: u64) -> Option<(u64, bool)> {
+    let mut listing = Listing::default();
+    let empty = listing.read(directory).ok()?;
+    Some((listing.child_frn(parent_id)?, empty))
 }
 
 impl Listing {
+    fn read(&mut self, directory: &File) -> io::Result<bool> {
+        // Room for both dots and a first name of up to 255 UTF-16 code units.
+        #[repr(align(8))]
+        struct Page([u8; 800]);
+        let mut page = Page([0; 800]);
+        // At most two pages of dots can precede an entry or end-of-directory.
+        for _ in 0..3 {
+            let mut io = IO_STATUS_BLOCK::default();
+            // SAFETY: synchronous handle, live output buffers, only the
+            // reported bytes are parsed.
+            let status = unsafe {
+                NtQueryDirectoryFile(
+                    HANDLE(directory.as_raw_handle()),
+                    None,
+                    None,
+                    None,
+                    &mut io,
+                    page.0.as_mut_ptr().cast(),
+                    page.0.len() as u32,
+                    FileIdFullDirectoryInformation,
+                    false,
+                    None,
+                    false,
+                )
+            };
+            match status {
+                STATUS_NO_MORE_FILES => return Ok(true),
+                STATUS_SUCCESS => {
+                    let found = page
+                        .0
+                        .get(..io.Information)
+                        .and_then(|bytes| self.has_entry(bytes))
+                        .ok_or(io::ErrorKind::InvalidData)?;
+                    if found {
+                        return Ok(false);
+                    }
+                }
+                _ => {
+                    return Err(io::Error::from_raw_os_error(
+                        unsafe { RtlNtStatusToDosError(status) } as i32,
+                    ))
+                }
+            }
+        }
+        Err(io::ErrorKind::InvalidData.into())
+    }
+
     /// Stop at the first real entry. A page of only dots is inconclusive
     /// until the next call reports end-of-directory.
-    pub(super) fn has_entry(&mut self, mut data: &[u8]) -> Option<bool> {
+    fn has_entry(&mut self, mut data: &[u8]) -> Option<bool> {
         loop {
             let next = u32::from_le_bytes(data.get(..4)?.try_into().ok()?) as usize;
             let len = u32::from_le_bytes(data.get(LENGTH..LENGTH + 4)?.try_into().ok()?) as usize;
@@ -41,9 +112,10 @@ impl Listing {
             let attributes =
                 u32::from_le_bytes(data.get(ATTRIBUTES..ATTRIBUTES + 4)?.try_into().ok()?);
             let file_id = u64::from_le_bytes(data.get(ID..ID + 8)?.try_into().ok()?);
-            if attributes & (FILE_ATTRIBUTE_DIRECTORY.0 | FILE_ATTRIBUTE_REPARSE_POINT.0)
-                != FILE_ATTRIBUTE_DIRECTORY.0
-                || file_id & FRN_MASK == 0
+            if attributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0
+                || (!self.names_only
+                    && (attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+                        || file_id & FRN_MASK == 0))
                 || slot.is_some()
             {
                 return None;
@@ -56,7 +128,7 @@ impl Listing {
         }
     }
 
-    pub(super) fn child_frn(&self, parent_id: u64) -> Option<u64> {
+    fn child_frn(&self, parent_id: u64) -> Option<u64> {
         self.directory
             .filter(|_| self.parent == Some(parent_id))
             .map(|id| id & FRN_MASK)

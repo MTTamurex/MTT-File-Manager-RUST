@@ -262,9 +262,9 @@ License:
 Notes:
 - Keep the license information and notices that correspond to the specific
   PDFium build you redistribute.
-- The current `pdfium.dll` matches the original `pdfium-win-x64` package, whose
-  `VERSION` records `148.0.7749.0` and whose `args.gn` records a Windows x64
-  build with V8/XFA disabled.
+- `pdfium.dll` comes from the [chromium/8230 Windows x64 package](https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8230/pdfium-win-x64.tgz).
+  Its `VERSION` records `162.0.8230.0` and `args.gn` specifies a standalone
+  build with Rust enabled and V8/XFA disabled.
 - The matching package license bundle is copied to
   `third_party_licenses/pdfium-win-x64/` and is included by public installers.
 
@@ -327,7 +327,7 @@ Components:
   `third_party_licenses/DASHMAP-LICENSE.txt`.
 - `quick-xml` `0.41.0`, MIT; its license text is in
   `third_party_licenses/QUICK-XML-LICENSE.txt`.
-- `zip` `8.6.0`, MIT; its license text is in
+- `zip` `9.10.1`, MIT; its license text is in
   `third_party_licenses/ZIP-8-LICENSE.txt`.
 - `tiny-skia` and `tiny-skia-path` `0.12.0`, used by BetterOffice's native
   DOCX/XLSX raster backends; both are BSD-3-Clause.
@@ -346,17 +346,27 @@ License texts:
 
 ## Statically linked or embedded code
 
+### Archive and database libraries
+
+- `sevenz-rust2` `0.30.0` and `lzma-rust2` `0.26.1` and `0.27.0` use
+  Apache-2.0. The text is in the top-level `LICENSE`.
+- `zstd`, `zstd-safe` and `zstd-sys` bundle Zstandard `1.6.0`. The BSD
+  notices are in `third_party_licenses/ZSTD-LICENSE.txt`.
+- `rusqlite` `0.41.1` and `libsqlite3-sys` `0.39.1` use the MIT license in
+  `third_party_licenses/RUSQLITE-LICENSE.txt`. The bundled SQLite `3.54.1`
+  source is in the public domain (https://sqlite.org/copyright.html).
+
 ### unrar
 
 Component:
-- Archive extraction support compiled via the `unrar` crate.
+- UnRAR `7.01` archive extraction support compiled via `unrar_sys` `0.5.8`.
 
 Source:
 - https://github.com/muja/unrar.rs
-- https://crates.io/crates/unrar
+- https://crates.io/crates/unrar_sys
 
 License:
-- The Rust wrapper is MIT OR Apache-2.0.
+- The Rust bindings are MIT OR Apache-2.0.
 - The embedded UnRAR sources use the upstream UnRAR license.
 
 Notes:

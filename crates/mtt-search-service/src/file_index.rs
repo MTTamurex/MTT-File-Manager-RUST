@@ -812,35 +812,48 @@ impl VolumeIndex {
     }
 }
 
-/// (volume serial, NTFS security id) of a directory: names its security
-/// descriptor without opening the directory.
-pub type DirSecurity = (u32, u32);
+/// Copied under the same read lock as the result. The generation identifies
+/// the descriptor cache; the epoch invalidates decisions between batches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirSecurity {
+    pub generation: u64,
+    pub access_epoch: u64,
+    pub frn: u64,
+    pub id: Option<u32>,
+}
+
+impl VolumeIndex {
+    pub(crate) fn dir_security(&self, frn: u64) -> DirSecurity {
+        DirSecurity {
+            generation: self.scope_log_id(),
+            // A create can reuse both the path and the low 48 FRN bits
+            // without a SECURITY_CHANGE event. Both counters draw from
+            // next_acl_epoch(), so either change advances the cache key.
+            access_epoch: self.acl_epoch.max(self.scope_seq()),
+            frn,
+            id: self.dir_security_ids.get(&frn).copied(),
+        }
+    }
+}
 
 /// Security of the directory that holds a record with `parent_ref`, keyed
 /// like the parent of its resolved path (the root for top-level records).
-pub(crate) fn parent_security(
-    index: &VolumeIndex,
-    frn: u64,
-    parent_ref: u64,
-) -> Option<DirSecurity> {
+pub(crate) fn parent_security(index: &VolumeIndex, frn: u64, parent_ref: u64) -> DirSecurity {
     const ROOT_FRN: u64 = 5;
     let parent = if parent_ref == 0 || parent_ref == frn {
         ROOT_FRN
     } else {
         parent_ref
     };
-    index
-        .dir_security_ids
-        .get(&parent)
-        .map(|&id| (index.volume_serial, id))
+    index.dir_security(parent)
 }
 
 /// Search result item returned from a search query.
 #[derive(Clone, Debug)]
 pub struct SearchResult {
     pub frn: u64,
-    /// Security of the directory the path's parent names, when known.
-    pub parent_security: Option<DirSecurity>,
+    /// Identity and security of the directory the path's parent names.
+    pub parent_security: DirSecurity,
     /// Expose a matching error only after checking the candidate's visibility.
     pub match_error: Option<&'static str>,
     pub name: String,

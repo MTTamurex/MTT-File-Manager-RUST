@@ -7,37 +7,71 @@
 //! what this left. The index record is removed on a best-effort basis; once
 //! the data is gone, a later cleanup retries it.
 use super::entries;
+use crate::infrastructure::delete_engine::permanent::{pin_ancestors, FolderPins};
 use std::io;
 
+mod listing;
 mod tree;
 use std::os::windows::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
-use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT};
+use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
-/// `data` is an `X:\$Recycle.Bin\<account>\$R…` entry. A folder's files
-/// are removed several at a time, and a cancellation stops it between files.
+/// Shared by all the direct removal workers for one account directory.
+/// Keep the ancestor pins from dispatch through the last removal.
+pub(crate) struct PinnedBin(FolderPins);
+
+impl PinnedBin {
+    pub(crate) fn open(bin: &Path) -> io::Result<Self> {
+        let mut pins = FolderPins::new();
+        pin_ancestors(bin, &mut pins)?;
+        Ok(Self(pins))
+    }
+
+    pub(crate) fn remove_entry(
+        &self,
+        data: &Path,
+        cancelled: &(dyn Fn() -> bool + Sync),
+        child_removed: &AtomicBool,
+    ) -> io::Result<()> {
+        if cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let bin = data
+            .parent()
+            .and_then(|parent| self.0.get(parent))
+            .and_then(|pin| pin.as_ref().ok())
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let index = entries::index_file(data).ok_or(io::ErrorKind::InvalidInput)?;
+        let root = listing::Entry::open(
+            bin,
+            data.file_name().ok_or(io::ErrorKind::InvalidInput)?,
+            true,
+        )?;
+        // Reserve the corresponding record before starting. If it is absent or
+        // busy, never retry its name: another record could take its place.
+        let record = index
+            .file_name()
+            .and_then(|name| listing::Entry::open(bin, name, false).ok());
+        if root.plain_directory() {
+            tree::remove_tree(root, cancelled, child_removed)?;
+        } else {
+            root.remove()?;
+        }
+        if let Some(record) = record.filter(|entry| !entry.is_directory()) {
+            let _ = record.remove();
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn remove_entry(
     data: &Path,
     cancelled: &(dyn Fn() -> bool + Sync),
     child_removed: &AtomicBool,
 ) -> io::Result<()> {
-    let metadata = std::fs::symlink_metadata(data)?;
-    let is_link = metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0;
-    // The attribute, not `is_dir`: a junction is a folder that the standard
-    // library reports as a link rather than a directory.
-    let is_folder = metadata.file_attributes() & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
-    if is_folder && !is_link {
-        tree::remove_tree(data, cancelled, child_removed)?;
-    } else if is_folder {
-        tree::remove_folder(data)?;
-    } else {
-        std::fs::remove_file(data)?;
-    }
-    if let Some(index) = entries::index_file(data) {
-        let _ = std::fs::remove_file(index);
-    }
-    Ok(())
+    PinnedBin::open(data.parent().unwrap())?.remove_entry(data, cancelled, child_removed)
 }
 
 /// Whether a per-account bin directory and its `$Recycle.Bin` parent are

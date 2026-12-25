@@ -189,10 +189,12 @@ For items recycled by the optional **MTT file operation engine**, use **Restore*
 - **Clipboard feedback** — Distinct markers identify copied and cut items. Cut items also have faded icons. Choose the colors or turn off these effects in **Settings > Appearance**
 - **Drag and drop** — Drag items between folders to move them, hold `Ctrl` to copy, or hold `Alt` to create shortcuts. Drop onto address bar breadcrumbs, pinned folders, or folder tabs. You can also create shortcuts and separately named copies in the source folder, or drag files to Windows Explorer and other compatible apps
 - **Windows Shell context menu** — Right-click an empty area in a folder for **View**, **Sort by**, **Refresh**, **Properties**, and **New > Folder** alongside available Windows document types. Use **Open in CMD** or **Open in Terminal** to start a shell in that location. The Windows shield marks commands that request administrator privileges
-- **Restricted access** — Check the folder path and permissions warning before choosing **Grant full control**. Administrator approval gives your account permanent full control of the folder and any files and subfolders that inherit the permission. Other programs running under your account can use it too. The file manager itself stays unelevated
+- **Restricted access** — Check the resolved folder path and permissions warning before choosing **Grant full control**. MTT disables this action if it cannot verify the destination and checks the folder again after administrator approval. The grant gives your account permanent full control of the folder and any files and subfolders that inherit the permission. Other programs running under your account can use it too. The file manager itself stays unelevated
 - **Properties** — Inspect files, folders, drives, or multiple items. Depending on the selection, edit attributes, review permissions and digital signatures, or calculate and copy SHA-256, SHA-384, SHA-512, SHA-1, MD5, or CRC32 hashes. Signature checks run offline without checking certificate revocation. Choose **Windows properties…** for additional Shell tabs
 - **Folder listing export** — Save or copy a folder listing or selection as CSV, TSV, TXT, or HTML. Search grouped columns, arrange the export order, preview headers, and choose sorting. Optionally include subfolders, calculate folder sizes, or use a tree layout for recursive TXT exports
 - **Archives** — Compress selected files and folders to ZIP or 7Z from the context menu. MTT chooses an unused name, shows progress, and cleans up temporary output if creation fails. You can cancel compression at any time. To unpack a supported archive, choose **Extract All** from its Windows Shell menu
+  - When you copy selected items out of a ZIP, 7Z, RAR or TAR archive, MTT's built-in extractor matches their full paths inside the archive. It keeps completed files if extraction stops and preserves the Internet or Restricted Sites zone on destinations that support Windows alternate data streams
+  - Built-in extraction limits include 250,000 output files and 64 GiB per operation, with up to 16 GiB per file (1 GiB for RAR). Reading a solid archive can count toward the processing limits even when you select just one file. Windows handles **Extract All** separately
 - **Cloud Files** — Check sync badges for cloud-only, locally available, syncing, and pinned files. Use Windows actions such as **Always keep on this device** and **Free up space**. MTT reads Google Drive sync status through Windows Shell and follows Google Drive folder shortcuts
 - **ISO mounting** — Mount ISO files as virtual drives, detect images mounted before the app starts, and eject them from the sidebar
 
@@ -359,10 +361,10 @@ The main file manager does not need to run as administrator for normal file brow
 | **PDF** | pdfium (pdfium-render) | 0.8.37 | Native PDF rendering (requires pdfium.dll) |
 | **DOCX** | BetterOffice DOCX parse/layout/raster | 0.3.0 | Native OOXML pagination and read-only page rendering |
 | **XLSX** | BetterOffice XLSX model/parse/render/raster | 0.3.0 | Native workbook reading and read-only sheet rendering |
-| **Database** | SQLite (rusqlite) | 0.32 | Reliable persistence |
+| **Database** | SQLite (rusqlite) | 3.54.1 (0.41.1) | Reliable persistence |
 | **Images** | image crate | 0.25 | Image processing |
-| **Archives** | zip + sevenz-rust/sevenz-rust2 + tar + flate2/bzip2/xz2/zstd | 9 / 0.6/0.21.1 / 0.4 / 1 / 0.5 / 0.1 / 0.13 | Native archive browsing plus ZIP/7Z creation |
-| **RAR** | unrar | 0.5 | Native RAR handling via the upstream UnRAR source |
+| **Archives** | zip + sevenz-rust2 + tar + flate2/bzip2/xz2/zstd | 9.10.1 / 0.30.0 / 0.4 / 1 / 0.5 / 0.1 / 0.13 | Native extraction and ZIP/7Z creation |
+| **RAR** | unrar_sys | 0.5.8 | Streaming extraction with UnRAR 7.01 |
 | **Parallelism** | rayon | 1.10 | Parallel processing |
 | **IPC** | Named Pipes + bincode | 1.3 | App ↔ search service communication |
 | **Service** | windows-service | 0.7 | Background indexing and on-demand drive telemetry service |
@@ -381,7 +383,9 @@ MTT does not collect user or machine information for analytics, advertising, or 
 
 ### Internet access and updates
 
-MTT's built-in Internet requests are used exclusively to check for application updates and retrieve release notes from the official GitHub repository over HTTPS, without account credentials or uploads of files, search terms, diagnostics, or machine identifiers. Opening the release page launches the browser; downloading and running an installer are manual actions outside MTT.
+The update checker retrieves version information and release notes from the official GitHub repository over HTTPS, without account credentials or uploads of files, search terms, diagnostics, or machine identifiers. Opening the release page launches the browser; downloading and running an installer are manual actions outside MTT.
+
+When you start playback, the embedded and standalone players can follow references in media files, including linked MKV chapters and online playlist entries. A remote entry can connect to the server named in the playlist. Automatic libmpv thumbnail generation disables external references. SVG previews, viewing, and conversion skip external images.
 
 Update requests identify the application and its version in the User-Agent header. Like any Internet connection, they expose the connection's public IP address to the service provider; this is not an anonymous connection. GitHub handles these requests under its own [privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 
@@ -468,7 +472,7 @@ This repository also contains or redistributes third-party components that remai
 - `target\release\libmpv-2.dll`, whose redistribution terms depend on the exact binary build shipped.
 - `target\release\pdfium.dll`, which carries upstream PDFium licensing and notice obligations independent of the Rust bindings.
 - `mpv_ui/portable_config/fonts/Material-Design-Iconic-Font.ttf`, which has its own upstream asset license.
-- `unrar`, whose Rust wrapper is permissive but whose embedded UnRAR sources retain the upstream UnRAR license.
+- `unrar_sys`, which includes UnRAR sources under the upstream UnRAR license.
 - `pcre2-oxide`, used by the built-in search engine under BSD-3-Clause with the PCRE2 exception; its Unicode tables use Unicode License V3. Both license texts are in `third_party_licenses/`.
 - `crates/mtt-copy-engine/`, which includes BetterCopy-derived code under MIT; its license is preserved in the crate and in `third_party_licenses/BetterCopy-MIT.txt`.
 - BetterOffice's DOCX and XLSX engines, under Apache-2.0, and the shared Yrs

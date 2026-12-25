@@ -13,7 +13,12 @@ const ROOT_FRN: u64 = 5;
 fn result(frn: u64, name: &str, parent: &str) -> file_index::SearchResult {
     file_index::SearchResult {
         frn,
-        parent_security: None,
+        parent_security: DirSecurity {
+            generation: 1,
+            access_epoch: 1,
+            frn: ROOT_FRN,
+            id: None,
+        },
         match_error: None,
         name: name.to_owned(),
         full_path: format!(r"{parent}\{name}"),
@@ -215,7 +220,7 @@ fn the_parent_directory_check_receives_its_security_id() {
     assert!(index.insert_record(22, "top.txt", ROOT_FRN, false, false));
     index.dir_security_ids.insert(20, 7);
     let handle = handle_from(index);
-    let mut seen: Vec<(String, Option<DirSecurity>)> = Vec::new();
+    let mut seen: Vec<(String, DirSecurity)> = Vec::new();
     let mut collector = AuthorizedPageCollector::new(10);
 
     file_index::visit_search_batches(
@@ -246,10 +251,12 @@ fn the_parent_directory_check_receives_its_security_id() {
     assert_eq!(
         seen,
         [
-            (r"C:\Data".to_owned(), Some((0x1234, 7))),
-            (r"C:\".to_owned(), None),
+            (r"C:\Data".to_owned(), handle.read().dir_security(20)),
+            (r"C:\".to_owned(), handle.read().dir_security(ROOT_FRN)),
         ]
     );
+    assert_eq!(seen[0].1.id, Some(7));
+    assert_eq!(seen[1].1.id, None);
 }
 
 #[test]

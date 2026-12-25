@@ -2,29 +2,13 @@
 //! directory handle, with the client's current rights and no link traversal.
 
 use std::fs::File;
-use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::sync::OnceLock;
 
 use rayon::prelude::*;
-use windows::core::PWSTR;
-use windows::Wdk::Foundation::OBJECT_ATTRIBUTES;
-use windows::Wdk::Storage::FileSystem::{
-    FileIdFullDirectoryInformation, NtOpenFile, NtQueryDirectoryFile, FILE_DIRECTORY_FILE,
-    FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
-};
-use windows::Win32::Foundation::{
-    HANDLE, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, STATUS_NO_MORE_FILES, STATUS_SUCCESS,
-    UNICODE_STRING,
-};
-use windows::Win32::Storage::FileSystem::{
-    FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, SYNCHRONIZE,
-};
-use windows::Win32::System::IO::IO_STATUS_BLOCK;
 
-use crate::access_scope::{ClientToken, DirectoryIdentity};
+use crate::access_scope::{open_child, ClientToken, DirectoryIdentity};
 
-use super::listing::Listing;
+use super::super::directory_listing;
 
 #[derive(Clone, Copy)]
 pub(super) struct Directory {
@@ -91,89 +75,12 @@ pub(super) fn inspect_all(
 
 fn inspect(parent: &File, name: &str, identity: &DirectoryIdentity) -> Option<Directory> {
     let child = open_child(parent, name)?;
-    // Room for both dots and a first name of up to 255 UTF-16 code units.
-    #[repr(align(8))]
-    struct Page([u8; 800]);
-    let mut page = Page([0; 800]);
-    let mut listing = Listing::default();
-    // At most two pages of dots can precede an entry or end-of-directory.
-    for _ in 0..3 {
-        let mut io = IO_STATUS_BLOCK::default();
-        // SAFETY: open_child uses synchronous I/O. Both output buffers stay
-        // valid through the call; only the reported bytes are parsed.
-        let status = unsafe {
-            NtQueryDirectoryFile(
-                HANDLE(child.as_raw_handle()),
-                None,
-                None,
-                None,
-                &mut io,
-                page.0.as_mut_ptr().cast(),
-                page.0.len() as u32,
-                FileIdFullDirectoryInformation,
-                false,
-                None,
-                false,
-            )
-        };
-        let empty = match status {
-            STATUS_NO_MORE_FILES => true,
-            STATUS_SUCCESS if listing.has_entry(page.0.get(..io.Information)?)? => false,
-            STATUS_SUCCESS => continue,
-            _ => return None,
-        };
-        return Some(Directory {
-            frn: listing.child_frn(identity.file_id)?,
-            serial: identity.serial,
-            empty,
-        });
-    }
-    None
-}
-
-fn open_child(parent: &File, name: &str) -> Option<File> {
-    // RootDirectory anchors the volume only for a single relative component.
-    if matches!(name, "" | "." | "..") || name.contains(['\\', '/', ':', '\0']) {
-        return None;
-    }
-    let mut wide = [0u16; 255];
-    let mut count = 0;
-    for unit in name.encode_utf16() {
-        *wide.get_mut(count)? = unit;
-        count += 1;
-    }
-    let bytes = (count * size_of::<u16>()) as u16;
-    let component = UNICODE_STRING {
-        Length: bytes,
-        MaximumLength: bytes,
-        Buffer: PWSTR(wide.as_mut_ptr()),
-    };
-    let attributes = OBJECT_ATTRIBUTES {
-        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
-        RootDirectory: HANDLE(parent.as_raw_handle()),
-        ObjectName: &component,
-        Attributes: OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
-        ..Default::default()
-    };
-    let mut handle = HANDLE::default();
-    let mut io = IO_STATUS_BLOCK::default();
-    // SAFETY: the parent, counted name and output buffers live through the
-    // synchronous open. No object is created and no reparse target is followed.
-    let status = unsafe {
-        NtOpenFile(
-            &mut handle,
-            (FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE).0,
-            &attributes,
-            &mut io,
-            (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0,
-            (FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT).0,
-        )
-    };
-    if status != STATUS_SUCCESS {
-        return None;
-    }
-    // SAFETY: a successful NtOpenFile transfers ownership of one file handle.
-    Some(unsafe { File::from_raw_handle(handle.0) })
+    let (frn, empty) = directory_listing::child(&child, identity.file_id)?;
+    Some(Directory {
+        frn,
+        serial: identity.serial,
+        empty,
+    })
 }
 
 #[cfg(test)]
@@ -181,7 +88,9 @@ mod tests {
     use super::*;
     use std::os::windows::fs::OpenOptionsExt;
     use std::path::Path;
-    use windows::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+    };
 
     fn open(path: &Path) -> File {
         File::options()

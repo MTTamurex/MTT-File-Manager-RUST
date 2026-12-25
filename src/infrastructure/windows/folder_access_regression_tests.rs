@@ -27,17 +27,8 @@ impl Drop for RestoreAcl {
     }
 }
 
-#[test]
-fn successful_acl_write_does_not_hide_an_effective_access_denial() {
-    let directory = tempfile::tempdir().unwrap();
-    assert_eq!(verify_access(directory.path()), Ok(()));
-    let name: Vec<u16> = directory
-        .path()
-        .as_os_str()
-        .encode_wide()
-        .chain(Some(0))
-        .collect();
-    let sid_text = current_user_sid().unwrap();
+fn deny_listing(path: &Path, sid_text: &str) -> RestoreAcl {
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     let sid_wide: Vec<u16> = sid_text.encode_utf16().chain(Some(0)).collect();
     unsafe {
         let mut acl = std::ptr::null_mut();
@@ -95,12 +86,42 @@ fn successful_acl_write_does_not_hide_an_effective_access_denial() {
             0
         );
 
-        assert_eq!(verify_access(directory.path()), Err(AccessError::Failed(5)));
-        grant_access(directory.path(), &sid_text).unwrap();
-        assert_eq!(verify_access(directory.path()), Err(AccessError::Failed(5)));
-        drop(restore);
+        restore
     }
+}
+
+#[test]
+fn successful_acl_write_does_not_hide_an_effective_access_denial() {
+    let directory = tempfile::tempdir().unwrap();
     assert_eq!(verify_access(directory.path()), Ok(()));
+    let sid_text = current_user_sid().unwrap();
+    let restore = deny_listing(directory.path(), &sid_text);
+    assert_eq!(verify_access(directory.path()), Err(AccessError::Failed(5)));
+    grant_access(directory.path(), &sid_text).unwrap();
+    assert_eq!(verify_access(directory.path()), Err(AccessError::Failed(5)));
+    drop(restore);
+    assert_eq!(verify_access(directory.path()), Ok(()));
+}
+
+#[test]
+fn a_writable_destination_can_be_pinned_without_directory_listing() -> std::io::Result<()> {
+    use crate::infrastructure::windows::relative_file::Directory;
+    use std::io::Write;
+
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("destination");
+    std::fs::create_dir(&path)?;
+    let restore = deny_listing(&path, &current_user_sid().unwrap());
+    assert_eq!(verify_access(&path), Err(AccessError::Failed(5)));
+    let root = Directory::open_root(&path)?;
+    assert!(std::fs::rename(&path, temp.path().join("moved")).is_err());
+    let output = root.create("file.txt".as_ref())?;
+    output.file().write_all(b"data")?;
+    output.complete();
+    drop(root);
+    drop(restore);
+    assert_eq!(std::fs::read(path.join("file.txt"))?, b"data");
+    Ok(())
 }
 
 #[test]
@@ -109,9 +130,10 @@ fn helper_reports_native_errors_for_missing_directories_and_files() {
     let file = directory.path().join("file.txt");
     std::fs::write(&file, b"sample").unwrap();
     let sid = current_user_sid().unwrap();
+    let target = GrantTarget::identify(directory.path()).unwrap();
     assert_eq!(grant_access(&file, &sid), Err(267));
     assert_eq!(
-        acl::grant_access_detailed(&file, &sid).map_err(diagnostics::decode),
+        acl::grant_access_detailed(&file, &sid, &target).map_err(diagnostics::decode),
         Err(("inspect_directory", 267))
     );
     assert_eq!(
@@ -119,9 +141,56 @@ fn helper_reports_native_errors_for_missing_directories_and_files() {
         Err(2)
     );
     assert_eq!(
-        acl::grant_access_detailed(&directory.path().join("missing"), &sid)
+        acl::grant_access_detailed(&directory.path().join("missing"), &sid, &target)
             .map_err(diagnostics::decode),
         Err(("open_directory", 2))
+    );
+}
+
+#[test]
+fn resolved_directory_is_shown_and_a_changed_junction_never_receives_a_grant() {
+    use crate::infrastructure::windows::relative_file::test_junction;
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first");
+    let other = dir.path().join("other");
+    let link = dir.path().join("alias");
+    for path in [&first, &other] {
+        std::fs::create_dir(path).unwrap();
+    }
+    test_junction(&link, &first).unwrap();
+    let confirmed = GrantTarget::identify(&link).unwrap();
+    assert_eq!(confirmed, GrantTarget::identify(&first).unwrap());
+    assert!(confirmed.display_path().ends_with(r"\first"));
+    let sid = current_user_sid().unwrap();
+    acl::grant_access_detailed(&link, &sid, &confirmed).unwrap();
+    std::fs::rename(&link, dir.path().join("previous")).unwrap();
+    test_junction(&link, &other).unwrap();
+    assert_eq!(
+        privileges::grant_access(&link, &sid, &confirmed).map_err(diagnostics::decode),
+        Err(("inspect_directory", 5))
+    );
+    // The GUI must not even request elevation for a stale confirmation.
+    assert_eq!(
+        request_access(&link, &confirmed, None),
+        Err(AccessError::Failed(5))
+    );
+}
+
+#[test]
+fn same_name_with_a_different_directory_id_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("folder");
+    std::fs::create_dir(&path).unwrap();
+    let confirmed = GrantTarget::identify(&path).unwrap();
+    std::fs::rename(&path, dir.path().join("previous")).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let current = GrantTarget::identify(&path).unwrap();
+    assert_eq!(current.resolved, confirmed.resolved);
+    assert_ne!(current.identity, confirmed.identity);
+    assert_eq!(
+        acl::grant_access_detailed(&path, &current_user_sid().unwrap(), &confirmed)
+            .map_err(diagnostics::decode),
+        Err(("inspect_directory", 5))
     );
 }
 

@@ -3,7 +3,7 @@
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{LocalFree, ERROR_CANCELLED, HLOCAL, HWND, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{ERROR_CANCELLED, HWND, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
 use windows::Win32::UI::Shell::{
     ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS,
@@ -11,14 +11,17 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
+use super::ipc_identity::{self as auth, os_error_code, LocalAllocation};
 use super::owned_handle::OwnedHandle;
 
 mod acl;
-mod auth;
 mod diagnostics;
 mod pipe;
 mod privileges;
 mod protocol;
+mod target;
+
+pub(crate) use target::GrantTarget;
 
 #[cfg(test)]
 use acl::grant_access;
@@ -31,31 +34,12 @@ pub enum AccessError {
     Failed(u32),
 }
 
-fn os_error_code(error: windows::core::Error) -> u32 {
-    let code = error.code().0 as u32;
-    if code & 0xffff_0000 == 0x8007_0000 {
-        code & 0xffff
-    } else {
-        code
-    }
-}
-
 fn verify_access(path: &Path) -> Result<(), AccessError> {
     // Run in the original, non-elevated process. An allow ACE cannot override
     // explicit denies, and a successful ACL write alone does not prove access.
     std::fs::read_dir(path)
         .map(|_| ())
         .map_err(|error| AccessError::Failed(error.raw_os_error().unwrap_or(1) as u32))
-}
-
-struct LocalAllocation(*mut std::ffi::c_void);
-
-impl Drop for LocalAllocation {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = LocalFree(Some(HLOCAL(self.0)));
-        }
-    }
 }
 
 #[cfg(test)]
@@ -93,15 +77,25 @@ fn quoted_argument(value: &std::ffi::OsStr) -> Vec<u16> {
 }
 
 /// Blocking: call only from a worker. Cancellation never changes permissions.
-pub fn request_access(path: &Path, owner_window: Option<isize>) -> Result<(), AccessError> {
+pub(crate) fn request_access(
+    path: &Path,
+    confirmed: &GrantTarget,
+    owner_window: Option<isize>,
+) -> Result<(), AccessError> {
     use diagnostics::{event, failure};
     let _com = super::com_scope::ComScope::sta();
-    let payload = protocol::encode_path(path).map_err(|code| failure("encode_path", code))?;
+    if GrantTarget::identify(path).as_ref() != Ok(confirmed) {
+        return Err(failure("verify_target", 5));
+    }
+    let payload =
+        protocol::encode_grant(path, confirmed).map_err(|code| failure("encode_path", code))?;
     let request = protocol::HelperRequest::new().map_err(|code| failure("create_request", code))?;
     let exe = std::env::current_exe().map_err(|_| failure("current_executable", 1))?;
     let exe: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
     let verb: Vec<u16> = "runas".encode_utf16().chain(Some(0)).collect();
-    let mut parameters: Vec<u16> = format!("{HELPER_FLAG} --ipc-v1 ").encode_utf16().collect();
+    let mut parameters: Vec<u16> = format!("{HELPER_FLAG} {} ", protocol::VERSION)
+        .encode_utf16()
+        .collect();
     parameters.extend(quoted_argument(std::ffi::OsStr::new(&request.pipe_name)));
     parameters.extend(format!(" {}\0", request.requester_pid).encode_utf16());
     let mut info = SHELLEXECUTEINFOW {
@@ -161,6 +155,9 @@ pub fn request_access(path: &Path, owner_window: Option<isize>) -> Result<(), Ac
         })?;
         if code == 0 {
             event("verify_access");
+            if GrantTarget::identify(path).as_ref() != Ok(confirmed) {
+                return Err(failure("verify_target", 5));
+            }
             verify_access(path).map_err(|error| match error {
                 AccessError::Failed(code) => failure("verify_access", code),
                 other => other,
@@ -191,12 +188,12 @@ pub fn run_helper(args: impl IntoIterator<Item = std::ffi::OsString>) -> i32 {
             .map_err(|code| Stage::VerifyClient.encode(code))?;
         let payload = pipe::receive_path(server.as_raw(), deadline, requester.process())
             .map_err(|code| Stage::ReceivePath.encode(code))?;
-        let path =
-            protocol::decode_path(&payload).map_err(|code| Stage::DecodePath.encode(code))?;
+        let (path, confirmed) =
+            protocol::decode_grant(&payload).map_err(|code| Stage::DecodePath.encode(code))?;
         let sid = requester
             .client_sid(server.as_raw())
             .map_err(|code| Stage::ClientIdentity.encode(code))?;
-        privileges::grant_access(&path, &sid)
+        privileges::grant_access(&path, &sid, &confirmed)
     })();
     result.err().unwrap_or(0) as i32
 }

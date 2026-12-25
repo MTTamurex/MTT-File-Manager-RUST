@@ -44,13 +44,17 @@ impl<'a> FolderSizeScope<'a> {
         self.single(frn, DirectoryUse::Single)
     }
 
+    pub(super) fn check_empty(&self, frn: u64) -> Result<(), &'static str> {
+        self.single(frn, DirectoryUse::Empty).map(|_| ())
+    }
+
     pub(super) fn excluded_for_live_frn(
         &self,
         live: LiveDirectory,
     ) -> Result<Option<RestrictedDirs>, &'static str> {
         if live.listing == Listing::Empty {
             // Only the root needs authorization when no totals will be read.
-            return self.excluded_for(live.frn);
+            return self.single(live.frn, DirectoryUse::Empty);
         }
         self.single(live.frn, DirectoryUse::UnresolvedPath)
     }

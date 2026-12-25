@@ -23,7 +23,7 @@ use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use volume::{Volume, VolumeContext};
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
@@ -83,7 +83,7 @@ impl DirectRecycler {
             return Direct::UseShell;
         };
         let source = verbatim(&original_path);
-        let Ok(metadata) = std::fs::symlink_metadata(&source) else {
+        let Ok((item, metadata)) = commit::open_source(&source) else {
             return Direct::UseShell;
         };
         let is_dir = metadata.is_dir();
@@ -113,15 +113,17 @@ impl DirectRecycler {
         if is_cancelled() {
             return Direct::Cancelled;
         }
-        let Some(bin_dir) = self.reserve(&root, user_sid, size) else {
+        let Some(bin) = self.reserve(&root, user_sid, size) else {
             return Direct::UseShell;
         };
         let record = index_record::encode(&original, size, index_record::FileTime::now());
-        match commit::commit(&source, &verbatim(&bin_dir), &record, is_cancelled) {
+        let result = commit::commit(&source, &item, &bin.directory, &record, is_cancelled);
+        drop(item);
+        match result {
             commit::Commit::Recycled => {
                 self.finish(&root, size, true);
                 notify::item_removed(&original_path, is_dir);
-                lock(&self.changed_bins).insert(bin_dir);
+                lock(&self.changed_bins).insert(bin.path.clone());
                 Direct::Recycled
             }
             commit::Commit::Cancelled => {
@@ -130,6 +132,9 @@ impl DirectRecycler {
             }
             commit::Commit::Failed => {
                 self.finish(&root, size, false);
+                if let Some(volume) = lock(&self.volumes).get_mut(&root) {
+                    volume.invalidate();
+                }
                 Direct::UseShell
             }
         }
@@ -178,7 +183,7 @@ impl DirectRecycler {
         }
     }
 
-    fn reserve(&self, root: &str, user_sid: &str, size: u64) -> Option<PathBuf> {
+    fn reserve(&self, root: &str, user_sid: &str, size: u64) -> Option<Arc<volume::Destination>> {
         lock(&self.volumes)
             .entry(root.to_string())
             .or_insert_with(Volume::new)

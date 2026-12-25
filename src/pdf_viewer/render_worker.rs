@@ -1135,10 +1135,13 @@ fn union_bounds(bounds_slice: &[Option<PdfTextBounds>]) -> Option<PdfTextBounds>
 }
 
 #[cfg(test)]
+mod runtime_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    fn request(page_idx: u32, generation: u64, priority: u32) -> RenderRequest {
+    pub(super) fn request(page_idx: u32, generation: u64, priority: u32) -> RenderRequest {
         RenderRequest {
             page_idx,
             width: 100,

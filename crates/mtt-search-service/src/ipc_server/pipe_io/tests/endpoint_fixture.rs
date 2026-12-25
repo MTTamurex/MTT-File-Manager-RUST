@@ -36,8 +36,8 @@ use super::fixture::{unique_name, Connection};
 use super::lifecycle_worker::LifecycleWorker;
 use super::restricted_token::{assert_no_thread_token, without_admin_rights};
 
-// Only the cache-residency test needs to prevent unrelated synthetic indices
-// from evicting its two scopes between requests. Other fixtures run in parallel.
+// Cache-residency and retry tests must prevent unrelated synthetic indices
+// from evicting scopes between requests. Other fixtures run in parallel.
 pub(super) static SCOPE_CACHE: parking_lot::RwLock<()> = parking_lot::RwLock::new(());
 
 pub(super) struct EndpointFixture {
@@ -73,7 +73,7 @@ impl EndpointFixture {
         );
         let drive_letter = root_path.chars().next().unwrap().to_ascii_uppercase();
         let mut index = VolumeIndex::empty(drive_letter);
-        index.volume_id = "synthetic-endpoint-volume".into();
+        index.volume_id = crate::access_scope::IndexedVolume::test_root(root_path);
         index.state = IndexState::Ready;
         index.sizes_loaded = true;
 
@@ -262,21 +262,7 @@ impl EndpointFixture {
         let mut connection = if restricted_contexts {
             super::unavailable_client::connection()
         } else {
-            let name = unique_name();
-            assert_ne!(name, mtt_search_protocol::PIPE_NAME);
-            let raw = create_pipe_named(&name, true).unwrap();
-            let server = unsafe { OwnedHandle::from_raw_handle(raw.0) };
-            let client = without_admin_rights(|| {
-                OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .access_mode(mtt_search_protocol::PIPE_CLIENT_ACCESS)
-                    // Static client context, impersonation allowed as in the app.
-                    .custom_flags(0x00100000 | 0x00020000)
-                    .open(&name)
-                    .expect("open unique endpoint test pipe")
-            });
-            Connection::from_parts(server, client)
+            client_connection()
         };
         let write_request = || {
             connection
@@ -352,6 +338,24 @@ impl EndpointFixture {
         );
         (connection, task)
     }
+}
+
+pub(super) fn client_connection() -> Connection {
+    let name = unique_name();
+    assert_ne!(name, mtt_search_protocol::PIPE_NAME);
+    let raw = create_pipe_named(&name, true).unwrap();
+    let server = unsafe { OwnedHandle::from_raw_handle(raw.0) };
+    let client = without_admin_rights(|| {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .access_mode(mtt_search_protocol::PIPE_CLIENT_ACCESS)
+            // Static client context, impersonation allowed as in the app.
+            .custom_flags(0x00100000 | 0x00020000)
+            .open(&name)
+            .expect("open unique endpoint test pipe")
+    });
+    Connection::from_parts(server, client)
 }
 
 pub(super) fn receive(connection: &mut Connection) -> SearchResponse {

@@ -1,6 +1,7 @@
 mod client_access;
 mod connection_lifecycle;
 mod connection_rejection;
+mod directory_listing;
 mod folder_size_batch;
 mod folder_size_repair;
 mod folder_size_scope;

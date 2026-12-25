@@ -5,6 +5,7 @@
 //! success, so a cancelled or failed job never leaves a truncated archive
 //! that looks valid.
 
+mod output;
 mod seven_zip;
 mod zip_archive;
 
@@ -124,9 +125,8 @@ pub(crate) fn clear_progress(progress: &SharedCompressionProgress) {
 /// Both writers read inline through this wrapper (single-threaded encoder, or
 /// the multithreaded encoder's feeder), so bytes read track compression work.
 ///
-/// NOTE: multithreaded 7z jobs can read ahead of the encoder (the crate's
-/// work queue is unbounded), so on the MT path the byte count may reach the
-/// total before the final chunks finish encoding.
+/// Multithreaded 7z jobs can read ahead into the encoder's work queue, so
+/// the byte count may reach the total before the final chunks finish encoding.
 pub(crate) struct ProgressReader<R> {
     inner: R,
     progress: SharedCompressionProgress,
@@ -242,17 +242,14 @@ fn collect_entries(
     Ok(entries)
 }
 
-/// Creates an archive at `dest` containing `sources`.
-///
-/// The archive is built at `dest.part` and renamed into place on success;
-/// on failure or cancellation the partial file is removed.
+/// Returns the actual published path, including any collision suffix.
 pub fn create_archive(
     sources: &[PathBuf],
     dest: &Path,
     format: CompressionFormat,
     progress: &SharedCompressionProgress,
     cancel: &CompressionCancelFlag,
-) -> io::Result<()> {
+) -> io::Result<PathBuf> {
     let archive_name = dest
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
@@ -266,46 +263,23 @@ pub fn create_archive(
         .sum();
     update_progress(progress, &archive_name, "", 0, total, 0, total_bytes);
 
-    let partial = part_path(dest);
-    let result = match format {
-        CompressionFormat::Zip => zip_archive::write_archive(
-            &entries,
-            &partial,
-            &archive_name,
-            total,
-            total_bytes,
-            progress,
-            cancel,
-        ),
-        CompressionFormat::SevenZip => seven_zip::write_archive(
-            &entries,
-            &partial,
-            &archive_name,
-            total,
-            total_bytes,
-            progress,
-            cancel,
-        ),
+    let writer = match format {
+        CompressionFormat::Zip => zip_archive::write_archive,
+        CompressionFormat::SevenZip => seven_zip::write_archive,
     };
-
-    match result {
-        Ok(()) => {
-            let rename_result = fs::rename(&partial, dest);
-            clear_progress(progress);
-            rename_result
-        }
-        Err(error) => {
-            let _ = fs::remove_file(&partial);
-            clear_progress(progress);
-            Err(error)
-        }
-    }
-}
-
-fn part_path(dest: &Path) -> PathBuf {
-    let mut name = dest.as_os_str().to_os_string();
-    name.push(".part");
-    PathBuf::from(name)
+    let result = output::publish(dest, cancel, |file| {
+        writer(
+            &entries,
+            file,
+            &archive_name,
+            total,
+            total_bytes,
+            progress,
+            cancel,
+        )
+    });
+    clear_progress(progress);
+    result
 }
 
 #[cfg(test)]
@@ -452,7 +426,7 @@ mod tests {
 
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
         assert!(!dest.exists());
-        assert!(!temp.path().join("out.zip.part").exists());
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
     }
 
     #[test]
@@ -506,7 +480,7 @@ mod tests {
 
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
         assert!(!dest.exists());
-        assert!(!temp.path().join("out.7z.part").exists());
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
     }
 
     #[test]
@@ -590,7 +564,14 @@ mod tests {
         assert!(!temp.path().join("out.7z.part").exists());
 
         let extracted_root = temp.path().join("extracted");
-        sevenz_rust::decompress_file(&dest, &extracted_root).expect("7z archive should decompress");
+        fs::create_dir(&extracted_root).unwrap();
+        crate::infrastructure::archive_extract::extract_files_from_archive(
+            &[dest.join("a.txt"), dest.join("sub")],
+            &extracted_root,
+            &crate::infrastructure::archive_extract::new_shared_progress(),
+            &new_cancel_flag(),
+        )
+        .expect("7z archive should decompress");
 
         assert_eq!(
             std::fs::read(extracted_root.join("a.txt")).unwrap(),
@@ -654,8 +635,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let source = temp.path().join("source.txt");
         std::fs::write(&source, b"content").unwrap();
-        let dest = temp.path().join("occupied.zip");
-        std::fs::create_dir(&dest).unwrap();
+        let dest = temp.path().join(format!("{}.zip", "x".repeat(256)));
         let progress = new_shared_progress();
 
         create_archive(
@@ -668,6 +648,7 @@ mod tests {
         .unwrap_err();
 
         assert!(progress.lock().unwrap().is_none());
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
     }
 
     #[test]

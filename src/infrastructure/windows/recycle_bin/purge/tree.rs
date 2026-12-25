@@ -2,104 +2,72 @@
 //! removing one file mostly waits on the disk, and measured on one volume,
 //! four threads removed 5,000 files of one folder about 3.7 times faster
 //! than one. Links (reparse points) are removed as links, never entered.
+use super::listing::{Child, Entry};
 use std::io;
-use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::MetadataExt;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
-use windows::core::PCWSTR;
-use windows::Win32::Storage::FileSystem::{
-    SetFileAttributesW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAGS_AND_ATTRIBUTES,
-};
 
 const WORKERS: usize = 4;
 /// Below this many files, one thread is as fast as several.
 const PARALLEL_MIN_FILES: usize = 64;
 
-/// Something removed as a whole: a file, or a link (to a file or folder).
-struct Leaf {
-    path: PathBuf,
-    is_dir: bool,
+struct Frame {
+    folder: Entry,
+    children: std::vec::IntoIter<Child>,
 }
 
-/// Every file and link first, then the folders from the deepest up. An
-/// error does not stop the other files; the first one is returned, and the
-/// folders holding what is left stay. A cancellation stops before the next
-/// file or folder.
+/// Hold a handle for each level of the current branch. A wide tree does not
+/// require a handle for every directory. Retain the root until the very end.
 pub(super) fn remove_tree(
-    folder: &Path,
+    root: Entry,
     cancelled: &(dyn Fn() -> bool + Sync),
     child_removed: &AtomicBool,
 ) -> io::Result<()> {
-    let (leaves, folders) = walk(folder, cancelled)?;
-    remove_leaves(&leaves, cancelled, child_removed)?;
-    // Breadth-first order starts with the selected root. Its removal is
-    // accounted separately, after the caller verifies it is gone.
-    for child in folders.iter().skip(1).rev() {
+    let mut first_error = None;
+    let mut next = Some(root);
+    let mut stack: Vec<Frame> = Vec::new();
+    loop {
         check(cancelled)?;
-        remove_folder(child)?;
-        child_removed.store(true, Ordering::Relaxed);
-    }
-    check(cancelled)?;
-    remove_folder(folder)
-}
-
-/// Removes an empty folder, or a link to one. `RemoveDirectoryW` refuses a
-/// folder marked read-only, which Shell removes all the same; the attribute
-/// is cleared and the removal tried once more.
-pub(super) fn remove_folder(path: &Path) -> io::Result<()> {
-    let error = match std::fs::remove_dir(path) {
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => error,
-        other => return other,
-    };
-    let attributes = std::fs::symlink_metadata(path)?.file_attributes();
-    if attributes & FILE_ATTRIBUTE_READONLY.0 == 0 {
-        return Err(error);
-    }
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    // SAFETY: `wide` is a NUL-terminated path that outlives the call.
-    unsafe {
-        SetFileAttributesW(
-            PCWSTR(wide.as_ptr()),
-            FILE_FLAGS_AND_ATTRIBUTES(attributes & !FILE_ATTRIBUTE_READONLY.0),
-        )
-    }?;
-    std::fs::remove_dir(path)
-}
-
-/// The leaves and the folders of the tree, folders breadth-first.
-fn walk(folder: &Path, cancelled: &dyn Fn() -> bool) -> io::Result<(Vec<Leaf>, Vec<PathBuf>)> {
-    let mut leaves = Vec::new();
-    let mut folders = vec![folder.to_path_buf()];
-    let mut next = 0;
-    while let Some(current) = folders.get(next).cloned() {
-        next += 1;
+        if let Some(folder) = next.take() {
+            let (leaves, children) = folder.list(cancelled)?;
+            if let Err(error) = remove_leaves(&folder, &leaves, cancelled, child_removed) {
+                first_error.get_or_insert(error);
+            }
+            stack.push(Frame {
+                folder,
+                children: children.into_iter(),
+            });
+        }
+        let Some(current) = stack.last_mut() else {
+            return first_error.map_or(Ok(()), Err);
+        };
+        if let Some(child) = current.children.next() {
+            match current.folder.child(&child) {
+                Ok(folder) => next = Some(folder),
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+            continue;
+        }
         check(cancelled)?;
-        for entry in std::fs::read_dir(&current)? {
-            let entry = entry?;
-            // Directory entry metadata describes the entry, not a link target.
-            let metadata = entry.metadata()?;
-            let is_link = metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0;
-            // The attribute, not `is_dir`: a junction is a folder that the
-            // standard library reports as a link rather than a directory.
-            let is_folder = metadata.file_attributes() & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
-            if is_folder && !is_link {
-                folders.push(entry.path());
+        let finished = stack.pop().unwrap();
+        if first_error.is_none() {
+            if let Err(error) = finished.folder.remove() {
+                first_error = Some(error);
+            } else if !stack.is_empty() {
+                // The selected root is counted separately by the caller.
+                child_removed.store(true, Ordering::Relaxed);
             } else {
-                leaves.push(Leaf {
-                    path: entry.path(),
-                    is_dir: is_folder,
-                });
+                return Ok(());
             }
         }
     }
-    Ok((leaves, folders))
 }
 
 fn remove_leaves(
-    leaves: &[Leaf],
+    folder: &Entry,
+    leaves: &[Child],
     cancelled: &(dyn Fn() -> bool + Sync),
     child_removed: &AtomicBool,
 ) -> io::Result<()> {
@@ -111,11 +79,7 @@ fn remove_leaves(
             if cancelled() {
                 break;
             }
-            let removed = if leaf.is_dir {
-                remove_folder(&leaf.path)
-            } else {
-                std::fs::remove_file(&leaf.path)
-            };
+            let removed = folder.child(leaf).and_then(Entry::remove);
             if let Err(error) = removed {
                 first_error
                     .lock()
@@ -157,6 +121,21 @@ fn check(cancelled: &dyn Fn() -> bool) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::infrastructure::windows::relative_file::Directory;
+    use std::path::Path;
+
+    fn open_folder(path: &Path) -> Entry {
+        let parent = Directory::open_root(path.parent().unwrap()).unwrap();
+        Entry::open(parent.file(), path.file_name().unwrap(), true).unwrap()
+    }
+
+    fn remove_tree(
+        path: &Path,
+        cancelled: &(dyn Fn() -> bool + Sync),
+        removed: &AtomicBool,
+    ) -> io::Result<()> {
+        super::remove_tree(open_folder(path), cancelled, removed)
+    }
 
     fn tree(files_per_folder: usize) -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
@@ -189,14 +168,7 @@ mod tests {
         std::fs::write(&kept, b"data").unwrap();
         let link = root.path().join("tree").join("a").join("link");
         // A junction needs no privilege, unlike a symbolic link.
-        let status = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(&link)
-            .arg(&target)
-            .output()
-            .unwrap()
-            .status;
-        assert!(status.success());
+        crate::infrastructure::windows::relative_file::test_junction(&link, &target).unwrap();
         remove_tree(&root.path().join("tree"), &|| false, &AtomicBool::default()).unwrap();
         assert!(!root.path().join("tree").exists());
         assert!(kept.exists());
@@ -221,8 +193,24 @@ mod tests {
         let folder = root.path().join("not-empty");
         std::fs::create_dir(&folder).unwrap();
         std::fs::write(folder.join("file.txt"), b"data").unwrap();
-        assert!(remove_folder(&folder).is_err());
+        assert!(open_folder(&folder).remove().is_err());
         assert!(!std::fs::metadata(&folder).unwrap().permissions().readonly());
+    }
+
+    #[test]
+    fn replacement_after_listing_is_refused_and_open_folders_are_pinned() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("tree");
+        let child = root.join("folder");
+        std::fs::create_dir_all(&child).unwrap();
+        let parent = open_folder(&root);
+        let (_, children) = parent.list(&|| false).unwrap();
+        assert!(std::fs::rename(&root, dir.path().join("moved")).is_err());
+        std::fs::rename(&child, root.join("moved")).unwrap();
+        std::fs::create_dir(&child).unwrap();
+        std::fs::write(child.join("keep.txt"), b"original").unwrap();
+        assert!(parent.child(&children[0]).is_err());
+        assert_eq!(std::fs::read(child.join("keep.txt")).unwrap(), b"original");
     }
 
     #[test]

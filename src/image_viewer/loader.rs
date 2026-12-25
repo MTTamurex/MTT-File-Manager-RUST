@@ -12,6 +12,10 @@ use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 
+mod svg;
+use svg::decode_svg_frame;
+pub(crate) use svg::decode_svg_preview;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecodePriority {
     Interactive,
@@ -361,7 +365,7 @@ pub fn decode_export_frame(path: &Path) -> io::Result<DecodedFrame> {
 #[cfg(not(target_os = "windows"))]
 pub fn decode_export_frame_from_memory(path: &Path, bytes: &[u8]) -> io::Result<DecodedFrame> {
     if is_svg_path(path) {
-        return decode_svg_bytes(bytes, None);
+        return svg::decode_svg_bytes(bytes, None);
     }
     decode_with_exif_orientation(bytes).map(frame_from_dynamic)
 }
@@ -511,124 +515,6 @@ fn is_svg_path(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn decode_svg_frame(
-    path: &Path,
-    max_side: Option<u32>,
-    priority: DecodePriority,
-) -> io::Result<DecodedFrame> {
-    let bytes = read_file_fast(path, priority)?;
-
-    // Reject SVGs with obviously abusive intrinsic dimensions early
-    // (before allocating the parse tree).
-    if bytes.as_slice().len() > 50 * 1024 * 1024 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "SVG file exceeds 50 MB size limit",
-        ));
-    }
-
-    let bytes_vec = bytes.as_slice().to_vec();
-
-    // Render in a worker thread with a timeout to prevent pathological SVGs
-    // from blocking the viewer indefinitely.
-    let (tx, rx) = std::sync::mpsc::channel();
-    let max_side_clone = max_side;
-    std::thread::Builder::new()
-        .name("svg-render".into())
-        .spawn(move || {
-            let result = decode_svg_bytes(&bytes_vec, max_side_clone);
-            let _ = tx.send(result);
-        })
-        .map_err(io::Error::other)?;
-
-    rx.recv_timeout(std::time::Duration::from_secs(10))
-        .map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::TimedOut,
-                "SVG rasterization timed out (10s limit)",
-            )
-        })?
-}
-
-/// Absolute upper bound for SVG rasterisation to prevent multi-gigabyte
-/// allocations from pathological viewBox values (e.g. viewBox="0 0 65535 65535").
-const SVG_MAX_RENDER_SIDE: u32 = 4096;
-
-fn decode_svg_bytes(bytes: &[u8], max_side: Option<u32>) -> io::Result<DecodedFrame> {
-    let options = usvg::Options::default();
-    decode_svg_with_options(bytes, max_side, &options)
-}
-
-fn decode_svg_with_options(
-    bytes: &[u8],
-    max_side: Option<u32>,
-    options: &usvg::Options<'_>,
-) -> io::Result<DecodedFrame> {
-    let tree = usvg::Tree::from_data(bytes, options)
-        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
-
-    let svg_size = tree.size();
-    let base_width = svg_size.width().max(1.0);
-    let base_height = svg_size.height().max(1.0);
-
-    // Apply user-requested limit, then additionally clamp to SVG_MAX_RENDER_SIDE
-    // to guard against SVGs with absurdly large intrinsic dimensions.
-    let effective_limit = match max_side.filter(|limit| *limit > 0) {
-        Some(limit) => limit.min(SVG_MAX_RENDER_SIDE),
-        None => SVG_MAX_RENDER_SIDE,
-    };
-    let scale = (effective_limit as f32 / base_width.max(base_height)).min(1.0);
-
-    let render_width = (base_width * scale).round().max(1.0) as u32;
-    let render_height = (base_height * scale).round().max(1.0) as u32;
-    let mut pixmap = tiny_skia::Pixmap::new(render_width, render_height)
-        .ok_or_else(|| io::Error::other("failed to allocate SVG render surface"))?;
-
-    pixmap.fill(tiny_skia::Color::TRANSPARENT);
-    let transform = tiny_skia::Transform::from_scale(
-        render_width as f32 / base_width,
-        render_height as f32 / base_height,
-    );
-
-    resvg::render(&tree, transform, &mut pixmap.as_mut());
-
-    Ok(DecodedFrame {
-        width: render_width,
-        height: render_height,
-        original_width: render_width,
-        original_height: render_height,
-        rgba: unpremultiply_rgba(pixmap.data()),
-    })
-}
-
-pub(crate) fn decode_svg_preview_bytes(
-    bytes: &[u8],
-    max_side: u32,
-    options: &usvg::Options<'_>,
-) -> io::Result<DecodedFrame> {
-    decode_svg_with_options(bytes, Some(max_side), options)
-}
-
-fn unpremultiply_rgba(pixels: &[u8]) -> Vec<u8> {
-    let mut rgba = Vec::with_capacity(pixels.len());
-
-    for chunk in pixels.as_chunks::<4>().0 {
-        let alpha = chunk[3];
-        if alpha == 0 {
-            rgba.extend_from_slice(&[0, 0, 0, 0]);
-            continue;
-        }
-
-        let alpha_u32 = alpha as u32;
-        rgba.push(((chunk[0] as u32 * 255) / alpha_u32).min(255) as u8);
-        rgba.push(((chunk[1] as u32 * 255) / alpha_u32).min(255) as u8);
-        rgba.push(((chunk[2] as u32 * 255) / alpha_u32).min(255) as u8);
-        rgba.push(alpha);
-    }
-
-    rgba
-}
-
 fn decode_dynamic(path: &Path, priority: DecodePriority) -> io::Result<DynamicImage> {
     // On Windows, WIC (Windows Imaging Component) is significantly faster
     // than the pure-Rust image crate for common formats (JPEG, PNG, BMP,
@@ -694,7 +580,7 @@ fn frame_from_dynamic(image: DynamicImage) -> DecodedFrame {
     }
 }
 
-fn read_file_fast(path: &Path, priority: DecodePriority) -> io::Result<Vec<u8>> {
+fn open_image_file(path: &Path, priority: DecodePriority) -> io::Result<File> {
     #[cfg(target_os = "windows")]
     {
         let open_result = match priority {
@@ -707,15 +593,14 @@ fn read_file_fast(path: &Path, priority: DecodePriority) -> io::Result<Vec<u8>> 
         };
 
         if let Ok(file) = open_result {
-            let meta = file.metadata()?;
-            let mut reader = BufReader::with_capacity(64 * 1024, file);
-            let mut out = Vec::with_capacity(meta.len() as usize);
-            std::io::Read::read_to_end(&mut reader, &mut out)?;
-            return Ok(out);
+            return Ok(file);
         }
     }
+    File::open(path)
+}
 
-    let file = File::open(path)?;
+fn read_file_fast(path: &Path, priority: DecodePriority) -> io::Result<Vec<u8>> {
+    let file = open_image_file(path, priority)?;
     let meta = file.metadata()?;
 
     let mut reader = BufReader::with_capacity(64 * 1024, file);
@@ -991,7 +876,7 @@ mod tests {
     fn decode_svg_preview_scales_with_aspect_ratio() {
         let svg = br#"<svg xmlns='http://www.w3.org/2000/svg' width='100' height='50' viewBox='0 0 100 50'><rect width='100' height='50' fill='#ff0000'/></svg>"#;
 
-        let frame = decode_svg_bytes(svg, Some(32)).expect("svg should decode");
+        let frame = svg::decode_svg_bytes(svg, Some(32)).expect("svg should decode");
 
         assert_eq!(frame.width, 32);
         assert_eq!(frame.height, 16);

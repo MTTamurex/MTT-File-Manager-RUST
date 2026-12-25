@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
+use crate::access_scope::{AccessSnapshot, IndexedVolume};
 use crate::file_index::{IndexState, VolumeIndex};
 
 /// A live probe runs without the index lock. During that window the journal
@@ -8,15 +9,19 @@ use crate::file_index::{IndexState, VolumeIndex};
 /// again but invalidating a cached access decision or an observed empty folder.
 pub(super) struct LookupStart {
     pub(super) serial: u32,
-    version: (u64, u64),
+    snapshot: AccessSnapshot,
     started: Instant,
 }
 
 impl LookupStart {
+    pub(super) fn volume(&self) -> &IndexedVolume {
+        &self.snapshot.volume
+    }
+
     pub(super) fn capture(index: &VolumeIndex) -> Self {
         Self {
             serial: index.volume_serial,
-            version: index.exclusion_version(),
+            snapshot: AccessSnapshot::capture(index),
             started: Instant::now(),
         }
     }
@@ -33,7 +38,7 @@ impl LookupStart {
         // Any directory edit on the volume finished during this lookup, which
         // is routine on a busy drive: retry just this lookup, since clients
         // pause the entire volume after `Index refresh pending`.
-        if index.exclusion_version() != self.version {
+        if !self.snapshot.current(index) {
             return Err("Live path validation failed");
         }
         Ok(())

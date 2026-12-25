@@ -117,6 +117,21 @@ mod tests {
     }
 
     #[test]
+    fn installer_support_and_publisher_links_use_the_release_repository() {
+        let setup = include_str!("../../../installer/setup.iss");
+        let website = RELEASE_PREFIX.strip_suffix("/releases/tag/").unwrap();
+        let defined = setup
+            .lines()
+            .find(|line| line.starts_with("#define MyAppURL "))
+            .and_then(|line| line.split('"').nth(1));
+        assert_eq!(defined, Some(website));
+        for key in ["AppPublisherURL", "AppSupportURL"] {
+            let value = format!("{key}={{#MyAppURL}}");
+            assert!(setup.lines().any(|line| line == value));
+        }
+    }
+
+    #[test]
     fn opens_the_official_release_page_without_requiring_download_assets() {
         let bytes = serde_json::to_vec(&fixture("v0.3.0")).unwrap();
         let release = parse(&bytes, "0.2.10").unwrap().unwrap();

@@ -1,14 +1,17 @@
 //! Per-volume facts needed before writing into the Recycle Bin directly.
 
 use super::{index_record, policy};
+use crate::infrastructure::windows::relative_file::Directory;
 use std::io::Read;
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::MetadataExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use windows::core::PCWSTR;
 use windows::Win32::Storage::FileSystem::{
     GetDriveTypeW, GetVolumeInformationW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW,
-    FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_TRAVERSE, READ_CONTROL,
 };
 use windows::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
 
@@ -17,10 +20,41 @@ const DRIVE_FIXED: u32 = 3;
 pub(super) const SAMPLED_INDEX_FILES: usize = 5;
 
 pub(super) struct VolumeContext {
-    pub(super) bin_dir: PathBuf,
+    destination: Arc<Destination>,
     max_bytes: u64,
     /// Bin occupancy reported by Shell at load plus items recycled since.
     used_bytes: u64,
+}
+
+/// The user directory and its parent stay pinned across worker reservations.
+/// A drive change cannot redirect an in-flight write to a different volume.
+pub(super) struct Destination {
+    pub(super) path: PathBuf,
+    pub(super) directory: Directory,
+    _parent: Directory,
+}
+
+impl Destination {
+    fn open(root: &Path, user_sid: &str) -> Option<Self> {
+        let drive = Directory::open_root(root).ok()?;
+        let parent = drive
+            .existing_child("$Recycle.Bin".as_ref(), FILE_TRAVERSE)
+            .ok()?;
+        let directory = parent
+            .existing_child(
+                user_sid.as_ref(),
+                READ_CONTROL | FILE_LIST_DIRECTORY | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY,
+            )
+            .ok()?;
+        if !super::owner::private_to(directory.file(), user_sid) {
+            return None;
+        }
+        Some(Self {
+            directory,
+            path: root.join("$Recycle.Bin").join(user_sid),
+            _parent: parent,
+        })
+    }
 }
 
 /// A volume's cached facts plus the space reserved by items being moved.
@@ -47,7 +81,7 @@ impl Volume {
         &mut self,
         size: u64,
         load: impl FnOnce() -> Option<VolumeContext>,
-    ) -> Option<PathBuf> {
+    ) -> Option<Arc<Destination>> {
         if self.stale {
             self.context = load();
             self.stale = false;
@@ -61,7 +95,7 @@ impl Volume {
             return None;
         }
         self.in_flight += size;
-        Some(context.bin_dir.clone())
+        Some(Arc::clone(&context.destination))
     }
 
     /// Ends a reservation. A recycled item stays counted until the next
@@ -76,6 +110,7 @@ impl Volume {
 
     pub(super) fn invalidate(&mut self) {
         self.stale = true;
+        self.context = None;
     }
 }
 
@@ -95,16 +130,9 @@ impl VolumeContext {
         }
         let max_bytes = policy::max_capacity_bytes(&volume_guid(&root_wide)?)?;
 
-        let bin_root = Path::new(root).join("$Recycle.Bin");
-        let bin_dir = bin_root.join(user_sid);
         // Shell creates the per-user directory with its own ACL; never create it here.
-        if !is_plain_directory(&bin_root)
-            || !is_plain_directory(&bin_dir)
-            || !super::owner::bin_belongs_to(&bin_dir, user_sid)
-        {
-            return None;
-        }
-        if !existing_records_are_known(&bin_dir) {
+        let destination = Destination::open(Path::new(root), user_sid)?;
+        if !existing_records_are_known(&destination.path) {
             return None;
         }
         let mut info = SHQUERYRBINFO {
@@ -113,16 +141,20 @@ impl VolumeContext {
         };
         unsafe { SHQueryRecycleBinW(root_ptr, &mut info) }.ok()?;
         Some(Self {
-            bin_dir,
+            destination: Arc::new(destination),
             max_bytes,
             used_bytes: u64::try_from(info.i64Size).ok()?,
         })
     }
 
     #[cfg(test)]
-    pub(super) fn with_capacity(max_bytes: u64, used_bytes: u64) -> Self {
+    pub(super) fn with_capacity(bin: &Path, max_bytes: u64, used_bytes: u64) -> Self {
         Self {
-            bin_dir: PathBuf::new(),
+            destination: Arc::new(Destination {
+                directory: Directory::open_root(bin).unwrap(),
+                path: bin.to_owned(),
+                _parent: Directory::open_root(bin.parent().unwrap()).unwrap(),
+            }),
             max_bytes,
             used_bytes,
         }
@@ -174,12 +206,6 @@ pub(super) fn braced_guid(volume_name: &str) -> Option<&str> {
     well_formed.then_some(guid)
 }
 
-fn is_plain_directory(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|metadata| {
-        metadata.is_dir() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
-    })
-}
-
 /// The first index files found must all be well-formed and of the format
 /// this module writes. A bin without index files has nothing to contradict
 /// it; an unreadable directory entry ends the check as a mismatch.
@@ -212,7 +238,16 @@ fn is_index_file_name(name: &std::ffi::OsStr) -> bool {
 }
 
 fn uses_written_format(index_file: &Path) -> bool {
-    let Ok(file) = std::fs::File::open(index_file) else {
+    let Ok(file) = std::fs::File::options()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(index_file)
+    else {
+        return false;
+    };
+    if !file.metadata().is_ok_and(|meta| {
+        meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
+    }) {
         return false;
     };
     let mut contents = Vec::new();
@@ -224,4 +259,34 @@ fn uses_written_format(index_file: &Path) -> bool {
 
 pub(super) fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(Some(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::infrastructure::delete_engine::recycle::direct::owner::tests::create_folder;
+    use crate::infrastructure::windows::relative_file::test_junction;
+
+    #[test]
+    fn reservations_pin_the_private_directory_and_its_parent_until_released() {
+        let temp = tempfile::tempdir().unwrap();
+        let sid = crate::infrastructure::windows::folder_access::process_user_sid().unwrap();
+        let root = temp.path();
+        let parent = root.join("$Recycle.Bin");
+        let account = parent.join(&sid);
+        assert!(Destination::open(root, &sid).is_none());
+        assert!(!parent.exists());
+        std::fs::create_dir(&parent).unwrap();
+        create_folder(&account, "");
+        let bin = Destination::open(root, &sid).unwrap();
+        assert!(std::fs::rename(&account, parent.join("moved")).is_err());
+        assert!(std::fs::rename(&parent, root.join("other")).is_err());
+        drop(bin);
+        std::fs::rename(&account, parent.join("moved")).unwrap();
+        create_folder(&account, "(A;;FW;;;WD)");
+        assert!(Destination::open(root, &sid).is_none());
+        std::fs::rename(&account, parent.join("permissive")).unwrap();
+        test_junction(&account, &parent.join("moved")).unwrap();
+        assert!(Destination::open(root, &sid).is_none());
+    }
 }

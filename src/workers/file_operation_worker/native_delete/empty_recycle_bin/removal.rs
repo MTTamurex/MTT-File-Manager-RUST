@@ -41,9 +41,10 @@ pub(super) fn remove(
         account.as_deref(),
         |index| snapshot.data_entry(index),
         |bin| {
-            *plain_bins
+            plain_bins
                 .entry(bin.to_path_buf())
-                .or_insert_with(|| purge::bin_is_plain(bin))
+                .or_insert_with(|| purge::PinnedBin::open(bin).ok())
+                .is_some()
         },
     );
     let cancelled = || tracking.operation.progress.is_cancelled();
@@ -63,8 +64,14 @@ pub(super) fn remove(
     let direct = named;
     let progress = tracking.operation.deletion.as_ref().unwrap();
     shell.extend(remove_directly(&direct, tracking, &cancelled, |data| {
-        purge::remove_entry(data, &cancelled, &progress.child_removed)
+        let bin = data
+            .parent()
+            .and_then(|parent| plain_bins.get(parent))
+            .and_then(Option::as_ref)
+            .ok_or(std::io::ErrorKind::InvalidInput)?;
+        bin.remove_entry(data, &cancelled, &progress.child_removed)
     }));
+    drop(plain_bins);
     if shell.is_empty() || cancelled() {
         return Ok(false);
     }

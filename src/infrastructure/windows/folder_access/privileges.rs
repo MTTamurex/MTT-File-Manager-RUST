@@ -14,16 +14,16 @@ use windows::Win32::System::Threading::{
 };
 
 use super::super::owned_handle::OwnedHandle;
-use super::{acl, diagnostics, os_error_code};
+use super::{acl, diagnostics, os_error_code, GrantTarget};
 
-pub(super) fn grant_access(path: &Path, sid: &str) -> Result<(), u32> {
-    match acl::grant_access_detailed(path, sid) {
+pub(super) fn grant_access(path: &Path, sid: &str, confirmed: &GrantTarget) -> Result<(), u32> {
+    match acl::grant_access_detailed(path, sid, confirmed) {
         Err(code) if diagnostics::decode(code) == ("open_directory", 5) => {
             // The first attempt did not open the directory or change its ACL.
             // This is only called by the authenticated, elevated helper.
             let _scope = BackupRestoreScope::enable()
                 .map_err(|code| diagnostics::HelperStage::BackupRestorePrivileges.encode(code))?;
-            acl::grant_access_detailed(path, sid)
+            acl::grant_access_detailed(path, sid, confirmed)
         }
         result => result,
     }

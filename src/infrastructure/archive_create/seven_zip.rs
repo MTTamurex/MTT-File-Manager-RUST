@@ -4,25 +4,18 @@
 //! - Multithreaded LZMA2 (4 MiB independent chunks, cores/2 workers capped
 //!   at 8) when the machine has >= 4 cores, the selection's average entry is
 //!   large enough for per-entry thread pools to pay off, and the total size
-//!   is within [`MT_MAX_TOTAL_BYTES`]. The crate's dispatch queue has no
-//!   backpressure, so while an MT job runs, worst-case RAM grows with the
-//!   selection and byte progress can reach the total before the last chunks
-//!   finish encoding (bounded by the queued data, drained in order).
+//!   is within [`MT_MAX_TOTAL_BYTES`]. Byte progress can reach the total
+//!   before the last chunks finish encoding.
 //! - Otherwise single-threaded: bounded RAM and byte progress identical to
 //!   real compression.
 //!
-//! Entries are written non-solid (one block per file, `push_archive_entry`),
+//! Entries are written non-solid (one block per nonempty file),
 //! keeping memory bounded per file and giving a cancellation point between
 //! entries. The encoder reads inline through `ProgressReader`, so byte-level
 //! progress and mid-file cancellation work without touching the crate.
-//!
-//! Pausing the feeder to throttle the MT encoder is NOT possible: completed
-//! chunks are only drained inside the crate's write path, so a stalled
-//! reader deadlocks the worker pool (verified against lzma-rust2 0.16.5).
 
 use std::fs::File;
-use std::io;
-use std::path::Path;
+use std::io::{self, BufRead, BufReader};
 
 use sevenz_rust2::encoder_options::Lzma2Options;
 
@@ -39,13 +32,19 @@ fn seven_zip_error(error: sevenz_rust2::Error) -> io::Error {
 /// levels 5+ (BT4/Normal mode) measured ~4x slower for only ~9% better ratio.
 const LZMA2_LEVEL: u32 = 3;
 
+/// Non-solid blocks have no history from previous files. Keep the level-3
+/// window for large entries and round smaller ones up to a representable
+/// LZMA2 window, including the 4 KiB minimum for empty or very small files.
+fn dictionary_bytes(size: u64) -> u32 {
+    size.clamp(4096, 4 << 20).next_power_of_two() as u32
+}
+
 /// Uncompressed size of each independent MT chunk. Smaller chunks improve
 /// parallelism at the cost of ratio; 4 MiB measured ratio-neutral here.
 const LZMA2_MT_CHUNK_BYTES: u64 = 4 << 20;
 
 /// Selections up to this total size are encoded multithreaded. Above it the
-/// job runs single-threaded: the crate's dispatch queue has no backpressure,
-/// so an MT job can buffer up to the whole selection in RAM.
+/// job runs single-threaded to limit memory consumption.
 const MT_MAX_TOTAL_BYTES: u64 = 1 << 30;
 
 #[cfg(test)]
@@ -97,17 +96,17 @@ fn lzma2_configuration(total_bytes: u64, file_count: usize) -> Lzma2Options {
 
 pub(super) fn write_archive(
     entries: &[PendingEntry],
-    dest: &Path,
+    file: &File,
     archive_name: &str,
     total: usize,
     total_bytes: u64,
     progress: &SharedCompressionProgress,
     cancel: &CompressionCancelFlag,
 ) -> io::Result<()> {
-    let mut writer = sevenz_rust2::ArchiveWriter::create(dest).map_err(seven_zip_error)?;
-    writer.set_content_methods(vec![sevenz_rust2::EncoderConfiguration::from(
-        lzma2_configuration(total_bytes, total),
-    )]);
+    let mut writer = sevenz_rust2::ArchiveWriter::new(file).map_err(seven_zip_error)?;
+    let mut options = lzma2_configuration(total_bytes, total);
+    options.set_cancellation(cancel.clone());
+    let mut current_dictionary = 0;
 
     let mut processed = 0usize;
     let mut bytes_done = 0u64;
@@ -134,15 +133,31 @@ pub(super) fn write_archive(
             bytes_done,
             total_bytes,
         );
-        let reader = ProgressReader::new(
+        let dictionary = dictionary_bytes(entry.size);
+        if dictionary != current_dictionary {
+            options.set_dictionary_size(dictionary);
+            writer.set_content_methods(vec![options.clone().into()]);
+            current_dictionary = dictionary;
+        }
+        // The encoder consumes 4 KiB at a time. Buffer the source below the
+        // progress reader so every encoder read still checks cancellation.
+        let mut source = BufReader::with_capacity(
+            dictionary.min(128 << 10) as usize,
             File::open(&entry.source)?,
-            processed,
-            bytes_done,
-            progress.clone(),
-            cancel.clone(),
         );
-
-        if let Err(error) = writer.push_archive_entry(archive_entry, Some(reader)) {
+        // Use the 7Z empty-file flag. A zero-length LZMA2 block can make
+        // Windows bsdtar lose the next file. Probe the open source without
+        // consuming bytes: the size collected during enumeration may be stale.
+        let reader = (!source.fill_buf()?.is_empty()).then(|| {
+            ProgressReader::new(
+                source,
+                processed,
+                bytes_done,
+                progress.clone(),
+                cancel.clone(),
+            )
+        });
+        if let Err(error) = writer.push_archive_entry(archive_entry, reader) {
             // The crate wraps reader errors; recover the cancellation kind so
             // the worker reports "cancelled" instead of "failed".
             if is_cancelled(cancel) {
@@ -171,9 +186,81 @@ pub(super) fn write_archive(
 
 #[cfg(test)]
 mod tests {
-    use super::{mt_threads_for, MT_MAX_TOTAL_BYTES, MT_MIN_AVG_ENTRY_BYTES};
+    use super::{dictionary_bytes, mt_threads_for, MT_MAX_TOTAL_BYTES, MT_MIN_AVG_ENTRY_BYTES};
 
     const MANY_MIB: u64 = 64 << 20;
+
+    #[test]
+    fn non_solid_dictionary_covers_the_entry_up_to_the_preset_window() {
+        for (size, expected) in [
+            (0, 4096),
+            (4096, 4096),
+            (4097, 8192),
+            (128 << 10, 128 << 10),
+            ((1 << 20) + 1, 2 << 20),
+            (u64::MAX, 4 << 20),
+        ] {
+            assert_eq!(dictionary_bytes(size), expected);
+        }
+    }
+
+    #[test]
+    fn mixed_sizes_keep_each_blocks_dictionary_and_contents() -> std::io::Result<()> {
+        use super::super::{
+            create_archive, new_cancel_flag, new_shared_progress, CompressionFormat,
+        };
+        use sevenz_rust2::{Archive, Password};
+        use std::fs;
+
+        let temp = tempfile::tempdir()?;
+        let folder = temp.path().join("folder");
+        fs::create_dir(&folder)?;
+        let mut sources = Vec::new();
+        for (i, size) in [0, 4097, 0, (128 << 10) + 1, 19, 0].into_iter().enumerate() {
+            let source = folder.join(format!("item{i}.bin"));
+            fs::write(&source, vec![i as u8; size])?;
+            sources.push(source);
+        }
+        let path = create_archive(
+            &sources,
+            &temp.path().join("archive.7z"),
+            CompressionFormat::SevenZip,
+            &new_shared_progress(),
+            &new_cancel_flag(),
+        )?;
+        let mut file = fs::File::open(&path)?;
+        let archive = Archive::read_with_memory_limit(&mut file, &Password::empty(), 4096)
+            .map_err(std::io::Error::other)?;
+        let windows: Vec<_> = archive
+            .blocks
+            .iter()
+            .map(|block| block.coders[0].properties()[0])
+            .collect();
+        assert_eq!(windows, [2, 12, 0]); // 8, 256 and 4 KiB
+        assert_eq!(archive.files.len(), sources.len());
+        for entry in &archive.files {
+            assert!(!entry.is_directory());
+            assert_eq!(entry.has_stream(), entry.size() != 0);
+        }
+        let paths: Vec<_> = sources
+            .iter()
+            .map(|item| path.join(item.file_name().unwrap()))
+            .collect();
+        crate::infrastructure::archive_extract::extract_files_from_archive(
+            &paths,
+            temp.path(),
+            &crate::infrastructure::archive_extract::new_shared_progress(),
+            &new_cancel_flag(),
+        )
+        .unwrap();
+        for item in sources {
+            assert_eq!(
+                fs::read(temp.path().join(item.file_name().unwrap()))?,
+                fs::read(item)?
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn mt_requires_at_least_four_cores() {

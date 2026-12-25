@@ -95,44 +95,114 @@ fn permission_denied_listing_is_reported_as_denied() {
 
 #[test]
 fn file_index_to_frn_strips_sequence_number() {
-    assert_eq!(
-        file_index_to_frn(0x1234_5678, 0x9ABC_DEF0),
-        0x0000_5678_9ABC_DEF0
-    );
+    let id = DirectoryIdentity {
+        file_id: 0x1234_5678_9ABC_DEF0,
+        serial: 1,
+    };
+    assert!(id.matches(0x0000_5678_9ABC_DEF0, 1));
+}
+
+fn test_volume(path: &str) -> IndexedVolume {
+    let mut index = crate::file_index::VolumeIndex::empty(path.chars().next().unwrap());
+    index.volume_id = IndexedVolume::test_root(path);
+    IndexedVolume::of(&index)
 }
 
 #[test]
 fn live_fallback_accepts_only_absolute_drive_paths() {
-    assert!(is_absolute_drive_path(r"C:\data"));
-    assert!(is_absolute_drive_path("d:/data"));
-    assert!(!is_absolute_drive_path("C:relative"));
-    assert!(!is_absolute_drive_path(r"\\server\share"));
-    assert!(!is_absolute_drive_path(""));
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().to_str().unwrap();
+    let volume = test_volume(path);
+    assert!(inspect(&volume, path).is_ok());
+    assert!(inspect(&volume, &path.replace('\\', "/")).is_ok());
+    for invalid in [
+        "C:relative",
+        r"\\server\share",
+        "",
+        r"C:\..\folder",
+        "C:\\folder\0file",
+    ] {
+        assert!(inspect(&volume, invalid).is_err());
+    }
 }
 
 #[test]
 fn live_listing_observes_current_contents() {
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!(
-        "mtt-folder-size-empty-{}-{unique}",
-        std::process::id()
-    ));
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().to_str().unwrap();
+    let volume = test_volume(path);
+    let first = inspect(&volume, path).unwrap();
+    assert_eq!(first.listing, Listing::Empty);
+    std::fs::write(temp.path().join("present.txt"), b"present").unwrap();
+    assert_eq!(
+        inspect(&volume, path).unwrap(),
+        LiveDirectory {
+            listing: Listing::NonEmpty,
+            ..first
+        }
+    );
+}
+
+#[test]
+fn listing_and_identity_stay_together_during_a_replacement() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("directory");
     std::fs::create_dir(&path).unwrap();
-
-    assert_eq!(
-        live_directory_listing(path.to_str().unwrap()),
-        Ok(Listing::Empty)
-    );
     std::fs::write(path.join("present.txt"), b"present").unwrap();
-    assert_eq!(
-        live_directory_listing(path.to_str().unwrap()),
-        Ok(Listing::NonEmpty)
-    );
+    let name = path.to_str().unwrap();
+    let volume = test_volume(name);
+    let opened = volume.open_path(name, FILE_LIST_DIRECTORY.0).unwrap();
+    let id = DirectoryIdentity::read(&opened).unwrap();
+    std::fs::rename(&path, temp.path().join("moved")).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(!directory_listing::is_empty(&opened).unwrap());
+    let replacement = inspect(&volume, name).unwrap();
+    assert_eq!(replacement.listing, Listing::Empty);
+    assert!(!id.matches(replacement.frn, replacement.serial));
+}
 
-    std::fs::remove_dir_all(path).unwrap();
+#[test]
+fn a_junction_reports_only_the_link_and_cannot_supply_a_redirected_subtree() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(temp.path().join("target").join("child")).unwrap();
+    let result = std::process::Command::new("cmd.exe")
+        .current_dir(temp.path())
+        .args(["/D", "/C", "mklink", "/J", "link", "target"])
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let link = temp.path().join("link");
+    let name = link.to_str().unwrap();
+    let volume = test_volume(name);
+    let target = inspect(&volume, temp.path().join("target").to_str().unwrap()).unwrap();
+    assert_eq!(target.listing, Listing::NonEmpty);
+    let junction = inspect(&volume, name).unwrap();
+    assert!(junction.is_reparse);
+    assert_ne!(junction.frn, target.frn);
+    assert_eq!(junction.listing, Listing::Empty);
+    let mut index = crate::file_index::VolumeIndex::empty(name.chars().next().unwrap());
+    index.volume_id = IndexedVolume::test_root(name);
+    index.volume_serial = junction.serial;
+    let walker = IndexedVolume::of(&index);
+    assert_eq!(walker.can_read(name, junction.frn), Some(false));
+    let redirected = link.join("child");
+    let redirected = redirected.to_str().unwrap();
+    assert!(inspect(&volume, redirected).is_err());
+    assert_eq!(walker.can_read(redirected, 123), None);
+
+    // Knowing the target's real file reference must not let an intermediate
+    // junction stand in for the original directory chain.
+    index.journal_id = 1;
+    let indexed = IndexedVolume::of(&index);
+    let real = temp.path().join("target").join("child");
+    let real = real.to_str().unwrap();
+    let frn = inspect(&indexed, real).unwrap().frn;
+    assert_eq!(indexed.can_read(real, frn), Some(true));
+    assert_eq!(indexed.can_read(redirected, frn), None);
+    assert_eq!(
+        indexed.open_path(redirected, 0).unwrap_err().raw_os_error(),
+        Some(windows::Win32::Foundation::ERROR_REPARSE_POINT_ENCOUNTERED.0 as i32)
+    );
 }
 
 #[test]

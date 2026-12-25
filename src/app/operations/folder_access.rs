@@ -41,6 +41,9 @@ impl ImageViewerApp {
         else {
             return;
         };
+        let Some(confirmed) = error.grant_target.clone() else {
+            return;
+        };
         let path = error.path.clone();
         let worker_path = path.clone();
         let owner_window = self.native_hwnd.map(|hwnd| hwnd.0 as isize);
@@ -50,7 +53,7 @@ impl ImageViewerApp {
         let worker = std::thread::Builder::new()
             .name("folder-access".into())
             .spawn(move || {
-                let result = folder_access::request_access(&worker_path, owner_window);
+                let result = folder_access::request_access(&worker_path, &confirmed, owner_window);
                 let _ = sender.send(result);
                 ctx.request_repaint();
             });

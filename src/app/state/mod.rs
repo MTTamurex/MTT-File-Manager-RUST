@@ -162,11 +162,16 @@ pub struct FolderLoadError {
     pub path: PathBuf,
     pub kind: FolderLoadErrorKind,
     pub message: Option<String>,
+    pub(crate) grant_target: Option<crate::infrastructure::windows::folder_access::GrantTarget>,
 }
 
 impl FolderLoadError {
     pub fn access_denied(path: PathBuf) -> Self {
         Self {
+            grant_target: crate::infrastructure::windows::folder_access::GrantTarget::identify(
+                &path,
+            )
+            .ok(),
             path,
             kind: FolderLoadErrorKind::AccessDenied,
             message: None,
@@ -178,6 +183,7 @@ impl FolderLoadError {
             path,
             kind: FolderLoadErrorKind::NotFound,
             message: None,
+            grant_target: None,
         }
     }
 
@@ -186,6 +192,7 @@ impl FolderLoadError {
             path,
             kind: FolderLoadErrorKind::LockedVolume,
             message: None,
+            grant_target: None,
         }
     }
 
@@ -194,6 +201,7 @@ impl FolderLoadError {
             path,
             kind: FolderLoadErrorKind::Other,
             message: Some(message.into()),
+            grant_target: None,
         }
     }
 }

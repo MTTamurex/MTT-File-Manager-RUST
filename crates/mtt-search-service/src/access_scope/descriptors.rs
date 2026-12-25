@@ -5,99 +5,89 @@
 //! directory with that id and for every client.
 
 use std::collections::HashMap;
-use std::ffi::OsStr;
-use std::os::windows::ffi::OsStrExt;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::fs::File;
+use std::os::windows::io::AsRawHandle;
+use std::sync::Arc;
 
-use windows::core::PCWSTR;
+use parking_lot::RwLock;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Security::{
-    AccessCheck, GetFileSecurityW, DACL_SECURITY_INFORMATION, GENERIC_MAPPING,
+    AccessCheck, GetKernelObjectSecurity, DACL_SECURITY_INFORMATION, GENERIC_MAPPING,
     GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PRIVILEGE_SET, PSECURITY_DESCRIPTOR,
 };
 use windows::Win32::Storage::FileSystem::{
     FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
-    FILE_LIST_DIRECTORY,
+    FILE_LIST_DIRECTORY, READ_CONTROL,
 };
 
-/// (volume serial, security id)
-type DescriptorKey = (u32, u32);
-/// `None`: the descriptor could not be read; check those directories live.
-type Descriptor = Option<Arc<[u8]>>;
+use super::IndexedVolume;
 
-fn cache() -> &'static Mutex<HashMap<DescriptorKey, Descriptor>> {
-    static CACHE: OnceLock<Mutex<HashMap<DescriptorKey, Descriptor>>> = OnceLock::new();
-    CACHE.get_or_init(Default::default)
+type Descriptors = HashMap<u32, Arc<[u8]>>;
+
+/// Owned by one generation of one index. An old reader may finish after a
+/// remount without publishing anything to the replacement's cache.
+#[derive(Clone, Default)]
+pub(crate) struct DescriptorCache(Arc<RwLock<Descriptors>>);
+
+impl DescriptorCache {
+    pub(super) fn is_cached(&self, id: u32) -> bool {
+        self.0.read().contains_key(&id)
+    }
+
+    /// Cache only a successful read of the expected directory and security id.
+    /// I/O runs as the service and never holds a cache or index lock.
+    pub(super) fn descriptor(
+        &self,
+        volume: &IndexedVolume,
+        id: u32,
+        frn: u64,
+        path: Option<&str>,
+        read_id: &impl Fn(u64) -> Option<u32>,
+    ) -> Option<Arc<[u8]>> {
+        if let Some(found) = self.0.read().get(&id) {
+            return Some(found.clone());
+        }
+        let file = volume.open(path?, Some(frn), READ_CONTROL.0).ok()?;
+        if read_id(frn)? != id {
+            return None;
+        }
+        let read = read_descriptor(&file)?;
+        if read_id(frn)? != id {
+            return None;
+        }
+        Some(self.0.write().entry(id).or_insert(read).clone())
+    }
+
+    /// A cache miss or failed access check requires a live directory open.
+    pub(crate) fn cached_read_access(&self, token: HANDLE, id: u32) -> Option<bool> {
+        let descriptor = self.0.read().get(&id)?.clone();
+        check(&descriptor, token, FILE_GENERIC_READ.0)
+    }
 }
 
-fn read_descriptor(path: &str) -> Descriptor {
-    let wide: Vec<u16> = OsStr::new(&format!(r"\\?\{path}"))
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
+fn read_descriptor(file: &File) -> Option<Arc<[u8]>> {
+    let handle = HANDLE(file.as_raw_handle());
     let info =
         (OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION).0;
     let mut needed = 0u32;
     unsafe {
-        let _ = GetFileSecurityW(PCWSTR(wide.as_ptr()), info, None, 0, &mut needed);
+        let _ = GetKernelObjectSecurity(handle, info, None, 0, &mut needed);
     }
     if needed == 0 {
         return None;
     }
     let mut buffer = vec![0u8; needed as usize];
-    let ok = unsafe {
-        GetFileSecurityW(
-            PCWSTR(wide.as_ptr()),
+    unsafe {
+        GetKernelObjectSecurity(
+            handle,
             info,
             Some(PSECURITY_DESCRIPTOR(buffer.as_mut_ptr().cast())),
             needed,
             &mut needed,
         )
-    };
-    ok.as_bool().then(|| Arc::from(buffer))
-}
-
-/// Whether the descriptor of security id `id` was already read (or found
-/// unreadable), so no directory path is needed to get it.
-pub(super) fn is_cached(volume_serial: u32, id: u32) -> bool {
-    cache()
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .contains_key(&(volume_serial, id))
-}
-
-/// Descriptor of security id `id`, read from `path` (a directory that has
-/// that id) on first use; `None` if it is not cached and no path is given.
-/// Must run as LocalSystem, not impersonating.
-pub(super) fn descriptor(volume_serial: u32, id: u32, path: Option<&str>) -> Descriptor {
-    let key = (volume_serial, id);
-    if let Some(found) = cache()
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .get(&key)
-    {
-        return found.clone();
     }
-    let read = read_descriptor(path?);
-    cache()
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .insert(key, read.clone());
-    read
-}
-
-/// Whether `token` may read a directory (what `CreateFileW(GENERIC_READ)`
-/// asks) judged by the cached descriptor of its security id, without opening
-/// it. `None` when the descriptor is not cached or unreadable, or the check
-/// failed: callers then open the directory as the client.
-pub(crate) fn cached_read_access(token: HANDLE, volume_serial: u32, id: u32) -> Option<bool> {
-    let descriptor = cache()
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .get(&(volume_serial, id))
-        .cloned()
-        .flatten()?;
-    check(&descriptor, token, FILE_GENERIC_READ.0)
+    .ok()?;
+    Some(Arc::from(buffer))
 }
 
 /// Whether `token` (an impersonation token) may list a directory protected

@@ -9,10 +9,10 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
 use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex};
 
-pub(super) fn mutex_name(backend: GraphicsBackend) -> String {
+fn mutex_name(endpoint: &ipc::Endpoint) -> String {
     format!(
         "Local\\MTTFileManager_ImageViewer_SingleInstance_{}",
-        backend.key()
+        endpoint.key()
     )
 }
 
@@ -21,8 +21,8 @@ pub(super) struct SingleInstanceGuard {
 }
 
 impl SingleInstanceGuard {
-    fn try_acquire(backend: GraphicsBackend) -> std::io::Result<Option<Self>> {
-        let wide: Vec<u16> = mutex_name(backend).encode_utf16().chain(Some(0)).collect();
+    fn try_acquire(endpoint: &ipc::Endpoint) -> std::io::Result<Option<Self>> {
+        let wide: Vec<u16> = mutex_name(endpoint).encode_utf16().chain(Some(0)).collect();
         unsafe {
             let handle =
                 CreateMutexW(None, true, PCWSTR(wide.as_ptr())).map_err(std::io::Error::other)?;
@@ -49,8 +49,9 @@ pub(super) fn start_or_forward(
     backend: GraphicsBackend,
     path: &Path,
 ) -> std::io::Result<Option<(SingleInstanceGuard, Receiver<PathBuf>)>> {
-    if let Some(guard) = SingleInstanceGuard::try_acquire(backend)? {
-        return Ok(Some((guard, ipc::start_open_request_server(backend))));
+    let endpoint = ipc::Endpoint::current(backend)?;
+    if let Some(guard) = SingleInstanceGuard::try_acquire(&endpoint)? {
+        return Ok(Some((guard, ipc::start_open_request_server(&endpoint))));
     }
     match ipc::send_open_request(path, backend).map_err(std::io::Error::other)? {
         true => Ok(None),
@@ -81,10 +82,11 @@ mod tests {
             GraphicsBackend::Glow,
         ];
         for (i, backend) in backends.iter().copied().enumerate() {
-            assert!(mutex_name(backend).ends_with(backend.key()));
+            let endpoint = ipc::Endpoint::current(backend).unwrap();
+            assert!(mutex_name(&endpoint).ends_with(backend.key()));
             for other in &backends[i + 1..] {
-                assert_ne!(mutex_name(backend), mutex_name(*other));
-                assert_ne!(ipc::pipe_name(backend), ipc::pipe_name(*other));
+                let other = ipc::Endpoint::current(*other).unwrap();
+                assert_ne!(mutex_name(&endpoint), mutex_name(&other));
             }
         }
     }

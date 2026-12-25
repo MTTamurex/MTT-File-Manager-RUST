@@ -32,7 +32,7 @@ impl AuthorizedPageCollector {
         &mut self,
         drive: char,
         batch: impl IntoIterator<Item = file_index::SearchResult>,
-        mut parent_authorized: impl FnMut(&str, Option<file_index::DirSecurity>) -> bool,
+        mut parent_authorized: impl FnMut(&str, file_index::DirSecurity) -> bool,
         mut path_authorized: impl FnMut(&str) -> bool,
         mut should_continue: impl FnMut(usize) -> Result<bool, String>,
     ) -> Result<bool, String> {

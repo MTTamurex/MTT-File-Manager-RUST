@@ -15,6 +15,7 @@ mod lifecycle_regression;
 mod lifecycle_worker;
 mod rejection_regression;
 mod restricted_token;
+mod scope_refresh;
 mod unavailable_client;
 mod unavailable_identity;
 

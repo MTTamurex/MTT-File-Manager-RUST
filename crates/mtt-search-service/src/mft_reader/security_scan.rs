@@ -15,20 +15,9 @@ const CHUNK_BYTES: usize = 16 * 1024 * 1024;
 /// (directory FRN, security id) of every directory whose id is readable.
 /// `on_progress(records_read, total_records)` is called every chunk.
 pub fn read_dir_security_ids_sequential(
-    drive_letter: char,
+    volume: HANDLE,
     mut on_progress: impl FnMut(u64, u64),
     should_stop: impl Fn() -> bool,
-) -> Result<Vec<(u64, u32)>, String> {
-    let volume = crate::usn_journal::open_volume(drive_letter)?;
-    let result = read_with(volume, &mut on_progress, &should_stop);
-    crate::usn_journal::close_volume(volume);
-    result
-}
-
-fn read_with(
-    volume: HANDLE,
-    on_progress: &mut impl FnMut(u64, u64),
-    should_stop: &impl Fn() -> bool,
 ) -> Result<Vec<(u64, u32)>, String> {
     let geo = query_mft_geometry(volume)?;
     let record_size = geo.bytes_per_file_record as usize;

@@ -13,6 +13,9 @@ fn main() {
     #[cfg(target_os = "windows")]
     stage_pdfium_runtime();
 
+    #[cfg(target_os = "windows")]
+    stage_mpv_ui();
+
     // Embed Windows icon resource
     #[cfg(target_os = "windows")]
     {
@@ -81,6 +84,32 @@ fn register_locale_rebuild_inputs() {
     let locales_dir = manifest_dir.join("locales");
     println!("cargo:rerun-if-changed={}", locales_dir.display());
     visit_locale_files(&locales_dir);
+}
+
+#[cfg(target_os = "windows")]
+fn stage_mpv_ui() {
+    use std::path::PathBuf;
+
+    // Give cargo run (including --release) the same layout as the installer.
+    // Neither player needs to search the working directory or the source tree.
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let profile = out.ancestors().nth(3).expect("Cargo profile directory");
+    let config = "mpv_ui/portable_config";
+    for asset in [
+        "mpv.conf",
+        "input.conf",
+        "scripts/autoload.lua",
+        "scripts/modernH.lua",
+        "scripts/vsr.lua",
+        "script-opts/osc.conf",
+        "fonts/Material-Design-Iconic-Font.ttf",
+    ] {
+        let source = PathBuf::from(config).join(asset);
+        println!("cargo:rerun-if-changed={}", source.display());
+        let destination = profile.join(&source);
+        std::fs::create_dir_all(destination.parent().unwrap()).expect("stage mpv UI directory");
+        std::fs::copy(source, destination).expect("stage mpv UI resource");
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -153,7 +182,7 @@ fn verify_pdfium_hash(path: &std::path::Path) {
     // Known good SHA-256 hash of the vendored pdfium.dll.
     // Update this value when upgrading the pdfium binary.
     const EXPECTED_SHA256: &str =
-        "7167AEE6BB3D2724EE62FD83BBEB8883EDC786A6E1999782857D4952536A0ED3";
+        "1E87882FD4E480FC1CED12D6FB5C1B39F0D920F00A228832422CC8BBC128CB8F";
 
     let data = std::fs::read(path).unwrap_or_else(|e| {
         panic!(

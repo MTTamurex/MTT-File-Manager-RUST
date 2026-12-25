@@ -89,17 +89,24 @@ try {
         if ($package.features.default -notcontains 'online-updates') { throw 'Standard build must enable online-updates.' }
         $helper = $package.targets | Where-Object name -eq 'mtt-updater'
         if ($helper) { throw 'The browser-update build must not define an updater binary.' }
-        foreach ($name in @('reqwest', 'semver', 'egui_commonmark')) {
+        foreach ($name in @('reqwest', 'semver')) {
             $dependency = $package.dependencies | Where-Object name -eq $name
             if (-not $dependency.optional) { throw "$name must be optional." }
+        }
+        # The text viewer and preview panel render local Markdown in both editions.
+        $markdown = $package.dependencies | Where-Object name -eq 'egui_commonmark'
+        if ($markdown.optional -or $markdown.uses_default_features -or
+            $markdown.features -contains 'load-images' -or $markdown.features -contains 'fetch') {
+            throw 'Both editions must keep Markdown rendering without external image or HTTP loaders.'
         }
         Write-Output 'Cargo feature and browser-only update configuration passed.'
 
         $tree = cargo tree -p mtt-file-manager --depth 1 --prefix none --edges normal --locked --no-default-features --features notify-watcher
         if ($LASTEXITCODE -ne 0) { throw 'No-update dependency resolution failed.' }
-        if ($tree -match '^(reqwest|semver|egui_commonmark) v') {
+        if ($tree -match '^(reqwest|semver) v') {
             throw 'No-update build still enables an update-only direct dependency.'
         }
+        if (-not ($tree -match '^egui_commonmark v')) { throw 'No-update build must retain Markdown rendering.' }
         if (-not ($tree -match '^notify v')) { throw 'No-update build must retain filesystem watching.' }
         Write-Output 'No-update dependency selection passed.'
     } finally {

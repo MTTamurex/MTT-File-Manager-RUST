@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
-use super::{descriptors, walk, ROOT_FRN};
+use super::{walk, IndexedVolume, ROOT_FRN};
 use crate::volume_indices::VolumeIndexHandle;
 
 /// Runs as LocalSystem, not impersonating. Stops early when `stop` is set.
@@ -16,27 +16,28 @@ pub(crate) fn prefetch(drive: char, handle: &VolumeIndexHandle, stop: impl Fn() 
         return;
     }
     // One directory per security id whose descriptor is not read yet.
-    let (to_read, volume_serial) = {
+    let (to_read, volume, cache) = {
         let vol = handle.read();
         let dirs = walk::collect_dirs(&vol, ROOT_FRN);
         let root_path = format!("{drive}:\\");
         let mut seen = HashSet::new();
-        let to_read: Vec<(u32, String)> = dirs
+        let to_read: Vec<_> = dirs
             .iter()
             .enumerate()
             .filter_map(|(i, dir)| {
                 let id = *vol.dir_security_ids.get(&dir.frn)?;
-                (seen.insert(id) && !descriptors::is_cached(vol.volume_serial, id))
-                    .then(|| (id, walk::path_of(&vol, &dirs, &root_path, i)))
+                (seen.insert(id) && !vol.descriptors().is_cached(id))
+                    .then(|| (id, dir.frn, walk::path_of(&vol, &dirs, &root_path, i)))
             })
             .collect();
-        (to_read, vol.volume_serial)
+        (to_read, IndexedVolume::of(&vol), vol.descriptors().clone())
     };
-    for (id, path) in &to_read {
+    let read_id = super::security_ids::verifier(&volume);
+    for (id, frn, path) in &to_read {
         if stop() {
             return;
         }
-        descriptors::descriptor(volume_serial, *id, Some(path));
+        cache.descriptor(&volume, *id, *frn, Some(path), &read_id);
     }
     eprintln!(
         "[SCOPE] {drive}:\\ prefetched security ids_read={ids_read} descriptors={} ms={}",

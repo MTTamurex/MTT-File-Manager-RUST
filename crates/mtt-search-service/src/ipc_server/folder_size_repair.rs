@@ -2,19 +2,18 @@
 //! Keep the volume lock only for selecting candidates and applying the result.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
-use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::AsRawHandle;
 use std::time::Instant;
 
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{
     GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    FILE_READ_ATTRIBUTES,
 };
 
 use super::folder_size_snapshot::{summary, LookupStart};
 use super::handler::folder_size_needs_repair;
+use crate::access_scope::{Device, IndexedVolume};
 use crate::file_index::{directory_chain, VolumeIndex, FRN_MASK};
 use crate::volume_indices::VolumeIndexHandle;
 
@@ -35,9 +34,9 @@ fn measure_with(
     start: &LookupStart,
     dir: u64,
     excluded: Option<&HashSet<u64>>,
-    read: impl FnOnce(char, u32, Vec<Candidate>) -> Result<Vec<(u64, u64)>, String>,
+    read: impl FnOnce(&IndexedVolume, u32, Vec<Candidate>) -> Result<Vec<(u64, u64)>, String>,
 ) -> Result<(u64, u64, u64, u64), &'static str> {
-    let (drive, usn, modified, candidates) = {
+    let (usn, modified, candidates) = {
         let index = handle.read();
         start.check_scope(&index)?;
         let current = summary(&index, dir, excluded)?;
@@ -55,14 +54,13 @@ fn measure_with(
             })
             .collect();
         (
-            index.drive_letter,
             index.last_usn,
             index.dir_modified_at.get(&dir).copied(),
             candidates,
         )
     };
 
-    let updates = read(drive, start.serial, candidates).unwrap_or_else(|error| {
+    let updates = read(start.volume(), start.serial, candidates).unwrap_or_else(|error| {
         eprintln!(
             "[FOLDER-SIZE] live size refresh failed: {}",
             crate::redact_paths(&error)
@@ -119,18 +117,17 @@ fn fallback_path(
 }
 
 fn read_sizes(
-    drive: char,
+    indexed: &IndexedVolume,
     serial: u32,
     candidates: Vec<Candidate>,
 ) -> Result<Vec<(u64, u64)>, String> {
-    let volume = crate::usn_journal::open_volume(drive)?;
-    // SAFETY: open_volume returns a newly owned CreateFileW handle.
-    let _owner = unsafe { OwnedHandle::from_raw_handle(volume.0) };
+    let device = Device::open(indexed)?;
+    let volume = device.handle();
     let record_size = crate::mft_reader::query_mft_geometry_pub(volume)?;
     let mut updates = Vec::new();
     for (frn, path) in candidates {
         let size = crate::mft_reader::read_single_file_size(volume, frn, record_size)
-            .or_else(|| size_at_path(path?, frn, serial));
+            .or_else(|| size_at_path(indexed, &path?, frn, serial));
         if let Some(size) = size.filter(|&size| size != 0) {
             updates.push((frn, size));
         }
@@ -138,17 +135,8 @@ fn read_sizes(
     Ok(updates)
 }
 
-fn size_at_path(path: String, frn: u64, serial: u32) -> Option<u64> {
-    let path = if path.starts_with(r"\\?\") {
-        path
-    } else {
-        format!(r"\\?\{path}")
-    };
-    let file = File::options()
-        .access_mode(FILE_READ_ATTRIBUTES.0)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
-        .open(path)
-        .ok()?;
+fn size_at_path(indexed: &IndexedVolume, path: &str, frn: u64, serial: u32) -> Option<u64> {
+    let file = indexed.open_path(path, FILE_READ_ATTRIBUTES.0).ok()?;
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: file owns the handle until this synchronous call returns.
     unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.ok()?;

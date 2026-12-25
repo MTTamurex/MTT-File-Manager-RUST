@@ -186,7 +186,7 @@ pub fn collect_authorized_search_page<'a>(
             let progress = collector.visit(
                 drive,
                 batch,
-                |parent, security| dirs.is_allowed(parent, security, current_client_can_read_path),
+                |parent, security| dirs.is_allowed(parent, security),
                 current_client_can_read_path,
                 |_| {
                     ensure_client_connected(pipe)?;
@@ -199,6 +199,7 @@ pub fn collect_authorized_search_page<'a>(
             progress
         },
     )?;
+    dirs.validate()?;
     let mut page = collector.finish(end, cursor)?;
     if let Some(index_started) = index_started {
         page.timings = Some(SearchPageTimings {

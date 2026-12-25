@@ -1,10 +1,9 @@
 pub mod binary;
+mod directory;
 pub mod integrity;
 mod sync;
 
 use parking_lot::Mutex;
-use std::ffi::OsStr;
-use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -175,32 +174,11 @@ pub struct IndexDb {
 /// the env var to an attacker-controlled directory to inject a malicious database.
 /// Console mode also uses this path (requires admin for USN journal access).
 ///
-/// SEC (TOCTOU): The directory is created (or opened if it already exists) and
-/// then validated to NOT be a reparse point BEFORE the DACL is applied to its
-/// kernel handle. This blocks a junction-planting attack where a non-admin
-/// user pre-creates `C:\ProgramData\MTT-File-Manager` as a junction pointing
-/// to e.g. `C:\Windows\System32`, which would otherwise cause `harden_directory_acl`
-/// to overwrite the ACL of the junction *target*.
+/// New storage is private from creation. Existing storage must be a trusted
+/// directory before the service can use its contents or update permissions.
 pub fn get_db_path() -> Result<PathBuf, String> {
     let dir = Path::new(r"C:\ProgramData").join("MTT-File-Manager");
-
-    // Try to create the directory. If it already exists, that's OK — but the
-    // reparse-point validation below ensures we never operate on a junction.
-    match std::fs::create_dir(&dir) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(e) => {
-            return Err(format!(
-                "Failed to create ProgramData directory {:?}: {}",
-                dir, e
-            ));
-        }
-    }
-
-    // SEC: Validate + apply ACLs on the directory KERNEL HANDLE (not by path),
-    // refusing to proceed if the directory is a reparse point.
-    harden_directory_acl(&dir)?;
-
+    directory::prepare(&dir)?;
     let _ = DATA_DIR.set(dir);
     Ok(data_dir().join("search_index.db"))
 }
@@ -239,184 +217,6 @@ pub fn reset_storage_for_install() -> Result<(), String> {
                 .map_err(|error| format!("Remove index artifact {:?}: {}", path, error))?;
         }
     }
-    Ok(())
-}
-
-/// Apply explicit DACL to the database directory using Win32 API.
-/// Grants: SYSTEM (Full), Administrators (Full).
-/// Removes inherited permissions.
-///
-/// SEC: Opens the directory with `FILE_FLAG_OPEN_REPARSE_POINT` so junctions
-/// are NOT followed, validates the result is not a reparse point, then applies
-/// the ACL to the resulting handle via `SetSecurityInfo` (kernel object) so
-/// the DACL is bound to the inode rather than the path.
-fn harden_directory_acl(dir: &Path) -> Result<(), String> {
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE};
-    use windows::Win32::Security::Authorization::{
-        SetEntriesInAclW, SetSecurityInfo, EXPLICIT_ACCESS_W, SET_ACCESS, SE_FILE_OBJECT,
-        TRUSTEE_IS_SID, TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_W,
-    };
-    use windows::Win32::Security::{
-        ACE_FLAGS, ACL as WIN_ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
-        PROTECTED_DACL_SECURITY_INFORMATION, PSID,
-    };
-    use windows::Win32::Storage::FileSystem::{
-        CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        OPEN_EXISTING,
-    };
-
-    // READ_CONTROL | WRITE_DAC | WRITE_OWNER | FILE_READ_ATTRIBUTES.
-    const REQUIRED_ACCESS: u32 = 0x00020000 /* READ_CONTROL */
-        | 0x00040000 /* WRITE_DAC */
-        | 0x00080000 /* WRITE_OWNER */
-        | 0x0080 /* FILE_READ_ATTRIBUTES */;
-
-    let dir_wide: Vec<u16> = OsStr::new(dir.as_os_str())
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-
-    // Open the directory WITHOUT following reparse points.
-    let handle: HANDLE = unsafe {
-        CreateFileW(
-            PCWSTR(dir_wide.as_ptr()),
-            REQUIRED_ACCESS,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            None,
-            OPEN_EXISTING,
-            FILE_FLAGS_AND_ATTRIBUTES(
-                FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0,
-            ),
-            None,
-        )
-    }
-    .map_err(|e| format!("CreateFileW({:?}) failed: {}", dir, e))?;
-
-    // RAII guard for the directory handle.
-    struct DirHandle(HANDLE);
-    impl Drop for DirHandle {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
-    }
-    let dir_handle = DirHandle(handle);
-
-    // Validate the directory is NOT a reparse point. If it is, refuse to
-    // apply the DACL (which would otherwise modify the inode pointed at by
-    // the reparse point in some downstream Win32 APIs).
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    unsafe {
-        GetFileInformationByHandle(dir_handle.0, &mut info)
-            .map_err(|e| format!("GetFileInformationByHandle failed: {}", e))?;
-    }
-    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
-        return Err(format!(
-            "ProgramData directory {:?} is a reparse point — refusing to harden ACL \
-             (potential junction-planting attack)",
-            dir
-        ));
-    }
-
-    // Build well-known SIDs inline (same pattern as pipe_io.rs).
-    // Use align(4) wrapper to satisfy SID alignment requirements.
-    #[repr(C, align(4))]
-    struct AlignedSid<const N: usize>([u8; N]);
-
-    // SYSTEM: S-1-5-18 (revision=1, count=1, authority=5, sub=18)
-    let mut sid_system = AlignedSid([0u8; 12]);
-    sid_system.0[0] = 1; // Revision
-    sid_system.0[1] = 1; // SubAuthorityCount
-    sid_system.0[7] = 5; // Identifier authority
-    sid_system.0[8..12].copy_from_slice(&18u32.to_le_bytes()); // sub-authority: 18
-
-    // Administrators: S-1-5-32-544 (revision=1, count=2, authority=5, sub=[32, 544])
-    let mut sid_admins = AlignedSid([0u8; 16]);
-    sid_admins.0[0] = 1;
-    sid_admins.0[1] = 2;
-    sid_admins.0[7] = 5;
-    sid_admins.0[8..12].copy_from_slice(&32u32.to_le_bytes());
-    sid_admins.0[12..16].copy_from_slice(&544u32.to_le_bytes());
-
-    // FILE_ALL_ACCESS for SYSTEM and Administrators
-    const FILE_ALL_ACCESS: u32 = 0x001F01FF;
-
-    // CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE = sub-containers and objects inherit
-    let inheritance = ACE_FLAGS(3u32);
-
-    let entries = [
-        EXPLICIT_ACCESS_W {
-            grfAccessPermissions: FILE_ALL_ACCESS,
-            grfAccessMode: SET_ACCESS,
-            grfInheritance: inheritance,
-            Trustee: TRUSTEE_W {
-                TrusteeForm: TRUSTEE_IS_SID,
-                TrusteeType: TRUSTEE_IS_WELL_KNOWN_GROUP,
-                ptstrName: windows::core::PWSTR(sid_system.0.as_mut_ptr() as *mut u16),
-                ..Default::default()
-            },
-        },
-        EXPLICIT_ACCESS_W {
-            grfAccessPermissions: FILE_ALL_ACCESS,
-            grfAccessMode: SET_ACCESS,
-            grfInheritance: inheritance,
-            Trustee: TRUSTEE_W {
-                TrusteeForm: TRUSTEE_IS_SID,
-                TrusteeType: TRUSTEE_IS_WELL_KNOWN_GROUP,
-                ptstrName: windows::core::PWSTR(sid_admins.0.as_mut_ptr() as *mut u16),
-                ..Default::default()
-            },
-        },
-    ];
-
-    // Build the new ACL from the explicit entries.
-    let mut new_acl = std::ptr::null_mut::<WIN_ACL>();
-    let result = unsafe { SetEntriesInAclW(Some(&entries), None, &mut new_acl) };
-    if result.0 != 0 {
-        return Err(format!(
-            "SetEntriesInAclW failed with error code {}",
-            result.0
-        ));
-    }
-
-    // Apply owner + ACL to the validated directory handle. Resetting the owner
-    // prevents a user who pre-created the directory from recovering WRITE_DAC.
-    // This binds the DACL to the inode reached by the validated handle,
-    // not by re-resolving the path (which could follow a reparse point if
-    // one were swapped in between validation and ACL apply).
-    // PROTECTED_DACL_SECURITY_INFORMATION removes inherited ACEs.
-    let set_result = unsafe {
-        SetSecurityInfo(
-            dir_handle.0,
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION
-                | DACL_SECURITY_INFORMATION
-                | PROTECTED_DACL_SECURITY_INFORMATION,
-            Some(PSID(sid_admins.0.as_mut_ptr().cast())),
-            None,
-            Some(new_acl as *const _),
-            None,
-        )
-    };
-
-    // Free the ACL allocated by SetEntriesInAclW.
-    if !new_acl.is_null() {
-        unsafe {
-            LocalFree(Some(windows::Win32::Foundation::HLOCAL(new_acl as *mut _)));
-        }
-    }
-
-    if set_result.0 != 0 {
-        return Err(format!(
-            "SetSecurityInfo failed with error code {}",
-            set_result.0
-        ));
-    }
-
     Ok(())
 }
 

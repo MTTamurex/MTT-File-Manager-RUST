@@ -1,7 +1,6 @@
 //! A single request covers a bounded set of visible siblings. The caller
 //! supplies the names; the response never discloses other directory entries.
 
-mod listing;
 mod probe;
 
 use mtt_search_protocol::{FolderMeasurement, SearchResponse};
@@ -68,7 +67,10 @@ fn query(
         (frn, LookupStart::capture(&index))
     };
     let scope = FolderSizeScope::new(pipe, &handle, drive, parent)?;
-    let (directory, excluded) = scope.open_batch_parent(parent_frn)?;
+    let (directory, excluded) = match scope.open_batch_parent(parent_frn) {
+        Err("Live path validation failed") => return Ok(vec![None; names.len()]),
+        result => result?,
+    };
 
     // Never hold an index lock during filesystem I/O or impersonation. An
     // inconclusive user probe goes through the existing two-context lookup.

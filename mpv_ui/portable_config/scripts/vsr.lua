@@ -1,4 +1,6 @@
 local mp = require("mp")
+local display = { width = 0, height = 0 }
+require("mp.options").read_options(display, "vsr")
 
 local FILTER_TAG = "@mtt-rtx"
 local VSR_FILTER_TAG = "@mtt-rtx-vsr"
@@ -11,7 +13,6 @@ local state = {
     hdr_enabled = false,
     chain_active = false,
     saved_hdr_options = nil,
-    physical_display = { width = nil, height = nil },
     restore_timer = nil,
     window_minimized = false,
 }
@@ -25,37 +26,9 @@ local function floor_to_tenth(value)
     return math.floor(value * 10) / 10
 end
 
-local function probe_physical_display_async()
-    mp.command_native_async({
-        name = "subprocess",
-        args = {
-            "powershell.exe", "-NoProfile", "-NonInteractive",
-            "-ExecutionPolicy", "Bypass", "-Command",
-            "$adapter = Get-CimInstance Win32_VideoController | Where-Object {$_.CurrentHorizontalResolution -gt 0} | Sort-Object CurrentHorizontalResolution -Descending | Select-Object -First 1; if ($adapter) { Write-Output ($adapter.CurrentHorizontalResolution.ToString() + 'x' + $adapter.CurrentVerticalResolution.ToString()) }"
-        },
-        capture_stdout = true,
-        playback_only = false,
-    }, function(success, result)
-        if not success or not result or result.status ~= 0 or not result.stdout then
-            mp.msg.warn("RTX filters: unable to query physical monitor size, using mpv display metrics")
-            return
-        end
-
-        local width, height = result.stdout:match("(%d+)%s*x%s*(%d+)")
-        if not width or not height then
-            mp.msg.warn("RTX filters: unexpected monitor probe output: " .. tostring(result.stdout))
-            return
-        end
-
-        state.physical_display.width = tonumber(width)
-        state.physical_display.height = tonumber(height)
-        mp.msg.info("RTX filters: physical display " .. state.physical_display.width .. "x" .. state.physical_display.height)
-    end)
-end
-
 local function current_display_size()
-    if state.physical_display.width and state.physical_display.height then
-        return state.physical_display.width, state.physical_display.height
+    if display.width > 0 and display.height > 0 then
+        return display.width, display.height
     end
 
     local width = mp.get_property_number("display-width")
@@ -426,7 +399,6 @@ mp.register_event("end-file", function()
 end)
 
 sync_ui_flags()
-probe_physical_display_async()
 
 mp.add_key_binding("ctrl+shift+r", "toggle-mtt-rtx-vsr", toggle_vsr)
 mp.register_script_message("toggle-vsr", toggle_vsr)

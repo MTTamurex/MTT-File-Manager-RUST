@@ -54,10 +54,10 @@ pub(crate) fn start_archive_compression_worker(
                     match archive_create::create_archive(
                         &sources, &dest, format, &progress, &cancel,
                     ) {
-                        Ok(()) => {
+                        Ok(archive_path) => {
                             let _ = result_sender.send(FileOperationResult::CompressionCompleted {
                                 dest_folder,
-                                archive_path: dest,
+                                archive_path,
                             });
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
