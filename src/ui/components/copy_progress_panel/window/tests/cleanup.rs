@@ -1,5 +1,7 @@
 use super::*;
+use crate::domain::cleanup::CleanupSkip;
 use crate::infrastructure::copy_engine::{OperationText, Outcome, OutcomeKind};
+use crate::infrastructure::windows::format_size;
 use crate::ui::components::copy_progress_panel::indicator::CopyIndicator;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -77,6 +79,12 @@ fn permanent_cleanup_result_distinguishes_removals_from_skipped_items() {
             progress.removed();
             OutcomeKind::Completed
         };
+        let skipped_items = if skipped {
+            vec![CleanupSkip::new("file.tmp".into(), "access_denied")]
+        } else {
+            Vec::new()
+        };
+        progress.set_cleanup_report(1024, skipped_items.into());
         job.finish(Outcome {
             kind,
             message: None,
@@ -91,9 +99,130 @@ fn permanent_cleanup_result_distinguishes_removals_from_skipped_items() {
             visible(&result, &t!("cleanup.panel_skipped", count = 1)),
             skipped
         );
+        assert_eq!(visible(&result, "file.tmp"), skipped);
+        assert_eq!(visible(&result, &t!("cleanup.skip.access_denied")), skipped);
+        assert!(visible(&result, &t!("cleanup.space_freed")));
+        assert!(visible(&result, &format_size(1024)));
         assert!(!visible(&result, &t!("operation_ui.pending", count = 1)));
         assert!(visible(&result, &t!("operation_ui.close")));
     }
+}
+
+#[test]
+fn cleanup_result_updates_only_the_locked_item_when_windows_returns_programs() {
+    let ctx = context_with_icon_font();
+    let runtime = CopyRuntime::default();
+    let job = runtime.start_cleanup(OperationText::CleanupDrive("C:".into()), false, 3);
+    let progress = job.operation.deletion.as_ref().unwrap();
+    progress.recycled();
+    progress.failed();
+    progress.failed();
+    let report = progress.set_cleanup_report(
+        4096,
+        [
+            CleanupSkip::new("folder/first.tmp".into(), "in_use"),
+            CleanupSkip::new("second.tmp".into(), "modified_since_scan"),
+        ]
+        .into(),
+    );
+    job.finish(Outcome {
+        kind: OutcomeKind::Failed,
+        message: None,
+    });
+    let size = egui::vec2(900., 700.);
+    let mut panel = CopyPanelState::default();
+    let first = settle(&ctx, &runtime, &mut panel, size);
+    assert!(visible(&first, &t!("cleanup.skip.in_use")));
+    report.skipped[0]
+        .programs
+        .set("Editor, Viewer".into())
+        .unwrap();
+    let result = settle(&ctx, &runtime, &mut panel, size);
+    for label in [
+        t!("delete_engine.header_recycled", count = 1),
+        t!("cleanup.recycled_size"),
+        t!("cleanup.panel_skipped", count = 2),
+        t!("cleanup.skip.in_use_by", programs = "Editor, Viewer"),
+        t!("cleanup.skip.modified_since_scan"),
+        t!("operation_ui.close"),
+    ] {
+        assert!(visible(&result, &label), "{label}");
+    }
+    assert!(visible(&result, &format_size(4096)));
+    assert!(visible(&result, "first.tmp"));
+    assert!(visible(&result, "second.tmp"));
+    assert!(!visible(&result, &t!("cleanup.skip.in_use")));
+}
+
+#[test]
+fn cancelled_cleanup_lists_pending_items_without_counting_them_as_failures() {
+    let ctx = context_with_icon_font();
+    let runtime = CopyRuntime::default();
+    let job = runtime.start_cleanup(OperationText::Key("cleanup.title"), true, 1);
+    let progress = job.operation.deletion.as_ref().unwrap();
+    progress.set_cleanup_report(0, [CleanupSkip::new("file.tmp".into(), "cancelled")].into());
+    job.finish(Outcome {
+        kind: OutcomeKind::Cancelled,
+        message: None,
+    });
+    let mut panel = CopyPanelState::default();
+    let result = settle(&ctx, &runtime, &mut panel, egui::vec2(900., 700.));
+    assert!(visible(&result, "file.tmp"));
+    assert!(visible(&result, &t!("cleanup.skip.cancelled")));
+    assert!(visible(&result, &t!("operation_ui.pending", count = 1)));
+    assert!(!visible(&result, &t!("cleanup.panel_skipped", count = 1)));
+    assert_eq!(panel.search_error_count, 0);
+}
+
+#[test]
+fn cleanup_scrolls_beyond_the_history_limit_and_keeps_close_visible() {
+    let ctx = context_with_icon_font();
+    theme::apply_scroll_style(&ctx);
+    let runtime = CopyRuntime::default();
+    let job = runtime.start_cleanup(OperationText::Key("cleanup.title"), true, 1000);
+    let progress = job.operation.deletion.as_ref().unwrap();
+    progress.failures.store(1000, Relaxed);
+    let items = (0..1000)
+        .map(|i| CleanupSkip::new(format!("file-{i}.tmp").into(), format!("shell_error_{i}")))
+        .collect();
+    progress.set_cleanup_report(0, items);
+    job.finish(Outcome {
+        kind: OutcomeKind::Failed,
+        message: None,
+    });
+    let size = egui::vec2(920., 900.);
+    let mut panel = CopyPanelState::default();
+    let first = settle(&ctx, &runtime, &mut panel, size);
+    let name = first
+        .iter()
+        .find(|text| text.value == "file-0.tmp")
+        .unwrap();
+    assert!(!first.iter().any(|text| text.value == "file-999.tmp"));
+    let _ = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events: vec![
+                egui::Event::PointerMoved(name.rect.center()),
+                egui::Event::MouseWheel {
+                    phase: egui::TouchPhase::Move,
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0., -1_000_000.),
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+        |ui| {
+            show(ui.ctx(), &runtime.jobs(), &mut panel);
+        },
+    );
+    let last = settle(&ctx, &runtime, &mut panel, size);
+    assert!(visible(&last, "file-999.tmp"));
+    assert!(visible(
+        &last,
+        &t!("cleanup.skip.shell_error", code = "999")
+    ));
+    assert!(visible(&last, &t!("operation_ui.close")));
 }
 
 #[test]

@@ -37,7 +37,7 @@ impl RunOutcome<'_> {
             decision.set(status).is_ok() && allow
         });
 
-        match (result, checked.get().copied()) {
+        match (result, checked.get().cloned()) {
             (_, Some(Err(reason))) => return self.rejected(path, reason),
             (Ok(()), Some(Ok(()))) => self.deleted(path),
             _ if self.job.operation.progress.is_cancelled() => return false,

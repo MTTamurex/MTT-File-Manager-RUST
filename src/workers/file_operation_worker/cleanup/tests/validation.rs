@@ -117,7 +117,7 @@ fn a_tab_open_through_a_junction_protects_the_real_folder_and_archive() {
             else {
                 panic!("expected a cleanup result");
             };
-            assert_eq!(failed, [(reviewed.path.clone(), "open_panel".into())]);
+            assert_single_skip(&failed, &reviewed.path, "open_panel");
             assert!(deleted_paths.is_empty());
             assert_eq!(freed_bytes, 0);
         }
@@ -257,33 +257,6 @@ fn same_size_replacement_with_matching_times_invalidates_the_review() {
 }
 
 #[test]
-fn a_lock_taken_after_review_prevents_deleting_a_file_or_its_parent() {
-    for nested in [false, true] {
-        let root = tempfile::tempdir().unwrap();
-        let folder = root.path().join("folder");
-        let parent = if nested {
-            std::fs::create_dir(&folder).unwrap();
-            folder.as_path()
-        } else {
-            root.path()
-        };
-        let file = temp_file(parent, "file.tmp");
-        let reviewed = scan(&root);
-        let holder = std::fs::File::options()
-            .read(true)
-            .share_mode(1)
-            .open(&file)
-            .unwrap();
-        assert!(matches!(
-            evaluate_candidate(&reviewed.path, &reviewed, None, true, &|| false),
-            Err(Rejection::Stale("in_use"))
-        ));
-        drop(holder);
-        assert!(evaluate_candidate(&reviewed.path, &reviewed, None, true, &|| false).is_ok());
-    }
-}
-
-#[test]
 fn any_age_rejects_a_junction_added_inside_a_reviewed_folder() {
     let directory = tempfile::tempdir().unwrap();
     let target = tempfile::tempdir().unwrap();
@@ -316,7 +289,7 @@ fn redirected_root_is_skipped_even_when_the_reviewed_file_is_unchanged() {
     else {
         panic!("expected a cleanup result");
     };
-    assert_eq!(failed, vec![(file, "reparse_point".to_string())]);
+    assert_single_skip(&failed, &file, "reparse_point");
     assert!(deleted_paths.is_empty());
     assert_eq!(freed_bytes, 0);
     assert!(moved.join("file.tmp").is_file());

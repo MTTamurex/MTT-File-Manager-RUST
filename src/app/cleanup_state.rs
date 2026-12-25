@@ -1,6 +1,6 @@
 //! Cleanup feature state
 //!
-//! Owns the lifecycle of a cleanup run (scan → review → delete → summary)
+//! Owns the lifecycle of a cleanup run (scan → review → delete)
 //! plus the persisted run history. Channels follow the app convention: the
 //! scan worker sends `CleanupScanMessage`s on a std mpsc channel drained once
 //! per frame; delete progress arrives through the shared file-operation
@@ -80,10 +80,6 @@ pub struct CleanupState {
     pub review_categories: Vec<CleanupCategoryId>,
     /// Drives only the file pane, independently of the deletion selection.
     pub active_category: Option<CleanupCategoryId>,
-    /// Summary shown by the details view (phase `Completed`).
-    pub summary: Option<CleanupRunSummary>,
-    /// Result of the last finished run, opened from its notification.
-    pub last_summary: Option<CleanupRunSummary>,
     /// Most recent runs (oldest first), capped by `CleanupRunSummary::encode_history`.
     pub history: Vec<CleanupRunSummary>,
 }
@@ -109,8 +105,6 @@ impl CleanupState {
             scan_cutoff_unix: None,
             review_categories: Vec::new(),
             active_category: None,
-            summary: None,
-            last_summary: None,
             history: Vec::new(),
         }
     }
@@ -201,7 +195,6 @@ impl CleanupState {
         self.phase = CleanupPhase::Scanning;
         self.selection = CleanupSelection::default();
         self.scan_truncated = false;
-        self.summary = None;
         self.review_categories.clear();
         self.active_category = None;
         self.scan_cancel = Arc::new(AtomicBool::new(false));
@@ -234,7 +227,6 @@ impl CleanupState {
         self.scan_receiver = None;
         self.selection = CleanupSelection::default();
         self.scan_truncated = false;
-        self.summary = None;
         self.review_categories.clear();
         self.active_category = None;
         self.drive_root = None;

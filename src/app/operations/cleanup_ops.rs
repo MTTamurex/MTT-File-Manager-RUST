@@ -3,7 +3,7 @@
 //! Orchestrates a cleanup run on `ImageViewerApp`: read-only scan on a
 //! worker thread, review/selection state, confirmation guards, dispatch of
 //! the per-item delete through the shell operation worker, and completion
-//! bookkeeping (summary, history, view refresh).
+//! bookkeeping (history, view refresh).
 
 #[cfg(test)]
 mod catalog_tests;
@@ -11,8 +11,9 @@ mod open_folders;
 
 use crate::app::cleanup_state::CleanupAge;
 use crate::app::state::ImageViewerApp;
-use crate::application::{AppNotification, NotificationAction};
-use crate::domain::cleanup::{CleanupDeleteMode, CleanupPhase, CleanupRunSummary};
+use crate::domain::cleanup::{
+    CleanupDeleteMode, CleanupPhase, CleanupRunSummary, CleanupSkip, CLEANUP_HISTORY_SKIPPED_CAP,
+};
 use crate::infrastructure::cleanup_rules::categories_for_drive;
 use crate::infrastructure::cleanup_scan::{run_cleanup_scan, CleanupScanJob, CleanupScanMessage};
 use crate::workers::file_operation_worker::FileOperationRequest;
@@ -46,7 +47,7 @@ impl ImageViewerApp {
         !categories_for_drive(drive_root).is_empty()
     }
 
-    /// Closes the modal, cancelling any in-flight scan or delete.
+    /// Closes the modal, cancelling any in-flight scan.
     pub fn close_cleanup_modal(&mut self) {
         self.cancel_cleanup();
         self.cleanup_state.reset();
@@ -131,18 +132,6 @@ impl ImageViewerApp {
         }
     }
 
-    /// Opens the details view of the last finished run (from its
-    /// notification). Ignored while another scan or review is open.
-    pub fn show_cleanup_details(&mut self) {
-        if self.cleanup_state.phase != CleanupPhase::Idle {
-            return;
-        }
-        if let Some(summary) = self.cleanup_state.last_summary.clone() {
-            self.cleanup_state.summary = Some(summary);
-            self.cleanup_state.phase = CleanupPhase::Completed;
-        }
-    }
-
     /// Confirms the reviewed selection, closes the modal and starts the run as
     /// a deletion job of the operations panel (minimizable, cancellable).
     pub fn confirm_cleanup(&mut self) {
@@ -192,7 +181,6 @@ impl ImageViewerApp {
             return;
         }
         self.cleanup_state.delete_running = true;
-        self.cleanup_state.last_summary = None;
         self.cleanup_state.reset();
     }
 
@@ -243,10 +231,8 @@ impl ImageViewerApp {
         }
     }
 
-    /// Final result of the run (via the file-op result channel): records the
-    /// summary and announces it with a notification whose "View details"
-    /// opens the summary view. View refresh is done by the caller through the
-    /// regular delete-completion path.
+    /// The operations panel owns the result. Keep the local history and let
+    /// the caller refresh views through the regular delete-completion path.
     pub(crate) fn handle_cleanup_delete_completed(&mut self, result: CleanupRunResult) {
         // The worker reports completion itself (NoFinished), so the
         // file_ops_in_progress accounting is owned here.
@@ -256,13 +242,20 @@ impl ImageViewerApp {
             .saturating_sub(1);
         self.cleanup_state.delete_running = false;
 
+        resolve_programs(&result.failed, &self.ui_ctx);
         let summary = CleanupRunSummary {
             deleted_count: result.deleted_count,
             deleted_bytes: result.freed_bytes,
             skipped: result
                 .failed
-                .into_iter()
-                .map(|(path, reason)| (path.to_string_lossy().into_owned(), reason))
+                .iter()
+                .take(CLEANUP_HISTORY_SKIPPED_CAP)
+                .map(|item| {
+                    (
+                        item.path.to_string_lossy().into_owned(),
+                        item.reason.clone(),
+                    )
+                })
                 .collect(),
             aborted: result.aborted,
             permanent: result.permanent,
@@ -272,38 +265,47 @@ impl ImageViewerApp {
         self.save_preferences();
 
         let size = crate::infrastructure::windows::formatting::format_size(summary.deleted_bytes);
-        let skipped = summary.skipped.len();
-        let key = match (summary.aborted, summary.permanent) {
-            (true, true) => "cleanup.notify_cancelled",
-            (true, false) => "cleanup.notify_cancelled_recycled",
-            (false, true) => "cleanup.notify_done",
-            (false, false) => "cleanup.notify_done_recycled",
-        };
-        let message = t!(key, size = size, skipped = skipped).into_owned();
-        let notification = if summary.aborted || skipped > 0 {
-            AppNotification::warning(message)
-        } else {
-            AppNotification::success(message)
-        };
-        self.notifications
-            .push(notification.with_action(NotificationAction::ShowCleanupDetails));
+        let skipped = result.failed.len();
         log::info!(
             "[Cleanup] Run finished: deleted={} size={size} skipped={skipped} aborted={} permanent={}",
             summary.deleted_count,
             summary.aborted,
             summary.permanent,
         );
-        self.cleanup_state.last_summary = Some(summary);
     }
 }
 
 /// What a finished cleanup run reports to the UI.
 pub(crate) struct CleanupRunResult {
     pub deleted_count: usize,
-    pub failed: Vec<(PathBuf, String)>,
+    pub failed: Arc<[CleanupSkip]>,
     pub freed_bytes: u64,
     pub permanent: bool,
     pub aborted: bool,
+}
+
+/// Resolve only sharing violations, serially, without holding up the panel
+/// or the file-operation queue. Stop when the result has been dismissed.
+fn resolve_programs(skipped: &Arc<[CleanupSkip]>, ctx: &eframe::egui::Context) {
+    let Some(first) = skipped.iter().position(|item| item.reason == "in_use") else {
+        return;
+    };
+    let len = skipped.len();
+    let weak = Arc::downgrade(skipped);
+    let ctx = ctx.clone();
+    let _ = crate::spawn_named("cleanup-file-users", move || {
+        for index in first..len {
+            let Some(items) = weak.upgrade() else { break };
+            let item = &items[index];
+            if item.reason == "in_use" {
+                let file = item.locked_child.as_deref().unwrap_or(&item.path);
+                if let Some(names) = crate::infrastructure::windows::file_in_use::programs(file) {
+                    let _ = item.programs.set(names);
+                    ctx.request_repaint();
+                }
+            }
+        }
+    });
 }
 
 /// Folders whose listings a cleanup run changed: parents of removed items,

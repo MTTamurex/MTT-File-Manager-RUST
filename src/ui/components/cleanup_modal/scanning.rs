@@ -18,7 +18,7 @@ pub(super) fn show(
     let minimum = vec2(380.0, 132.0 + 8.0 * line);
     ui.set_height(max_height.min(minimum.y));
     fitted(ui, minimum, |ui| {
-        let mut close = header(ui, &state.phase, drive, icons, max_height < 520.0);
+        let mut close = header(ui, drive, icons, max_height < 520.0);
         let area = ui.available_rect_before_wrap().shrink2(vec2(16.0, 12.0));
         let (body, footer) = area.split_top_bottom_at_y(area.bottom() - BUTTON_ROW_HEIGHT);
         let mut status = ui.new_child(

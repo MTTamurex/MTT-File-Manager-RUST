@@ -10,6 +10,7 @@ use crate::domain::undo::FileIdentity;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 /// Built-in cleanup categories. Each variant maps to curated locations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -147,9 +148,6 @@ pub enum CleanupPhase {
     Idle,
     Scanning,
     Review,
-    /// Details of the last finished run (opened from its notification); the
-    /// run itself executes in the operations panel.
-    Completed,
     Failed(String),
 }
 
@@ -178,7 +176,28 @@ impl CleanupDeleteMode {
     }
 }
 
-/// Final result of a cleanup run, also used for the persisted history entry.
+/// Details retained by one operations panel entry. A locked child can prevent
+/// removing the whole reviewed folder. Only the reviewed path and reason go
+/// into the local history.
+pub struct CleanupSkip {
+    pub path: PathBuf,
+    pub reason: String,
+    pub(crate) locked_child: Option<PathBuf>,
+    pub(crate) programs: OnceLock<String>,
+}
+
+impl CleanupSkip {
+    pub(crate) fn new(path: PathBuf, reason: impl Into<String>) -> Self {
+        Self {
+            path,
+            reason: reason.into(),
+            locked_child: None,
+            programs: OnceLock::new(),
+        }
+    }
+}
+
+/// Persisted history entry for a cleanup run.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CleanupRunSummary {
     pub deleted_count: usize,
@@ -195,7 +214,7 @@ pub struct CleanupRunSummary {
 const CLEANUP_HISTORY_CAP: usize = 20;
 /// Skipped entries kept per persisted run (a run can skip thousands of
 /// locked temp files; the preference store must stay small).
-const CLEANUP_HISTORY_SKIPPED_CAP: usize = 50;
+pub(crate) const CLEANUP_HISTORY_SKIPPED_CAP: usize = 50;
 
 impl CleanupRunSummary {
     /// Appends a run to the history ring (most recent last), keeping at most

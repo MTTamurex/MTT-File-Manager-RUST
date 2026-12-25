@@ -59,7 +59,7 @@ pub struct CopyOperation {
 
 impl CopyOperation {
     pub(crate) fn is_cleanup(&self) -> bool {
-        self.deletion.as_ref().is_some_and(|d| d.is_cleanup)
+        self.deletion.as_ref().is_some_and(|d| d.cleanup.is_some())
     }
 
     /// Closing is not minimization: exclude the job from the dashboard and its
@@ -125,7 +125,7 @@ impl CopyRuntime {
         total: usize,
     ) -> CopyJob {
         let mut deletion = crate::infrastructure::delete_engine::DeleteProgress::new(permanently);
-        deletion.is_cleanup = true;
+        deletion.cleanup = Some(Default::default());
         // Publish the known total together with the job, before worker preparation.
         deletion.total.store(total as u64, Ordering::Relaxed);
         self.start_operation(

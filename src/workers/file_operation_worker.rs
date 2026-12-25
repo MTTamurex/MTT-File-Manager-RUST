@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::HWND;
 
-use crate::domain::cleanup::CleanupCandidate;
+use crate::domain::cleanup::{CleanupCandidate, CleanupSkip};
 use crate::domain::organizer_operation::OrganizerOperationId;
 use crate::domain::organizer_rule::OrganizerConflictPolicy;
 mod batch_outcome;
@@ -210,8 +210,8 @@ pub enum FileOperationResult {
         /// Items already removed by someone else: refreshed in views, but not
         /// counted as deleted or freed by this run.
         already_gone: Vec<PathBuf>,
-        /// (path, reason) for items that were not deleted.
-        failed: Vec<(PathBuf, String)>,
+        /// Shared with this run's result in the operations panel.
+        failed: Arc<[CleanupSkip]>,
         /// Failed folders the shell removed only partly: (path, bytes left).
         partial_remaining: Vec<(PathBuf, u64)>,
         /// Bytes freed (or moved to the Recycle Bin), from scan-time sizes.

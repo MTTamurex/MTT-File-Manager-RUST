@@ -6,6 +6,7 @@ pub(crate) use links::LinkChanges;
 
 use super::walk::{Level, Scan};
 use crate::infrastructure::cleanup_rules::valid_cleanup_name;
+use crate::infrastructure::windows::file_in_use::is_lock_error;
 use crate::infrastructure::windows::shell_operations::item_identity_from_handle;
 use std::ffi::OsString;
 use std::fs::{File, Metadata};
@@ -13,8 +14,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
-use std::path::Path;
-use windows::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, HANDLE};
+use std::path::{Path, PathBuf};
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{
     FileBasicInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
     BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY,
@@ -33,6 +34,7 @@ pub(crate) struct Measurement {
 #[derive(Debug)]
 pub(crate) enum MeasureError {
     InUse,
+    LockedChild(PathBuf),
     AccessDenied,
     Unverified,
 }
@@ -40,9 +42,7 @@ pub(crate) enum MeasureError {
 impl From<io::Error> for MeasureError {
     fn from(error: io::Error) -> Self {
         match error.raw_os_error().map(|code| code as u32) {
-            Some(code) if code == ERROR_SHARING_VIOLATION.0 || code == ERROR_LOCK_VIOLATION.0 => {
-                Self::InUse
-            }
+            Some(code) if is_lock_error(code) => Self::InUse,
             _ if error.kind() == io::ErrorKind::PermissionDenied => Self::AccessDenied,
             _ => Self::Unverified,
         }
@@ -232,14 +232,20 @@ fn measure_at_depth(
         } else {
             for entry in entries {
                 let entry = entry?;
+                let child_path = entry.path();
                 let child = measure_at_depth(
-                    &entry.path(),
+                    &child_path,
                     &entry.metadata()?,
                     cancelled,
                     cutoff_unix,
                     depth + 1,
                     purpose,
-                )?;
+                )
+                .map_err(|error| match error {
+                    // Preserve the innermost conflict as it propagates up.
+                    MeasureError::InUse => MeasureError::LockedChild(child_path),
+                    other => other,
+                })?;
                 add(child.size, child.metadata_stamp);
                 if let Purpose::Remove(links) = purpose {
                     children.push(CheckedChild {

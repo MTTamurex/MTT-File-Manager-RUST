@@ -2,6 +2,7 @@ use super::*;
 use crate::domain::cleanup::CleanupCategoryId;
 
 mod changes;
+mod locks;
 mod validation;
 
 fn evaluate_candidate(
@@ -33,6 +34,12 @@ fn test_job(permanent: bool, total: usize) -> (Arc<CopyRuntime>, CopyJob) {
 
 fn job_progress(job: &CopyJob) -> &DeleteProgress {
     job.operation.deletion.as_ref().expect("deletion job")
+}
+
+fn assert_single_skip(items: &[CleanupSkip], path: &Path, reason: &str) {
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].path, path);
+    assert_eq!(items[0].reason, reason);
 }
 
 #[test]
@@ -122,6 +129,8 @@ fn untouched_failed_folder_is_not_partial() {
 fn failure_reasons_match_across_delete_modes() {
     assert_eq!(shell_failure_reason(32), "in_use");
     assert_eq!(hresult_failure_reason(0x8007_0020), "in_use");
+    assert_eq!(shell_failure_reason(33), "in_use");
+    assert_eq!(hresult_failure_reason(0x8007_04C8), "in_use");
     assert_eq!(shell_failure_reason(5), "access_denied");
     assert_eq!(hresult_failure_reason(0x8007_0005), "access_denied");
     // Copy-engine sharing violations (source and destination).
@@ -244,7 +253,7 @@ fn rejected_path_skips_only_that_item() {
         vec![missing],
         "already-gone items are reported apart"
     );
-    assert_eq!(completed.2, vec![(device, "rejected".to_string())]);
+    assert_single_skip(&completed.2, &device, "rejected");
     assert!(!completed.3);
 }
 
@@ -270,7 +279,9 @@ fn cancelling_the_last_item_keeps_it_pending_in_the_panel_and_in_the_report() {
         panic!("expected cleanup completion");
     };
     assert!(aborted);
-    assert_eq!(failed, vec![("last.tmp".into(), "cancelled".into())]);
+    assert_single_skip(&failed, Path::new("last.tmp"), "cancelled");
+    let report = progress.cleanup.as_ref().unwrap().get().unwrap();
+    assert!(Arc::ptr_eq(&failed, &report.skipped));
 }
 
 #[test]
@@ -294,6 +305,9 @@ fn outcome_mirrors_counts_into_the_panel_job_and_totals_freed_bytes() {
     assert_eq!(progress.recycled.load(Ordering::Relaxed), 1);
     assert_eq!(progress.failures.load(Ordering::Relaxed), 1);
     assert_eq!(progress.total.load(Ordering::Relaxed), 2);
+    let report = progress.cleanup.as_ref().unwrap().get().unwrap();
+    assert_eq!(report.bytes, 10);
+    assert_single_skip(&report.skipped, Path::new("b.tmp"), "in_use");
     assert_eq!(
         job.operation.outcome().map(|outcome| outcome.kind),
         Some(OutcomeKind::Failed)

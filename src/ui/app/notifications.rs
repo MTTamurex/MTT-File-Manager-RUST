@@ -440,7 +440,6 @@ pub fn render_notifications(app: &mut ImageViewerApp, ctx: &egui::Context) {
 
     if !app.notifications.is_empty() {
         let mut dismissed_notification_ids = Vec::new();
-        let mut triggered_actions = Vec::new();
 
         for notification in app.notifications.active() {
             needs_repaint |= notification.needs_expiration_repaint();
@@ -461,12 +460,7 @@ pub fn render_notifications(app: &mut ImageViewerApp, ctx: &egui::Context) {
                 )
             });
             let text_height = galley.size().y;
-            let action_height = if notification.action.is_some() {
-                super::notification_actions::ACTION_ROW_HEIGHT
-            } else {
-                0.0
-            };
-            let toast_height = toast_min_height.max(text_height + inner_pad * 2.0) + action_height;
+            let toast_height = toast_min_height.max(text_height + inner_pad * 2.0);
 
             let toast_y = screen.max.y - y_offset - toast_height;
             y_offset += toast_height + padding;
@@ -513,7 +507,7 @@ pub fn render_notifications(app: &mut ImageViewerApp, ctx: &egui::Context) {
                         text_color,
                         notification_max_text_width,
                     );
-                    let text_y = (toast_height - action_height - text_galley.size().y) / 2.0;
+                    let text_y = (toast_height - text_galley.size().y) / 2.0;
                     ui.painter().galley(
                         rect.min + egui::vec2(text_left, text_y),
                         text_galley,
@@ -556,23 +550,11 @@ pub fn render_notifications(app: &mut ImageViewerApp, ctx: &egui::Context) {
                             dismissed_notification_ids.push(notification.id);
                         }
                     }
-
-                    if let Some(action) = notification.action {
-                        if super::notification_actions::render_action(
-                            ui, rect, inner_pad, action, icon_color,
-                        ) {
-                            triggered_actions.push((notification.id, action));
-                        }
-                    }
                 });
         }
 
         for id in dismissed_notification_ids {
             app.notifications.dismiss(id);
-        }
-        for (id, action) in triggered_actions {
-            app.notifications.dismiss(id);
-            super::notification_actions::dispatch(app, action);
         }
     }
 

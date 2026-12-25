@@ -50,12 +50,12 @@ pub(super) fn card(
         if total > 0 && counts.has_permanent && counts.has_recycle {
             ui.label(counts.label());
         }
-        if d.is_cleanup && failures > 0 {
+        if d.cleanup.is_some() && failures > 0 {
             let skipped = t!("operation_ui.skipped", count = failures);
             ui.add(egui::Label::new(skipped).truncate());
         }
     });
-    if !d.is_cleanup && failures > 0 {
+    if d.cleanup.is_none() && failures > 0 {
         ui.label(t!("delete_engine.failed", count = failures));
     }
     if ui.clip_rect().height() >= 210. {
@@ -69,7 +69,7 @@ pub(super) fn card(
             path,
             selection.known_type(path),
         );
-    } else if d.is_cleanup {
+    } else if d.cleanup.is_some() {
         // Reserve the current-item row while the first path is being prepared.
         let height = ui.text_style_height(&egui::TextStyle::Body);
         ui.allocate_space(egui::vec2(

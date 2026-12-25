@@ -1,4 +1,4 @@
-//! Cleanup modal: scan progress, review/selection and operation details.
+//! Cleanup modal: scan progress, review and selection.
 //!
 //! Review is the single confirmation point. Confirmed jobs run in the
 //! operations panel, independently of this dialog.
@@ -17,31 +17,9 @@ use crate::ui::fonts::layout::row_height;
 use crate::ui::svg_icons::SvgIconManager;
 use crate::ui::theme;
 
-const MAX_SHOWN_SKIPPED: usize = 50;
-
 mod scanning;
 #[cfg(test)]
 mod tests;
-
-/// Translates a worker skip reason into a localized label.
-fn skip_reason_label(reason: &str) -> String {
-    if let Some(code) = reason.strip_prefix("shell_error_") {
-        return t!("cleanup.skip.shell_error", code = code).to_string();
-    }
-    match reason {
-        "cancelled" => t!("cleanup.skip.cancelled").to_string(),
-        "rejected" => t!("cleanup.skip.rejected").to_string(),
-        "unavailable" => t!("cleanup.skip.unavailable").to_string(),
-        "reparse_point" => t!("cleanup.skip.reparse_point").to_string(),
-        "modified_since_scan" => t!("cleanup.skip.modified_since_scan").to_string(),
-        "content_unverified" => t!("cleanup.skip.content_unverified").to_string(),
-        "not_recyclable" => t!("cleanup.skip.not_recyclable").to_string(),
-        "open_panel" => t!("cleanup.guard_open_panel").to_string(),
-        "in_use" => t!("cleanup.skip.in_use").to_string(),
-        "access_denied" => t!("cleanup.skip.access_denied").to_string(),
-        other => other.to_string(),
-    }
-}
 
 pub fn render_cleanup_modal(app: &mut ImageViewerApp, ctx: &egui::Context) {
     if app.cleanup_state.phase == CleanupPhase::Idle {
@@ -62,10 +40,6 @@ pub fn render_cleanup_modal(app: &mut ImageViewerApp, ctx: &egui::Context) {
             .unwrap_or_else(|| drive.to_owned())
     });
     let state = &app.cleanup_state;
-    if state.phase == CleanupPhase::Completed && state.summary.is_none() {
-        app.cleanup_state.reset();
-        return;
-    }
     let actions = dialog(
         ctx,
         state,
@@ -114,19 +88,17 @@ fn dialog(
         if *phase == CleanupPhase::Scanning {
             return scanning::show(ui, state, drive, icons, cap.y);
         }
-        let mut close = header(ui, phase, drive, icons, cap.y < 520.0);
-        // Keep the close row reachable even for a long error or summary.
+        let mut close = header(ui, drive, icons, cap.y < 520.0);
+        // Keep the close row reachable even for a long error.
         let body_height = (cap.y - ui.min_rect().height() - 80.0).max(1.0);
         egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(16, 14))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
-                scroll_area_with_bar_space(ui, body_height, "cleanup_status", |ui| match phase {
-                    CleanupPhase::Completed => render_completed(state, ui),
-                    CleanupPhase::Failed(message) => {
+                scroll_area_with_bar_space(ui, body_height, "cleanup_status", |ui| {
+                    if let CleanupPhase::Failed(message) = phase {
                         ui.colored_label(colors.error, message);
                     }
-                    _ => {}
                 });
                 ui.add_space(12.0);
                 button_row(ui, |ui| {
@@ -139,7 +111,7 @@ fn dialog(
         }
     });
     let mut actions = modal.inner;
-    // A stray backdrop click must never discard a review or the details view.
+    // A stray backdrop click must never discard a review.
     actions.close |= state.is_working() && modal.backdrop_response.clicked();
     actions
 }
@@ -157,7 +129,7 @@ fn fitted_review(
     let minimum = vec2(640.0, 410.0).max(vec2(32.0, 21.0 + notice_rows) * line);
     fitted(ui, minimum, |ui| {
         let compact = ui.available_height() < ((24.0 + notice_rows) * line).max(530.0);
-        let close = header(ui, &state.phase, drive, icons, compact);
+        let close = header(ui, drive, icons, compact);
         let mut actions = review_ui(ui, state, compact);
         actions.close |= close;
         actions
@@ -199,24 +171,14 @@ fn fitted(
     .inner
 }
 
-fn header(
-    ui: &mut Ui,
-    phase: &CleanupPhase,
-    drive: &str,
-    icons: &mut SvgIconManager,
-    compact: bool,
-) -> bool {
+fn header(ui: &mut Ui, drive: &str, icons: &mut SvgIconManager, compact: bool) -> bool {
     let colors = theme::settings_colors(ui.ctx());
     let margin = if compact {
         egui::Margin::symmetric(8, 6)
     } else {
         egui::Margin::symmetric(16, 12)
     };
-    let title = if *phase == CleanupPhase::Completed {
-        t!("cleanup.done_title")
-    } else {
-        t!("cleanup.title")
-    };
+    let title = t!("cleanup.title");
     let height = row_height(ui, 0.0, 18.0, 0.0) + row_height(ui, 0.0, 13.0, 0.0);
     egui::Frame::new()
         .inner_margin(margin)
@@ -265,75 +227,4 @@ fn header(
                 .1
         })
         .inner
-}
-
-fn render_completed(state: &CleanupState, ui: &mut egui::Ui) {
-    // Borrowed, not cloned: the skipped list can hold thousands of entries
-    // and this view repaints on every pointer move.
-    let Some(summary) = state.summary.as_ref() else {
-        return;
-    };
-
-    let size = crate::infrastructure::windows::formatting::format_size(summary.deleted_bytes);
-    let headline = if summary.permanent {
-        t!("cleanup.done_freed", size = size)
-    } else {
-        t!("cleanup.done_recycled_size", size = size)
-    };
-    ui.label(
-        RichText::new(headline.to_string())
-            .size(15.0)
-            .strong()
-            .color(theme::text_color(ui.ctx())),
-    );
-    ui.label(
-        RichText::new(
-            if summary.permanent {
-                t!("cleanup.done_deleted", count = summary.deleted_count)
-            } else {
-                t!("cleanup.done_recycled_count", count = summary.deleted_count)
-            }
-            .to_string(),
-        )
-        .size(13.0)
-        .color(theme::text_color(ui.ctx())),
-    );
-    if summary.aborted {
-        ui.label(
-            RichText::new(t!("cleanup.aborted_note").to_string())
-                .size(12.0)
-                .color(theme::secondary_text_color(ui.ctx()))
-                .italics(),
-        );
-    }
-    if !summary.skipped.is_empty() {
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new(t!("cleanup.done_skipped", count = summary.skipped.len()).to_string())
-                .size(13.0)
-                .color(theme::secondary_text_color(ui.ctx())),
-        );
-        scroll_area_with_bar_space(ui, 120.0, "cleanup_skipped_list", |ui| {
-            for (index, (path, reason)) in summary.skipped.iter().enumerate() {
-                if index >= MAX_SHOWN_SKIPPED {
-                    ui.label(
-                        RichText::new(format!("… +{}", summary.skipped.len() - MAX_SHOWN_SKIPPED))
-                            .size(12.0)
-                            .color(theme::secondary_text_color(ui.ctx())),
-                    );
-                    break;
-                }
-                let name = path
-                    .rsplit(['\\', '/'])
-                    .next()
-                    .unwrap_or(path.as_str())
-                    .to_string();
-                ui.label(
-                    RichText::new(format!("• {name} — {}", skip_reason_label(reason)))
-                        .size(12.0)
-                        .color(theme::secondary_text_color(ui.ctx())),
-                );
-            }
-        });
-    }
 }

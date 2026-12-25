@@ -130,37 +130,10 @@ fn cancelled_cleanup_credits_only_unshared_bytes_and_reports_the_remaining_folde
         panic!("expected a cleanup result");
     };
     assert!(aborted && deleted_paths.is_empty());
-    assert_eq!(failed, [(folder.clone(), "cancelled".into())]);
+    assert_single_skip(&failed, &folder, "cancelled");
     assert_eq!(partial_remaining, [(folder, 4)]);
     assert_eq!(freed_bytes, if unique.exists() { 0 } else { 4 });
     assert_eq!(std::fs::read(retained).unwrap(), b"data");
-}
-
-#[test]
-fn a_late_lock_stops_permanent_cleanup_and_credits_only_verified_removals() {
-    use std::os::windows::fs::OpenOptionsExt;
-    let root = tempfile::tempdir().unwrap();
-    let folder = root.path().join("folder");
-    std::fs::create_dir(&folder).unwrap();
-    temp_file(&folder, "one.tmp");
-    temp_file(&folder, "two.tmp");
-    let item = scan(&root);
-    let entry = checked(&item);
-    let last = &entry.children.as_ref().unwrap().last().unwrap().name;
-    let locked = folder.join(last);
-    let _lock = std::fs::File::options()
-        .read(true)
-        .share_mode(1)
-        .open(&locked)
-        .unwrap();
-    let mut removal = permanent::Removal::default();
-    assert_eq!(
-        removal.remove(&folder, entry, &|| false),
-        Err("in_use".into())
-    );
-    assert_eq!(removal.removed_bytes, Some(4));
-    assert_eq!(std::fs::read(locked).unwrap(), b"data");
-    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
 }
 
 #[test]
@@ -252,7 +225,7 @@ fn cleanup_credits_only_one_copy_when_removing_all_links_in_a_folder() {
     assert!(
         failed.is_empty(),
         "skip: {:?}",
-        failed.first().map(|f| &f.1)
+        failed.first().map(|f| &f.reason)
     );
     assert_eq!(deleted_paths, [folder]);
     assert_eq!(freed_bytes, 4);
@@ -280,7 +253,7 @@ fn replacing_a_cache_with_a_different_folder_containing_the_same_hard_link_is_st
     else {
         panic!("expected a cleanup result");
     };
-    assert_eq!(failed, [(file.clone(), "modified_since_scan".into())]);
+    assert_single_skip(&failed, &file, "modified_since_scan");
     assert!(deleted_paths.is_empty());
     assert_eq!(freed_bytes, 0);
     assert_eq!(std::fs::read(file).unwrap(), b"data");
@@ -385,7 +358,7 @@ fn permanent_cleanup_removes_only_verified_children_including_read_only_files() 
     assert!(
         failed.is_empty(),
         "skip: {:?}",
-        failed.first().map(|f| &f.1)
+        failed.first().map(|f| &f.reason)
     );
     assert_eq!(deleted_paths, vec![folder.clone()]);
     assert!(!folder.exists());

@@ -185,14 +185,29 @@ pub(super) fn render(
     };
     summary_row(ui, id, tone, summary, unconfirmed, pending);
     ui.add_space(6.);
-    let show_bytes = work.show_transfer && work.transferred > 0;
+    let cleanup = job.deletion.as_ref().and_then(|d| {
+        let report = d.cleanup.as_ref()?.get()?;
+        Some((d.permanently, report))
+    });
+    let show_bytes = cleanup.is_some() || (work.show_transfer && work.transferred > 0);
     ui.columns(if show_bytes { 2 } else { 1 }, |cols| {
         stat(
             &mut cols[0],
             &t!("copy_engine.total_time"),
             format_duration(job.elapsed()),
         );
-        if show_bytes {
+        if let Some((permanent, report)) = cleanup {
+            let label = if permanent {
+                t!("cleanup.space_freed")
+            } else {
+                t!("cleanup.recycled_size")
+            };
+            stat(
+                &mut cols[1],
+                &label,
+                crate::infrastructure::windows::format_size(report.bytes),
+            );
+        } else if show_bytes {
             stat(
                 &mut cols[1],
                 &t!("operation_ui.data"),
@@ -219,6 +234,12 @@ pub(super) fn render(
             });
         if let Some(OperationText::TransferFailures(items)) = &outcome.message {
             failed_items::show(ui, items);
+        }
+    }
+    // A cancellation before any removal can have pending items and no warning.
+    if let Some((_, report)) = cleanup {
+        if !report.skipped.is_empty() {
+            failed_items::cleanup(ui, &report.skipped);
         }
     }
     divider(ui);

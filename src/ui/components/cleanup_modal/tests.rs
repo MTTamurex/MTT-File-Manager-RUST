@@ -220,22 +220,14 @@ fn smallest_zoomed_window_keeps_files_visible_and_clicks_on_target() {
 }
 
 #[test]
-fn scan_and_details_keep_their_close_action_in_a_small_window() {
+fn scan_and_error_keep_their_close_action_in_a_small_window() {
     let mut state = CleanupState::new();
     state.begin_scan(0);
     let mut view = View::new(&state, vec2(400., 260.), 2.);
     let cancel = view.find(&t!("cleanup.cancel"));
     assert!(view.click(&state, cancel.center()).close);
 
-    state.phase = CleanupPhase::Completed;
-    state.summary = Some(crate::domain::cleanup::CleanupRunSummary {
-        deleted_count: 0,
-        deleted_bytes: 0,
-        skipped: vec![("file.tmp".into(), "in_use".into()); 100],
-        aborted: true,
-        permanent: false,
-        finished_at_unix: 0,
-    });
+    state.phase = CleanupPhase::Failed("Error. ".repeat(100));
     view.frame(&state, vec![]);
     view.frame(&state, vec![]);
     let close = view.find(&t!("cleanup.close"));

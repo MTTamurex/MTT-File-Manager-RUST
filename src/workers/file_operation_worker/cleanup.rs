@@ -21,7 +21,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use super::{FileOperationResult, SendHwnd};
-use crate::domain::cleanup::{CleanupCandidate, CleanupRunSummary};
+use crate::domain::cleanup::{CleanupCandidate, CleanupRunSummary, CleanupSkip};
 use crate::infrastructure::cleanup_scan::{
     is_reparse_point, measure_entry, prepare_removal, CheckedEntry, LinkChanges, MeasureError,
 };
@@ -30,6 +30,7 @@ use crate::infrastructure::copy_engine::{
 };
 use crate::infrastructure::delete_engine::permanent::FolderPins;
 use crate::infrastructure::delete_engine::DeleteProgress;
+use crate::infrastructure::windows::file_in_use::is_lock_error;
 use paths::{resolved_open_paths, validated_path};
 
 pub(crate) struct CleanupDeleteContext<'a> {
@@ -44,10 +45,11 @@ pub(crate) struct CleanupDeleteContext<'a> {
     pub runtime: &'a Arc<CopyRuntime>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Rejection {
     Cancelled,
     AlreadyGone,
+    LockedChild(PathBuf),
     Stale(&'static str),
 }
 
@@ -106,12 +108,10 @@ pub(crate) fn handle_cleanup_delete(context: CleanupDeleteContext<'_>) {
 
 /// Common Win32 errors get readable reasons, the rest a hex code.
 fn shell_failure_reason(code: u32) -> String {
-    const ERROR_ACCESS_DENIED: u32 = 5;
-    const ERROR_SHARING_VIOLATION: u32 = 32;
-    const ERROR_LOCK_VIOLATION: u32 = 33;
+    use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
     match code {
-        ERROR_ACCESS_DENIED => "access_denied".to_string(),
-        ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION => "in_use".to_string(),
+        code if code == ERROR_ACCESS_DENIED.0 => "access_denied".to_string(),
+        code if is_lock_error(code) => "in_use".to_string(),
         other => format!("shell_error_{other:#X}"),
     }
 }
@@ -160,7 +160,7 @@ struct RunOutcome<'a> {
     deleted_paths: Vec<PathBuf>,
     /// Items another process removed before the run reached them.
     already_gone: Vec<PathBuf>,
-    failed: Vec<(PathBuf, String)>,
+    failed: Vec<CleanupSkip>,
     /// Partially removed folders, with the reviewed bytes still left.
     partial_remaining: Vec<(PathBuf, u64)>,
     sent: bool,
@@ -211,8 +211,12 @@ impl<'a> RunOutcome<'a> {
     }
 
     fn skip(&mut self, path: &Path, reason: String) {
+        self.record_skip(CleanupSkip::new(path.to_owned(), reason));
+    }
+
+    fn record_skip(&mut self, item: CleanupSkip) {
         self.progress().failed();
-        self.failed.push((path.to_path_buf(), reason));
+        self.failed.push(item);
     }
 
     /// Cancellation leaves this item in the pending list.
@@ -220,6 +224,11 @@ impl<'a> RunOutcome<'a> {
         match reason {
             Rejection::Cancelled => return false,
             Rejection::AlreadyGone => self.gone(path),
+            Rejection::LockedChild(child) => {
+                let mut skipped = CleanupSkip::new(path.to_owned(), "in_use");
+                skipped.locked_child = Some(child);
+                self.record_skip(skipped);
+            }
             Rejection::Stale(reason) => self.skip(path, reason.into()),
         }
         true
@@ -236,7 +245,7 @@ impl<'a> RunOutcome<'a> {
         self.failed.extend(
             pending
                 .iter()
-                .map(|item| (item.path.clone(), "cancelled".to_string())),
+                .map(|item| CleanupSkip::new(item.path.clone(), "cancelled")),
         );
         self.send(!pending.is_empty());
     }
@@ -256,7 +265,11 @@ impl<'a> RunOutcome<'a> {
         } else {
             OutcomeKind::Completed
         };
-        // The shared result card localizes cancellation and skips from the counters.
+        // Publish the list before the job becomes terminal. A later cleanup
+        // can start while this card is still visible or minimized.
+        let failed: Arc<[CleanupSkip]> = std::mem::take(&mut self.failed).into();
+        self.progress()
+            .set_cleanup_report(freed_bytes, failed.clone());
         self.job.finish(Outcome {
             kind,
             message: None,
@@ -266,7 +279,7 @@ impl<'a> RunOutcome<'a> {
             .send(FileOperationResult::CleanupDeleteCompleted {
                 deleted_paths: std::mem::take(&mut self.deleted_paths),
                 already_gone: std::mem::take(&mut self.already_gone),
-                failed: std::mem::take(&mut self.failed),
+                failed,
                 partial_remaining: std::mem::take(&mut self.partial_remaining),
                 freed_bytes,
                 permanent: self.permanent,
@@ -291,7 +304,11 @@ fn candidate_metadata(
 ) -> Result<std::fs::Metadata, Rejection> {
     match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(Rejection::AlreadyGone),
-        Err(_) => Err(Rejection::Stale("unavailable")),
+        Err(error) => Err(Rejection::Stale(match MeasureError::from(error) {
+            MeasureError::InUse => "in_use",
+            MeasureError::AccessDenied => "access_denied",
+            _ => "unavailable",
+        })),
         Ok(metadata) if is_reparse_point(&metadata) => Err(Rejection::Stale("reparse_point")),
         Ok(metadata) if metadata.is_dir() != reviewed.is_dir => {
             Err(Rejection::Stale("modified_since_scan"))
@@ -321,6 +338,7 @@ fn revalidate(
                 Ok(current.entry)
             }
             Err(MeasureError::InUse) => Err(Rejection::Stale("in_use")),
+            Err(MeasureError::LockedChild(child)) => Err(Rejection::LockedChild(child)),
             Err(MeasureError::AccessDenied) => Err(Rejection::Stale("access_denied")),
             Err(MeasureError::Unverified) if reviewed.is_dir => {
                 Err(Rejection::Stale("content_unverified"))

@@ -3,10 +3,10 @@
 
 use super::{
     revalidate, shell_failure_reason, CheckedEntry, CleanupCandidate, LinkChanges, MeasureError,
-    RunOutcome,
+    Rejection, RunOutcome,
 };
 use crate::infrastructure::windows::shell_operations::delete_checked_entry;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Default)]
 pub(super) struct Removal {
@@ -16,6 +16,8 @@ pub(super) struct Removal {
     pub removed_bytes: Option<u64>,
     /// Removed names whose data still has another link on this volume.
     shared_bytes: u64,
+    /// A lock acquired between verification and the second pass.
+    pub(super) locked_child: Option<PathBuf>,
 }
 
 impl RunOutcome<'_> {
@@ -48,6 +50,9 @@ impl RunOutcome<'_> {
             if cancelled() {
                 return false;
             }
+            if let Some(child) = removal.locked_child.take() {
+                return self.rejected(path, Rejection::LockedChild(child));
+            }
             self.skip(path, reason);
         } else {
             self.deleted(path);
@@ -65,6 +70,7 @@ impl Removal {
     ) -> Result<(), String> {
         self.removed_bytes = None;
         self.shared_bytes = 0;
+        self.locked_child = None;
         self.remove_branch(path, entry, cancelled)
     }
 
@@ -84,8 +90,16 @@ impl Removal {
                     return Err("cancelled".into());
                 }
                 let child_path = path.join(&child.name);
-                let checked = child.reopen(&child_path, &self.links).map_err(reason)?;
-                self.remove_branch(&child_path, checked, cancelled)?;
+                let result = child
+                    .reopen(&child_path, &self.links)
+                    .map_err(reason)
+                    .and_then(|checked| self.remove_branch(&child_path, checked, cancelled));
+                if let Err(reason) = result {
+                    if reason == "in_use" && self.locked_child.is_none() {
+                        self.locked_child = Some(child_path);
+                    }
+                    return Err(reason);
+                }
             }
         }
         if cancelled() {
@@ -110,7 +124,7 @@ impl Removal {
 
 fn reason(error: MeasureError) -> String {
     match error {
-        MeasureError::InUse => "in_use",
+        MeasureError::InUse | MeasureError::LockedChild(_) => "in_use",
         MeasureError::AccessDenied => "access_denied",
         MeasureError::Unverified => "modified_since_scan",
     }

@@ -219,7 +219,7 @@ For items recycled by the optional **MTT file operation engine**, use **Restore*
 #### Cleanup and the Recycle Bin
 
 - **Drive cleanup** — Right-click a supported drive and choose **Clean up files…**, or use **Clean up drive…** in the command palette. MTT checks predefined locations for temporary files, caches, error reports, and crash dumps. Choose a category to inspect its files, set a minimum age, and review the selected count and size
-  - **Cleanup deletes files permanently by default.** If you select **Move to Recycle Bin**, you reclaim the space only after emptying the bin. Track progress or cancel remaining work in the operations window. The completion notification lists skipped items
+  - **Cleanup deletes files permanently by default.** If you select **Move to Recycle Bin**, you reclaim the space only after emptying the bin. Track progress or cancel remaining work in the operations window. When cleanup finishes, the same window lists skipped items and explains why each was skipped. For files in use, it also shows the programs Windows can identify
 - **Permanent deletion** — Press `Shift+Delete` or hold `Shift` while clicking **Delete** in the context menu or toolbar to bypass the Recycle Bin. Some locations, including network shares, may also delete permanently with `Delete` alone
 - **Recycle Bin** — Drag items to the Recycle Bin in Quick Access, or open it to browse, restore, or permanently delete items. Entries load progressively and refresh when Windows reports changes
   - **Restore** returns items to their original locations without overwriting anything. If the destination is missing or occupied, or the item is in use, MTT leaves it in the bin and reports how many items it couldn't restore
