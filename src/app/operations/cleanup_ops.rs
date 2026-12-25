@@ -242,7 +242,6 @@ impl ImageViewerApp {
             .saturating_sub(1);
         self.cleanup_state.delete_running = false;
 
-        resolve_programs(&result.failed, &self.ui_ctx);
         let summary = CleanupRunSummary {
             deleted_count: result.deleted_count,
             deleted_bytes: result.freed_bytes,
@@ -282,30 +281,6 @@ pub(crate) struct CleanupRunResult {
     pub freed_bytes: u64,
     pub permanent: bool,
     pub aborted: bool,
-}
-
-/// Resolve only sharing violations, serially, without holding up the panel
-/// or the file-operation queue. Stop when the result has been dismissed.
-fn resolve_programs(skipped: &Arc<[CleanupSkip]>, ctx: &eframe::egui::Context) {
-    let Some(first) = skipped.iter().position(|item| item.reason == "in_use") else {
-        return;
-    };
-    let len = skipped.len();
-    let weak = Arc::downgrade(skipped);
-    let ctx = ctx.clone();
-    let _ = crate::spawn_named("cleanup-file-users", move || {
-        for index in first..len {
-            let Some(items) = weak.upgrade() else { break };
-            let item = &items[index];
-            if item.reason == "in_use" {
-                let file = item.locked_child.as_deref().unwrap_or(&item.path);
-                if let Some(names) = crate::infrastructure::windows::file_in_use::programs(file) {
-                    let _ = item.programs.set(names);
-                    ctx.request_repaint();
-                }
-            }
-        }
-    });
 }
 
 /// Folders whose listings a cleanup run changed: parents of removed items,

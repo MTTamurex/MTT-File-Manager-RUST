@@ -30,7 +30,7 @@ impl LinkChanges {
         if entry.link_count <= 1 || entry.children.is_some() {
             return None;
         }
-        let id = item_identity_from_handle(&entry.handle).ok()?;
+        let id = entry.identity;
         let descriptor = FILE_ID_DESCRIPTOR {
             dwSize: std::mem::size_of::<FILE_ID_DESCRIPTOR>() as u32,
             Type: ExtendedFileIdType,

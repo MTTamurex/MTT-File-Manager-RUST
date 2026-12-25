@@ -2317,7 +2317,7 @@ cleanup:
     not_recyclable: "Could not go to the Recycle Bin (left untouched)"
     open_panel: "Folder open in a panel or tab"
     in_use: "In use by another program"
-    in_use_by: "In use by %{programs}"
+    in_use_by: "In use. Possibly locked by %{programs}"
     access_denied: "Access denied"
     shell_error: "System error (%{code})"
 recycle_bin_repair:

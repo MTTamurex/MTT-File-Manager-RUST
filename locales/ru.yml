@@ -2308,7 +2308,7 @@ cleanup:
     not_recyclable: "Нельзя переместить в Корзину (не тронуто)"
     open_panel: "Папка открыта на панели или вкладке"
     in_use: "Используется другой программой"
-    in_use_by: "Используется: %{programs}"
+    in_use_by: "Используется. Возможная причина блокировки: %{programs}"
     access_denied: "Доступ запрещён"
     shell_error: "Системная ошибка (%{code})"
 recycle_bin_repair:

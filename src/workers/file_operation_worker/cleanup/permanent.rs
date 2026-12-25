@@ -5,7 +5,7 @@ use super::{
     revalidate, shell_failure_reason, CheckedEntry, CleanupCandidate, LinkChanges, MeasureError,
     Rejection, RunOutcome,
 };
-use crate::infrastructure::windows::shell_operations::delete_checked_entry;
+use crate::infrastructure::windows::{file_in_use, shell_operations::delete_checked_entry};
 use std::path::{Path, PathBuf};
 
 #[derive(Default)]
@@ -102,6 +102,7 @@ impl Removal {
                 }
             }
         }
+        let _guard = file_in_use::before_unlink(entry.identity);
         if cancelled() {
             return Err("cancelled".into());
         }
@@ -117,6 +118,8 @@ impl Removal {
         }
         if let Some(observer) = observer {
             self.links.record(entry, observer);
+        } else {
+            drop(entry);
         }
         Ok(())
     }

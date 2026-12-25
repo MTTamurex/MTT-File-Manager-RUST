@@ -29,9 +29,17 @@ fn a_lock_taken_after_review_prevents_deleting_a_file_or_its_parent() {
             let (_runtime, job) = test_job(permanent, 1);
             let mut outcome = RunOutcome::new(&sender, &job, permanent, Default::default());
             assert!(outcome.rejected(&reviewed.path, reason));
+            let users = outcome.failed[0].file_users.clone().unwrap();
+            assert!(users.scheduled.load(Ordering::Relaxed));
+            assert!(users.programs.wait().is_some());
+            assert!(job.operation.outcome().is_none());
             outcome.finish(&[]);
             let report = job_progress(&job).cleanup.as_ref().unwrap().get().unwrap();
             assert_single_skip(&report.skipped, &reviewed.path, "in_use");
+            assert!(Arc::ptr_eq(
+                &users,
+                report.skipped[0].file_users.as_ref().unwrap()
+            ));
             assert_eq!(
                 report.skipped[0].locked_child.as_deref(),
                 nested.then_some(file.as_path())

@@ -2308,7 +2308,7 @@ cleanup:
     not_recyclable: "无法移至回收站（未改动）"
     open_panel: "文件夹已在面板或标签页中打开"
     in_use: "正被其他程序使用"
-    in_use_by: "正被 %{programs} 使用"
+    in_use_by: "正在使用中，可能被以下程序锁定：%{programs}"
     access_denied: "访问被拒绝"
     shell_error: "系统错误 (%{code})"
 recycle_bin_repair:

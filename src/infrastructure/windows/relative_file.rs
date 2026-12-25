@@ -70,6 +70,11 @@ pub(crate) fn open_for_removal(parent: &File, name: &OsStr, list: bool) -> io::R
     Directory::open_component(parent, name, Operation::OpenForRemoval { list })
 }
 
+/// Metadata only, with full sharing, including deletion. Never follow a link.
+pub(super) fn inspect_entry(parent: &File, name: &OsStr) -> io::Result<File> {
+    Directory::open_component(parent, name, Operation::InspectEntry)
+}
+
 /// Always resolve the stream on the open file, including after a name collision.
 fn zone_stream(file: &File, operation: Operation) -> io::Result<File> {
     let mut name = b":Zone.Identifier:$DATA".map(u16::from);

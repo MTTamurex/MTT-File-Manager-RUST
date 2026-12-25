@@ -2317,7 +2317,7 @@ cleanup:
     not_recyclable: "Não pôde ir para a Lixeira (mantido)"
     open_panel: "Pasta aberta em um painel ou aba"
     in_use: "Em uso por outro programa"
-    in_use_by: "Em uso por %{programs}"
+    in_use_by: "Em uso. Possíveis responsáveis: %{programs}"
     access_denied: "Acesso negado"
     shell_error: "Erro do sistema (%{code})"
 recycle_bin_repair:

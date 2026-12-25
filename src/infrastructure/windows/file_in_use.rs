@@ -1,22 +1,41 @@
-//! Read-only Restart Manager queries. Keep each file in a separate session:
-//! Windows reports the union of all applications using the registered files.
+//! Best-effort, per-file diagnostics for cleanup sharing violations.
+//! Only the file identity and detection time are sampled on the cleanup
+//! worker. The expensive process query runs on a separate thread.
 
+mod sharing;
+use sharing::still_locked;
+pub(crate) use sharing::{before_unlink, open_for_cleanup};
+
+use super::{relative_file, shell_operations::item_identity_from_handle, OwnedHandle};
+use crate::domain::cleanup::CleanupFileUsers;
 use crate::infrastructure::cleanup_rules::valid_cleanup_root;
 use crate::infrastructure::cleanup_scan::is_reparse_point;
-use crate::infrastructure::delete_engine::permanent::pin_read_ancestors;
-use crate::infrastructure::security::normalize_for_shell_apis;
 use std::collections::BTreeSet;
-use std::os::windows::ffi::OsStrExt;
-use std::path::{Component, Path, Prefix};
-use windows::core::{PCWSTR, PWSTR};
+use std::fs::File;
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
+use std::path::{Component, Path, PathBuf, Prefix};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
+use std::sync::{Arc, OnceLock, Weak};
+use windows::core::PWSTR;
+use windows::Wdk::Storage::FileSystem::{
+    FileProcessIdsUsingFileInformation, NtQueryInformationFile,
+};
 use windows::Win32::Foundation::{
-    ERROR_LOCK_VIOLATION, ERROR_MORE_DATA, ERROR_SHARING_VIOLATION, ERROR_SUCCESS,
-    ERROR_USER_MAPPED_FILE, WIN32_ERROR,
+    ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, ERROR_USER_MAPPED_FILE, FILETIME, HANDLE,
+    STATUS_SUCCESS, WIN32_ERROR,
 };
-use windows::Win32::System::RestartManager::{
-    RmEndSession, RmGetList, RmRegisterResources, RmStartSession, CCH_RM_SESSION_KEY,
-    RM_PROCESS_INFO,
+use windows::Win32::Storage::FileSystem::{
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
+use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
+use windows::Win32::System::Threading::{
+    GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::System::IO::IO_STATUS_BLOCK;
 
 pub(crate) fn is_lock_error(code: u32) -> bool {
     matches!(
@@ -25,124 +44,196 @@ pub(crate) fn is_lock_error(code: u32) -> bool {
     )
 }
 
-struct Session(u32);
+struct Request {
+    path: PathBuf,
+    users: Weak<CleanupFileUsers>,
+}
 
-impl Drop for Session {
-    fn drop(&mut self) {
-        // SAFETY: this object owns one successfully started session.
-        unsafe {
-            let _ = RmEndSession(self.0);
+// Two screens of rows. A burst of failures must never leave minutes of
+// background work ahead of a newly visible item or another cleanup.
+const MAX_QUEUED: usize = 6;
+
+fn queue() -> &'static SyncSender<Request> {
+    static QUEUE: OnceLock<SyncSender<Request>> = OnceLock::new();
+    QUEUE.get_or_init(|| {
+        let (sender, receiver) = sync_channel::<Request>(MAX_QUEUED);
+        let _ = crate::spawn_named("cleanup-file-users", move || {
+            for request in receiver {
+                if let Some(users) = request.users.upgrade() {
+                    let _ = users.programs.set(programs(&request.path, &users));
+                }
+            }
+        });
+        sender
+    })
+}
+
+pub(crate) fn observe(path: &Path) -> Option<Arc<CleanupFileUsers>> {
+    let users = snapshot(path)?;
+    request(path, &users);
+    Some(users)
+}
+
+fn snapshot(path: &Path) -> Option<Arc<CleanupFileUsers>> {
+    let detected_at_filetime = ticks(unsafe { GetSystemTimePreciseAsFileTime() });
+    let identity = item_identity_from_handle(&open_file(path)?).ok()?;
+    if matches!(identity.file_index, 0 | u128::MAX) {
+        return None;
+    }
+    Some(Arc::new(CleanupFileUsers::new(
+        identity,
+        detected_at_filetime,
+    )))
+}
+
+/// Try immediately at detection. The panel retries only visible rows that
+/// didn't fit. No filesystem or process calls take place on the UI thread.
+pub(crate) fn request(path: &Path, users: &Arc<CleanupFileUsers>) {
+    enqueue(queue(), path, users);
+}
+
+fn enqueue(queue: &SyncSender<Request>, path: &Path, users: &Arc<CleanupFileUsers>) {
+    if users.scheduled.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let task = Request {
+        path: path.to_owned(),
+        users: Arc::downgrade(users),
+    };
+    match queue.try_send(task) {
+        Ok(()) => {}
+        Err(TrySendError::Full(_)) => users.scheduled.store(false, Ordering::Relaxed),
+        Err(TrySendError::Disconnected(_)) => {
+            let _ = users.programs.set(None);
         }
     }
 }
 
-/// Called off the UI thread. The file or its lock may already be gone.
-pub(crate) fn programs(path: &Path) -> Option<String> {
+/// Walk one component at a time relative to an open directory, sharing
+/// deletion throughout. No ancestor handle survives this function.
+fn open_file(path: &Path) -> Option<File> {
     if !valid_cleanup_root(path)
         || !matches!(path.components().next(), Some(Component::Prefix(prefix))
             if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
     {
         return None;
     }
-    // The cleanup worker has released its pins. Recheck the path before
-    // passing it to Windows; Restart Manager doesn't accept directories.
-    let _pins = pin_read_ancestors(path.parent()?).ok()?;
-    let metadata = path.symlink_metadata().ok()?;
-    if !metadata.is_file() || is_reparse_point(&metadata) {
-        return None;
-    }
-    let file: Vec<u16> = normalize_for_shell_apis(path)
-        .as_os_str()
-        .encode_wide()
-        .chain([0])
-        .collect();
-    let mut handle = 0;
-    let mut key = [0u16; CCH_RM_SESSION_KEY as usize + 1];
-    // SAFETY: the session key buffer includes space for the terminating NUL.
-    if unsafe { RmStartSession(&mut handle, None, PWSTR(key.as_mut_ptr())) } != ERROR_SUCCESS {
-        return None;
-    }
-    let session = Session(handle);
-    // SAFETY: the path remains NUL-terminated and live through registration.
-    let registered =
-        unsafe { RmRegisterResources(session.0, Some(&[PCWSTR(file.as_ptr())]), None, None) };
-    if registered != ERROR_SUCCESS {
-        return None;
-    }
-
-    // Usually one query suffices. The list can grow between calls.
-    let mut entries = vec![RM_PROCESS_INFO::default(); 4];
-    for _ in 0..3 {
-        let mut needed = 0;
-        let mut count = entries.len() as u32;
-        let mut reboot_reasons = 0;
-        // SAFETY: count is the capacity of the initialized output slice.
-        let status = unsafe {
-            RmGetList(
-                session.0,
-                &mut needed,
-                &mut count,
-                Some(entries.as_mut_ptr()),
-                &mut reboot_reasons,
-            )
-        };
-        match status {
-            ERROR_SUCCESS => return names(entries.get(..count as usize)?),
-            ERROR_MORE_DATA if needed as usize > entries.len() && needed <= 4096 => {
-                entries.resize(needed as usize, RM_PROCESS_INFO::default());
-            }
-            _ => return None,
+    let mut parts = path.components();
+    let root: PathBuf = parts.by_ref().take(2).collect();
+    let mut file = File::options()
+        .access_mode(FILE_READ_ATTRIBUTES.0)
+        .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0)
+        .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
+        .open(root)
+        .ok()?;
+    for part in parts {
+        let parent = file.metadata().ok()?;
+        if !parent.is_dir() || is_reparse_point(&parent) {
+            return None;
         }
+        file = relative_file::inspect_entry(&file, part.as_os_str()).ok()?;
     }
-    None
+    let metadata = file.metadata().ok()?;
+    (metadata.is_file() && !is_reparse_point(&metadata)).then_some(file)
 }
 
-fn names(entries: &[RM_PROCESS_INFO]) -> Option<String> {
-    fn text(buffer: &[u16]) -> String {
-        let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
-        String::from_utf16_lossy(&buffer[..end]).trim().to_owned()
-    }
-    let mut names = BTreeSet::new();
-    for entry in entries {
-        let mut name = text(&entry.strAppName);
-        if name.is_empty() {
-            name = text(&entry.strServiceShortName);
-        }
-        if !name.is_empty() {
-            names.insert(name);
-        }
-    }
+fn programs(path: &Path, users: &CleanupFileUsers) -> Option<String> {
+    // Release the metadata handle before resolving any executable names.
+    let ids = locked_file_processes(path, users)?;
+    let names: BTreeSet<_> = ids
+        .into_iter()
+        .filter_map(|pid| program_name(pid, users.detected_at_filetime))
+        .collect();
     (!names.is_empty()).then(|| names.into_iter().collect::<Vec<_>>().join(", "))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::os::windows::fs::OpenOptionsExt;
-    use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
-
-    #[test]
-    fn names_ignore_blanks_and_repeat_instances_and_include_services() {
-        let mut app = RM_PROCESS_INFO::default();
-        let mut service = RM_PROCESS_INFO::default();
-        app.strAppName[..6].copy_from_slice(&"Editor".encode_utf16().collect::<Vec<_>>());
-        service.strServiceShortName[..3].copy_from_slice(&"App".encode_utf16().collect::<Vec<_>>());
-        assert_eq!(names(&[app, service, app]).as_deref(), Some("App, Editor"));
-        assert!(names(&[RM_PROCESS_INFO::default()]).is_none());
+fn locked_file_processes(path: &Path, users: &CleanupFileUsers) -> Option<Vec<u32>> {
+    let _query = sharing::Query::begin(users.identity);
+    let file = open_file(path)?;
+    if item_identity_from_handle(&file).ok()? != users.identity || !still_locked(&file) {
+        return None;
     }
-
-    #[test]
-    fn restart_manager_finds_a_program_holding_an_open_file() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("file.tmp");
-        let _holder = std::fs::File::options()
-            .create_new(true)
-            .write(true)
-            .share_mode(FILE_SHARE_READ.0)
-            .open(&path)
-            .unwrap();
-        assert!(programs(&path).is_some());
-        assert!(programs(root.path()).is_none());
-        assert!(programs(&root.path().join("missing.tmp")).is_none());
-    }
+    let ids = process_ids(&file)?;
+    // Windows lists all openers, including readers that share deletion.
+    // Suppress a stale result if the conflict ended during the query.
+    still_locked(&file).then_some(ids)
 }
+
+fn process_ids(file: &File) -> Option<Vec<u32>> {
+    // FILE_PROCESS_IDS_USING_FILE_INFORMATION has a ULONG count followed by
+    // pointer-sized IDs. Reject oversized or incomplete results.
+    #[repr(C)]
+    struct ProcessIds {
+        count: u32,
+        ids: [usize; 64],
+    }
+    let mut result = ProcessIds {
+        count: 0,
+        ids: [0; 64],
+    };
+    let mut io = IO_STATUS_BLOCK::default();
+    // SAFETY: inspect_entry returns a synchronous handle. The aligned output
+    // and status buffers are live until NtQueryInformationFile completes.
+    let status = unsafe {
+        NtQueryInformationFile(
+            HANDLE(file.as_raw_handle()),
+            &mut io,
+            std::ptr::addr_of_mut!(result).cast(),
+            size_of::<ProcessIds>() as u32,
+            FileProcessIdsUsingFileInformation,
+        )
+    };
+    let ids = result.ids.get(..result.count as usize)?;
+    if status != STATUS_SUCCESS
+        || io.Information < std::mem::offset_of!(ProcessIds, ids) + size_of_val(ids)
+    {
+        return None;
+    }
+    Some(
+        ids.iter()
+            .filter_map(|&id| u32::try_from(id).ok())
+            .collect(),
+    )
+}
+
+fn ticks(time: FILETIME) -> u64 {
+    (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
+}
+
+fn program_name(pid: u32, detected_at: u64) -> Option<String> {
+    // SAFETY: request only query access; the same owned process handle is
+    // used for both the start time and the executable name.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let process = OwnedHandle::new(process)?;
+    let mut created = FILETIME::default();
+    unsafe {
+        GetProcessTimes(
+            process.as_raw(),
+            &mut created,
+            &mut FILETIME::default(),
+            &mut FILETIME::default(),
+            &mut FILETIME::default(),
+        )
+    }
+    .ok()?;
+    if ticks(created) > detected_at {
+        return None;
+    }
+    let mut image = vec![0u16; 32_768];
+    let mut len = image.len() as u32;
+    // SAFETY: len describes the writable UTF-16 buffer.
+    unsafe {
+        QueryFullProcessImageNameW(
+            process.as_raw(),
+            PROCESS_NAME_FORMAT(0),
+            PWSTR(image.as_mut_ptr()),
+            &mut len,
+        )
+    }
+    .ok()?;
+    let path = String::from_utf16_lossy(image.get(..len as usize)?);
+    Some(Path::new(&path).file_name()?.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests;

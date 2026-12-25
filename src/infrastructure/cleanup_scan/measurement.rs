@@ -5,22 +5,22 @@ mod links;
 pub(crate) use links::LinkChanges;
 
 use super::walk::{Level, Scan};
+use crate::domain::undo::FileIdentity;
 use crate::infrastructure::cleanup_rules::valid_cleanup_name;
-use crate::infrastructure::windows::file_in_use::is_lock_error;
+use crate::infrastructure::windows::file_in_use::{is_lock_error, open_for_cleanup};
 use crate::infrastructure::windows::shell_operations::item_identity_from_handle;
 use std::ffi::OsString;
 use std::fs::{File, Metadata};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
-use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{
     FileBasicInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
-    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO,
 };
 
 const MAX_MEASURE_DEPTH: usize = 16;
@@ -59,6 +59,7 @@ pub(crate) fn is_reparse_point(metadata: &Metadata) -> bool {
 /// current candidate is kept open between revalidation and removal.
 pub(crate) struct CheckedEntry {
     pub handle: File,
+    pub identity: FileIdentity,
     pub read_only: bool,
     pub size: u64,
     pub link_count: u32,
@@ -276,14 +277,7 @@ fn unix_seconds(filetime: u64) -> u64 {
 /// A different file can have identical length and creation/write times.
 /// Read its volume, file ID and change time on the same non-following handle.
 fn inspect_for_delete(path: &Path, is_dir: bool) -> Result<CheckedEntry, MeasureError> {
-    // A writer may share DELETE while still producing the file. Refuse such
-    // files even in any-age mode. Keep folders in place during enumeration.
-    let file = File::options()
-        .access_mode(DELETE.0 | FILE_READ_ATTRIBUTES.0)
-        .share_mode(FILE_SHARE_READ.0)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
-        .open(path)?;
-    inspect_open(file, is_dir)
+    inspect_open(open_for_cleanup(path)?, is_dir)
 }
 
 fn inspect_open(file: File, is_dir: bool) -> Result<CheckedEntry, MeasureError> {
@@ -317,6 +311,7 @@ fn inspect_open(file: File, is_dir: bool) -> Result<CheckedEntry, MeasureError> 
     size.hash(&mut stamp);
     Ok(CheckedEntry {
         handle: file,
+        identity: id,
         read_only: info.FileAttributes & FILE_ATTRIBUTE_READONLY.0 != 0,
         size,
         link_count: current.nNumberOfLinks,

@@ -9,8 +9,9 @@
 use crate::domain::undo::FileIdentity;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, OnceLock};
 
 /// Built-in cleanup categories. Each variant maps to curated locations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -183,7 +184,27 @@ pub struct CleanupSkip {
     pub path: PathBuf,
     pub reason: String,
     pub(crate) locked_child: Option<PathBuf>,
-    pub(crate) programs: OnceLock<String>,
+    pub(crate) file_users: Option<Arc<CleanupFileUsers>>,
+}
+
+/// Captured at the sharing violation. Only the operations panel retains the
+/// query; the background queue keeps a weak reference to it.
+pub(crate) struct CleanupFileUsers {
+    pub identity: FileIdentity,
+    pub detected_at_filetime: u64,
+    pub scheduled: AtomicBool,
+    pub programs: OnceLock<Option<String>>,
+}
+
+impl CleanupFileUsers {
+    pub(crate) fn new(identity: FileIdentity, detected_at_filetime: u64) -> Self {
+        Self {
+            identity,
+            detected_at_filetime,
+            scheduled: AtomicBool::new(false),
+            programs: OnceLock::new(),
+        }
+    }
 }
 
 impl CleanupSkip {
@@ -192,8 +213,12 @@ impl CleanupSkip {
             path,
             reason: reason.into(),
             locked_child: None,
-            programs: OnceLock::new(),
+            file_users: None,
         }
+    }
+
+    pub(crate) fn locked_path(&self) -> &Path {
+        self.locked_child.as_deref().unwrap_or(&self.path)
     }
 }
 

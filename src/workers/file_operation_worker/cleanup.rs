@@ -30,7 +30,7 @@ use crate::infrastructure::copy_engine::{
 };
 use crate::infrastructure::delete_engine::permanent::FolderPins;
 use crate::infrastructure::delete_engine::DeleteProgress;
-use crate::infrastructure::windows::file_in_use::is_lock_error;
+use crate::infrastructure::windows::file_in_use::{self, is_lock_error};
 use paths::{resolved_open_paths, validated_path};
 
 pub(crate) struct CleanupDeleteContext<'a> {
@@ -214,8 +214,11 @@ impl<'a> RunOutcome<'a> {
         self.record_skip(CleanupSkip::new(path.to_owned(), reason));
     }
 
-    fn record_skip(&mut self, item: CleanupSkip) {
+    fn record_skip(&mut self, mut item: CleanupSkip) {
         self.progress().failed();
+        if item.reason == "in_use" {
+            item.file_users = file_in_use::observe(item.locked_path());
+        }
         self.failed.push(item);
     }
 

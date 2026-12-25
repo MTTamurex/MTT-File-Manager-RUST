@@ -1,9 +1,19 @@
 use super::*;
-use crate::domain::cleanup::CleanupSkip;
+use crate::domain::cleanup::{CleanupFileUsers, CleanupSkip};
+use crate::domain::undo::FileIdentity;
 use crate::infrastructure::copy_engine::{OperationText, Outcome, OutcomeKind};
 use crate::infrastructure::windows::format_size;
 use crate::ui::components::copy_progress_panel::indicator::CopyIndicator;
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::Arc;
+
+fn deferred_lookup() -> Arc<CleanupFileUsers> {
+    let id = FileIdentity {
+        volume_serial: 1,
+        file_index: 1,
+    };
+    Arc::new(CleanupFileUsers::new(id, 0))
+}
 
 #[test]
 fn cleanup_uses_the_deletion_panel_alone_and_beside_other_operations() {
@@ -111,16 +121,25 @@ fn permanent_cleanup_result_distinguishes_removals_from_skipped_items() {
 #[test]
 fn cleanup_result_updates_only_the_locked_item_when_windows_returns_programs() {
     let ctx = context_with_icon_font();
+    ctx.global_style_mut(|style| {
+        style.interaction.tooltip_delay = 0.;
+        style.interaction.show_tooltips_only_when_still = false;
+    });
     let runtime = CopyRuntime::default();
     let job = runtime.start_cleanup(OperationText::CleanupDrive("C:".into()), false, 3);
     let progress = job.operation.deletion.as_ref().unwrap();
     progress.recycled();
     progress.failed();
     progress.failed();
-    let report = progress.set_cleanup_report(
+    let mut folder = CleanupSkip::new(r"C:\Temp\folder".into(), "in_use");
+    folder.locked_child = Some(r"\\?\C:\Temp\folder\nested\first.tmp".into());
+    let users = deferred_lookup();
+    users.scheduled.store(true, Relaxed);
+    folder.file_users = Some(users.clone());
+    progress.set_cleanup_report(
         4096,
         [
-            CleanupSkip::new("folder/first.tmp".into(), "in_use"),
+            folder,
             CleanupSkip::new("second.tmp".into(), "modified_since_scan"),
         ]
         .into(),
@@ -133,10 +152,22 @@ fn cleanup_result_updates_only_the_locked_item_when_windows_returns_programs() {
     let mut panel = CopyPanelState::default();
     let first = settle(&ctx, &runtime, &mut panel, size);
     assert!(visible(&first, &t!("cleanup.skip.in_use")));
-    report.skipped[0]
-        .programs
-        .set("Editor, Viewer".into())
-        .unwrap();
+    let label = "folder  ›  first.tmp";
+    let name = first.iter().find(|text| text.value == label).unwrap();
+    let _ = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events: vec![egui::Event::PointerMoved(name.rect.center())],
+            ..Default::default()
+        },
+        |ui| {
+            show(ui.ctx(), &runtime.jobs(), &mut panel);
+        },
+    );
+    let hovered = settle(&ctx, &runtime, &mut panel, size);
+    let paths = "C:\\Temp\\folder\nC:\\Temp\\folder\\nested\\first.tmp";
+    assert!(hovered.iter().any(|text| text.value == paths));
+    users.programs.set(Some("Editor, Viewer".into())).unwrap();
     let result = settle(&ctx, &runtime, &mut panel, size);
     for label in [
         t!("delete_engine.header_recycled", count = 1),
@@ -149,7 +180,7 @@ fn cleanup_result_updates_only_the_locked_item_when_windows_returns_programs() {
         assert!(visible(&result, &label), "{label}");
     }
     assert!(visible(&result, &format_size(4096)));
-    assert!(visible(&result, "first.tmp"));
+    assert!(visible(&result, label));
     assert!(visible(&result, "second.tmp"));
     assert!(!visible(&result, &t!("cleanup.skip.in_use")));
 }
@@ -182,10 +213,13 @@ fn cleanup_scrolls_beyond_the_history_limit_and_keeps_close_visible() {
     let job = runtime.start_cleanup(OperationText::Key("cleanup.title"), true, 1000);
     let progress = job.operation.deletion.as_ref().unwrap();
     progress.failures.store(1000, Relaxed);
-    let items = (0..1000)
+    let users = deferred_lookup();
+    let mut items: Vec<_> = (0..1000)
         .map(|i| CleanupSkip::new(format!("file-{i}.tmp").into(), format!("shell_error_{i}")))
         .collect();
-    progress.set_cleanup_report(0, items);
+    items[998] = CleanupSkip::new("file-998.tmp".into(), "in_use");
+    items[998].file_users = Some(users.clone());
+    progress.set_cleanup_report(0, items.into());
     job.finish(Outcome {
         kind: OutcomeKind::Failed,
         message: None,
@@ -198,6 +232,7 @@ fn cleanup_scrolls_beyond_the_history_limit_and_keeps_close_visible() {
         .find(|text| text.value == "file-0.tmp")
         .unwrap();
     assert!(!first.iter().any(|text| text.value == "file-999.tmp"));
+    assert!(!users.scheduled.load(Relaxed));
     let _ = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
@@ -217,6 +252,8 @@ fn cleanup_scrolls_beyond_the_history_limit_and_keeps_close_visible() {
         },
     );
     let last = settle(&ctx, &runtime, &mut panel, size);
+    assert!(users.scheduled.load(Relaxed));
+    assert!(visible(&last, &t!("cleanup.skip.in_use")));
     assert!(visible(&last, "file-999.tmp"));
     assert!(visible(
         &last,
