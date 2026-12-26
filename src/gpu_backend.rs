@@ -3,6 +3,8 @@ use eframe::{egui_wgpu, wgpu};
 #[cfg(target_os = "windows")]
 use std::sync::Arc;
 
+#[cfg(windows)]
+pub mod dx12;
 pub mod glow_pacing;
 pub mod tuning;
 
@@ -52,7 +54,12 @@ fn display_aware_adapter_selector(
     required_texture_dimension: u32,
 ) -> egui_wgpu::NativeAdapterSelectorMethod {
     Arc::new(move |adapters, compatible_surface| {
-        let display = crate::infrastructure::windows::gpu_topology::primary_display_adapter();
+        // The lazy DX12 path has already ordered the native handles by output.
+        let display = if adapters.len() > 1 {
+            crate::infrastructure::windows::gpu_topology::primary_display_adapter()
+        } else {
+            None
+        };
         let candidates: Vec<&wgpu::Adapter> = adapters
             .iter()
             .filter(|adapter| {

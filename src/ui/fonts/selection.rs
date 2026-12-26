@@ -6,12 +6,15 @@ use super::sizing::{self, FontSizes};
 use eframe::egui;
 use std::sync::{mpsc, Arc, Mutex};
 
+mod discovery;
+use discovery::Discovery;
+
 pub(crate) const PREFERENCE_KEY: &str = "ui_font_family";
 
 pub(crate) struct LoadedFonts {
     base: egui::FontDefinitions,
     fonts: egui::FontDefinitions,
-    catalog: Arc<Catalog>,
+    catalog: Discovery,
     selected: String,
     unavailable: bool,
 }
@@ -22,6 +25,17 @@ impl LoadedFonts {
     }
 
     pub fn load(base: egui::FontDefinitions, selected: String) -> Self {
+        if selected.is_empty() {
+            // All default faces, icons and multilingual fallbacks are already
+            // in `base`. The installed family list is only needed in Settings.
+            return Self {
+                fonts: base.clone(),
+                base,
+                catalog: Discovery::Idle,
+                selected,
+                unavailable: false,
+            };
+        }
         let catalog = Arc::new(Catalog::discover());
         Self::with_catalog(base, selected, catalog)
     }
@@ -32,7 +46,7 @@ impl LoadedFonts {
         Self {
             base,
             fonts,
-            catalog,
+            catalog: Discovery::Ready(catalog),
             selected,
             unavailable,
         }
@@ -51,7 +65,7 @@ struct Request {
 
 struct State {
     base: egui::FontDefinitions,
-    catalog: Arc<Catalog>,
+    catalog: Discovery,
     selected: String,
     committed_fonts: egui::FontDefinitions,
     displayed_family: String,
@@ -107,9 +121,9 @@ pub(crate) struct Snapshot {
 
 pub(crate) fn snapshot(ctx: &egui::Context) -> Option<Snapshot> {
     let state = state(ctx)?;
-    let state = state.lock().ok()?;
+    let mut state = state.lock().ok()?;
     Some(Snapshot {
-        catalog: Arc::clone(&state.catalog),
+        catalog: state.catalog.get_or_start(ctx)?,
         selected: state.selected.clone(),
         loading: state.desired.is_some(),
         committing: state.desired.as_ref().is_some_and(|request| request.commit),
@@ -185,7 +199,9 @@ fn start_request(ctx: &egui::Context, state: &mut State) {
     };
     let selected = request.selected.clone();
     let commit = request.commit;
-    let catalog = Arc::clone(&state.catalog);
+    let Some(catalog) = state.catalog.get_or_start(ctx) else {
+        return;
+    };
     let mut fonts = state.base.clone();
     let requested = selected.clone();
     let (sender, receiver) = mpsc::channel();

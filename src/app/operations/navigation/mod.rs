@@ -63,6 +63,11 @@ impl ImageViewerApp {
 
     /// Queue missing metadata without blocking navigation or duplicating reads.
     pub(crate) fn spawn_folder_meta_resolve_if_needed(&mut self, dest_path: &Path, path_str: &str) {
+        // Pinned tabs and shell requests can change the initial folder. Let
+        // start_initial_folder queue its dates without probing the drive here.
+        if self.startup_tick == 0 {
+            return;
+        }
         if !folder_timestamps::needs_resolution(
             dest_path,
             self.current_folder_modified_hint.as_ref(),

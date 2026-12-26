@@ -133,7 +133,7 @@ impl MpvPreview {
             let osc_script_opts =
                 crate::video_player::build_mpv_osc_script_opts(MPV_OSC_POC_BASE_SCRIPT_OPTS);
 
-            mpv::Mpv::with_initializer(|init| {
+            mpv_config::create_player(|init| {
                 mpv_config::configure(&init, config_dir.as_deref())?;
                 if let Err(e) = init.set_option("osc", false) {
                     log::warn!("[MpvPreview] Failed to set osc=no: {:?}", e);
@@ -188,7 +188,7 @@ impl MpvPreview {
                 Ok(())
             })
         } else {
-            mpv::Mpv::with_initializer(|init| mpv_config::configure(&init, None))
+            mpv_config::create_player(|init| mpv_config::configure(&init, None))
         }
     }
 

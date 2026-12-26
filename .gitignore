@@ -109,6 +109,10 @@ coverage/
 !/vendor/egui-wgpu/**
 /vendor/egui-wgpu/Cargo.lock
 /vendor/egui-wgpu/target/
+!/vendor/wgpu-hal/
+!/vendor/wgpu-hal/**
+/vendor/wgpu-hal/Cargo.lock
+/vendor/wgpu-hal/target/
 !/vendor/egui_commonmark/
 !/vendor/egui_commonmark/**
 /vendor/egui_commonmark/Cargo.lock

@@ -4,10 +4,15 @@ fn main() {
     // Unoptimized startup and UI frames can exceed MSVC's 1 MiB main-stack
     // default. Reserve address space, not committed RAM, for debug builds only.
     // Keep the event loop on the main thread and leave release builds unchanged.
-    if std::env::var("PROFILE").as_deref() == Ok("debug")
-        && std::env::var("TARGET").is_ok_and(|target| target.ends_with("-windows-msvc"))
-    {
-        println!("cargo:rustc-link-arg-bin=mtt-file-manager=/STACK:8388608");
+    if std::env::var("TARGET").is_ok_and(|target| target.ends_with("-windows-msvc")) {
+        if std::env::var("PROFILE").as_deref() == Ok("debug") {
+            println!("cargo:rustc-link-arg-bin=mtt-file-manager=/STACK:8388608");
+        }
+
+        // File browsing doesn't need the playback DLL before main. The first
+        // player creates its instance through mpv_config::create_player.
+        println!("cargo:rustc-link-arg-bin=mtt-file-manager=/DELAYLOAD:libmpv-2.dll");
+        println!("cargo:rustc-link-arg-bin=mtt-file-manager=delayimp.lib");
     }
 
     #[cfg(target_os = "windows")]

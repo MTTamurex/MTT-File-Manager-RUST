@@ -1,6 +1,40 @@
 use super::*;
 use crate::infrastructure::app_state_db::AppStateDb;
 
+#[test]
+fn default_fonts_are_installed_without_discovering_families() {
+    let base = egui::FontDefinitions::default();
+    let loaded = LoadedFonts::load(base.clone(), String::new());
+    assert_eq!(loaded.fonts.families, base.families);
+    let ctx = egui::Context::default();
+    install(&ctx, loaded, FontSizes::default());
+    flush_font_updates(&ctx);
+    let state = state(&ctx).unwrap();
+    assert!(matches!(state.lock().unwrap().catalog, Discovery::Idle));
+
+    let (tx, rx) = mpsc::channel();
+    state.lock().unwrap().catalog = Discovery::Loading(rx);
+    assert!(snapshot(&ctx).is_none());
+    tx.send(Catalog::from_database(fontdb::Database::new()))
+        .unwrap();
+    let first = snapshot(&ctx).unwrap();
+    assert!(Arc::ptr_eq(
+        &first.catalog,
+        &snapshot(&ctx).unwrap().catalog
+    ));
+}
+
+#[test]
+fn disconnected_catalog_worker_keeps_default_font_controls_available() {
+    let (ctx, _) = fixture("");
+    let (tx, rx) = mpsc::channel();
+    state(&ctx).unwrap().lock().unwrap().catalog = Discovery::Loading(rx);
+    drop(tx);
+    let snapshot = snapshot(&ctx).unwrap();
+    assert!(snapshot.catalog.families.is_empty());
+    assert!(!snapshot.unavailable);
+}
+
 fn fixture(selected: &str) -> (egui::Context, AppStateDb) {
     let ctx = egui::Context::default();
     let db = AppStateDb::new_in_memory().unwrap();

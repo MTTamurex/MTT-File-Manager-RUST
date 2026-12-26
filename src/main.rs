@@ -12,7 +12,7 @@
 // rather than forcing a dedicated GPU at process startup.
 
 use eframe::egui;
-use mtt_file_manager::app::ImageViewerApp;
+use mtt_file_manager::app::{ImageViewerApp, StartupResources};
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime};
 
@@ -291,6 +291,9 @@ fn native_options_for_renderer(
         wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
             surface: tuning.surface_config(),
             release_unused_adapters: selected_backends == eframe::wgpu::Backends::DX12,
+            #[cfg(windows)]
+            native_adapter_candidates: (selected_backends == eframe::wgpu::Backends::DX12)
+                .then_some(mtt_file_manager::gpu_backend::dx12::candidates),
             wgpu_setup: eframe::egui_wgpu::WgpuSetup::CreateNew(wgpu_setup),
             ..Default::default()
         },
@@ -302,6 +305,7 @@ fn run_main_app_attempt(
     viewport: egui::ViewportBuilder,
     renderer: StartupRenderer,
     startup_folder: Option<PathBuf>,
+    resources: &mut Option<StartupResources>,
 ) -> (eframe::Result<()>, bool) {
     let tuning = mtt_file_manager::gpu_backend::tuning::PresentTuning::from_env();
     log::info!("[STARTUP] GPU present tuning: {}", tuning.summary());
@@ -320,7 +324,13 @@ fn run_main_app_attempt(
                     mtt_file_manager::app::startup_timeline::elapsed_ms()
                 );
                 let app_new_start = Instant::now();
-                let app = ImageViewerApp::new_with_startup_folder(cc, startup_folder.clone());
+                let app = ImageViewerApp::new_with_startup_resources(
+                    cc,
+                    startup_folder,
+                    resources
+                        .take()
+                        .expect("only one renderer can create the app"),
+                );
                 log::info!(
                     "[STARTUP] ImageViewerApp initialization elapsed_ms={}",
                     app_new_start.elapsed().as_millis()
@@ -346,9 +356,16 @@ fn run_main_app_with_fallback(
     startup_folder: Option<PathBuf>,
 ) -> (eframe::Result<()>, bool) {
     let renderers = startup_renderers(preference);
+    // Start only after helper dispatch and instance handoff. Renderer failures
+    // before the creation callback leave the same resources for the next try.
+    let mut resources = Some(StartupResources::start());
     for (index, renderer) in renderers.iter().copied().enumerate() {
-        let (result, app_started) =
-            run_main_app_attempt(viewport.clone(), renderer, startup_folder.clone());
+        let (result, app_started) = run_main_app_attempt(
+            viewport.clone(),
+            renderer,
+            startup_folder.clone(),
+            &mut resources,
+        );
         match result {
             Ok(()) => return (Ok(()), app_started),
             Err(error) if !app_started && index + 1 < renderers.len() => {
@@ -893,6 +910,11 @@ mod tests {
             assert_eq!(
                 options.wgpu_options.release_unused_adapters,
                 setup.instance_descriptor.backends == eframe::wgpu::Backends::DX12
+            );
+            #[cfg(windows)]
+            assert_eq!(
+                options.wgpu_options.native_adapter_candidates.is_some(),
+                renderer == StartupRenderer::Automatic
             );
             assert_eq!(
                 setup.instance_descriptor.backends,

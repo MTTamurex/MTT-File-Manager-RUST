@@ -60,6 +60,7 @@ pub mod startup_font_prefetch;
 pub mod startup_location;
 #[cfg(test)]
 mod startup_preferences_tests;
+mod startup_resources;
 pub mod startup_timeline;
 pub mod state;
 pub(crate) mod subtree_search_state;
@@ -73,4 +74,5 @@ pub(crate) mod update_state;
 // Re-export navigation module for easy access
 pub use operations::navigation;
 
+pub use startup_resources::StartupResources;
 pub use state::ImageViewerApp;

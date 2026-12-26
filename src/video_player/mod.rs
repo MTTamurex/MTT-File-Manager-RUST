@@ -811,7 +811,7 @@ fn run_standalone_source(source: PlaybackSource, position: f64, volume: f32) -> 
         crate::ui::components::mpv::video_gpu::VideoGpu::resolve(requested_gpu.as_deref());
 
     // Create mpv with initializer options (set before mpv_initialize).
-    let mpv = mpv::Mpv::with_initializer(|init| {
+    let mpv = mpv_config::create_player(|init| {
         mpv_config::configure(&init, config_dir.as_deref())?;
 
         // Optical input options must be set before mpv_initialize. Setting them

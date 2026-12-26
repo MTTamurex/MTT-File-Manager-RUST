@@ -132,19 +132,18 @@ pub(crate) fn run_folder_load_pipeline(
         current_path.clone()
     };
 
-    let is_ssd = io_priority::is_ssd(&PathBuf::from(&current_path));
+    let base_path_buf = PathBuf::from(&base_path);
+    let is_ssd = io_priority::is_ssd(&base_path_buf);
     let config = AdaptiveBatchConfig {
         is_ssd,
         total_items: directory_index_opt
             .as_ref()
-            .and_then(|di| di.get_directory(&PathBuf::from(&base_path)))
-            .map(|(meta, _)| meta.file_count),
+            .and_then(|di| di.file_count_hint(&base_path_buf)),
     };
     let mut batch_tracker = AdaptiveBatchTracker::new(config);
     let mut batch_size = batch_tracker.batch_size();
 
     // STALE-WHILE-REVALIDATE STRATEGY: Instant feedback via DirectoryCache
-    let base_path_buf = PathBuf::from(&base_path);
     // PERFORMANCE: Only use is_cloud_sync_path() which is string-based (no I/O)
     // path_has_cloud_attributes() was removed because GetFileAttributesW can BLOCK
     // indefinitely on cloud-only provider folders

@@ -21,6 +21,7 @@ pub use wgpu;
 /// Low-level painting of [`egui`](https://github.com/emilk/egui) on [`wgpu`].
 mod renderer;
 
+mod adapters;
 mod setup;
 
 pub use renderer::*;
@@ -112,8 +113,8 @@ pub struct RenderState {
     /// Wgpu adapter used for rendering.
     pub adapter: wgpu::Adapter,
 
-    /// All available adapters, or just the selected one when
-    /// [`WgpuConfiguration::release_unused_adapters`] is enabled on native platforms.
+    /// All available adapters, or just the selected one with lazy enumeration
+    /// or [`WgpuConfiguration::release_unused_adapters`] on native platforms.
     ///
     /// This is not available on web.
     /// On web, we always select WebGPU is available, then fall back to WebGL if not.
@@ -214,62 +215,8 @@ impl RenderState {
     ) -> Result<Self, WgpuError> {
         profiling::scope!("RenderState::create"); // async yield give bad names using `profile_function`
 
-        // This is always an empty list on web.
-        #[cfg(not(target_arch = "wasm32"))]
-        let available_adapters = {
-            let backends = if let WgpuSetup::CreateNew(create_new) = &config.wgpu_setup {
-                create_new.instance_descriptor.backends
-            } else {
-                wgpu::Backends::all()
-            };
-
-            instance.enumerate_adapters(backends).await
-        };
-
-        let (adapter, device, queue) = match config.wgpu_setup.clone() {
-            WgpuSetup::CreateNew(WgpuSetupCreateNew {
-                instance_descriptor: _,
-                display_handle: _,
-                power_preference,
-                native_adapter_selector: _native_adapter_selector,
-                device_descriptor,
-            }) => {
-                let adapter = {
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        request_adapter(instance, power_preference, compatible_surface, &[]).await
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    if let Some(native_adapter_selector) = _native_adapter_selector {
-                        native_adapter_selector(&available_adapters, compatible_surface)
-                            .map_err(WgpuError::CustomNativeAdapterSelectionError)
-                    } else {
-                        request_adapter(
-                            instance,
-                            power_preference,
-                            compatible_surface,
-                            &available_adapters,
-                        )
-                        .await
-                    }
-                }?;
-
-                let (device, queue) = {
-                    profiling::scope!("request_device");
-                    adapter
-                        .request_device(&(*device_descriptor)(&adapter))
-                        .await?
-                };
-
-                (adapter, device, queue)
-            }
-            WgpuSetup::Existing(WgpuSetupExisting {
-                instance: _,
-                adapter,
-                device,
-                queue,
-            }) => (adapter, device, queue),
-        };
+        let (adapter, device, queue, available_adapters) =
+            adapters::open(config, instance, compatible_surface).await?;
 
         log_adapter_info(&adapter.get_info());
 
@@ -347,6 +294,10 @@ pub enum SurfaceErrorAction {
     RecreateSurface,
 }
 
+/// Ordered candidates for a native selector that can check one adapter at a time.
+pub type NativeAdapterCandidates =
+    fn(&wgpu::Instance) -> Box<dyn Iterator<Item = wgpu::Adapter> + Send + '_>;
+
 /// Configuration for using wgpu with eframe or the egui-wgpu winit feature.
 #[derive(Clone)]
 pub struct WgpuConfiguration {
@@ -362,6 +313,10 @@ pub struct WgpuConfiguration {
     /// Release unused native adapters after renderer creation instead of
     /// keeping all enumerated devices alive for the lifetime of the renderer.
     pub release_unused_adapters: bool,
+
+    /// With a native selector, try one adapter at a time until a device opens.
+    /// Defaults to full enumeration for selectors that compare several adapters.
+    pub native_adapter_candidates: Option<NativeAdapterCandidates>,
 
     /// Callback for surface status changes.
     ///
@@ -386,12 +341,14 @@ impl std::fmt::Debug for WgpuConfiguration {
             surface,
             wgpu_setup,
             release_unused_adapters,
+            native_adapter_candidates,
             on_surface_status: _,
         } = self;
         f.debug_struct("WgpuConfiguration")
             .field("surface", &surface)
             .field("wgpu_setup", &wgpu_setup)
             .field("release_unused_adapters", release_unused_adapters)
+            .field("lazy_adapters", &native_adapter_candidates.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -413,6 +370,7 @@ impl Default for WgpuConfiguration {
             // `WgpuSetup::from_display_handle(...)` before creating the instance if one is available.
             wgpu_setup: WgpuSetup::without_display_handle(),
             release_unused_adapters: false,
+            native_adapter_candidates: None,
             on_surface_status: Arc::new(|status| match status {
                 wgpu::CurrentSurfaceTexture::Outdated => {
                     // The compositor changed the surface (resize, scale, output, …). wgpu

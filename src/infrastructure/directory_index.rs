@@ -2,6 +2,7 @@ use parking_lot::Mutex;
 use rusqlite::{params, Connection};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
+mod count;
 mod invalidation_worker;
 
 const DIRECTORY_INDEX_FORMAT_VERSION: i64 = 1;

@@ -24,7 +24,6 @@ pub fn run_helper() -> i32 {
     unsafe {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     }
-    let _priority = ThreadPriorityGuard::new(IOPriority::Background);
     match serve(&mut io::stdin().lock(), &mut io::stdout().lock()) {
         Ok(()) => 0,
         Err(_) => 1, // No paths, titles, native diagnostic strings, or UI logging.
@@ -40,6 +39,7 @@ fn serve(input: &mut impl io::Read, output: &mut impl io::Write) -> io::Result<(
     // Classify in the supervised child before loading any native media code.
     // A toolbar-only query, a text file or a failed read ends here.
     if request.operation == Operation::TsClassify {
+        let _priority = ThreadPriorityGuard::new(IOPriority::Background);
         let path = Path::new(&request.path);
         let response = classify_ts(path);
         protocol::write_response(output, request.id, &response)?;
@@ -69,6 +69,10 @@ fn serve(input: &mut impl io::Read, output: &mut impl io::Write) -> io::Result<(
         protocol::write_response(output, request.id, &Err(Failure::Unavailable))?;
         return Ok(());
     };
+    // The helper process already runs below normal priority. Applying Windows
+    // background I/O mode while paging in the deferred DLL can exhaust the
+    // request deadline under disk load. Keep it for media reads and decoding.
+    let _priority = ThreadPriorityGuard::new(IOPriority::Background);
     loop {
         let response = extract(&mut session, &request, request_start);
         let failed = response.is_err();

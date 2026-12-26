@@ -3,8 +3,6 @@ use crate::infrastructure::app_state_db::AppStateDb;
 use crate::infrastructure::directory_cache::DirectoryCache;
 use crate::infrastructure::directory_index::DirectoryIndex;
 use crate::infrastructure::disk_cache::ThumbnailDiskCache;
-use crate::infrastructure::folder_compose::FolderComposer;
-use crate::infrastructure::icon_disk_cache::IconDiskCache;
 use crate::infrastructure::onedrive;
 use crate::infrastructure::windows as windows_infra;
 use crate::workers::thumbnail::{
@@ -27,6 +25,7 @@ use super::init_workers::{
     spawn_global_search_worker, spawn_icon_worker, spawn_live_file_size_worker,
     spawn_metadata_worker, spawn_prefetching_workers, PrefetchWorkerHandles,
 };
+use super::startup_resources::{describe_panic, StartupResources, Stores};
 use super::state::{FolderLoadError, InactiveItemsRebuildResult, ItemsRebuildResult};
 
 pub(in crate::app) struct AppBootstrap {
@@ -148,52 +147,10 @@ pub(in crate::app) struct AppBootstrap {
     pub(in crate::app) custom_folder_icon: (Vec<u8>, u32, u32),
 }
 
-/// Extracts a human-readable message from a captured panic payload.
-fn describe_panic(payload: &(dyn std::any::Any + Send)) -> String {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_string()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "unknown panic payload".to_string()
-    }
-}
-
-/// Resolves a mandatory store that failed its primary constructor.
-///
-/// Builds an in-memory fallback via `fallback` (a distinct constructor that does
-/// not repeat the deterministic failure). Only when even the in-memory fallback
-/// cannot be built — i.e. no valid store exists at all — is startup aborted.
-fn resolve_mandatory_db<T>(
-    component: &str,
-    failure: &str,
-    fallback: impl FnOnce() -> rusqlite::Result<T>,
-) -> T {
-    log::error!(
-        "[STARTUP] {} primary init failed ({}). Building in-memory fallback.",
-        component,
-        failure
-    );
-    match fallback() {
-        Ok(store) => {
-            log::warn!(
-                "[STARTUP] {} running from in-memory fallback (state not persisted this session).",
-                component
-            );
-            store
-        }
-        Err(e) => {
-            log::error!(
-                "[STARTUP] {} in-memory fallback also failed: {:?}. No valid store — exiting.",
-                component,
-                e
-            );
-            std::process::exit(1);
-        }
-    }
-}
-
-pub(in crate::app) fn bootstrap_app(ctx: &egui::Context) -> AppBootstrap {
+pub(in crate::app) fn bootstrap_app(
+    ctx: &egui::Context,
+    resources: StartupResources,
+) -> AppBootstrap {
     let bootstrap_start = Instant::now();
     let mut last_step = bootstrap_start;
     macro_rules! log_bootstrap_step {
@@ -226,103 +183,15 @@ pub(in crate::app) fn bootstrap_app(ctx: &egui::Context) -> AppBootstrap {
     let (inactive_items_rebuild_sender, inactive_items_rebuild_receiver) =
         mpsc::channel::<InactiveItemsRebuildResult>();
 
-    let cache_dir = dirs::data_local_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("MTT-File-Manager")
-        .join("thumbnails");
-    let base_dir = cache_dir.parent().unwrap_or(&cache_dir).to_path_buf();
-    let state_dir = base_dir.join("state");
-    let dir_cache_dir = base_dir.join("cache");
-    let _ = std::fs::create_dir_all(&dir_cache_dir);
-
-    // PERF: Parallelize independent SQLite opens + IconDiskCache on cold start.
-    // Each opens its own DB file with no cross-dependency, so running them
-    // concurrently turns the SUM of their latencies into the MAX.
-    //
-    // BUG-A1: every join is handled individually so a recoverable panic in one
-    // bootstrap thread degrades that single component instead of unwinding into
-    // the main thread and aborting the whole application.
-    let parallel_start = Instant::now();
-    let (disk_cache, app_state_db, directory_index, icon_disk_cache): (
-        Arc<ThumbnailDiskCache>,
-        Arc<AppStateDb>,
-        Option<Arc<DirectoryIndex>>,
-        Arc<IconDiskCache>,
-    ) = std::thread::scope(|s| {
-        let disk_cache_handle = s.spawn(|| ThumbnailDiskCache::new(cache_dir.clone()));
-        let app_state_handle = s.spawn(|| AppStateDb::new(state_dir.clone()));
-        let dir_index_handle =
-            s.spawn(|| DirectoryIndex::open(&dir_cache_dir.join("directory_cache.db")));
-        let icon_cache_handle = s.spawn(|| IconDiskCache::new(&base_dir));
-
-        // AppStateDb: mandatory. On open error or panic, build an in-memory
-        // store via a distinct constructor instead of retrying the primary one
-        // (a deterministic panic would just repeat).
-        let app_state_db = match app_state_handle.join() {
-            Ok(Ok(db)) => db,
-            Ok(Err(e)) => resolve_mandatory_db(
-                "AppStateDb",
-                &format!("open error: {:?}", e),
-                AppStateDb::new_in_memory,
-            ),
-            Err(panic) => resolve_mandatory_db(
-                "AppStateDb",
-                &format!("panic: {}", describe_panic(panic.as_ref())),
-                AppStateDb::new_in_memory,
-            ),
-        };
-
-        // ThumbnailDiskCache: mandatory, same degradation policy.
-        let disk_cache = match disk_cache_handle.join() {
-            Ok(Ok(c)) => c,
-            Ok(Err(e)) => resolve_mandatory_db(
-                "ThumbnailDiskCache",
-                &format!("open error: {:?}", e),
-                ThumbnailDiskCache::new_in_memory,
-            ),
-            Err(panic) => resolve_mandatory_db(
-                "ThumbnailDiskCache",
-                &format!("panic: {}", describe_panic(panic.as_ref())),
-                ThumbnailDiskCache::new_in_memory,
-            ),
-        };
-
-        // DirectoryIndex: optional. Degrade to None on open error or panic,
-        // matching the existing behavior for normal open failures.
-        let directory_index = match dir_index_handle.join() {
-            Ok(Ok(index)) => Some(Arc::new(index)),
-            Ok(Err(e)) => {
-                log::warn!("[STARTUP] DirectoryIndex disabled — open error: {:?}", e);
-                None
-            }
-            Err(panic) => {
-                log::error!(
-                    "[STARTUP] DirectoryIndex disabled — thread panicked: {}",
-                    describe_panic(panic.as_ref())
-                );
-                None
-            }
-        };
-
-        // IconDiskCache: degradable to a session-only in-memory store.
-        let icon_disk_cache = match icon_cache_handle.join() {
-            Ok(cache) => cache,
-            Err(panic) => {
-                log::error!(
-                    "[STARTUP] IconDiskCache degraded to in-memory — thread panicked: {}",
-                    describe_panic(panic.as_ref())
-                );
-                IconDiskCache::in_memory_fallback()
-            }
-        };
-
-        (
-            Arc::new(disk_cache),
-            Arc::new(app_state_db),
-            directory_index,
-            Arc::new(icon_disk_cache),
-        )
-    });
+    let wait_start = Instant::now();
+    let (stores, folder_composer_handle) = resources.finish();
+    let Stores {
+        state_dir,
+        disk_cache,
+        app_state_db,
+        directory_index,
+        icon_disk_cache,
+    } = stores;
 
     // Legacy migration runs only after the active stores are finalized, and only
     // when BOTH mandatory stores are on their primary path. Migrating while a
@@ -347,8 +216,8 @@ pub(in crate::app) fn bootstrap_app(ctx: &egui::Context) -> AppBootstrap {
     }
 
     log::info!(
-        "[STARTUP] parallel SQLite opens + migration total_ms={}",
-        parallel_start.elapsed().as_millis()
+        "[STARTUP] SQLite wait + migration total_ms={}",
+        wait_start.elapsed().as_millis()
     );
 
     let (cover_req_tx, cover_res_rx) = spawn_cover_worker(app_state_db.clone(), ctx.clone());
@@ -363,16 +232,6 @@ pub(in crate::app) fn bootstrap_app(ctx: &egui::Context) -> AppBootstrap {
     let (device_event_sender, device_event_receiver) = mpsc::channel();
     windows_infra::start_device_change_listener(device_event_sender, ctx.clone());
     log_bootstrap_step!("base_channels_and_device_listener");
-
-    // PERF: Defer FolderComposer PNG decoding to a background thread.
-    // Decodes 3 embedded PNGs + composites the empty-folder icon (~30-80ms cold).
-    // Runs concurrently with worker spawning below.
-    let folder_composer_handle = std::thread::spawn(|| {
-        FolderComposer::try_new().map(|composer| {
-            let empty_icon = composer.compose_empty();
-            (composer, empty_icon)
-        })
-    });
 
     let (img_tx, img_rx) = crossbeam_channel::bounded(THUMBNAIL_RESULT_CHANNEL_CAPACITY);
     let thumbnail_queue = Arc::new(PriorityThumbnailQueue::new());

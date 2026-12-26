@@ -93,7 +93,8 @@ pub fn handle_startup_sequence(
             // Remove pinned folders that were deleted while the app was closed
             app.cleanup_deleted_pinned_folders();
 
-            // FINAL INITIALIZATION: Now that the UI is ready, ensure the initial tab is populated
+            // The active filesystem folder is already loading. Virtual views
+            // still need their setup before restoring a transferred browser.
             if app.navigation_state.is_computer_view {
                 app.setup_computer_view();
             } else if app.navigation_state.is_recycle_bin_view {
@@ -102,12 +103,15 @@ pub fn handle_startup_sequence(
                 &app.navigation_state.current_path,
             ) {
                 app.setup_tag_view(tag_id);
-            } else {
+            } else if crate::domain::special_paths::is_search_view_path(
+                &app.navigation_state.current_path,
+            ) {
                 app.load_folder(false);
             }
 
-            // If dual panel was restored from preferences, load the inactive
-            // panel's folder now that workers are fully ready.
+            // Legacy sessions still need their inactive folder. Restored
+            // panel tabs may have started it in dual_panel_enable_for_restore;
+            // keep loaded_path so the folder guard can reuse that work.
             if app.dual_panel_enabled {
                 app.with_inactive_panel(|app| {
                     if app.navigation_state.is_computer_view {
@@ -121,7 +125,6 @@ pub fn handle_startup_sequence(
                     {
                         app.setup_tag_view(tag_id);
                     } else {
-                        app.loaded_path.clear();
                         app.load_folder_for_inactive();
                     }
                 });

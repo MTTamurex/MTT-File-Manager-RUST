@@ -7,7 +7,7 @@ use crate::app::state::ImageViewerApp;
 use crate::tabs::DualPanelTabs;
 
 impl ImageViewerApp {
-    fn dual_panel_enable_impl(&mut self, persist: bool) {
+    fn dual_panel_enable_impl(&mut self, interactive: bool) {
         if self.dual_panel_enabled {
             return;
         }
@@ -49,13 +49,23 @@ impl ImageViewerApp {
                 self.update_video_visibility();
             } else {
                 self.sync_thumbnail_generation_gate();
-                self.watch_current_folder();
+                // Startup installs the watcher once both panel paths and any
+                // folder requested by the shell have been resolved.
+                if interactive {
+                    self.watch_current_folder();
+                }
             }
 
             let inactive_needs_reload =
                 self.dual_panel_inactive_state
                     .as_ref()
                     .is_some_and(|snapshot| {
+                        // The reveal pass sets up restored virtual views.
+                        if !interactive
+                            && crate::domain::special_paths::is_virtual_path(&snapshot.path)
+                        {
+                            return false;
+                        }
                         snapshot.is_loading_folder
                             || (snapshot.items.is_empty() && snapshot.all_items.is_empty())
                     });
@@ -78,7 +88,7 @@ impl ImageViewerApp {
                 });
             }
             self.sync_to_tab();
-            if persist {
+            if interactive {
                 self.save_preferences();
             }
             return;
@@ -115,12 +125,12 @@ impl ImageViewerApp {
         self.tab_manager.active_mut().dual_panel_tabs = Some(DualPanelTabs::new(left, right));
         self.sync_thumbnail_generation_gate();
         self.sync_to_tab();
-        if persist {
+        if interactive {
             self.save_preferences();
         }
     }
 
-    fn dual_panel_switch_active_impl(&mut self, persist: bool) {
+    fn dual_panel_switch_active_impl(&mut self, interactive: bool) {
         if !self.dual_panel_enabled {
             return;
         }
@@ -176,8 +186,10 @@ impl ImageViewerApp {
         // Update both accepted visual generations after the focus swap.
         self.sync_thumbnail_generation_gate();
 
-        // Re-watch the new active folder so watcher events go to the right place
-        self.watch_current_folder();
+        // During legacy session restoration the inactive path is still pending.
+        if interactive {
+            self.watch_current_folder();
+        }
 
         if !current_tab_owns_media {
             self.update_video_visibility();
@@ -190,7 +202,7 @@ impl ImageViewerApp {
         // Check if the newly active panel's folder was marked dirty while inactive
         // (e.g., by a file operation that completed while this panel was inactive).
         let current = std::path::PathBuf::from(&self.navigation_state.current_path);
-        if self.directory_dirty_registry.is_dirty(&current) {
+        if interactive && self.directory_dirty_registry.is_dirty(&current) {
             log::info!(
                 "[DualPanel] Newly active panel folder is dirty, reloading: {:?}",
                 current
@@ -199,7 +211,7 @@ impl ImageViewerApp {
             self.load_folder(false);
         }
 
-        if persist {
+        if interactive {
             self.save_preferences();
         }
     }

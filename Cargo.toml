@@ -202,6 +202,7 @@ betteroffice-xlsx-raster = { path = "vendor/betteroffice-xlsx-raster" }
 betteroffice-docx-edit = { path = "vendor/betteroffice-docx-edit" }
 winit = { path = "vendor/winit" }
 egui-wgpu = { path = "vendor/egui-wgpu" }
+wgpu-hal = { path = "vendor/wgpu-hal" }
 egui_commonmark = { path = "vendor/egui_commonmark" }
 gpu-allocator = { path = "vendor/gpu-allocator" }
 

@@ -8,7 +8,7 @@ use lru::LruCache;
 use std::num::NonZeroUsize;
 // PERFORMANCE: FxHashSet uses faster hashing for PathBuf keys
 use crate::app::startup_folder::{is_valid_startup_folder_path, validate_requested_folder};
-use crate::domain::special_paths::{is_virtual_path, tag_view_path, COMPUTER_VIEW_ID};
+use crate::domain::special_paths::{tag_view_path, COMPUTER_VIEW_ID};
 use crate::ui::cache::FxHashSet;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -51,11 +51,8 @@ fn determine_initial_path(app_state_db: &AppStateDb) -> (String, bool) {
                 return (COMPUTER_VIEW_ID.to_string(), true);
             }
 
-            // CRITICAL FIX: Use fast_path_exists() + fast_is_dir() instead of
-            // path.exists() + std::fs::read_dir(). The original calls use CreateFileW
-            // and FindFirstFileW which can block for 30-60s on OneDrive cloud-only
-            // folders, freezing the app at startup.
-            // GetFileAttributesW reads cached attributes - no network I/O.
+            // Check attributes once. Opening or enumerating a cloud-only
+            // directory here can stall the first frame.
             if is_valid_startup_folder_path(&last_folder) {
                 log::info!("[INIT] Restoring last folder from preferences");
                 diag_info(
@@ -98,6 +95,14 @@ impl ImageViewerApp {
     pub fn new_with_startup_folder(
         cc: &eframe::CreationContext<'_>,
         startup_folder: Option<PathBuf>,
+    ) -> Self {
+        Self::new_with_startup_resources(cc, startup_folder, super::StartupResources::start())
+    }
+
+    pub fn new_with_startup_resources(
+        cc: &eframe::CreationContext<'_>,
+        startup_folder: Option<PathBuf>,
+        resources: super::StartupResources,
     ) -> Self {
         crate::viewer_runtime::backend::register_context(cc);
         let ctx = cc.egui_ctx.clone();
@@ -178,7 +183,7 @@ impl ImageViewerApp {
             drive_info_tx,
             drive_info_rx,
             custom_folder_icon,
-        } = bootstrap_app(&ctx);
+        } = bootstrap_app(&ctx, resources);
         Self::trace_startup_memory("bootstrap-ready");
 
         let mut startup_folder_path = startup_folder.and_then(|folder| {
@@ -378,12 +383,6 @@ impl ImageViewerApp {
             session.replace_invalid_tag_filters(|id| tag_definitions.contains_key(&id));
         }
 
-        let (fallback_path, fallback_is_computer_view) = if let Some(path) = fixed_startup_path {
-            let is_computer = path == COMPUTER_VIEW_ID;
-            (path, is_computer)
-        } else {
-            determine_initial_path(&app_state_db)
-        };
         let mut active_tag_filter =
             saved_active_tag_filter.filter(|id| tag_definitions.contains_key(id));
         let (initial_path, is_computer_view_initial) = if let Some(session) = &saved_tab_session {
@@ -395,8 +394,11 @@ impl ImageViewerApp {
             (path, is_computer)
         } else if let Some(tag_id) = active_tag_filter {
             (tag_view_path(tag_id), false)
+        } else if let Some(path) = fixed_startup_path {
+            let is_computer = path == COMPUTER_VIEW_ID;
+            (path, is_computer)
         } else {
-            (fallback_path, fallback_is_computer_view)
+            determine_initial_path(&app_state_db)
         };
 
         // Start the dedicated shell menu worker (STA COM thread for async extraction).
@@ -1169,35 +1171,10 @@ impl ImageViewerApp {
             app.force_save_preferences();
         }
 
-        // Populate the modified hint for the initial folder so the preview panel
-        // shows the correct "Data modificada" immediately on startup, even if the
-        // folder was never visited in the previous session (e.g. pinned shortcuts).
-        // This runs once at startup (not in the render loop), so it is safe.
-        if !is_computer_view_initial && !is_virtual_path(&initial_path) {
-            let dest = std::path::PathBuf::from(&initial_path);
-            if let Ok(meta) = std::fs::metadata(&dest) {
-                if let Ok(modified_time) = meta.modified() {
-                    if let Ok(duration) = modified_time.duration_since(std::time::UNIX_EPOCH) {
-                        let secs = duration.as_secs();
-                        if secs > 0 {
-                            app.current_folder_modified_hint = Some((dest.clone(), secs));
-                        }
-                    }
-                }
-                if let Ok(created_time) = meta.created() {
-                    if let Ok(duration) = created_time.duration_since(std::time::UNIX_EPOCH) {
-                        let secs = duration.as_secs();
-                        if secs > 0 {
-                            app.current_folder_created_hint = Some((dest, secs));
-                        }
-                    }
-                }
-            }
-        }
-
         if let Some(path) = startup_folder_path {
             app.open_integrated_folder_in_new_context(&path);
         }
+        app.start_initial_folder();
         app.auto_reveal_active_tab();
 
         // Log GPU adapter info to file for diagnostics (works without console).

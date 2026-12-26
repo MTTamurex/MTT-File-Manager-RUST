@@ -1,7 +1,15 @@
+# Local lazy adapter patch
+
+`WgpuConfiguration::native_adapter_candidates` lets the main DX12 window
+provide adapters in display preference order. The selector checks surface
+compatibility and limits on each candidate, then requests its device. A failed
+attempt advances the iterator; success stops before probing further devices.
+Other clients keep full enumeration by default.
+
 # Local adapter lifetime patch
 
 The File Manager enables `WgpuConfiguration::release_unused_adapters` for
-DX12. Selection still sees all adapters. After renderer creation, only the
+DX12. With full enumeration, selection sees all adapters. After renderer creation, only the
 selected adapter stays in `RenderState::available_adapters`. A short-lived
 thread drops the enumeration handles to keep driver teardown off the UI thread.
 The option defaults to false for other clients, including viewers.

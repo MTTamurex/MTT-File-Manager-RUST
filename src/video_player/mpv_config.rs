@@ -53,6 +53,36 @@ pub(crate) fn resolve() -> Option<String> {
     dir
 }
 
+pub(crate) fn create_player(
+    initialize: impl FnOnce(mpv::MpvInitializer) -> Result<(), mpv::Error>,
+) -> Result<mpv::Mpv, mpv::Error> {
+    #[cfg(target_env = "msvc")]
+    {
+        use std::sync::OnceLock;
+        use windows::Win32::System::LibraryLoader::{
+            LoadLibraryExW, LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
+        };
+
+        // The MSVC delay-load helper raises an exception for a missing DLL.
+        // Check it first and keep the module loaded for the lifetime of the
+        // imported functions, including any outstanding playback threads.
+        static AVAILABLE: OnceLock<bool> = OnceLock::new();
+        if !*AVAILABLE.get_or_init(|| {
+            let flags = LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
+            match unsafe { LoadLibraryExW(windows::core::w!("libmpv-2.dll"), None, flags) } {
+                Ok(_) => true,
+                Err(error) => {
+                    log::error!("[MPV] Playback runtime unavailable: {error}");
+                    false
+                }
+            }
+        }) {
+            return Err(mpv::Error::Null);
+        }
+    }
+    mpv::Mpv::with_initializer(initialize)
+}
+
 pub(crate) fn configure(init: &mpv::MpvInitializer, dir: Option<&str>) -> Result<(), mpv::Error> {
     // Never scan script directories. Only enable configuration after mpv has
     // accepted the explicit directory; an error must not enable its defaults.
@@ -143,7 +173,7 @@ mod tests {
         let staged = Path::new(env!("OUT_DIR")).ancestors().nth(3).unwrap();
         let dir = installed_config(staged).expect("Cargo must stage the mpv UI");
         for config in [None, Some(dir.as_str())] {
-            let player = mpv::Mpv::with_initializer(|init| {
+            let player = create_player(|init| {
                 configure(&init, config)?;
                 init.set_option("vo", "null")?;
                 init.set_option("ao", "null")?;

@@ -116,6 +116,20 @@ fn adapter_name(description: &[u16]) -> String {
     String::from_utf16_lossy(&description[..end])
 }
 
+pub(crate) fn drives_monitor(adapter: &IDXGIAdapter1, monitor: HMONITOR) -> bool {
+    if monitor.is_invalid() {
+        return false;
+    }
+    let mut index = 0;
+    while let Ok(output) = unsafe { adapter.EnumOutputs(index) } {
+        if unsafe { output.GetDesc() }.is_ok_and(|desc| desc.Monitor == monitor) {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
 /// Adapter that owns the output of `monitor`, if DXGI reports one.
 pub fn display_adapter_for_monitor(monitor: HMONITOR) -> Option<DisplayAdapter> {
     if monitor.is_invalid() {
@@ -137,19 +151,12 @@ pub fn display_adapter_for_monitor(monitor: HMONITOR) -> Option<DisplayAdapter> 
             if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
                 continue;
             }
-            let mut output_index = 0u32;
-            while let Ok(output) = adapter.EnumOutputs(output_index) {
-                output_index += 1;
-                let Ok(output_desc) = output.GetDesc() else {
-                    continue;
-                };
-                if output_desc.Monitor == monitor {
-                    return Some(DisplayAdapter {
-                        name: adapter_name(&desc.Description),
-                        vendor_id: desc.VendorId,
-                        device_id: desc.DeviceId,
-                    });
-                }
+            if drives_monitor(&adapter, monitor) {
+                return Some(DisplayAdapter {
+                    name: adapter_name(&desc.Description),
+                    vendor_id: desc.VendorId,
+                    device_id: desc.DeviceId,
+                });
             }
         }
     }
@@ -157,8 +164,11 @@ pub fn display_adapter_for_monitor(monitor: HMONITOR) -> Option<DisplayAdapter> 
 
 /// Adapter driving the primary monitor. Used before the main window exists.
 pub fn primary_display_adapter() -> Option<DisplayAdapter> {
-    let monitor = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
-    display_adapter_for_monitor(monitor)
+    display_adapter_for_monitor(primary_monitor())
+}
+
+pub(crate) fn primary_monitor() -> HMONITOR {
+    unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) }
 }
 
 /// First hardware adapter in Windows' high-performance or minimum-power order

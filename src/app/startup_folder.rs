@@ -3,6 +3,41 @@ use std::path::PathBuf;
 use crate::domain::special_paths::{is_virtual_path, COMPUTER_VIEW_ID};
 use crate::infrastructure::onedrive;
 
+impl super::ImageViewerApp {
+    /// The active tab and both panes have their final paths. Let the normal
+    /// generation-aware loader run during the hidden geometry and font passes.
+    pub(super) fn start_initial_folder(&mut self) {
+        use super::folder_timestamp_state::{ReadLane, RefreshReason};
+
+        let path = &self.navigation_state.current_path;
+        if path.is_empty() || is_virtual_path(path) {
+            return;
+        }
+        let folder = std::path::Path::new(path);
+        if crate::domain::network_path::unc_server_name(path).is_none() {
+            // Preserve startup dates for shares as well as local folders.
+            // Keep shares and unknown volumes off the local queue without
+            // probing a drive on the main thread.
+            let lane = match crate::infrastructure::io_priority::try_is_virtual(folder) {
+                Some(false) => ReadLane::Local,
+                _ => ReadLane::Virtual,
+            };
+            self.folder_timestamps.request(
+                folder,
+                RefreshReason::Missing,
+                std::time::Instant::now(),
+                lane,
+            );
+        }
+        // A pinned tab or an integrated shell request may have already
+        // installed the watcher and submitted this folder to the load pool.
+        if self.loaded_path != *path {
+            self.watch_current_folder();
+            self.load_folder(false);
+        }
+    }
+}
+
 pub(crate) fn is_valid_startup_folder_path(path: &str) -> bool {
     if path == COMPUTER_VIEW_ID || crate::domain::special_paths::is_tag_view_path(path) {
         return true;
@@ -18,8 +53,8 @@ pub(crate) fn is_valid_startup_folder_path(path: &str) -> bool {
         return true; // Availability is checked by the background share loader.
     }
 
-    let path_buf = PathBuf::from(path);
-    onedrive::fast_path_exists(&path_buf) && onedrive::fast_is_dir(&path_buf)
+    // fast_is_dir rejects INVALID_FILE_ATTRIBUTES as well as files.
+    onedrive::fast_is_dir(std::path::Path::new(path))
 }
 
 pub(crate) fn is_valid_saved_tab_path(path: &str) -> bool {

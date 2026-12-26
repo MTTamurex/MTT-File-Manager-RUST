@@ -7,7 +7,6 @@ use super::state::ImageViewerApp;
 impl ImageViewerApp {
     pub(crate) fn run_post_startup_jobs(&mut self, ctx: &egui::Context) {
         let start = std::time::Instant::now();
-        self.watch_current_folder();
 
         let refresh = &self.drive_state.drive_info_refresh;
         if !self.navigation_state.is_computer_view
