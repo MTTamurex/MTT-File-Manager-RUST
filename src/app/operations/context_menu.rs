@@ -768,22 +768,23 @@ impl ImageViewerApp {
                         .enabled(can_cut_target),
                 );
             }
-            items.push(
-                ContextMenuItem::new(-93, t!("context_menu.add_to_shelf"))
-                    .with_command("add_to_shelf")
-                    .with_svg_icon("pin")
-                    .with_shortcut(
-                        self.shortcuts
-                            .label(crate::app::shortcuts::ShortcutAction::AddToShelf),
-                    )
-                    .enabled(
-                        !is_drive
-                            && !self.navigation_state.is_recycle_bin_view
-                            && paths
-                                .iter()
-                                .all(|path| super::shelf_ops::shelf_accepts(path)),
-                    ),
-            );
+            if !is_drive {
+                items.push(
+                    ContextMenuItem::new(-93, t!("context_menu.add_to_shelf"))
+                        .with_command("add_to_shelf")
+                        .with_svg_icon("pin")
+                        .with_shortcut(
+                            self.shortcuts
+                                .label(crate::app::shortcuts::ShortcutAction::AddToShelf),
+                        )
+                        .enabled(
+                            !self.navigation_state.is_recycle_bin_view
+                                && paths
+                                    .iter()
+                                    .all(|path| super::shelf_ops::shelf_accepts(path)),
+                        ),
+                );
+            }
             items.push(
                 ContextMenuItem::primary(-5, t!("context_menu.rename"))
                     .with_command("rename")
