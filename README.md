@@ -10,7 +10,7 @@ Beyond conventional file management, MTT offers tabbed navigation, side-by-side 
 
 **Featured in [MakeUseOf](https://www.makeuseof.com/mtt-file-manager-alternative-to-windows-file-explorer/)** — The October 2026 article covers MTT File Manager v0.2.5.
 
-<img width="3840" height="2064" alt="MTT File Manager main window" src="https://github.com/user-attachments/assets/a0d6a2e2-798c-4fde-97f9-08bb62381f93" />
+<img width="3840" height="2062" alt="desktop" src="https://github.com/user-attachments/assets/9e30ba96-ecb6-4643-bd3f-940bad03de6e" />
 
 ## Download & Install (Windows)
 
