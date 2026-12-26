@@ -33,6 +33,7 @@ pub use group::{Card, Group};
 pub use headers::section_header;
 #[cfg(test)]
 pub(crate) use icon::context_with_icon_font;
+pub(crate) use icon::icon_toggle_button_sized;
 pub use icon::{icon_button, icon_tile, icon_toggle_button, paint_icon, SettingsIcon};
 pub use nav::nav_item;
 pub use row::{hint, warning_hint, SettingRow};

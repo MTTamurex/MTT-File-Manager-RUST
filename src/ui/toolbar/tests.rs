@@ -6,6 +6,7 @@ use egui::{Event, PointerButton, Pos2, RawInput, Rect, Vec2};
 use std::sync::Arc;
 
 mod layout_buttons;
+mod search;
 mod suggestions;
 
 #[test]
@@ -31,6 +32,7 @@ struct ToolbarTestState {
     items_revision: u64,
     directory_changes: DirectoryDirtyRegistry,
     search_query: String,
+    include_subfolders: bool,
     layout_buttons: Option<LayoutButtons>,
     recent_paths: Vec<(String, String)>,
     svg_manager: SvgIconManager,
@@ -53,6 +55,7 @@ impl Default for ToolbarTestState {
             items_revision: 0,
             directory_changes: DirectoryDirtyRegistry::default(),
             search_query: String::new(),
+            include_subfolders: false,
             layout_buttons: None,
             recent_paths: vec![("Folder".to_owned(), "C:\\Folder".to_owned())],
             svg_manager: SvgIconManager::default(),
@@ -81,6 +84,7 @@ impl ToolbarTestState {
             items_revision,
             directory_changes,
             search_query,
+            include_subfolders,
             layout_buttons,
             recent_paths,
             svg_manager,
@@ -118,7 +122,7 @@ impl ToolbarTestState {
                         },
                     },
                     search_query,
-                    false,
+                    *include_subfolders,
                     false,
                     false,
                     false,
@@ -156,6 +160,30 @@ impl ToolbarTestState {
             .char_range()
             .unwrap()
     }
+}
+
+fn press(key: egui::Key) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn click(state: &mut ToolbarTestState, pos: Pos2) -> Option<ToolbarAction> {
+    state.render(vec![Event::PointerMoved(pos)]);
+    let mut action = None;
+    for pressed in [true, false] {
+        action = state.render(vec![Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+    }
+    action
 }
 
 #[test]

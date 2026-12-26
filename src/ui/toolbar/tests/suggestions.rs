@@ -23,16 +23,6 @@ fn editing() -> ToolbarTestState {
     state
 }
 
-fn press(key: egui::Key) -> Event {
-    Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    }
-}
-
 #[test]
 fn typing_replaces_history_and_refines_only_the_prefix() {
     let mut state = editing();

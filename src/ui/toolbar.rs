@@ -15,6 +15,9 @@ mod search_input;
 pub use address_bar::AddressBar;
 use breadcrumbs::breadcrumb_segments;
 use layout_buttons::LayoutButtons;
+pub(super) use search_input::focus_local_search;
+
+const INPUT_HEIGHT: f32 = 26.0;
 
 #[derive(Debug, Clone)]
 pub enum ToolbarAction {
@@ -173,120 +176,23 @@ pub fn render_toolbar(
 
             ui.separator();
 
-            if widgets::toggle_icon_button(
+            if let Some(search_action) = search_input::render(
                 ui,
                 svg_manager,
-                "folder",
-                search_includes_subfolders,
-                &t!("toolbar.include_subfolders"),
-            )
-            .clicked()
-            {
-                action = Some(ToolbarAction::ToggleSearchSubfolders);
-            }
-
-            // Search
-            let input_height = 26.0;
-            let search_width = (ui.available_width() * 0.45).clamp(120.0, 250.0);
-            // Creates a container visually similar to an input, but manual to contain the button
-            let (search_rect, search_resp) = ui.allocate_exact_size(
-                egui::vec2(search_width, input_height),
-                egui::Sense::click_and_drag(),
-            );
-
-            // Draw background for search field
-            let visuals = ui.style().interact(&search_resp);
-            ui.painter().rect_filled(
-                search_rect,
-                visuals.corner_radius,
-                theme::input_bg_color(ui.ctx()),
-            );
-            ui.painter().rect_stroke(
-                search_rect,
-                visuals.corner_radius,
-                ui.visuals().widgets.inactive.bg_stroke,
-                egui::StrokeKind::Inside,
-            );
-
-            let mut search_ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(search_rect)
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            );
-
-            // Left padding
-            search_ui.add_space(6.0);
-
-            // Search icon (now inside the bar, on the left, premium style)
-            crate::ui::svg_icons::icon_image(&mut search_ui, svg_manager, "search", 14.0);
-            search_ui.add_space(4.0);
-
-            let has_text = !search_query.is_empty();
-            // The text field leaves room for the clear button, the item spacing
-            // egui inserts before it, and a right padding matching the left one.
-            const CLEAR_BUTTON_WIDTH: f32 = 22.0;
-            const RIGHT_PADDING: f32 = 6.0;
-            let clear_reserve = if has_text {
-                search_ui.spacing().item_spacing.x + CLEAR_BUTTON_WIDTH
-            } else {
-                0.0
-            };
-            let text_available_w = search_ui.available_width() - clear_reserve - RIGHT_PADDING;
-
-            let hint = egui::RichText::new(t!("toolbar.search_placeholder"))
-                .color(egui::Color32::from_gray(120));
-            let address_first = address.editing
-                && search_input::address_finishes_first(ui, address_id, search_rect);
-            let text_resp = search_ui.add_sized(
-                egui::vec2(text_available_w, input_height - 2.0),
-                egui::TextEdit::singleline(search_query)
-                    .interactive(!address_first)
-                    .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
-                    .hint_text(hint)
-                    .text_color(theme::text_color(ui.ctx()))
-                    .vertical_align(egui::Align::Center),
-            );
-            if let Some(search_action) = search_input::action(
-                &mut search_ui,
-                &text_resp,
                 search_query,
-                *address.focus_request || address_first,
+                search_includes_subfolders,
+                &address,
+                address_id,
             ) {
                 action = Some(search_action);
-            }
-
-            // Clear Button (X)
-            if has_text {
-                let (clear_rect, _) = search_ui.allocate_exact_size(
-                    egui::vec2(CLEAR_BUTTON_WIDTH, search_rect.height() - 2.0),
-                    egui::Sense::hover(),
-                );
-                if address_bar::render_centered_clear_button(
-                    &mut search_ui,
-                    clear_rect,
-                    "clear_search",
-                    &t!("toolbar.clear_search"),
-                )
-                .clicked()
-                    && !address_first
-                {
-                    search_query.clear();
-                    action = Some(ToolbarAction::Search(String::new()));
-                }
-            }
-
-            // Focus input when clicking empty container
-            if search_resp.clicked() && !address_first {
-                text_resp.request_focus();
             }
 
             ui.separator();
 
             // 3. ADDRESS BAR (Breadcrumbs or Editing)
-            // Same technique as search bar: allocate + new_child
             let addr_width = (ui.available_width() - 4.0).max(100.0);
             let (addr_rect, addr_resp) =
-                ui.allocate_exact_size(egui::vec2(addr_width, input_height), egui::Sense::click());
+                ui.allocate_exact_size(egui::vec2(addr_width, INPUT_HEIGHT), egui::Sense::click());
 
             // Draw background
             ui.painter()

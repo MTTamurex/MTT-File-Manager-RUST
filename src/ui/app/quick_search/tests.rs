@@ -1,5 +1,4 @@
 use super::*;
-use crate::app::shortcuts::{ShortcutAction, ShortcutBinding, ShortcutBindings};
 
 fn backspace() -> egui::Event {
     egui::Event::Key {
@@ -22,6 +21,53 @@ fn frame(events: Vec<egui::Event>, focused: bool) -> egui::RawInput {
         .or_default()
         .focused = Some(focused);
     raw
+}
+
+#[test]
+fn folder_typing_starts_search_only_for_text_in_the_active_window() {
+    let mut shortcuts = ShortcutBindings::default();
+    shortcuts.set(
+        ShortcutAction::Refresh,
+        ShortcutBinding::shift(egui::Key::B),
+    );
+    let starts = |events, focused| {
+        let ctx = egui::Context::default();
+        let mut starts = false;
+        let _ = ctx.run_ui(frame(events, focused), |ui| {
+            starts = ui.input(|input| starts_local_search(input, &shortcuts));
+        });
+        starts
+    };
+    let key = |key, modifiers| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    let text = |text: &str| egui::Event::Text(text.into());
+    assert!(starts(vec![text("á"), text("b"), backspace()], true));
+    assert!(starts(
+        vec![key(egui::Key::A, egui::Modifiers::SHIFT), text("A")],
+        true
+    ));
+    assert!(starts(
+        vec![egui::Event::Ime(egui::ImeEvent::Commit("字".into()))],
+        true
+    ));
+    assert!(!starts(vec![text("a")], false));
+    for events in [
+        vec![text(" ")],
+        vec![text("\r")],
+        vec![backspace()],
+        vec![egui::Event::Paste("file".into())],
+        vec![key(egui::Key::Enter, egui::Modifiers::NONE), text("a")],
+        vec![key(egui::Key::B, egui::Modifiers::SHIFT), text("B")],
+        vec![key(egui::Key::A, egui::Modifiers::ALT), text("a")],
+        vec![key(egui::Key::A, egui::Modifiers::CTRL), text("a")],
+    ] {
+        assert!(!starts(events, true));
+    }
 }
 
 #[test]

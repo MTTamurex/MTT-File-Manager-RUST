@@ -1,9 +1,65 @@
-//! Per-tab type-to-search and its precedence over Backspace navigation.
+//! Route folder typing to either the local search box or per-tab name selection.
+use crate::app::shortcuts::{ShortcutAction, ShortcutBinding, ShortcutBindings};
 use crate::app::ImageViewerApp;
 use eframe::egui;
 use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// Focus the editor before shortcuts run so it receives the whole input batch,
+/// including edits such as Backspace immediately after the first letter.
+pub(super) fn focus_local_search_on_typing(app: &ImageViewerApp, ctx: &egui::Context) {
+    if ctx.input(|input| starts_local_search(input, &app.shortcuts))
+        && app.can_open_command_palette(ctx)
+        && app.rectangle_selection_state.is_none()
+        && !app.is_media_keyboard_focused()
+    {
+        crate::ui::toolbar::focus_local_search(ctx);
+    }
+}
+
+fn starts_local_search(input: &egui::InputState, shortcuts: &ShortcutBindings) -> bool {
+    if !input.viewport().focused.unwrap_or(false) {
+        return false;
+    }
+    let mut modifiers = input.modifiers;
+    for event in &input.events {
+        match event {
+            egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers: pressed_modifiers,
+                ..
+            } => {
+                // A preceding navigation key still belongs to the file view.
+                if matches!(key, egui::Key::Enter | egui::Key::Escape | egui::Key::Tab) {
+                    return false;
+                }
+                modifiers = *pressed_modifiers;
+                // A remapped shortcut (e.g. Shift+letter) can also emit Text.
+                let binding = ShortcutBinding::from_modifiers(*key, modifiers);
+                if ShortcutAction::ALL
+                    .into_iter()
+                    .any(|a| shortcuts.get(a) == binding)
+                {
+                    return false;
+                }
+            }
+            egui::Event::Text(text) => {
+                return (modifiers.is_none() || modifiers.shift_only())
+                    && text.chars().any(|c| !c.is_control() && !c.is_whitespace());
+            }
+            egui::Event::Ime(
+                egui::ImeEvent::Commit(text) | egui::ImeEvent::Preedit { text, .. },
+            ) if !text.is_empty() => {
+                return true;
+            }
+            egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) => return false,
+            _ => {}
+        }
+    }
+    false
+}
 
 fn expire(buffer: &mut String, last_input: Instant, now: Instant) {
     if now.saturating_duration_since(last_input) > TIMEOUT {

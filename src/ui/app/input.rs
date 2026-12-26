@@ -232,6 +232,10 @@ pub fn handle_input(app: &mut ImageViewerApp, ctx: &egui::Context) {
             record_user_activity(app);
             return;
         }
+        let type_to_search = app.explorer_preferences.type_to_search;
+        if type_to_search {
+            super::quick_search::focus_local_search_on_typing(app, ctx);
+        }
         let text_input_active = ctx.egui_wants_keyboard_input();
 
         ctx.input(|i| {
@@ -440,16 +444,15 @@ pub fn handle_input(app: &mut ImageViewerApp, ctx: &egui::Context) {
             }
         }
 
-        user_active |= super::quick_search::handle_backspace(app, ctx);
+        if !type_to_search {
+            user_active |= super::quick_search::handle_backspace(app, ctx);
+        }
         user_active |=
             super::navigation_input::handle_navigation_input(app, ctx, text_input_active);
 
-        let consumed_preview_shortcut_action = handle_preview_shortcut_action(app, ctx);
-        if consumed_preview_shortcut_action {
+        if handle_preview_shortcut_action(app, ctx) {
             user_active = true;
-        }
-
-        if !consumed_preview_shortcut_action {
+        } else if !type_to_search {
             super::quick_search::handle_quick_search(app, ctx);
         }
     } else if app.pending_drag_move_confirmation.is_some() && app.batch_rename_state.is_none() {

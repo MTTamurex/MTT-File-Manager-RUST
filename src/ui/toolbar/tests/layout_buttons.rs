@@ -13,20 +13,6 @@ fn buttons() -> Option<LayoutButtons> {
     })
 }
 
-fn click(state: &mut ToolbarTestState, pos: Pos2) -> Option<ToolbarAction> {
-    state.render(vec![Event::PointerMoved(pos)]);
-    let mut action = None;
-    for pressed in [true, false] {
-        action = state.render(vec![Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        }]);
-    }
-    action
-}
-
 #[test]
 fn layout_buttons_work_from_the_navigation_bar_only_when_it_owns_them() {
     let mut state = ToolbarTestState {

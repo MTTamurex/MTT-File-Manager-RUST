@@ -247,8 +247,17 @@ pub fn icon_toggle_button(
     selected: bool,
     label: &str,
 ) -> egui::Response {
-    const SIZE: f32 = 26.0;
-    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(SIZE), egui::Sense::click());
+    icon_toggle_button_sized(ui, icon, selected, label, 26.0)
+}
+
+pub(crate) fn icon_toggle_button_sized(
+    ui: &mut egui::Ui,
+    icon: SettingsIcon,
+    selected: bool,
+    label: &str,
+    size: f32,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     video_overlay::hover_text(&response, label);
     if ui.is_rect_visible(rect) {

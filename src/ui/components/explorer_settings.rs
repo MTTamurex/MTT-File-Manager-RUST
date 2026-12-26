@@ -48,6 +48,30 @@ fn sidebar_mode_row(ui: &mut egui::Ui, mode: &mut SidebarMode) -> bool {
         })
 }
 
+fn folder_typing_row(ui: &mut egui::Ui, type_to_search: &mut bool) -> bool {
+    let select = t!("settings.folder_typing_select");
+    let search = t!("settings.folder_typing_search");
+    let (selected, description) = if *type_to_search {
+        (&search, t!("settings.folder_typing_search_description"))
+    } else {
+        (&select, t!("settings.folder_typing_select_description"))
+    };
+    SettingRow::new(&t!("settings.folder_typing"))
+        .icon(SettingsIcon::Keyboard)
+        .description(&description)
+        .show(ui, |ui| {
+            let previous = *type_to_search;
+            egui::ComboBox::from_id_salt("folder_typing")
+                .popup_style(crate::ui::theme::stable_menu_rows.into())
+                .selected_text(selected.as_ref())
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(type_to_search, false, select.as_ref());
+                    ui.selectable_value(type_to_search, true, search.as_ref());
+                });
+            *type_to_search != previous
+        })
+}
+
 pub(crate) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
     settings_ui::section_header(
         ui,
@@ -88,8 +112,9 @@ pub(crate) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
     });
 
     let prefs = &mut app.explorer_preferences;
-    let (preview_changed, sidebar_changed) =
+    let (list_changed, sidebar_changed) =
         Group::new(&t!("settings.group_lists_sidebar")).show(ui, |card| {
+            let typing = card.row(|ui| folder_typing_row(ui, &mut prefs.type_to_search));
             let preview = card.row(|ui| {
                 SettingRow::new(&t!("settings.hover_preview"))
                     .icon(SettingsIcon::Eye)
@@ -103,7 +128,7 @@ pub(crate) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
                     .toggle(ui, &mut prefs.sidebar_unified_scroll)
             });
             let sidebar_mode = card.row(|ui| sidebar_mode_row(ui, &mut prefs.sidebar_mode));
-            (preview, sidebar || sidebar_mode)
+            (typing || preview, sidebar || sidebar_mode)
         });
 
     let autohide_changed = Group::new(&t!("settings.group_autohide"))
@@ -141,9 +166,64 @@ pub(crate) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
             panel.pending_list_column_autofit = true;
         }
     }
-    if mode_changed || preview_changed || sidebar_changed || autohide_changed || copy_path_changed {
+    if mode_changed || list_changed || sidebar_changed || autohide_changed || copy_path_changed {
         app.explorer_preferences.column_size_mode = mode;
         app.save_preferences();
         app.save_preferences_async();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_typing_picker_switches_between_selection_and_local_search() {
+        let ctx = settings_ui::context_with_icon_font();
+        let draw = |search: &mut bool, events| {
+            let mut changed = false;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(520.0, 300.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| changed |= folder_typing_row(ui, search),
+            );
+            (output, changed)
+        };
+        let click = |search: &mut bool, label: &str| {
+            let (output, _) = draw(search, vec![]);
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + t.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .expect("visible typing option");
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            draw(search, vec![egui::Event::PointerMoved(pos), button(true)]);
+            draw(search, vec![button(false)]).1
+        };
+        let mut search = false;
+        let select_label = t!("settings.folder_typing_select");
+        let search_label = t!("settings.folder_typing_search");
+        assert!(!click(&mut search, &select_label));
+        assert!(click(&mut search, &search_label));
+        assert!(search);
+        assert!(!click(&mut search, &search_label));
+        assert!(click(&mut search, &select_label));
+        assert!(!search);
     }
 }

@@ -35,6 +35,7 @@ impl ListColumnSizeMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExplorerPreferences {
     pub column_size_mode: ListColumnSizeMode,
+    pub type_to_search: bool,
     pub hover_preview: bool,
     pub hide_command_bar: bool,
     pub sidebar_unified_scroll: bool,
@@ -61,6 +62,7 @@ impl Default for ExplorerPreferences {
     fn default() -> Self {
         Self {
             column_size_mode: ListColumnSizeMode::AutoFit,
+            type_to_search: false,
             hover_preview: true,
             hide_command_bar: false,
             sidebar_unified_scroll: false,
@@ -98,6 +100,7 @@ impl ExplorerPreferences {
                         ListColumnSizeMode::RememberPerFolder
                     }
                 }),
+            type_to_search: prefs.get("type_to_search").is_some_and(|v| v == "true"),
             hover_preview: prefs
                 .get("hover_preview")
                 .and_then(|value| value.parse().ok())
@@ -163,6 +166,7 @@ impl ExplorerPreferences {
                 "list_column_size_mode",
                 self.column_size_mode.persisted_value().to_string(),
             ),
+            ("type_to_search", self.type_to_search.to_string()),
             ("hover_preview", self.hover_preview.to_string()),
             ("native_copy_engine", self.native_copy_engine.to_string()),
             (
@@ -206,6 +210,7 @@ mod tests {
 
     #[test]
     fn missing_or_invalid_preferences_preserve_current_behavior() {
+        assert!(!ExplorerPreferences::default().type_to_search);
         assert!(!ExplorerPreferences::default().native_copy_engine);
         assert!(!ExplorerPreferences::default().hide_command_bar);
         assert!(!ExplorerPreferences::default().sidebar_unified_scroll);
@@ -217,6 +222,7 @@ mod tests {
             ("list_column_size_mode".into(), "invalid".into()),
             ("auto_resize_columns".into(), "invalid".into()),
             ("remember_column_widths".into(), "invalid".into()),
+            ("type_to_search".into(), "invalid".into()),
             ("hover_preview".into(), "invalid".into()),
             ("hide_command_bar".into(), "invalid".into()),
             ("sidebar_unified_scroll".into(), "invalid".into()),
@@ -273,6 +279,7 @@ mod tests {
                     for auto_dismiss_successful_transfers in [false, true] {
                         let options = ExplorerPreferences {
                             column_size_mode,
+                            type_to_search: !sidebar_unified_scroll,
                             hover_preview,
                             hide_command_bar: !sidebar_unified_scroll,
                             sidebar_unified_scroll,
@@ -314,6 +321,7 @@ mod tests {
         );
         let options = ExplorerPreferences {
             column_size_mode: ListColumnSizeMode::RememberPerFolder,
+            type_to_search: true,
             hover_preview: false,
             hide_command_bar: true,
             sidebar_unified_scroll: true,
