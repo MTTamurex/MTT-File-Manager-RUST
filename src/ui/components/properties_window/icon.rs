@@ -81,7 +81,11 @@ fn folder_pixels(appearance: FolderAppearance) -> Option<Arc<Pixels>> {
         width,
         height,
     });
-    cache.lock().insert(appearance, pixels.clone());
+    let mut cache = cache.lock();
+    if matches!(appearance, FolderAppearance::Custom(_)) {
+        cache.retain(|key, _| !matches!(key, FolderAppearance::Custom(_)));
+    }
+    cache.insert(appearance, pixels.clone());
     Some(pixels)
 }
 

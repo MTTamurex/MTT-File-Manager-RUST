@@ -8,6 +8,7 @@ mod color_row;
 mod date_age_colors;
 mod drive_usage_colors;
 mod file_type_colors;
+mod folder_colors;
 mod icon_pack_settings;
 mod media_preview_settings;
 mod window_effects;
@@ -43,15 +44,7 @@ pub fn render_appearance_page(ui: &mut egui::Ui, app: &mut crate::app::ImageView
         card.row(|ui| clipboard_highlights::render(ui, app));
         card.row(|ui| date_age_colors::render(ui, app));
         card.row(|ui| file_type_colors::render(ui, app));
-        card.row(|ui| {
-            let previous = app.folder_appearance;
-            render_folder_appearance(ui, &mut app.folder_appearance);
-            if previous != app.folder_appearance {
-                app.apply_folder_appearance(ui.ctx());
-                app.save_preferences();
-                app.save_preferences_async();
-            }
-        });
+        card.row(|ui| folder_colors::render(ui, app));
         card.row(|ui| drive_usage_colors::render(ui, app));
     });
 
@@ -86,30 +79,4 @@ fn render_theme_settings(ui: &mut egui::Ui, theme_mode: &mut ThemeMode) -> bool 
             }
             index.is_some()
         })
-}
-
-fn render_folder_appearance(
-    ui: &mut egui::Ui,
-    appearance: &mut crate::domain::folder_appearance::FolderAppearance,
-) {
-    use crate::domain::folder_appearance::FolderAppearance;
-    let labels = [
-        t!("settings.folder_original"),
-        t!("settings.folder_pastel_yellow"),
-        t!("settings.folder_blue_gray"),
-        t!("settings.folder_dark_slate_blue"),
-        t!("settings.folder_lavender"),
-    ];
-    let labels: Vec<&str> = labels.iter().map(|label| label.as_ref()).collect();
-    SettingRow::new(&t!("settings.folder_colors"))
-        .icon(SettingsIcon::FolderFilled)
-        .stacked(ui, |ui| {
-            let selected = FolderAppearance::ALL
-                .iter()
-                .position(|value| value == appearance)
-                .unwrap_or(0);
-            if let Some(index) = settings_ui::choice_list(ui, &labels, selected) {
-                *appearance = FolderAppearance::ALL[index];
-            }
-        });
 }

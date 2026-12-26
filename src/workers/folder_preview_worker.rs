@@ -161,9 +161,6 @@ pub fn spawn_folder_preview_worker(
     composer: Arc<FolderComposer>,
     trace: Arc<FolderPreviewTraceCounters>,
 ) {
-    // Share decoded artwork and bucket layers across all preview workers.
-    static VARIANT_COMPOSERS: [std::sync::OnceLock<Option<FolderComposer>>; 5] =
-        [const { std::sync::OnceLock::new() }; 5];
     // Smaller-than-default stack: this worker only runs Shell/COM calls and a
     // few alpha-blend passes; 512 KB is comfortably enough and saves ~512 KB of
     // committed RAM per worker compared to the 1 MB default commit on Windows.
@@ -190,19 +187,9 @@ pub fn spawn_folder_preview_worker(
                     continue;
                 }
                 let bucket_size = get_bucket_size(request.size_px);
-                let appearance = crate::ui::folder_appearance::current(&ctx);
-                let composer =
-                    if appearance != crate::domain::folder_appearance::FolderAppearance::Original {
-                        VARIANT_COMPOSERS[appearance as usize]
-                            .get_or_init(|| {
-                                FolderComposer::try_new()
-                                    .map(|composer| composer.with_appearance(appearance))
-                            })
-                            .as_ref()
-                            .unwrap_or(composer.as_ref())
-                    } else {
-                        composer.as_ref()
-                    };
+                let artwork = crate::ui::folder_appearance::artwork(&ctx);
+                let appearance = artwork.appearance;
+                let composer = artwork.composer.as_deref().unwrap_or(&composer);
 
                 if crate::infrastructure::windows::is_windows_system_path(
                     &request.path.to_string_lossy(),

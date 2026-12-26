@@ -1013,6 +1013,7 @@ settings:
   folder_blue_gray: "Blue gray"
   folder_dark_slate_blue: "Dark slate blue"
   folder_lavender: "Lavender"
+  folder_custom: "Custom color"
   icon_pack: "Icon pack"
   icon_pack_windows: "Windows (system icons)"
   icon_pack_lucide: "Lucide"

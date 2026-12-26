@@ -1013,6 +1013,7 @@ settings:
   folder_blue_gray: "灰蓝色"
   folder_dark_slate_blue: "深石板蓝"
   folder_lavender: "薰衣草紫"
+  folder_custom: "自定义颜色"
   icon_pack: "图标包"
   icon_pack_windows: "Windows（系统图标）"
   icon_pack_lucide: "Lucide"

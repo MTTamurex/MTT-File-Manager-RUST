@@ -1013,6 +1013,7 @@ settings:
   folder_blue_gray: "Серо-голубой"
   folder_dark_slate_blue: "Тёмный серо-синий"
   folder_lavender: "Лавандовый"
+  folder_custom: "Свой цвет"
   icon_pack: "Набор значков"
   icon_pack_windows: "Windows (системные значки)"
   icon_pack_lucide: "Lucide"

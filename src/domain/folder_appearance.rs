@@ -7,16 +7,19 @@ pub enum FolderAppearance {
     BlueGray,
     DarkSlateBlue,
     Lavender,
+    Custom([u8; 3]),
 }
 
 impl FolderAppearance {
     pub const PREFERENCE_KEY: &'static str = "folder_appearance";
-    pub const ALL: [Self; 5] = [
+    /// One entry per settings option, with the initial picker colour for Custom.
+    pub const ALL: [Self; 6] = [
         Self::Original,
         Self::PastelYellow,
         Self::BlueGray,
         Self::DarkSlateBlue,
         Self::Lavender,
+        Self::Custom([0xFF, 0xD2, 0x4B]),
     ];
 
     pub fn from_preference(value: &str) -> Self {
@@ -25,18 +28,29 @@ impl FolderAppearance {
             "blue_gray" => Self::BlueGray,
             "sage_green" | "dark_slate_blue" => Self::DarkSlateBlue,
             "lavender" => Self::Lavender,
-            _ => Self::Original,
+            _ => Self::parse_custom(value).unwrap_or_default(),
         }
     }
 
-    pub fn preference(self) -> &'static str {
-        match self {
+    fn parse_custom(value: &str) -> Option<Self> {
+        let hex = value.strip_prefix('#')?;
+        if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
+        let [_, r, g, b] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
+        Some(Self::Custom([r, g, b]))
+    }
+
+    pub fn preference(self) -> String {
+        let name = match self {
             Self::Original => "original",
             Self::PastelYellow => "pastel_yellow",
             Self::BlueGray => "blue_gray",
             Self::DarkSlateBlue => "dark_slate_blue",
             Self::Lavender => "lavender",
-        }
+            Self::Custom([r, g, b]) => return format!("#{r:02X}{g:02X}{b:02X}"),
+        };
+        name.to_owned()
     }
 
     pub fn color(self) -> Option<[u8; 3]> {
@@ -46,6 +60,7 @@ impl FolderAppearance {
             Self::BlueGray => Some([0x8F, 0xAF, 0xC4]),
             Self::DarkSlateBlue => Some([0x46, 0x5D, 0x70]),
             Self::Lavender => Some([0xB5, 0xA6, 0xCB]),
+            Self::Custom(rgb) => Some(rgb),
         }
     }
 
@@ -58,6 +73,11 @@ impl FolderAppearance {
             Self::BlueGray => original_version + 3_000_000,
             Self::DarkSlateBlue => original_version + 7_000_000,
             Self::Lavender => original_version + 5_000_000,
+            // Negative versions share one custom slot per folder. The low 24 bits
+            // identify the exact colour, even when the source image is unchanged.
+            Self::Custom([r, g, b]) => {
+                i64::MIN | (original_version << 24) | i64::from(u32::from_be_bytes([0, r, g, b]))
+            }
         }
     }
 }
@@ -70,7 +90,7 @@ mod tests {
     fn preferences_round_trip_and_default_to_original() {
         for appearance in FolderAppearance::ALL {
             assert_eq!(
-                FolderAppearance::from_preference(appearance.preference()),
+                FolderAppearance::from_preference(&appearance.preference()),
                 appearance
             );
         }
@@ -102,5 +122,38 @@ mod tests {
             FolderAppearance::from_preference("sage_green"),
             FolderAppearance::DarkSlateBlue
         );
+    }
+
+    #[test]
+    fn custom_colours_round_trip_and_reject_invalid_rgb() {
+        let appearance = FolderAppearance::from_preference("#00aF09");
+        assert_eq!(appearance, FolderAppearance::Custom([0, 175, 9]));
+        assert_eq!(appearance.color(), Some([0, 175, 9]));
+        assert_eq!(appearance.preference(), "#00AF09");
+        for invalid in [
+            "#abc",
+            "#12345678",
+            "#+12345",
+            "#00é00",
+            "00AF09",
+            "#ZZ0000",
+        ] {
+            assert_eq!(
+                FolderAppearance::from_preference(invalid),
+                FolderAppearance::Original
+            );
+        }
+    }
+
+    #[test]
+    fn custom_cache_versions_distinguish_colour_and_format() {
+        let mut versions = std::collections::HashSet::new();
+        for rgb in [[0; 3], [1, 0, 0], [0, 1, 0], [0, 0, 1], [255; 3]] {
+            for format in [3, 4] {
+                let version = FolderAppearance::Custom(rgb).cache_version(format);
+                assert!(version < 0);
+                assert!(versions.insert(version));
+            }
+        }
     }
 }

@@ -2,15 +2,39 @@ use crate::app::ImageViewerApp;
 use crate::domain::folder_appearance::FolderAppearance;
 use crate::infrastructure::folder_compose::FolderComposer;
 use eframe::egui;
+use std::sync::Arc;
 
-pub(crate) fn current(ctx: &egui::Context) -> FolderAppearance {
+/// The icon and preview workers share the active colour's layers. In-flight
+/// requests can finish with their own copy of the Arc after the colour changes.
+#[derive(Clone, Default)]
+pub(crate) struct FolderArtwork {
+    pub appearance: FolderAppearance,
+    pub composer: Option<Arc<FolderComposer>>,
+}
+
+pub(crate) fn artwork(ctx: &egui::Context) -> FolderArtwork {
     ctx.data(|data| data.get_temp(egui::Id::new(FolderAppearance::PREFERENCE_KEY)))
         .unwrap_or_default()
 }
 
+pub(crate) fn current(ctx: &egui::Context) -> FolderAppearance {
+    artwork(ctx).appearance
+}
+
 pub(crate) fn remember(ctx: &egui::Context, appearance: FolderAppearance) {
+    // Workers already hold the original composer from startup.
+    let composer = match appearance {
+        FolderAppearance::Original => None,
+        _ => FolderComposer::try_new().map(|base| Arc::new(base.with_appearance(appearance))),
+    };
     ctx.data_mut(|data| {
-        data.insert_temp(egui::Id::new(FolderAppearance::PREFERENCE_KEY), appearance)
+        data.insert_temp(
+            egui::Id::new(FolderAppearance::PREFERENCE_KEY),
+            FolderArtwork {
+                appearance,
+                composer,
+            },
+        )
     });
 }
 
@@ -29,10 +53,12 @@ impl ImageViewerApp {
     /// always refreshed, because areas without an icon pack draw it; list
     /// folders then switch to the pack folder when that area uses a pack.
     pub(crate) fn push_folder_icon(&mut self, ctx: &egui::Context) {
-        if let Some(composer) = FolderComposer::try_new() {
-            let (pixels, width, height) = composer
-                .with_appearance(self.folder_appearance)
-                .compose_empty();
+        let composer = match self.folder_appearance {
+            FolderAppearance::Original => FolderComposer::try_new().map(Arc::new),
+            _ => artwork(ctx).composer,
+        };
+        if let Some(composer) = composer {
+            let (pixels, width, height) = composer.compose_empty();
             self.cache_manager
                 .set_folder_icon(ctx, &pixels, width, height);
             self.item_icon_loader

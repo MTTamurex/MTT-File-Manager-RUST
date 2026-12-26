@@ -17,6 +17,15 @@ pub(crate) fn initialize_variant_table(conn: &rusqlite::Connection) {
         log::warn!("[FOLDER PREVIEW CACHE] Failed to create variant table: {error}");
         0
     });
+    // INSERT OR REPLACE keeps only the latest custom RGB for each folder.
+    // Preset versions are non-negative and keep their independent entries.
+    if let Err(error) = conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_folder_preview_custom
+         ON folder_preview_variants(folder_path) WHERE format_version < 0",
+        [],
+    ) {
+        log::warn!("[FOLDER PREVIEW CACHE] Failed to index custom colours: {error}");
+    }
     // Existing rows remain intact but must be recomposed once before source-validated reuse.
     let _ = conn.execute(
         "ALTER TABLE folder_preview_variants ADD COLUMN source_fingerprint TEXT",
@@ -134,6 +143,31 @@ mod tests {
                 .get_folder_preview_for_appearance(&folder, 16, appearance)
                 .is_some());
         }
+    }
+
+    #[test]
+    fn changing_custom_colour_reuses_one_slot_and_keeps_presets() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        let cache = ThumbnailDiskCache::new(dir.path().to_path_buf()).unwrap();
+        let first = FolderAppearance::Custom([10, 20, 30]);
+        let second = FolderAppearance::Custom([10, 20, 31]);
+        let preset = FolderAppearance::BlueGray;
+        let cached = |appearance| {
+            cache
+                .get_folder_preview_for_appearance(&folder, 16, appearance)
+                .is_some()
+        };
+        for appearance in [preset, first, second] {
+            assert!(!cached(appearance));
+            let [r, g, b] = appearance.color().unwrap();
+            let pixels = [r, g, b, 255].repeat(16 * 16);
+            cache.put_folder_preview_for_appearance(&folder, 16, &pixels, 16, 16, appearance);
+            assert!(cached(appearance));
+        }
+        assert!(!cached(first));
+        assert!(cached(preset));
     }
 
     #[test]

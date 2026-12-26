@@ -15,18 +15,23 @@ const CACHE_ID: &str = "icon_pack_textures";
 /// Folder artwork is one texture drawn at every size, so it uses the largest raster.
 const FOLDER_SIZE: IconSize = IconSize::Jumbo;
 
-#[derive(Clone, Default)]
-struct PackTextures(Arc<Mutex<HashMap<u64, TextureHandle>>>);
+#[derive(Default)]
+struct PackTextures {
+    by_key: HashMap<u64, TextureHandle>,
+    folder_key: Option<u64>,
+}
 
-fn cache(ctx: &egui::Context) -> PackTextures {
+type SharedTextures = Arc<Mutex<PackTextures>>;
+
+fn cache(ctx: &egui::Context) -> SharedTextures {
     ctx.data_mut(|data| {
-        data.get_temp_mut_or_default::<PackTextures>(egui::Id::new(CACHE_ID))
+        data.get_temp_mut_or_default::<SharedTextures>(egui::Id::new(CACHE_ID))
             .clone()
     })
 }
 
 pub(super) fn clear(ctx: &egui::Context) {
-    ctx.data_mut(|data| data.remove_temp::<PackTextures>(egui::Id::new(CACHE_ID)));
+    ctx.data_mut(|data| data.remove_temp::<SharedTextures>(egui::Id::new(CACHE_ID)));
 }
 
 fn pixels(size: IconSize) -> u32 {
@@ -51,7 +56,7 @@ pub(super) fn named_texture(
         hasher.finish()
     };
     let cache = cache(ctx);
-    if let Some(texture) = cache.0.lock().get(&key) {
+    if let Some(texture) = cache.lock().by_key.get(&key) {
         return Some(texture.clone());
     }
     let svg = crate::embedded_assets::icon_svg(style, name)?;
@@ -69,7 +74,14 @@ pub(super) fn named_texture(
         image,
         options,
     );
-    cache.0.lock().insert(key, texture.clone());
+    let mut cache = cache.lock();
+    // Folder colours are arbitrary. Keep only the active full-size texture.
+    if name == IconId::Folder.name() && px == pixels(FOLDER_SIZE) {
+        if let Some(previous) = cache.folder_key.replace(key) {
+            cache.by_key.remove(&previous);
+        }
+    }
+    cache.by_key.insert(key, texture.clone());
     Some(texture)
 }
 
@@ -190,4 +202,37 @@ pub(crate) fn location_texture(
     path: &str,
 ) -> Option<TextureHandle> {
     location_icon(ctx, area, path)?.texture(ctx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::folder_appearance::FolderAppearance;
+    use crate::domain::icon_area::IconAreas;
+    use crate::domain::icon_pack::IconPack;
+    use crate::ui::folder_appearance;
+
+    #[test]
+    fn custom_folder_colors_update_pack_and_preview_without_accumulating_textures() {
+        let ctx = egui::Context::default();
+        let style = IconStyle {
+            pack: IconPack::Lucide,
+            ..Default::default()
+        };
+        super::super::remember(&ctx, style, IconAreas::from_preference("folders"));
+        let folder = |rgb: [u8; 3]| {
+            folder_appearance::remember(&ctx, FolderAppearance::Custom(rgb));
+            let icon = folder_icon(&ctx, IconArea::Folders).unwrap();
+            let [r, g, b] = rgb;
+            assert_eq!(icon.color, [r, g, b, 255]);
+            let composer = folder_appearance::artwork(&ctx).composer.unwrap();
+            let texture = icon.texture(&ctx).unwrap();
+            (texture, composer.compose_empty_for_size(128).0)
+        };
+        let (first_icon, first_preview) = folder([210, 50, 90]);
+        let (second_icon, second_preview) = folder([10, 170, 90]);
+        assert_ne!(first_icon.id(), second_icon.id());
+        assert_ne!(first_preview, second_preview);
+        assert_eq!(cache(&ctx).lock().by_key.len(), 1);
+    }
 }

@@ -539,7 +539,7 @@ impl ImageViewerApp {
         ));
         prefs.push((
             crate::domain::folder_appearance::FolderAppearance::PREFERENCE_KEY,
-            self.folder_appearance.preference().to_string(),
+            self.folder_appearance.preference(),
         ));
         prefs.push((
             crate::domain::icon_pack::IconPack::PREFERENCE_KEY,
