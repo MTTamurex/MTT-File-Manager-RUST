@@ -5,7 +5,7 @@ use eframe::egui;
 use rust_i18n::t;
 
 /// Available languages with their locale codes and display names
-const LANGUAGES: &[(&str, &str)] = &[
+pub(super) const LANGUAGES: &[(&str, &str)] = &[
     ("pt-BR", "Português (Brasil)"),
     ("en", "English"),
     ("zh-CN", "简体中文"),

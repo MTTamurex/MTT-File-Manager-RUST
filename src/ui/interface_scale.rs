@@ -22,6 +22,34 @@ pub(crate) fn apply(ctx: &egui::Context, scale: f32) {
     }
 }
 
+/// Return the displayed percentage as well as the response. Keep zoom stable
+/// during a drag so the slider stays under the pointer until release.
+pub(crate) fn slider(ui: &mut egui::Ui, scale: &mut f32) -> (egui::Response, f32) {
+    let draft_id = ui.make_persistent_id("interface_scale_percent");
+    let mut percent = ui
+        .data(|data| data.get_temp::<f32>(draft_id))
+        .unwrap_or(*scale * 100.0);
+    let response = ui.add(
+        egui::Slider::new(&mut percent, DEFAULT * 100.0..=MAX * 100.0)
+            .clamping(egui::SliderClamping::Edits)
+            .step_by(5.0)
+            .show_value(false)
+            .trailing_fill(true),
+    );
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_label(rust_i18n::t!("settings.interface_scale").as_ref());
+    });
+    if response.is_pointer_button_down_on() {
+        ui.data_mut(|data| data.insert_temp(draft_id, percent));
+    } else {
+        ui.data_mut(|data| data.remove::<f32>(draft_id));
+        if response.changed() || response.drag_stopped() {
+            *scale = percent / 100.0;
+        }
+    }
+    (response, percent)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

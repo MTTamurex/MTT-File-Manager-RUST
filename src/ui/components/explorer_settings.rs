@@ -1,5 +1,6 @@
 use crate::app::explorer_preferences::ListColumnSizeMode;
 use crate::app::sidebar_mode::SidebarMode;
+use crate::app::tab_preferences::TabPreferences;
 use crate::app::ImageViewerApp;
 use crate::ui::components::settings_ui::{self, Group, SettingRow, SettingsIcon};
 use eframe::egui;
@@ -72,6 +73,12 @@ fn folder_typing_row(ui: &mut egui::Ui, type_to_search: &mut bool) -> bool {
         })
 }
 
+fn archive_group(ui: &mut egui::Ui, prefs: &mut TabPreferences) -> bool {
+    Group::new(&t!("settings.group_archives")).show(ui, |card| {
+        card.row(|ui| super::tab_settings::render_archives_row(ui, prefs))
+    })
+}
+
 pub(crate) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
     settings_ui::section_header(
         ui,
@@ -141,21 +148,7 @@ pub(crate) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
             })
         });
 
-    let copy_path_changed = Group::new(&t!("settings.group_copy_path"))
-        .description(&t!("settings.copy_path_description"))
-        .show(ui, |card| {
-            let quotes = card.row(|ui| {
-                SettingRow::new(&t!("settings.copy_path_quotes"))
-                    .icon(SettingsIcon::Copy)
-                    .toggle(ui, &mut prefs.copy_path_quotes)
-            });
-            let slashes = card.row(|ui| {
-                SettingRow::new(&t!("settings.copy_path_forward_slashes"))
-                    .icon(SettingsIcon::Terminal)
-                    .toggle(ui, &mut prefs.copy_path_forward_slashes)
-            });
-            quotes || slashes
-        });
+    let archives_changed = archive_group(ui, &mut app.tab_preferences);
 
     if sidebar_changed {
         ui.ctx().request_repaint();
@@ -166,7 +159,7 @@ pub(crate) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
             panel.pending_list_column_autofit = true;
         }
     }
-    if mode_changed || list_changed || sidebar_changed || autohide_changed || copy_path_changed {
+    if mode_changed || list_changed || sidebar_changed || autohide_changed || archives_changed {
         app.explorer_preferences.column_size_mode = mode;
         app.save_preferences();
         app.save_preferences_async();
@@ -176,11 +169,11 @@ pub(crate) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::tab_preferences::{ArchiveOpenMode, NewTabLocation};
 
-    #[test]
-    fn folder_typing_picker_switches_between_selection_and_local_search() {
+    fn picker<T>(row: fn(&mut egui::Ui, &mut T) -> bool) -> impl Fn(&mut T, &str) -> bool {
         let ctx = settings_ui::context_with_icon_font();
-        let draw = |search: &mut bool, events| {
+        let draw = move |value: &mut T, events| {
             let mut changed = false;
             let output = ctx.run_ui(
                 egui::RawInput {
@@ -191,12 +184,12 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ui| changed |= folder_typing_row(ui, search),
+                |ui| changed |= row(ui, value),
             );
             (output, changed)
         };
-        let click = |search: &mut bool, label: &str| {
-            let (output, _) = draw(search, vec![]);
+        move |value, label| {
+            let (output, _) = draw(value, vec![]);
             let pos = output
                 .shapes
                 .iter()
@@ -206,16 +199,21 @@ mod tests {
                     }
                     _ => None,
                 })
-                .expect("visible typing option");
+                .expect("visible picker option");
             let button = |pressed| egui::Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,
                 pressed,
                 modifiers: egui::Modifiers::NONE,
             };
-            draw(search, vec![egui::Event::PointerMoved(pos), button(true)]);
-            draw(search, vec![button(false)]).1
-        };
+            draw(value, vec![egui::Event::PointerMoved(pos), button(true)]);
+            draw(value, vec![button(false)]).1
+        }
+    }
+
+    #[test]
+    fn folder_typing_picker_switches_between_selection_and_local_search() {
+        let click = picker(folder_typing_row);
         let mut search = false;
         let select_label = t!("settings.folder_typing_select");
         let search_label = t!("settings.folder_typing_search");
@@ -225,5 +223,28 @@ mod tests {
         assert!(!click(&mut search, &search_label));
         assert!(click(&mut search, &select_label));
         assert!(!search);
+    }
+
+    #[test]
+    fn archive_picker_changes_only_the_archive_preference() {
+        let click = picker(archive_group);
+        let mut prefs = TabPreferences {
+            location: NewTabLocation::Computer,
+            reuse_open_tabs: true,
+            ..Default::default()
+        };
+        assert!(!click(&mut prefs, &t!("settings.archive_open_current_tab")));
+        assert!(click(&mut prefs, &t!("settings.archive_open_default_app")));
+        assert_eq!(prefs.archive_open, ArchiveOpenMode::DefaultApp);
+        assert_eq!(prefs.location, NewTabLocation::Computer);
+        assert!(prefs.reuse_open_tabs);
+        let saved = std::collections::HashMap::from([(
+            "archive_open_mode".into(),
+            prefs.archive_open.preference_value().into(),
+        )]);
+        assert_eq!(
+            TabPreferences::load(&saved).archive_open,
+            prefs.archive_open
+        );
     }
 }

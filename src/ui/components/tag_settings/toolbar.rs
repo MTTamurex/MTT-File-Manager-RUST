@@ -1,14 +1,23 @@
 use super::model::Tab;
+use crate::ui::components::settings_ui::reveal;
 use eframe::egui;
 use rust_i18n::t;
 
-#[derive(Default)]
 pub(super) struct Actions {
     pub add: bool,
     pub tab: Option<Tab>,
 }
 
 pub(super) fn show(ui: &mut egui::Ui, current: Tab) -> Actions {
+    let mut actions = Actions {
+        tab: match reveal::jump_key(ui) {
+            Some("tags.section") => Some(Tab::Tags),
+            Some("tags.auto_section") => Some(Tab::AutoTag),
+            _ => None,
+        },
+        add: false,
+    };
+    let current = actions.tab.unwrap_or(current);
     let labels = [
         if current == Tab::Tags {
             t!("tags.add")
@@ -18,7 +27,6 @@ pub(super) fn show(ui: &mut egui::Ui, current: Tab) -> Actions {
         t!("tags.section"),
         t!("tags.auto_section"),
     ];
-    let mut actions = Actions::default();
     buttons(
         ui,
         [&labels[0], &labels[1], &labels[2]],
@@ -61,6 +69,9 @@ fn buttons(
                 }
                 let response = ui.add_sized([width, height], button);
                 rects[index] = response.rect;
+                if index > 0 {
+                    reveal::mark(ui, label, response.rect.expand(3.0));
+                }
                 if response.clicked() {
                     clicked(index);
                 }
@@ -73,6 +84,27 @@ fn buttons(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_jump_selects_the_tab_once_without_opening_creation() {
+        for (key, from, to) in [
+            ("tags.auto_section", Tab::Tags, Tab::AutoTag),
+            ("tags.section", Tab::AutoTag, Tab::Tags),
+        ] {
+            let ctx = egui::Context::default();
+            for jump in [true, false] {
+                let _ = ctx.run_ui(Default::default(), |ui| {
+                    reveal::scope(ui, Some(reveal::Target::new(key, None, jump)), |ui| {
+                        let actions = show(ui, from);
+                        assert!(actions.tab == jump.then_some(to));
+                        assert!(!actions.add);
+                        assert_eq!(reveal::highlight(ui).is_some(), jump);
+                    });
+                    assert!(reveal::jump_key(ui).is_none());
+                });
+            }
+        }
+    }
 
     #[test]
     fn toolbar_uses_equal_sizes_and_wraps_instead_of_overflowing() {

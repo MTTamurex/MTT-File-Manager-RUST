@@ -5,6 +5,7 @@ fn scroll_cancel_id(viewport: egui::ViewportId) -> egui::Id {
 }
 
 pub(crate) fn finish_input(ctx: &egui::Context) {
+    super::search::close(ctx);
     // Let a menu process choices made before dismissal, then close it too.
     super::dismiss_popup(ctx);
 

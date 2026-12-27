@@ -34,6 +34,15 @@ pub(super) fn dismissal_requested(
     dismiss
 }
 
+pub(super) fn child_owns_input(ctx: &egui::Context) -> bool {
+    egui::Popup::is_any_open(ctx)
+        || ctx.memory(|memory| {
+            memory
+                .top_modal_layer()
+                .is_some_and(|layer| layer != super::backdrop_layer())
+        })
+}
+
 pub(super) fn settings_escape_closes_window(
     ctx: &egui::Context,
     editor: &mut ShortcutEditorState,
@@ -41,14 +50,7 @@ pub(super) fn settings_escape_closes_window(
     // Popups and creation dialogs own Escape while they are open. Settings
     // runs before those widgets, so leave the event for the topmost one.
     let capturing = editor.is_capturing();
-    if !capturing
-        && (egui::Popup::is_any_open(ctx)
-            || ctx.memory(|memory| {
-                memory
-                    .top_modal_layer()
-                    .is_some_and(|layer| layer != super::backdrop_layer())
-            }))
-    {
+    if !capturing && child_owns_input(ctx) {
         return false;
     }
     let pressed = ctx.input_mut(|input| {

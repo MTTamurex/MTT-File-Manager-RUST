@@ -27,12 +27,13 @@ impl<'a> Group<'a> {
 
     pub fn show<R>(self, ui: &mut egui::Ui, add_rows: impl FnOnce(&mut Card) -> R) -> R {
         let colors = theme::settings_colors(ui.ctx());
-        ui.label(
+        let heading = ui.label(
             RichText::new(self.title)
                 .size(GROUP_TITLE_SIZE)
                 .strong()
                 .color(colors.text),
         );
+        super::reveal::mark(ui, self.title, heading.rect.expand(4.0));
         if let Some(description) = self.description {
             ui.add_space(SPACE_XS / 2.0);
             ui.label(

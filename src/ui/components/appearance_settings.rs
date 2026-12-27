@@ -1,5 +1,6 @@
 use crate::app::navigation_state::ThemeMode;
 use crate::ui::components::settings_ui::{self, Group, SettingRow, SettingsIcon};
+use crate::ui::interface_scale;
 use eframe::egui;
 use rust_i18n::t;
 
@@ -25,6 +26,13 @@ pub fn render_appearance_page(ui: &mut egui::Ui, app: &mut crate::app::ImageView
         card.row(|ui| super::font_settings::render(ui, &app.app_state_db));
         changed
     });
+
+    let previous_scale = app.interface_scale;
+    render_interface_scale(ui, &mut app.interface_scale);
+    if app.interface_scale != previous_scale {
+        interface_scale::apply(ui.ctx(), app.interface_scale);
+        app.save_preferences();
+    }
 
     Group::new(&t!("settings.file_lists")).show(ui, |card| {
         card.row(|ui| {
@@ -79,4 +87,100 @@ fn render_theme_settings(ui: &mut egui::Ui, theme_mode: &mut ThemeMode) -> bool 
             }
             index.is_some()
         })
+}
+
+fn render_interface_scale(ui: &mut egui::Ui, scale: &mut f32) {
+    Group::new(&t!("settings.group_interface_scale")).show(ui, |card| {
+        card.row(|ui| {
+            SettingRow::new(&t!("settings.interface_scale"))
+                .icon(SettingsIcon::ZoomIn)
+                .stacked(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().slider_width =
+                            (ui.available_width() - 60.0).clamp(60.0, 240.0);
+                        let (_, percent) = interface_scale::slider(ui, scale);
+                        ui.label(format!("{percent:.0}%"));
+                    });
+                });
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::file_entry::ViewMode;
+    use crate::ui::components::status_bar_size_controls;
+    use egui::accesskit::{Action, ActionData, ActionRequest, NodeId, Role, TreeId};
+
+    fn scale_control(output: egui::FullOutput) -> (NodeId, f64) {
+        let title = t!("settings.interface_scale");
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let (id, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Slider && node.label() == Some(title.as_ref()))
+            .expect("labeled interface scale slider");
+        (*id, node.numeric_value().unwrap())
+    }
+
+    fn set_percent(target_node: NodeId, percent: f64) -> egui::Event {
+        egui::Event::AccessKitActionRequest(ActionRequest {
+            action: Action::SetValue,
+            target_tree: TreeId::ROOT,
+            target_node,
+            data: Some(ActionData::NumericValue(percent)),
+        })
+    }
+
+    #[test]
+    fn appearance_and_status_bar_share_scale_without_rounding_on_open() {
+        let ctx = settings_ui::context_with_icon_font();
+        ctx.enable_accesskit();
+        let frame = |scale: &mut f32, appearance: bool, events| {
+            let mut button = egui::Pos2::ZERO;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                if appearance {
+                    ui.set_width(280.0);
+                    render_interface_scale(ui, scale);
+                } else {
+                    egui::Panel::bottom("status_bar")
+                        .exact_size(24.0)
+                        .show(ui, |ui| {
+                            button = status_bar_size_controls::render(
+                                ui,
+                                ViewMode::Grid,
+                                &mut 128.0,
+                                scale,
+                            )
+                            .rect
+                            .center();
+                        });
+                }
+            });
+            (output, button)
+        };
+        let mut scale = interface_scale::from_preference(Some("1.23"));
+        let (settings, _) = scale_control(frame(&mut scale, true, vec![]).0);
+        assert_eq!(scale, 1.23);
+        frame(&mut scale, true, vec![set_percent(settings, 150.0)]);
+        assert_eq!(scale, 1.5);
+
+        let (_, button) = frame(&mut scale, false, vec![]);
+        frame(&mut scale, false, vec![egui::Event::PointerMoved(button)]);
+        let (status, value) = scale_control(frame(&mut scale, false, vec![]).0);
+        assert_eq!(value, 150.0);
+        frame(&mut scale, false, vec![set_percent(status, 175.0)]);
+        assert_eq!(scale, 1.75);
+        let (_, value) = scale_control(frame(&mut scale, true, vec![]).0);
+        assert_eq!(value, 175.0);
+    }
 }

@@ -60,10 +60,7 @@ fn render_rule_form(ui: &mut egui::Ui, app: &mut ImageViewerApp) -> egui::Rect {
                 .num_columns(2)
                 .spacing([16.0, 10.0])
                 .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(t!("organizer.source"))
-                            .color(theme::secondary_text_color(ui.ctx())),
-                    );
+                    controls::field_label(ui, "organizer.source");
                     ui.horizontal(|ui| {
                         let edit_width = (ui.available_width() - 130.0).max(120.0);
                         settings_ui::text_edit(
@@ -81,10 +78,7 @@ fn render_rule_form(ui: &mut egui::Ui, app: &mut ImageViewerApp) -> egui::Rect {
                     });
                     ui.end_row();
 
-                    ui.label(
-                        RichText::new(t!("organizer.destination"))
-                            .color(theme::secondary_text_color(ui.ctx())),
-                    );
+                    controls::field_label(ui, "organizer.destination");
                     ui.horizontal(|ui| {
                         let edit_width = (ui.available_width() - 130.0).max(120.0);
                         settings_ui::text_edit(
@@ -102,10 +96,7 @@ fn render_rule_form(ui: &mut egui::Ui, app: &mut ImageViewerApp) -> egui::Rect {
                     });
                     ui.end_row();
 
-                    ui.label(
-                        RichText::new(t!("organizer.extensions"))
-                            .color(theme::secondary_text_color(ui.ctx())),
-                    );
+                    controls::field_label(ui, "organizer.extensions");
                     ui.horizontal(|ui| {
                         let edit_width = (ui.available_width() - 240.0).max(80.0);
                         settings_ui::text_edit(
@@ -122,10 +113,7 @@ fn render_rule_form(ui: &mut egui::Ui, app: &mut ImageViewerApp) -> egui::Rect {
                     });
                     ui.end_row();
 
-                    ui.label(
-                        RichText::new(t!("organizer.presets"))
-                            .color(theme::secondary_text_color(ui.ctx())),
-                    );
+                    controls::field_label(ui, "organizer.presets");
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                         for preset in OrganizerExtensionPreset::ALL {

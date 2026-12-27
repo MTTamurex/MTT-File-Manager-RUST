@@ -1,3 +1,4 @@
+use crate::ui::components::settings_ui::reveal;
 use eframe::egui;
 
 const CONTROL_SCROLLBAR_GAP: f32 = 8.0;
@@ -6,6 +7,15 @@ const CONTROL_SCROLLBAR_GAP: f32 = 8.0;
 pub(super) fn show<R>(
     ui: &mut egui::Ui,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::scroll_area::ScrollAreaOutput<R> {
+    show_with_selection(ui, |ui| (add_contents(ui), None))
+}
+
+/// The search field keeps keyboard focus while arrows select a result. Expose
+/// that selection through the body scroll as well as the inner list scroll.
+pub(super) fn show_with_selection<R>(
+    ui: &mut egui::Ui,
+    add_contents: impl FnOnce(&mut egui::Ui) -> (R, Option<egui::Rect>),
 ) -> egui::scroll_area::ScrollAreaOutput<R> {
     ui.scope(|ui| {
         let scroll = &mut ui.spacing_mut().scroll;
@@ -18,8 +28,20 @@ pub(super) fn show<R>(
             .auto_shrink([false, false])
             .animated(false)
             .show_viewport(ui, |ui, viewport| {
-                let result = add_contents(ui);
-                if let Some(rect) = super::body_scroll::clipped_focus_target(ui, body_size) {
+                let (result, selection) = add_contents(ui);
+                if let Some(mut rect) = reveal::highlight(ui) {
+                    // Keep the heading visible even for rows taller than the viewport.
+                    let align = if rect.height() > viewport.height() {
+                        egui::Align::Min
+                    } else {
+                        egui::Align::Center
+                    };
+                    ui.scroll_to_rect(rect, Some(align));
+                    rect.max = rect.min + rect.size().min(body_size);
+                    focus = Some((rect, viewport.top()));
+                } else if let Some(rect) =
+                    selection.or_else(|| super::body_scroll::clipped_focus_target(ui, body_size))
+                {
                     ui.scroll_to_rect(rect, None);
                     focus = Some((rect, viewport.top()));
                 }

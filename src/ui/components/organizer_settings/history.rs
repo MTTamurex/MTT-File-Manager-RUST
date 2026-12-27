@@ -72,10 +72,7 @@ fn render_retention(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
     let current = app.organizer_state.history_state.retention_days;
     let mut selected = current;
     ui.horizontal_wrapped(|ui| {
-        ui.label(
-            RichText::new(t!("organizer.history_retention"))
-                .color(theme::secondary_text_color(ui.ctx())),
-        );
+        super::controls::field_label(ui, "organizer.history_retention");
         egui::ComboBox::from_id_salt("organizer_history_retention")
             .popup_style(theme::stable_menu_rows.into())
             .selected_text(format_retention_label(current))

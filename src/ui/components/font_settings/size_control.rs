@@ -19,7 +19,9 @@ pub(super) fn render(
     let mut reset = false;
     let response = ui
         .add_enabled_ui(enabled, |ui| {
-            ui.label(t!("settings.ui_font_scale"));
+            let title = t!("settings.ui_font_scale");
+            let label = ui.label(title.as_ref());
+            crate::ui::components::settings_ui::reveal::mark(ui, &title, label.rect.expand(3.0));
             ui.horizontal(|ui| {
                 let response = ui.add(
                     egui::Slider::new(&mut percent, sizing::MIN * 100.0..=sizing::MAX * 100.0)

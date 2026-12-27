@@ -200,27 +200,7 @@ fn show_value_tooltip(response: &egui::Response, value: String) {
 }
 
 fn render_scale_slider(ui: &mut egui::Ui, interface_scale: &mut f32) -> egui::Response {
-    let draft_id = ui.make_persistent_id("interface_scale_percent");
-    let draft = ui.data(|data| data.get_temp::<f32>(draft_id));
-    let mut percent = draft.unwrap_or(*interface_scale * 100.0);
-    let response = ui.add(
-        egui::Slider::new(
-            &mut percent,
-            100.0..=crate::ui::interface_scale::MAX * 100.0,
-        )
-        .step_by(5.0)
-        .show_value(false)
-        .trailing_fill(true),
-    );
-    if response.is_pointer_button_down_on() {
-        // Changing scale while dragging would move the status bar under the pointer.
-        ui.data_mut(|data| data.insert_temp(draft_id, percent));
-    } else {
-        ui.data_mut(|data| data.remove::<f32>(draft_id));
-        if response.changed() || draft.is_some() {
-            *interface_scale = percent / 100.0;
-        }
-    }
+    let (response, percent) = crate::ui::interface_scale::slider(ui, interface_scale);
     show_value_tooltip(&response, format!("{percent:.0}%"));
     response
 }

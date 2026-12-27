@@ -17,7 +17,9 @@ struct LabelColumn {
 /// Label padded to the shared column, then a color button. Call it inside a
 /// horizontal layout; returns whether the color changed.
 pub(super) fn label_and_color_button(ui: &mut egui::Ui, label: &str, rgb: &mut [u8; 3]) -> bool {
-    let label_width = ui.label(label).rect.width();
+    let rect = ui.label(label).rect;
+    crate::ui::components::settings_ui::reveal::mark(ui, label, rect.expand(3.0));
+    let label_width = rect.width();
     let column_width = update_column(ui.ctx(), label_width + LABEL_GAP);
     ui.add_space((column_width - label_width).max(0.0));
     ui.color_edit_button_srgb(rgb).changed()

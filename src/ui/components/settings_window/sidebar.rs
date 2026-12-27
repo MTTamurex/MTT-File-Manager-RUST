@@ -4,7 +4,7 @@ use eframe::egui;
 use rust_i18n::t;
 
 /// Sidebar entries in display order, as (translation key, icon, section).
-const ENTRIES: [(&str, SettingsIcon, SettingsSection); 12] = [
+pub(super) const ENTRIES: [(&str, SettingsIcon, SettingsSection); 12] = [
     (
         "settings.general",
         SettingsIcon::Sliders,
@@ -59,16 +59,22 @@ const ENTRIES: [(&str, SettingsIcon, SettingsSection); 12] = [
     ("settings.about", SettingsIcon::Info, SettingsSection::About),
 ];
 
-pub(super) fn render_settings_sidebar(ui: &mut egui::Ui, active_section: &mut SettingsSection) {
+pub(super) fn render_settings_sidebar(
+    ui: &mut egui::Ui,
+    active_section: &mut SettingsSection,
+) -> bool {
     ui.spacing_mut().item_spacing.y = 2.0;
     ui.add_space(8.0);
 
+    let mut clicked = false;
     for (key, icon, section) in ENTRIES {
         if settings_ui::nav_item(ui, icon, &t!(key), *active_section == section) {
             *active_section = section;
+            clicked = true;
         }
     }
     if let Some(rect) = super::body_scroll::clipped_focus_target(ui, ui.clip_rect().size()) {
         ui.scroll_to_rect(rect, None);
     }
+    clicked
 }

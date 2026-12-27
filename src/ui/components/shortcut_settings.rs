@@ -42,13 +42,13 @@ pub fn render_shortcut_settings_section(
         &t!("settings.shortcuts"),
         &t!("settings.shortcuts_description"),
     );
-    if ui
-        .add_enabled(
-            shortcuts.any_customized(),
-            egui::Button::new(t!("settings.shortcuts_reset_all")),
-        )
-        .clicked()
-    {
+    let title = t!("settings.shortcuts_reset_all");
+    let reset = ui.add_enabled(
+        shortcuts.any_customized(),
+        egui::Button::new(title.as_ref()),
+    );
+    settings_ui::reveal::mark(ui, &title, reset.rect.expand(3.0));
+    if reset.clicked() {
         shortcuts.reset_all();
         editor_state.clear();
         changed = true;

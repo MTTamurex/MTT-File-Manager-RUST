@@ -20,6 +20,7 @@ mod headers;
 mod icon;
 pub(super) mod interaction;
 mod nav;
+pub(super) mod reveal;
 mod row;
 mod status_message;
 mod style;
@@ -268,12 +269,13 @@ pub(crate) fn use_text_field_colors(ui: &mut egui::Ui) {
 
 /// Title of a block inside a card (rule form, history, conflicts).
 pub fn sub_header(ui: &mut egui::Ui, text: &str) {
-    ui.label(
+    let label = ui.label(
         RichText::new(text)
             .size(style::GROUP_TITLE_SIZE)
             .strong()
             .color(theme::settings_colors(ui.ctx()).text),
     );
+    reveal::mark(ui, text, label.rect.expand(4.0));
 }
 
 /// Compact rounded container for list rows (tags, organizer rules).

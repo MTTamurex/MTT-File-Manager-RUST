@@ -1,7 +1,15 @@
 use crate::app::ImageViewerApp;
-use crate::ui::components::settings_ui::{Group, SettingRow, SettingsIcon};
+use crate::ui::components::settings_ui::{self, Group, SettingRow, SettingsIcon};
 use eframe::egui;
 use rust_i18n::t;
+
+pub(super) fn field_label(ui: &mut egui::Ui, key: &str) {
+    let text = t!(key);
+    let label = ui.label(
+        egui::RichText::new(text.as_ref()).color(crate::ui::theme::secondary_text_color(ui.ctx())),
+    );
+    settings_ui::reveal::mark(ui, &text, label.rect.expand(4.0));
+}
 
 pub(super) fn render_global_toggle(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
     let state = &mut app.organizer_state;
@@ -17,11 +25,7 @@ pub(super) fn render_global_toggle(ui: &mut egui::Ui, app: &mut ImageViewerApp) 
                     ui,
                     |ui| {
                         ui.add_enabled_ui(!pending, |ui| {
-                            crate::ui::components::settings_ui::toggle_switch(
-                                ui,
-                                &mut enabled,
-                                &title,
-                            )
+                            settings_ui::toggle_switch(ui, &mut enabled, &title)
                         })
                         .inner
                         .changed()

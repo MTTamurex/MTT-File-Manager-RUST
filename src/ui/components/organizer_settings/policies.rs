@@ -7,9 +7,7 @@ use rust_i18n::t;
 use std::path::PathBuf;
 
 pub(super) fn render_conflict_policy(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
-    ui.label(
-        RichText::new(t!("organizer.conflict_policy")).color(theme::secondary_text_color(ui.ctx())),
-    );
+    super::controls::field_label(ui, "organizer.conflict_policy");
     ui.vertical(|ui| {
         // Keep the selector clear of a wrapped presets row above it.
         ui.add_space(8.0);
@@ -84,10 +82,7 @@ pub(super) fn render_conflict_policy(ui: &mut egui::Ui, app: &mut ImageViewerApp
         &app.organizer_state.conflict_policy,
         OrganizerConflictPolicy::MoveToConflictFolder(_)
     ) {
-        ui.label(
-            RichText::new(t!("organizer.conflict_folder"))
-                .color(theme::secondary_text_color(ui.ctx())),
-        );
+        super::controls::field_label(ui, "organizer.conflict_folder");
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 let edit_width = (ui.available_width() - 130.0).max(120.0);

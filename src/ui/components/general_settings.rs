@@ -44,9 +44,8 @@ pub fn render_general_settings_section(
                 .description(&t!("settings.reuse_open_tabs_description"))
                 .toggle(ui, &mut prefs.reuse_open_tabs)
         });
-        let archives = card.row(|ui| super::tab_settings::render_archives_row(ui, prefs));
         app.reuse_open_tabs_dirty |= reuse;
-        startup || location || activate || reuse || archives
+        startup || location || activate || reuse
     });
 
     let mut quick_access_changed = false;

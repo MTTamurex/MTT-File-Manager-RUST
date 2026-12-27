@@ -26,6 +26,7 @@ fn allocate_switch(
 pub fn toggle_row(ui: &mut egui::Ui, label: &str, value: &mut bool) -> bool {
     let size = Vec2::new(ui.available_width(), 24.0);
     let (rect, response) = allocate_switch(ui, size, value, label);
+    super::reveal::mark(ui, label, rect.expand(2.0));
     if ui.is_rect_visible(rect) {
         ui.painter().text(
             rect.left_center(),

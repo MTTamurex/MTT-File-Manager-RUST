@@ -123,10 +123,9 @@ fn render_clear_row(
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         let running = matches!(state, ClearState::Running);
-        if ui
-            .add_enabled(!running, egui::Button::new(button.as_ref()))
-            .clicked()
-        {
+        let clear = ui.add_enabled(!running, egui::Button::new(button.as_ref()));
+        settings_ui::reveal::mark(ui, &button, clear.rect.expand(3.0));
+        if clear.clicked() {
             start_clear(
                 ui.ctx(),
                 disk_cache.clone(),

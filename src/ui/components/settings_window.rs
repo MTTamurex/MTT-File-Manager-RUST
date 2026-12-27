@@ -15,6 +15,7 @@ mod geometry;
 #[cfg(all(test, target_os = "windows"))]
 pub(crate) use geometry::window as window_for_test;
 mod keyboard;
+mod search;
 mod sidebar;
 mod title_bar;
 pub(crate) use background::{cancel_pending_scroll, disable_background, finish_input};
@@ -162,6 +163,7 @@ pub fn render_settings_window(
     let mut default_file_manager_action = None;
     let mut win_e_action = None;
 
+    let mut search = search::Search::load(ctx, &app.shortcut_editor);
     if keyboard::dismissal_requested(ctx, &mut app.shortcut_editor, close_from_backdrop) {
         keep_open = false;
     }
@@ -206,10 +208,12 @@ pub fn render_settings_window(
                                 bottom: 8,
                             })
                             .show(ui, |ui| {
-                                render_settings_sidebar(
+                                if render_settings_sidebar(
                                     ui,
                                     &mut app.navigation_state.active_settings_section,
-                                )
+                                ) {
+                                    search.clear(ctx);
+                                }
                             });
                     },
                 );
@@ -245,8 +249,17 @@ pub fn render_settings_window(
                                 bottom: 16,
                             })
                             .show(ui, |ui| {
+                                if search.show(
+                                    ui,
+                                    &mut app.navigation_state.active_settings_section,
+                                    &app.shortcuts,
+                                    &mut app.shortcut_editor,
+                                    app.organizer_state.editing_rule_id.is_some(),
+                                ) {
+                                    return;
+                                }
                                 let current_section = app.navigation_state.active_settings_section;
-                                let mut render_content = |ui: &mut egui::Ui| {
+                                let render_content = |ui: &mut egui::Ui| {
                                         match current_section {
                                         SettingsSection::General => {
                                             let general = crate::ui::components::general_settings::render_general_settings_section(ui, app);
@@ -315,13 +328,7 @@ pub fn render_settings_window(
                                         }
                                         }
                                     };
-                                // Tags owns separate list/detail scroll areas;
-                                // an outer scroll would move its search toolbar.
-                                if current_section == SettingsSection::Tags {
-                                    render_content(ui);
-                                } else {
-                                    content_scroll::show(ui, render_content);
-                                }
+                                search.page(ui, current_section, render_content);
                             });
                     },
                 );
@@ -330,6 +337,7 @@ pub fn render_settings_window(
         });
 
     ctx.set_global_style(original_style);
+    search.store(ctx);
 
     if let Some(response) = window_response {
         let response = response.response;

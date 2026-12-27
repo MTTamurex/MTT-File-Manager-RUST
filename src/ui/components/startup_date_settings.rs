@@ -69,6 +69,8 @@ pub(crate) fn custom_folder(ui: &mut egui::Ui, path: &mut String) -> bool {
     changed
 }
 
+pub(super) const DATE_FORMAT_LABELS: [&str; 3] = ["DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD"];
+
 pub fn render_date_format_row(ui: &mut egui::Ui, app: &mut ImageViewerApp) -> bool {
     SettingRow::new(&t!("settings.date_format"))
         .icon(SettingsIcon::Calendar)
@@ -84,11 +86,8 @@ pub fn render_date_format_row(ui: &mut egui::Ui, app: &mut ImageViewerApp) -> bo
                 .iter()
                 .position(|format| *format == old)
                 .unwrap_or(0);
-            let Some(index) = settings_ui::segmented_choice(
-                ui,
-                &["DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD"],
-                selected,
-            ) else {
+            let Some(index) = settings_ui::segmented_choice(ui, &DATE_FORMAT_LABELS, selected)
+            else {
                 return false;
             };
             let new = formats[index];

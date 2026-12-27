@@ -145,7 +145,7 @@ impl<'a> SettingRow<'a> {
         control: Option<impl FnOnce(&mut egui::Ui) -> R>,
         body: impl FnOnce(&mut egui::Ui) -> S,
     ) -> (Option<R>, S) {
-        egui::Frame::new()
+        let row = egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(CARD_PADDING_X, self.padding_y()))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -176,8 +176,9 @@ impl<'a> SettingRow<'a> {
                     (control, body)
                 })
                 .inner
-            })
-            .inner
+            });
+        super::reveal::mark(ui, self.title, row.response.rect);
+        row.inner
     }
 
     fn padding_y(&self) -> i8 {
@@ -321,7 +322,8 @@ fn learn_more_link(
 /// Secondary note under a control inside a row body.
 pub fn hint(ui: &mut egui::Ui, text: &str) {
     let color = theme::settings_colors(ui.ctx()).secondary;
-    ui.label(RichText::new(text).size(ROW_DESCRIPTION_SIZE).color(color));
+    let label = ui.label(RichText::new(text).size(ROW_DESCRIPTION_SIZE).color(color));
+    super::reveal::mark(ui, text, label.rect.expand(3.0));
 }
 
 /// Caution inside a row body.
