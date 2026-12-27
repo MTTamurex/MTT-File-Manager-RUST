@@ -4,16 +4,60 @@
 
 use crate::infrastructure::io_priority::IOPriority;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 /// Legacy alias for backwards compatibility with old ThumbnailPriority enum
 /// High -> Interactive, Low -> Prefetch
 pub type ThumbnailPriority = IOPriority;
 
+/// The file epoch identifies a revision, while the load ID identifies a
+/// particular UI request for that revision. Scans and deferred retries can
+/// produce pixels independently, without owning a UI loading marker.
+pub type ThumbnailLoadId = std::num::NonZeroU64;
+
+pub struct ThumbnailWorkerResult {
+    pub load_id: Option<ThumbnailLoadId>,
+    pub data: crate::domain::thumbnail::ThumbnailData,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThumbnailRequestSource {
     Normal,
     BulkScan,
+}
+
+impl ThumbnailRequestSource {
+    /// A scan can be cancelled after a worker claims a promoted request.
+    /// Keep extracting while either the scan or the panel still needs it.
+    pub(super) fn cancelled(
+        self,
+        active_bulk_session: Option<u64>,
+        bulk_session: &AtomicU64,
+        gate: &super::ThumbnailGenerationGate,
+        generation: usize,
+    ) -> bool {
+        let scanning =
+            active_bulk_session.is_some_and(|id| id == bulk_session.load(Ordering::Relaxed));
+        !scanning && (self == Self::BulkScan || !gate.accepts(generation))
+    }
+}
+
+#[test]
+fn a_claimed_shared_request_lives_until_both_consumers_cancel() {
+    use super::ThumbnailGenerationGate;
+    use ThumbnailRequestSource::{BulkScan, Normal};
+    let gate = ThumbnailGenerationGate::default();
+    gate.set_visible_generations(8, 2);
+    let current = AtomicU64::new(4);
+    assert!(!Normal.cancelled(None, &current, &gate, 2));
+    assert!(!Normal.cancelled(Some(3), &current, &gate, 2));
+    assert!(BulkScan.cancelled(Some(3), &current, &gate, 2));
+    gate.set_visible_generations(8, 5);
+    assert!(Normal.cancelled(Some(3), &current, &gate, 2));
+    assert!(Normal.cancelled(None, &current, &gate, 2));
+    assert!(!Normal.cancelled(Some(4), &current, &gate, 2));
+    assert!(!BulkScan.cancelled(Some(4), &current, &gate, 2));
 }
 
 /// Thumbnail request with priority and metadata
@@ -23,6 +67,7 @@ pub struct ThumbnailRequest {
     pub generation: usize,
     pub size: u32,
     pub request_epoch: u64,
+    pub load_id: Option<ThumbnailLoadId>,
     pub priority: IOPriority,
     pub directory_index: Option<usize>,
     /// File modification time (seconds since UNIX_EPOCH) from folder enumeration.

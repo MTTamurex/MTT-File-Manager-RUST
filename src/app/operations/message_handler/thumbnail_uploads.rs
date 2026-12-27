@@ -3,24 +3,25 @@ mod folder_budget;
 mod folder_cover_drain;
 #[cfg(test)]
 mod preview_tests;
+mod upload_order;
 
+use super::inactive_paths::InactivePaths;
+use crate::app::operations::thumbnails::pending;
 use crate::app::state::{visible_items_for_snapshot, ImageViewerApp};
-use crate::domain::file_entry::{FileEntry, ViewMode};
-use crate::domain::thumbnail::ThumbnailData;
 use crate::infrastructure::diagnostic_logger::{
     diag_info, field_bool, field_duration_ms, field_label, field_u64,
 };
 use crate::ui::cache::{
-    LOW_RAM_GPU_MAX_DYNAMIC_TEXTURE_CACHE_ITEMS, MAX_DYNAMIC_TEXTURE_CACHE_ITEMS,
+    prepare_texture_slot, LOW_RAM_GPU_MAX_DYNAMIC_TEXTURE_CACHE_ITEMS,
+    MAX_DYNAMIC_FOLDER_PREVIEW_ITEMS, MAX_DYNAMIC_TEXTURE_CACHE_ITEMS,
     MIN_DYNAMIC_TEXTURE_CACHE_ITEMS,
 };
 use eframe::egui;
-use rustc_hash::FxHashMap;
-use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use folder_cover_drain::{folder_cover_followups, FolderCoverThumbnailUploadIndex};
+use upload_order::UploadOrder;
 
 const MAX_INCOMING_THUMBNAIL_MSGS_PER_FRAME: usize = 96;
 const CRITICAL_FRAME_TIME_MS: f32 = 33.33;
@@ -129,146 +130,10 @@ fn log_slow_texture_upload(
     );
 }
 
-fn insert_visible_upload_ranks(
-    ranks: &mut FxHashMap<PathBuf, usize>,
-    items: &[FileEntry],
-    visible_index_range: Option<(usize, usize)>,
-    base_rank: usize,
-) -> usize {
-    let Some((min_idx, max_idx)) = visible_index_range else {
-        return 0;
-    };
-    if items.is_empty() {
-        return 0;
-    }
-
-    let max_idx = max_idx.min(items.len().saturating_sub(1));
-    if min_idx > max_idx {
-        return 0;
-    }
-
-    let mut inserted = 0usize;
-    for item in items.iter().skip(min_idx).take(max_idx - min_idx + 1) {
-        ranks
-            .entry(item.path.clone())
-            .or_insert(base_rank + inserted);
-        inserted += 1;
-    }
-
-    inserted
-}
-
-fn snapshot_items_for_upload_rank(
-    snapshot: &crate::app::dual_panel::PanelSnapshot,
-) -> &[FileEntry] {
-    if snapshot.items_snapshot_compact && snapshot.items.is_empty() {
-        snapshot.all_items.as_ref().as_slice()
-    } else {
-        snapshot.items.as_ref().as_slice()
-    }
-}
-
-fn insert_grouped_visible_upload_ranks(
-    ranks: &mut FxHashMap<PathBuf, usize>,
-    visible_paths: &[(usize, PathBuf)],
-    base_rank: usize,
-) -> usize {
-    let mut inserted = 0usize;
-    for (_, path) in visible_paths {
-        if let std::collections::hash_map::Entry::Vacant(entry) = ranks.entry(path.clone()) {
-            entry.insert(base_rank + inserted);
-            inserted += 1;
-        }
-    }
-    inserted
-}
-
-fn visible_thumbnail_upload_ranks(app: &ImageViewerApp) -> FxHashMap<PathBuf, usize> {
-    let mut ranks = FxHashMap::default();
-    let mut next_rank = 0usize;
-
-    if matches!(
-        app.view_mode,
-        ViewMode::Grid | ViewMode::List | ViewMode::ColumnList | ViewMode::Miller
-    ) {
-        if crate::application::grouping::is_grouping_rendered(app.view_mode, &app.group_projection)
-        {
-            next_rank += insert_grouped_visible_upload_ranks(
-                &mut ranks,
-                &app.visible_group_paths,
-                next_rank,
-            );
-        } else {
-            next_rank += insert_visible_upload_ranks(
-                &mut ranks,
-                app.items.as_ref().as_slice(),
-                app.visible_index_range,
-                next_rank,
-            );
-        }
-    }
-
-    if app.dual_panel_enabled {
-        if let Some(snapshot) = app.dual_panel_inactive_state.as_ref() {
-            if matches!(
-                snapshot.view_mode,
-                ViewMode::Grid | ViewMode::List | ViewMode::ColumnList | ViewMode::Miller
-            ) {
-                if crate::application::grouping::is_grouping_rendered(
-                    snapshot.view_mode,
-                    &snapshot.group_projection,
-                ) {
-                    insert_grouped_visible_upload_ranks(
-                        &mut ranks,
-                        &snapshot.visible_group_paths,
-                        next_rank,
-                    );
-                } else {
-                    insert_visible_upload_ranks(
-                        &mut ranks,
-                        snapshot_items_for_upload_rank(snapshot),
-                        snapshot.visible_index_range,
-                        next_rank,
-                    );
-                }
-            }
-        }
-    }
-
-    ranks
-}
-
-fn next_thumbnail_upload_index(
-    pending_thumbnails: &VecDeque<ThumbnailData>,
-    selected_path: Option<&PathBuf>,
-    visible_ranks: &FxHashMap<PathBuf, usize>,
-) -> Option<usize> {
-    if let Some(selected_path) = selected_path {
-        if let Some(pos) = pending_thumbnails
-            .iter()
-            .position(|thumb| &thumb.path == selected_path)
-        {
-            return Some(pos);
-        }
-    }
-
-    pending_thumbnails
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, thumb)| visible_ranks.get(&thumb.path).map(|rank| (idx, *rank)))
-        .min_by_key(|(_, rank)| *rank)
-        .map(|(idx, _)| idx)
-        .or_else(|| (!pending_thumbnails.is_empty()).then_some(0))
-}
-
 impl ImageViewerApp {
     pub(super) fn process_thumbnail_upload_pipeline(&mut self, ctx: &egui::Context) -> bool {
         self.process_changed_cover_thumbnails();
         let mut received_any = false;
-        // Lazily-built, drain-scoped set of inactive-panel paths. Built only on
-        // the first result whose generation diverges and reused for the rest of
-        // this frame's drains, turning O(n*m) rescans into O(n+m).
-        let mut inactive_panel_paths: Option<Option<crate::ui::cache::FxHashSet<PathBuf>>> = None;
         let mut incoming_count = 0usize;
         let mut has_more_incoming = false;
         let is_burst = self.is_in_restore_burst();
@@ -277,10 +142,12 @@ impl ImageViewerApp {
         let is_vulkan = self.is_vulkan_backend();
         let use_conservative_upload_policy = self.uses_conservative_thumbnail_upload_policy();
         let frame_pressure_ms = live_frame_pressure_ms(self);
-        // GRID refreshes this timestamp while its visual interpolation is active.
+        // Both file views refresh their timestamps during visual interpolation.
         // Use the same settling window as the renderer so texture work cannot
         // return to idle throughput midway through the visible motion tail.
         let is_scrolling = self.thumbnail_scroll_is_settling();
+        let is_performance_critical = !is_burst && frame_pressure_ms > CRITICAL_FRAME_TIME_MS;
+        let is_performance_severe = !is_burst && frame_pressure_ms > SEVERE_FRAME_TIME_MS;
         // During burst, ignore frame pressure for intake — the slow frames are caused
         // by OS paging, not by actual rendering load.  A generous budget lets us
         // drain the worker channel and queue items for upload faster.
@@ -301,7 +168,12 @@ impl ImageViewerApp {
         let mut folder_cover_upload_index = None;
 
         let eviction_visible = self.visible_grid_paths_snapshot();
-        let visible_texture_keep = self.current_dynamic_texture_keep_count();
+        let visible_paths = eviction_visible.as_ref().filter(|_| is_scrolling);
+        // The detail panel can be showing a selection outside both grids.
+        let protected_count = eviction_visible.as_ref().map_or(0, |paths| paths.len());
+        let visible_texture_keep = self
+            .current_dynamic_texture_keep_count()
+            .max(protected_count.min(MAX_DYNAMIC_TEXTURE_CACHE_ITEMS));
         if let Some(visible_paths) = eviction_visible.as_ref() {
             self.cache_manager.promote_visible(visible_paths);
         }
@@ -310,7 +182,9 @@ impl ImageViewerApp {
                 .retune_texture_cache_capacity(visible_texture_keep);
         }
 
-        let visible_folder_preview_keep = self.current_dynamic_folder_preview_keep_count();
+        let visible_folder_preview_keep = self
+            .current_dynamic_folder_preview_keep_count()
+            .max(protected_count.min(MAX_DYNAMIC_FOLDER_PREVIEW_ITEMS));
         if self.cache_manager.folder_preview_cache.cap().get() < visible_folder_preview_keep {
             self.cache_manager
                 .retune_folder_preview_cache_capacity(visible_folder_preview_keep);
@@ -362,6 +236,10 @@ impl ImageViewerApp {
             MAX_INCOMING_THUMBNAIL_MSGS_PER_FRAME
         };
 
+        let mut inactive_panel_paths = InactivePaths::new(
+            self.dual_panel_enabled,
+            self.dual_panel_inactive_state.as_ref(),
+        );
         while incoming_count < effective_incoming_cap {
             if self.pending_thumbnails.len() >= dynamic_pending_limit
                 || pending_thumbnail_bytes >= dynamic_pending_byte_limit
@@ -373,51 +251,48 @@ impl ImageViewerApp {
                 has_more_incoming = true;
                 break;
             }
-            let thumbnail_data = match self.image_receiver.try_recv() {
+            let result = match self.image_receiver.try_recv() {
                 Ok(data) => data,
                 Err(crossbeam_channel::TryRecvError::Empty) => break,
                 Err(crossbeam_channel::TryRecvError::Disconnected) => break,
             };
 
             incoming_count += 1;
-            if self
-                .thumbnail_request_epochs
-                .get(&thumbnail_data.path)
-                .is_some_and(|epoch| thumbnail_data.request_epoch < *epoch)
+            if !self
+                .cache_manager
+                .loading_set
+                .accepts_result(&result, &self.thumbnail_request_epochs)
             {
-                // Invalidation already retired this job. The current marker
-                // belongs to a newer request, possibly a manual regeneration.
-                log::debug!(
-                    "[THUMB-UPLOAD] Rejected stale in-flight thumbnail for {:?} (request epoch)",
-                    thumbnail_data.path.file_name().unwrap_or_default()
-                );
                 continue;
             }
+            let thumbnail_data = result.data;
 
-            if thumbnail_data.generation != self.generation
-                && !inactive_panel_paths
-                    .get_or_insert_with(|| self.collect_inactive_panel_paths())
-                    .as_ref()
-                    .is_some_and(|set| set.contains(&thumbnail_data.path))
+            // A worker can have claimed a shared request before one panel
+            // navigated. Its empty cancellation is not a completed upgrade.
+            let generation = thumbnail_data.generation;
+            if generation != self.generation
+                && ((thumbnail_data.image_data.is_empty()
+                    && !self.thumbnail_generation_gate.accepts(generation))
+                    || !inactive_panel_paths.contains(&thumbnail_data.path))
             {
-                self.cache_manager.finish_loading(&thumbnail_data.path);
                 self.cache_manager
-                    .finish_pending_upload(&thumbnail_data.path);
+                    .cancel_thumbnail_load(&thumbnail_data.path);
                 continue;
             }
-
-            self.cache_manager.finish_loading(&thumbnail_data.path);
 
             if thumbnail_data.image_data.is_empty() {
                 if thumbnail_data.not_found
                     || crate::workers::thumbnail::is_permanent_failure(&thumbnail_data.path)
                 {
+                    self.cache_manager.finish_loading(&thumbnail_data.path);
                     self.cache_manager
                         .mark_as_failed(thumbnail_data.path.clone());
                     if thumbnail_data.not_found {
                         not_found_failures.push(thumbnail_data.path);
                     }
                 } else {
+                    self.cache_manager
+                        .cancel_thumbnail_load(&thumbnail_data.path);
                     log::debug!(
                         "[THUMB-UPLOAD] transient thumbnail miss for {:?}; allowing automatic retry",
                         thumbnail_data.path
@@ -427,76 +302,81 @@ impl ImageViewerApp {
                 continue;
             }
 
+            self.cache_manager.finish_loading(&thumbnail_data.path);
             self.cache_manager
                 .failed_thumbnails
                 .pop(&thumbnail_data.path);
             crate::workers::thumbnail::clear_failure_cache(&thumbnail_data.path);
 
             let index = folder_cover_upload_index.get_or_insert_with(|| {
+                let other = self.dual_panel_inactive_state.as_ref();
                 FolderCoverThumbnailUploadIndex::new(
-                    &self.items,
-                    &self.all_items,
-                    self.dual_panel_inactive_state
-                        .as_ref()
-                        .map_or(&[], visible_items_for_snapshot),
+                    [
+                        &self.items,
+                        &self.all_items,
+                        other.map_or(&[], visible_items_for_snapshot),
+                    ],
+                    self.folder_cover_rows.for_panels(&self.all_items, other),
                 )
             });
+            let follow_cover = self.show_folder_previews && index.has_folders();
             if index.should_skip(
                 &thumbnail_data.path,
-                self.selected_file.as_ref().map(|selected| &selected.path),
+                self.selected_file
+                    .as_ref()
+                    .map(|selected| selected.path.as_path()),
+                eviction_visible.as_ref(),
             ) {
-                successful_thumb_paths.push(thumbnail_data.path.clone());
+                if follow_cover {
+                    successful_thumb_paths.push(thumbnail_data.path);
+                }
                 received_any = true;
                 continue;
             }
 
-            if let Some(existing) = self
-                .pending_thumbnails
-                .iter_mut()
-                .find(|pending| pending.path == thumbnail_data.path)
-            {
-                let existing_dim = existing.width.max(existing.height);
-                let incoming_dim = thumbnail_data.width.max(thumbnail_data.height);
-                if thumbnail_data.priority < existing.priority {
-                    existing.priority = thumbnail_data.priority;
-                }
-                if incoming_dim > existing_dim {
-                    pending_thumbnail_bytes = pending_thumbnail_bytes
-                        .saturating_sub(existing.image_data.len())
-                        .saturating_add(thumbnail_data.image_data.len());
-                    *existing = thumbnail_data;
-                }
+            if let Some(existing) = pending::find(
+                &self.cache_manager,
+                &mut self.pending_thumbnails,
+                &thumbnail_data.path,
+            ) {
+                pending_thumbnail_bytes = pending::merge(
+                    existing,
+                    thumbnail_data,
+                    pending_thumbnail_bytes,
+                    self.thumbnail_generation_gate.visible_generations(),
+                );
                 continue;
             }
 
-            let already_cached = self
-                .cache_manager
-                .texture_cache
-                .peek(&thumbnail_data.path)
-                .is_some_and(|texture| {
-                    let size = texture.size();
-                    let cached_dim = size[0].max(size[1]) as u32;
-                    cached_dim >= thumbnail_data.width.max(thumbnail_data.height)
-                });
-            if already_cached {
-                self.cache_manager
-                    .thumbnail_trace
-                    .record_upload_already_cached();
+            if self.cache_manager.thumbnail_already_cached(&thumbnail_data) {
                 continue;
             }
 
             self.cache_manager
                 .start_pending_upload(thumbnail_data.path.clone());
-            successful_thumb_paths.push(thumbnail_data.path.clone());
+            if follow_cover {
+                successful_thumb_paths.push(thumbnail_data.path.clone());
+            }
             pending_thumbnail_bytes =
                 pending_thumbnail_bytes.saturating_add(thumbnail_data.image_data.len());
             self.pending_thumbnails.push_back(thumbnail_data);
             received_any = true;
         }
 
-        let _final_pending_thumbnail_bytes = self.trim_pending_thumbnail_uploads_to_limit(
+        // With no offscreen uploads allowed, a full queue of deferred items
+        // would block both RAM hits during paint and the next worker drain.
+        let (max_items, max_bytes) = upload_order::pending_limits(
+            self.pending_thumbnails.iter().map(|t| t.path.as_path()),
+            pending_thumbnail_bytes,
+            dynamic_pending_limit,
+            dynamic_pending_byte_limit,
+            visible_paths.filter(|_| is_performance_critical),
+        );
+        self.trim_pending_thumbnail_uploads(
             pending_thumbnail_bytes,
             eviction_visible.as_ref(),
+            max_items,
+            max_bytes,
         );
 
         if incoming_count >= effective_incoming_cap {
@@ -513,10 +393,8 @@ impl ImageViewerApp {
         if self.show_folder_previews && !successful_thumb_paths.is_empty() {
             let followups = folder_cover_followups(
                 &successful_thumb_paths,
-                &self.all_items,
-                self.dual_panel_inactive_state
-                    .as_ref()
-                    .map_or(&[], visible_items_for_snapshot),
+                self.folder_cover_rows
+                    .for_panels(&self.all_items, self.dual_panel_inactive_state.as_ref()),
             );
 
             if !followups.folders_to_scan.is_empty() {
@@ -531,15 +409,7 @@ impl ImageViewerApp {
             }
         }
 
-        // Hold the scrolling throttle slightly longer than a single wheel tick.
-        // With smooth visual lerp enabled, the grid can still be moving after the
-        // last input event; releasing heavy thumbnail work too early causes
-        // intermittent frame drops in the middle of scroll sequences.
         let is_video_playing = self.is_video_playing_docked();
-        // During burst, suppress pressure flags so the upload loop doesn't defer
-        // off-screen items or reduce visible-only mode.
-        let is_performance_critical = !is_burst && frame_pressure_ms > CRITICAL_FRAME_TIME_MS;
-        let is_performance_severe = !is_burst && frame_pressure_ms > SEVERE_FRAME_TIME_MS;
 
         let open_tabs = self.tab_manager.count().max(1);
 
@@ -563,7 +433,7 @@ impl ImageViewerApp {
                 is_scrolling,
                 is_video_playing,
             )
-            .max(self.current_dynamic_texture_keep_count());
+            .max(visible_texture_keep);
 
             let current_texture_items = self.cache_manager.texture_cache.cap().get();
             if current_texture_items.abs_diff(target_texture_items)
@@ -605,19 +475,15 @@ impl ImageViewerApp {
                 }
             }
 
-            let target_folder_preview_items = self.current_dynamic_folder_preview_keep_count();
             let current_folder_preview_items = self.cache_manager.folder_preview_cache.cap().get();
-            if current_folder_preview_items.abs_diff(target_folder_preview_items)
+            if current_folder_preview_items.abs_diff(visible_folder_preview_keep)
                 >= TEXTURE_CACHE_RETUNE_MIN_DELTA_ITEMS
             {
                 self.cache_manager
-                    .retune_folder_preview_cache_capacity(target_folder_preview_items);
+                    .retune_folder_preview_cache_capacity(visible_folder_preview_keep);
             }
 
-            let target_rgba_budget = self.current_thumbnail_rgba_budget_bytes();
-            self.cache_manager.retune_rgba_budget(target_rgba_budget);
-            self.cache_manager
-                .retune_rgba_cache_capacity(target_texture_items);
+            // The decoded cache already has its own depth and byte budget above.
             self.last_texture_cache_retune = Instant::now();
         }
 
@@ -801,15 +667,32 @@ impl ImageViewerApp {
         };
         let upload_budget = Duration::from_millis(upload_budget_ms.round() as u64);
 
-        let selected_upload_path = self.selected_file.as_ref().map(|file| file.path.clone());
-        let visible_upload_ranks = visible_thumbnail_upload_ranks(self);
+        // Borrow the visible paths just for this drain. A lone upload needs no ranking.
+        let mut order = UploadOrder::default();
+        if self.pending_thumbnails.len() > 1 {
+            order.add_panel(
+                self.view_mode,
+                &self.group_projection,
+                &self.visible_group_paths,
+                &self.items,
+                self.visible_index_range,
+            );
+            if let Some(panel) = self
+                .dual_panel_inactive_state
+                .as_ref()
+                .filter(|_| self.dual_panel_enabled)
+            {
+                order.add_panel(
+                    panel.view_mode,
+                    &panel.group_projection,
+                    &panel.visible_group_paths,
+                    visible_items_for_snapshot(panel),
+                    panel.visible_index_range,
+                );
+            }
+        }
+        let selected_upload_path = self.selected_file.as_ref().map(|file| file.path.as_path());
 
-        let visible_paths = if is_scrolling {
-            eviction_visible.as_ref()
-        } else {
-            None
-        };
-        let mut deferred_count = 0;
         let offscreen_upload_budget = if is_scrolling {
             if is_performance_critical {
                 0
@@ -827,15 +710,28 @@ impl ImageViewerApp {
         let max_offscreen_discards = max_uploads_per_frame.saturating_mul(8).max(8);
         let mut offscreen_discards = 0usize;
 
+        // Cover changes between intake and upload can change the referenced paths.
+        let mut inactive_panel_paths = InactivePaths::new(
+            self.dual_panel_enabled,
+            self.dual_panel_inactive_state.as_ref(),
+        );
         while uploads_this_frame < max_uploads_per_frame {
             if upload_start.elapsed() >= upload_budget {
                 break;
             }
 
-            if let Some(next_upload_idx) = next_thumbnail_upload_index(
-                &self.pending_thumbnails,
-                selected_upload_path.as_ref(),
-                &visible_upload_ranks,
+            // A deferred selection must not keep winning over visible work.
+            // Leave ineligible items in place until the budget allows them.
+            let visible_only = visible_paths.filter(|_| {
+                is_performance_critical
+                    || (!discard_offscreen_pending && offscreen_uploads >= offscreen_upload_budget)
+            });
+            if let Some(next_upload_idx) = order.next_index(
+                self.pending_thumbnails
+                    .iter()
+                    .map(|thumb| thumb.path.as_path()),
+                selected_upload_path,
+                visible_only,
             ) {
                 let thumbnail_data = if next_upload_idx == 0 {
                     self.pending_thumbnails.pop_front()
@@ -847,34 +743,22 @@ impl ImageViewerApp {
                 };
 
                 if thumbnail_data.generation != self.generation
-                    && !inactive_panel_paths
-                        .get_or_insert_with(|| self.collect_inactive_panel_paths())
-                        .as_ref()
-                        .is_some_and(|set| set.contains(&thumbnail_data.path))
+                    && !inactive_panel_paths.contains(&thumbnail_data.path)
                 {
-                    self.cache_manager
-                        .finish_pending_upload(&thumbnail_data.path);
+                    self.cache_manager.discard_pending_upload(
+                        &thumbnail_data.path,
+                        thumbnail_data.width.max(thumbnail_data.height),
+                    );
                     continue;
-                }
-
-                if is_performance_critical {
-                    if let Some(vis) = visible_paths {
-                        if !vis.contains(&thumbnail_data.path) {
-                            self.pending_thumbnails.push_back(thumbnail_data);
-                            deferred_count += 1;
-                            if deferred_count > max_uploads_per_frame * 2 {
-                                break;
-                            }
-                            continue;
-                        }
-                    }
                 }
 
                 if let Some(vis) = visible_paths {
                     if !vis.contains(&thumbnail_data.path) {
                         if discard_offscreen_pending {
-                            self.cache_manager
-                                .finish_pending_upload(&thumbnail_data.path);
+                            self.cache_manager.discard_pending_upload(
+                                &thumbnail_data.path,
+                                thumbnail_data.width.max(thumbnail_data.height),
+                            );
                             offscreen_discards += 1;
                             if offscreen_discards >= max_offscreen_discards {
                                 break;
@@ -882,17 +766,14 @@ impl ImageViewerApp {
                             continue;
                         }
 
-                        if offscreen_uploads >= offscreen_upload_budget {
-                            self.pending_thumbnails.push_back(thumbnail_data);
-                            deferred_count += 1;
-                            if deferred_count > max_uploads_per_frame * 3 {
-                                break;
-                            }
-                            continue;
-                        }
-
                         offscreen_uploads += 1;
                     }
+                }
+
+                if self.cache_manager.thumbnail_already_cached(&thumbnail_data) {
+                    self.cache_manager
+                        .finish_pending_upload(&thumbnail_data.path);
+                    continue;
                 }
 
                 let path = thumbnail_data.path;
@@ -912,7 +793,8 @@ impl ImageViewerApp {
                     .pending_deletions
                     .contains_key(&path)
                 {
-                    self.cache_manager.finish_pending_upload(&path);
+                    self.cache_manager
+                        .discard_pending_upload(&path, width.max(height));
                     continue;
                 }
 
@@ -928,33 +810,15 @@ impl ImageViewerApp {
                     0
                 };
 
-                let is_visible_or_selected = is_interactive
-                    || is_selected
-                    || eviction_visible
-                        .as_ref()
-                        .is_some_and(|visible_paths| visible_paths.contains(&path));
-                if !is_visible_or_selected
+                let is_visible = eviction_visible
+                    .as_ref()
+                    .is_some_and(|paths| paths.contains(&path));
+                if !(is_interactive || is_selected || is_visible)
                     && self.cache_manager.texture_cache.len()
                         >= self.cache_manager.texture_cache.cap().get()
                 {
-                    self.cache_manager.finish_pending_upload(&path);
-                    continue;
-                }
-
-                let already_cached =
                     self.cache_manager
-                        .texture_cache
-                        .peek(&path)
-                        .is_some_and(|texture| {
-                            let size = texture.size();
-                            let cached_dim = size[0].max(size[1]) as u32;
-                            cached_dim >= width.max(height)
-                        });
-                if already_cached {
-                    self.cache_manager
-                        .thumbnail_trace
-                        .record_upload_already_cached();
-                    self.cache_manager.finish_pending_upload(&path);
+                        .discard_pending_upload(&path, width.max(height));
                     continue;
                 }
 
@@ -974,7 +838,17 @@ impl ImageViewerApp {
                         height,
                         rgba_data.len()
                     );
-                    self.cache_manager.finish_pending_upload(&path);
+                    self.cache_manager
+                        .discard_pending_upload(&path, width.max(height));
+                    continue;
+                }
+                if !prepare_texture_slot(
+                    &mut self.cache_manager.texture_cache,
+                    &path,
+                    eviction_visible.as_ref(),
+                ) {
+                    self.cache_manager
+                        .discard_pending_upload(&path, width.max(height));
                     continue;
                 }
 
@@ -1005,33 +879,28 @@ impl ImageViewerApp {
                 );
 
                 self.cache_manager.thumbnail_trace.record_upload(&path);
-                self.cache_manager.finish_pending_upload(&path);
+                self.cache_manager
+                    .finish_thumbnail_upload(&path, thumbnail_data.requested_bucket);
                 let should_cache_rgba = !use_conservative_upload_policy
                     || is_selected
-                    || eviction_visible
-                        .as_ref()
-                        .is_none_or(|visible_paths| visible_paths.contains(&path));
+                    || is_visible
+                    || eviction_visible.is_none();
                 if should_cache_rgba {
-                    self.cache_manager.put_rgba_data(
+                    self.cache_manager.put_rgba_for_bucket(
                         path.clone(),
-                        std::sync::Arc::clone(&rgba_data),
+                        rgba_data,
                         width,
                         height,
+                        thumbnail_data.requested_bucket,
                     );
-                    if let Some(visible_paths) = eviction_visible.as_ref() {
+                    // Visible entries were promoted once before the drain. Only
+                    // an offscreen insertion can move ahead of that whole set.
+                    if let Some(visible_paths) = eviction_visible.as_ref().filter(|_| !is_visible) {
                         self.cache_manager.promote_visible_rgba(visible_paths);
                     }
                 }
-                if let Some(visible_paths) = eviction_visible.as_ref() {
-                    self.cache_manager.put_thumbnail_preserving_visible(
-                        path.clone(),
-                        texture.clone(),
-                        visible_paths,
-                    );
-                } else {
-                    self.cache_manager
-                        .put_thumbnail(path.clone(), texture.clone());
-                }
+                self.cache_manager
+                    .put_thumbnail(path.clone(), texture.clone());
 
                 if is_selected {
                     let tex_dim = width.max(height);
@@ -1052,11 +921,9 @@ impl ImageViewerApp {
                             crate::workers::thumbnail::processing::get_bucket_size(
                                 effective_req_size,
                             );
-                        if self
-                            .cache_manager
-                            .attempted_thumbnail_bucket_for(&path)
-                            .is_some_and(|bucket| bucket >= required_bucket)
-                        {
+                        // A newer request can already be in flight. Only the
+                        // completed request describes the pixels being displayed.
+                        if thumbnail_data.requested_bucket >= required_bucket {
                             if !self.cache_manager.best_effort_notified.contains(&path) {
                                 self.cache_manager.best_effort_notified.insert(path.clone());
                                 diag_info(
@@ -1134,6 +1001,10 @@ impl ImageViewerApp {
         if received_any || folder_previews_uploaded {
             self.cache_manager
                 .enforce_texture_byte_budgets(eviction_visible.as_ref());
+        }
+        if let Some(mut paths) = eviction_visible {
+            paths.clear();
+            self.visible_paths_cache = paths;
         }
         received_any || folder_previews_uploaded
     }
@@ -1221,26 +1092,38 @@ impl ImageViewerApp {
             self.retry_folder_cover_refresh(&data.path);
             return false;
         }
-        match cached_size {
-            Some(size) if data.should_keep_texture(size) => {
-                return false;
-            }
-            Some(_) => {
-                self.cache_manager
-                    .folder_preview_trace
-                    .record_upload_size_diff();
-            }
-            None => {
-                self.cache_manager
-                    .folder_preview_trace
-                    .record_upload_no_cache();
-            }
+        if cached_size.is_some_and(|size| data.should_keep_texture(size)) {
+            return false;
         }
 
         if data.validation_pending {
             self.cache_manager.mark_folder_preview_pending(&data.path);
         } else if !data.placeholder {
             self.cache_manager.mark_folder_preview_validated(&data.path);
+        }
+        // Refresh the RAM copy even when all GPU slots are visible. This can
+        // be a correction to a previously cached cover.
+        if let Some(preview) = data.cached_preview() {
+            self.cache_manager
+                .put_folder_preview_rgba(data.path.clone(), preview);
+        } else {
+            self.cache_manager.remove_folder_preview_rgba(&data.path);
+        }
+        if !prepare_texture_slot(
+            &mut self.cache_manager.folder_preview_cache,
+            &data.path,
+            visible_paths,
+        ) {
+            return false;
+        }
+        if cached_size.is_some() {
+            self.cache_manager
+                .folder_preview_trace
+                .record_upload_size_diff();
+        } else {
+            self.cache_manager
+                .folder_preview_trace
+                .record_upload_no_cache();
         }
         let mut texture_name = String::from("folder_preview_");
         texture_name.push_str(data.path.to_string_lossy().as_ref());
@@ -1256,28 +1139,6 @@ impl ImageViewerApp {
             self.is_vulkan_backend(),
         );
 
-        // The frame already promoted the visible grid. Only revisit the
-        // folder LRU when this insertion would actually evict a visible tile.
-        let folders = &mut self.cache_manager.folder_preview_cache;
-        if let Some(visible) = visible_paths.filter(|visible| {
-            cached_size.is_none()
-                && folders.len() == folders.cap().get()
-                && folders
-                    .peek_lru()
-                    .is_some_and(|(path, _)| visible.contains(path))
-        }) {
-            for path in visible {
-                folders.promote(path);
-            }
-        }
-        // Keep the composed pixels in RAM so a later texture eviction re-uploads
-        // without a SQLite read + WebP decode round-trip.
-        if let Some(preview) = data.cached_preview() {
-            self.cache_manager
-                .put_folder_preview_rgba(data.path.clone(), preview);
-        } else {
-            self.cache_manager.remove_folder_preview_rgba(&data.path);
-        }
         self.cache_manager.put_folder_preview_for_cover(
             data.path,
             texture,
@@ -1285,27 +1146,5 @@ impl ImageViewerApp {
             data.cache_source,
         );
         true
-    }
-}
-
-#[cfg(test)]
-mod visible_rank_tests {
-    use super::*;
-
-    #[test]
-    fn grouped_upload_ranks_preserve_visual_path_order() {
-        let paths = vec![
-            (2, PathBuf::from("C:/three.jpg")),
-            (0, PathBuf::from("C:/one.jpg")),
-            (1, PathBuf::from("C:/two.jpg")),
-        ];
-        let mut ranks = FxHashMap::default();
-
-        let inserted = insert_grouped_visible_upload_ranks(&mut ranks, &paths, 4);
-
-        assert_eq!(inserted, 3);
-        assert_eq!(ranks[&paths[0].1], 4);
-        assert_eq!(ranks[&paths[1].1], 5);
-        assert_eq!(ranks[&paths[2].1], 6);
     }
 }

@@ -11,6 +11,7 @@
 //! or re-secured since it was built.
 
 mod build;
+mod cache;
 mod descriptors;
 mod device;
 mod directory;
@@ -25,13 +26,14 @@ mod token;
 mod walk;
 mod warm;
 
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::file_index::{directory_chain, IndexState, VolumeIndex};
 use crate::volume_indices::VolumeIndexHandle;
 
+use cache::slot_for;
 pub(crate) use descriptors::DescriptorCache;
 pub(crate) use device::Device;
 pub(crate) use directory::{dir_access, DirAccess, DirectoryUse};
@@ -52,13 +54,9 @@ const ROOT_FRN: u64 = 5;
 /// guards against a change the journal did not report.
 const SCOPE_TTL: Duration = Duration::from_secs(10 * 60);
 const LIVE_RETRY_DELAY: Duration = Duration::from_secs(5);
-const MAX_CACHED_SCOPES: usize = 8;
 /// How long a folder-size request waits for the client's scope while a build
 /// or another request's update holds it.
 const REQUEST_SCOPE_WAIT: Duration = Duration::from_millis(500);
-/// Changed subtrees a folder-size request re-decides itself. More are left to
-/// a background update.
-const REQUEST_MAX_CHANGED_ROOTS: usize = 64;
 
 #[derive(Clone)]
 pub(crate) enum ClientScope {
@@ -72,7 +70,30 @@ struct Entry {
     retry_at: Instant,
     decisions: build::Decisions,
     stamp: Stamp,
-    built_at: Instant,
+    /// Only a successful full build sets a new deadline.
+    expires_at: Instant,
+}
+
+impl Entry {
+    fn remaining(&self) -> Duration {
+        self.expires_at.saturating_duration_since(Instant::now())
+    }
+
+    fn retry_due(&self) -> bool {
+        !self.retry.is_empty() && Instant::now() >= self.retry_at
+    }
+
+    #[cfg(test)]
+    fn for_test(vol: &VolumeIndex) -> Self {
+        Self {
+            restricted: RestrictedDirs::default(),
+            retry: HashSet::new(),
+            retry_at: Instant::now(),
+            decisions: Default::default(),
+            stamp: Stamp::of(vol),
+            expires_at: Instant::now() + SCOPE_TTL,
+        }
+    }
 }
 
 /// The index state a scope is current at.
@@ -116,37 +137,28 @@ impl SlotKey {
     }
 }
 
-fn cache() -> &'static Mutex<HashMap<SlotKey, Slot>> {
-    static CACHE: OnceLock<Mutex<HashMap<SlotKey, Slot>>> = OnceLock::new();
-    CACHE.get_or_init(Default::default)
+#[cfg(test)]
+fn fixture_slot(client: &ClientToken, handle: &VolumeIndexHandle) -> Slot {
+    let vol = handle.read();
+    slot_for(SlotKey::new(client, vol.drive_letter, vol.scope_log_id()))
 }
 
-fn slot_for(key: SlotKey) -> Slot {
-    let mut cache = cache().lock().unwrap_or_else(|poison| poison.into_inner());
-    if cache.len() >= MAX_CACHED_SCOPES && !cache.contains_key(&key) {
-        // Idle slots only; a slot being built is held by its builder.
-        let stale = cache
-            .iter()
-            .filter(|(_, slot)| Arc::strong_count(slot) == 1)
-            .min_by_key(|(_, slot)| {
-                slot.try_lock()
-                    .and_then(|entry| entry.as_ref().map(|entry| entry.built_at))
-            })
-            .map(|(key, _)| *key);
-        if let Some(key) = stale {
-            cache.remove(&key);
-        }
-    }
-    cache.entry(key).or_default().clone()
+#[cfg(test)]
+pub(crate) fn advance_scope_age(
+    client: &ClientToken,
+    handle: &VolumeIndexHandle,
+    elapsed: Duration,
+) -> Duration {
+    let slot = fixture_slot(client, handle);
+    let mut guard = slot.lock();
+    let entry = guard.as_mut().expect("the fixture scope must be warm");
+    entry.expires_at -= elapsed;
+    SCOPE_TTL.saturating_sub(entry.remaining())
 }
 
 #[cfg(test)]
 pub(crate) fn expire_live_retry(client: &ClientToken, handle: &VolumeIndexHandle) -> HashSet<u64> {
-    let key = {
-        let vol = handle.read();
-        SlotKey::new(client, vol.drive_letter, vol.scope_log_id())
-    };
-    let slot = slot_for(key);
+    let slot = fixture_slot(client, handle);
     let mut guard = slot.lock();
     let entry = guard.as_mut().expect("the fixture scope must be warm");
     entry.retry_at = Instant::now();
@@ -194,7 +206,7 @@ fn build(
         retry_at: Instant::now() + LIVE_RETRY_DELAY,
         decisions,
         stamp,
-        built_at: Instant::now(),
+        expires_at: Instant::now() + SCOPE_TTL,
     })
 }
 
@@ -209,6 +221,16 @@ pub(crate) fn scope_for(
     }
     let stamp = Stamp::of(&handle.read());
     let slot = slot_for(SlotKey::new(client, drive, stamp.volume.generation));
+    scope_in_slot(client, handle, &slot, stamp)
+}
+
+fn scope_in_slot(
+    client: &ClientToken,
+    handle: &VolumeIndexHandle,
+    slot: &Slot,
+    stamp: Stamp,
+) -> Result<ClientScope, &'static str> {
+    let drive = stamp.volume.drive;
     // Concurrent requests of one session wait for a single build.
     let mut entry = slot.lock();
     let current = entry.as_mut().is_some_and(|entry| {
@@ -218,7 +240,7 @@ pub(crate) fn scope_for(
             drive,
             entry,
             &stamp,
-            incremental::MAX_CHANGED_ROOTS,
+            incremental::BACKGROUND_LIMIT,
         )
     });
     if !current {
@@ -237,21 +259,24 @@ pub(crate) fn scope_for(
     ))
 }
 
-/// Brings `entry` up to date with the index at `stamp` by re-deciding at most
-/// `max_changed_roots` changed subtrees. `false` when it must be rebuilt.
+/// Brings `entry` up to date within the caller's work limit. `false` when
+/// the update needs a worker or a full rebuild.
 fn bring_up_to_date(
     client: &ClientToken,
     handle: &VolumeIndexHandle,
     drive: char,
     entry: &mut Entry,
     stamp: &Stamp,
-    max_changed_roots: usize,
+    limit: incremental::Limit,
 ) -> bool {
-    entry.stamp.volume == stamp.volume
-        && entry.built_at.elapsed() < SCOPE_TTL
-        && ((entry.stamp.seq == stamp.seq
-            && (entry.retry.is_empty() || Instant::now() < entry.retry_at))
-            || incremental::update(client, handle, drive, entry, max_changed_roots))
+    if entry.stamp.volume != stamp.volume || entry.remaining().is_zero() {
+        return false;
+    }
+    if entry.stamp.seq == stamp.seq && !entry.retry_due() {
+        return true;
+    }
+    // Checking a changed subtree can take the rest of the scope's lifetime.
+    incremental::update(client, handle, drive, entry, limit) && !entry.remaining().is_zero()
 }
 
 /// The client's view of the volume for a folder-size request, which must not
@@ -285,7 +310,7 @@ pub(crate) fn scope_for_request(
                 drive,
                 entry,
                 &stamp,
-                REQUEST_MAX_CHANGED_ROOTS,
+                incremental::Limit::Request,
             ) {
                 return Ok(ClientScope::Restricted(
                     entry.restricted.clone(),
@@ -294,7 +319,7 @@ pub(crate) fn scope_for_request(
             }
         }
     }
-    warm::start(client, handle, key);
+    warm::start(client, handle, key, slot, warm::Task::Prepare);
     Err(mtt_search_protocol::ACCESS_SCOPE_PREPARING)
 }
 

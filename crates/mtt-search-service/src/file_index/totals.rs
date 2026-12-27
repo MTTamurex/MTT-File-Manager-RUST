@@ -91,6 +91,19 @@ impl VolumeIndex {
         self.summary_without_roots(dir_frn, std::iter::empty())
     }
 
+    /// Estimate permission work without starting a volume rollup or walking
+    /// a malformed cycle on the request thread.
+    pub(crate) fn cached_subfolder_count(&self, dir: u64) -> Option<u64> {
+        if let Some(table) = self.subtree_totals.get() {
+            return (!table.cyclic.contains(&dir)).then(|| table.get(dir).folders);
+        }
+        self.children
+            .get(dir)
+            .unwrap_or_default()
+            .is_empty()
+            .then_some(0)
+    }
+
     /// Like [`folder_tree_summary`](Self::folder_tree_summary), but the
     /// contents of `excluded` directories are not counted. An excluded
     /// directory still counts as a folder.

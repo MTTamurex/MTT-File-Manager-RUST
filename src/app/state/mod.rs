@@ -256,8 +256,12 @@ pub struct ImageViewerApp {
     /// EST-05: shutdown flag for the thumbnail worker fleet (observed by the
     /// deferred-retry loop; the queue itself is shut down via `shutdown()`).
     pub thumbnail_pipeline_shutdown: Arc<AtomicBool>,
-    pub image_receiver: crossbeam_channel::Receiver<ThumbnailData>, // Worker Pool -> UI
+    pub image_receiver:
+        crossbeam_channel::Receiver<crate::workers::thumbnail::ThumbnailWorkerResult>,
     pub pending_thumbnails: VecDeque<ThumbnailData>, // PERFORMANCE: Buffer for throttled uploads
+    pub(in crate::app) folder_cover_rows: folder_rows::FolderRows,
+    /// Shared (item, byte) limits for RAM hits while rendering the two panes.
+    pub(crate) dual_panel_upload_limits: Option<(usize, usize)>,
     /// Per-path request epoch used to reject stale in-flight thumbnail results.
     pub thumbnail_request_epochs: std::collections::HashMap<PathBuf, u64>,
     /// Visual sources retained across a watcher-triggered listing reload.
@@ -987,6 +991,7 @@ pub struct ImageViewerApp {
     pub focus_lost_at: Option<Instant>,
 }
 
+mod folder_rows;
 mod helpers;
 pub(crate) use helpers::{
     cancel_pending_working_set_trim_for_native_restore, visible_items_for_snapshot,

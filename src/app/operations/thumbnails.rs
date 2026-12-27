@@ -8,18 +8,12 @@ use crate::workers::thumbnail::ThumbnailPriority;
 use std::path::{Path, PathBuf};
 
 mod cached_upload;
+mod cancellation;
 mod folder_cover;
+pub(super) mod icons;
+pub(super) mod pending;
 
 impl ImageViewerApp {
-    pub(crate) fn bump_thumbnail_request_epoch(&mut self, path: &Path) -> u64 {
-        let epoch = self
-            .thumbnail_request_epochs
-            .entry(path.to_path_buf())
-            .or_insert(0);
-        *epoch = epoch.wrapping_add(1).max(1);
-        *epoch
-    }
-
     pub fn request_thumbnail_load(&mut self, path: PathBuf, size_px: u32) {
         self.request_thumbnail_load_internal(
             path,
@@ -119,6 +113,12 @@ impl ImageViewerApp {
         priority: ThumbnailPriority,
         modified: u64,
     ) {
+        // A direct retry can arrive while the renderer's request is in flight.
+        // Only an undelivered reservation belongs to the caller of this method.
+        if self.cache_manager.loading_set.id(&path).is_some() {
+            self.cache_manager.thumbnail_trace.record_dup_loading();
+            return;
+        }
         // Switched-off thumbnails are neither extracted nor read back until
         // the user turns them on again.
         if !self.show_thumbnails {
@@ -157,14 +157,21 @@ impl ImageViewerApp {
             return;
         }
 
-        // Caller-side dedup signals — these reflect requests issued for paths
-        // that are already in flight either at the worker side or pending GPU
-        // upload. They should never be hot in idle.
-        if self.cache_manager.loading_set.contains(&path) {
-            self.cache_manager.thumbnail_trace.record_dup_loading();
-        }
-        if self.cache_manager.pending_upload_set.contains(&path) {
+        if let Some(queued) =
+            pending::find(&self.cache_manager, &mut self.pending_thumbnails, &path)
+        {
             self.cache_manager.thumbnail_trace.record_dup_pending();
+            if pending::reuse(
+                queued,
+                request_epoch,
+                effective_gen,
+                self.thumbnail_generation_gate.visible_generations(),
+                desired_bucket,
+                effective_priority,
+            ) {
+                self.cache_manager.finish_loading(&path);
+                return;
+            }
         }
 
         // Per-path cooldown — defends against render-loop thrash when a freshly
@@ -180,7 +187,10 @@ impl ImageViewerApp {
         // EXCEPTION: allow bucket upgrades to bypass the throttle. A detail-panel
         // request for 512 px should not be blocked just because a 64 px list
         // request was dispatched moments ago.
-        if self.thumbnail_bucket_throttled(&path, desired_bucket) {
+        if self
+            .cache_manager
+            .thumbnail_bucket_throttled(&path, desired_bucket)
+        {
             // Caller (file_slot/list_view) inserted into loading_set BEFORE
             // queueing the deferred action. Remove it so the next frame's
             // slot guard does not see is_loading=true forever.
@@ -193,34 +203,21 @@ impl ImageViewerApp {
             return;
         }
 
-        // REMOVED: Lazy loading that prevented video thumbnail generation
-        // Now all thumbnails are loaded, but with intelligent prioritization
-
         // Not in RAM cache - send to worker (will read from disk cache or generate)
         self.cache_manager
-            .note_attempted_thumbnail_bucket(&path, desired_bucket);
+            .commit_thumbnail_request(&path, desired_bucket);
         self.cache_manager.thumbnail_trace.record_worker_dispatch();
-        self.cache_manager.note_thumbnail_request_sent(&path);
-        if let Some(index) = directory_index {
-            self.thumbnail_queue.push_with_index_and_epoch(
-                path,
-                effective_gen,
-                effective_size_px,
-                effective_priority,
-                Some(index),
-                modified,
-                request_epoch,
-            );
-        } else {
-            self.thumbnail_queue.push_with_epoch(
-                path,
-                effective_gen,
-                effective_size_px,
-                effective_priority,
-                modified,
-                request_epoch,
-            );
-        }
+        let load_id = self.cache_manager.loading_set.dispatch(&path);
+        self.thumbnail_queue.push_for_view(
+            path,
+            effective_gen,
+            effective_size_px,
+            effective_priority,
+            directory_index,
+            modified,
+            request_epoch,
+            load_id,
+        );
     }
 
     pub fn request_folder_preview_load(&mut self, path: PathBuf) {
@@ -309,72 +306,5 @@ impl ImageViewerApp {
                 }
             }
         }
-    }
-
-    pub fn request_icon_load(
-        &mut self,
-        path: PathBuf,
-        icon_size: crate::domain::file_entry::IconSize,
-    ) -> crate::app::state::IconRequestOutcome {
-        use crate::app::state::IconRequestOutcome;
-
-        if self.loading_icons.contains(&path, icon_size) {
-            return IconRequestOutcome::Skipped;
-        }
-
-        let effective_gen = self.generation;
-        self.next_icon_request_id = self.next_icon_request_id.wrapping_add(1).max(1);
-        let request_id = self.next_icon_request_id;
-
-        // Dedup by extension: if another file with the same extension is already
-        // being loaded, skip.  Once that result arrives, extension_cache is
-        // populated and ALL files with that extension get the icon immediately.
-        // Only applies to non-unique-icon extensions.
-        let mut inserted_extension: Option<String> = None;
-        if let Some(ext) = path.extension() {
-            let ext_lower = ext.to_string_lossy().to_lowercase();
-            if !crate::infrastructure::windows::icons::is_per_file_icon_ext(&ext_lower) {
-                let load_ext =
-                    crate::infrastructure::windows::icons::canonical_icon_ext(&ext_lower);
-                let size_suffix = match icon_size {
-                    crate::domain::file_entry::IconSize::Small => "Small",
-                    crate::domain::file_entry::IconSize::Large => "Large",
-                    crate::domain::file_entry::IconSize::Jumbo => "Jumbo",
-                };
-                let load_key = format!("{}_{}", load_ext, size_suffix);
-                if self.loading_extensions.contains_key(&load_key) {
-                    return IconRequestOutcome::Skipped;
-                }
-                const EXTENSION_FAILURE_COOLDOWN: std::time::Duration =
-                    std::time::Duration::from_secs(5);
-                if let Some(failed_at) = self.failed_extensions.peek(&load_key).copied() {
-                    if failed_at.elapsed() < EXTENSION_FAILURE_COOLDOWN {
-                        return IconRequestOutcome::Skipped;
-                    }
-                    self.failed_extensions.pop(&load_key);
-                }
-                self.loading_extensions.insert(load_key.clone(), request_id);
-                inserted_extension = Some(load_key);
-            }
-        }
-
-        self.loading_icons
-            .insert(path.clone(), icon_size, request_id);
-        if self
-            .icon_req_sender
-            .try_send((path.clone(), effective_gen, icon_size, request_id))
-            .is_err()
-        {
-            // Revert BOTH markers on send failure so the request can be retried
-            // instead of being permanently deduped by a stuck extension marker.
-            self.loading_icons.remove(&path, icon_size, request_id);
-            if let Some(ext_key) = inserted_extension {
-                if self.loading_extensions.get(&ext_key) == Some(&request_id) {
-                    self.loading_extensions.remove(&ext_key);
-                }
-            }
-            return IconRequestOutcome::Backpressured;
-        }
-        IconRequestOutcome::Enqueued
     }
 }

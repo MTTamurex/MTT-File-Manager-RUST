@@ -1,35 +1,20 @@
-use super::{ImageViewerApp, PathBuf, ThumbnailData, ThumbnailPriority};
+use super::{pending, ImageViewerApp, PathBuf, ThumbnailData, ThumbnailPriority};
 
 impl ImageViewerApp {
-    pub(in crate::app::operations) fn thumbnail_bucket_throttled(
-        &mut self,
-        path: &PathBuf,
-        bucket: u32,
-    ) -> bool {
-        // A smaller list thumbnail must never delay a detail quality upgrade.
-        let upgrade = self
-            .cache_manager
-            .attempted_thumbnail_bucket_for(path)
-            .is_some_and(|previous| bucket > previous);
-        !upgrade && self.cache_manager.should_throttle_thumbnail_request(path)
-    }
-
     pub(in crate::app::operations) fn ram_thumbnail(
         &mut self,
         path: &PathBuf,
         required_size: u32,
         priority: ThumbnailPriority,
     ) -> Option<ThumbnailData> {
-        let (pixels, width, height) = self.cache_manager.get_rgba_data(path)?;
-        // A lower-resolution tile must not prevent a detail quality upgrade.
-        if (*width).max(*height) < required_size {
-            return None;
-        }
+        let cached = self.cache_manager.rgba_for_request(path, required_size)?;
+        let (pixels, width, height) = &cached.data;
         let data = ThumbnailData {
             path: path.clone(),
             image_data: pixels.clone(),
             width: *width,
             height: *height,
+            requested_bucket: cached.requested_bucket,
             generation: self.generation,
             request_epoch: self
                 .thumbnail_request_epochs
@@ -46,27 +31,57 @@ impl ImageViewerApp {
 
     pub(in crate::app::operations) fn queue_cached_thumbnail_upload(
         &mut self,
-        data: ThumbnailData,
+        mut data: ThumbnailData,
         desired_bucket: u32,
     ) {
-        // No worker channel completion will clear the caller's loading marker.
         self.cache_manager.finish_loading(&data.path);
-        let pending_bytes = self.pending_thumbnail_rgba_bytes();
-        let visible_paths = self.visible_grid_paths_snapshot();
-        let pending_bytes =
-            self.trim_pending_thumbnail_uploads_to_limit(pending_bytes, visible_paths.as_ref());
-        if self.pending_thumbnails.len() >= self.current_pending_thumbnail_upload_limit()
-            || pending_bytes.saturating_add(data.image_data.len())
-                > self.current_pending_thumbnail_upload_byte_limit()
-        {
+        // The other panel's snapshot is unavailable during a temporary swap.
+        // Leave eviction to the upload pass and retry without setting a cooldown.
+        let (max_items, max_bytes) = self.dual_panel_upload_limits.unwrap_or_else(|| {
+            (
+                self.current_pending_thumbnail_upload_limit(),
+                self.current_pending_thumbnail_upload_byte_limit(),
+            )
+        });
+        let full = self.pending_thumbnails.len() >= max_items;
+        if full && !self.cache_manager.is_pending_upload(&data.path) {
+            self.ui_ctx.request_repaint();
+            return;
+        }
+        let bytes = self.pending_thumbnail_rgba_bytes();
+        let existing = pending::find(
+            &self.cache_manager,
+            &mut self.pending_thumbnails,
+            &data.path,
+        );
+        let replaced = existing.as_ref().map_or(0, |item| item.image_data.len());
+        let remaining = max_bytes.saturating_sub(bytes.saturating_sub(replaced));
+        if (full && existing.is_none()) || data.image_data.len() > remaining {
             self.ui_ctx.request_repaint();
             return;
         }
 
+        // A small request can reuse the full-size image from RAM.
+        data.requested_bucket = data.requested_bucket.max(desired_bucket).max(
+            crate::workers::thumbnail::processing::get_bucket_size(data.width.max(data.height)),
+        );
         self.cache_manager
-            .note_attempted_thumbnail_bucket(&data.path, desired_bucket);
+            .commit_thumbnail_request(&data.path, data.requested_bucket);
+        if let Some(existing) = existing {
+            pending::merge(
+                existing,
+                data,
+                bytes,
+                self.thumbnail_generation_gate.visible_generations(),
+            );
+            return;
+        }
+        // A cache hit can arrive after this frame's uploads. No worker will
+        // wake the UI, so request the next pass when starting a new batch.
+        if self.pending_thumbnails.is_empty() {
+            self.ui_ctx.request_repaint();
+        }
         self.cache_manager.start_pending_upload(data.path.clone());
-        self.cache_manager.note_thumbnail_request_sent(&data.path);
         self.pending_thumbnails.push_back(data);
     }
 }

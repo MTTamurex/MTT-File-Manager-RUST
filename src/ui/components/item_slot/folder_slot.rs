@@ -139,6 +139,8 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
         // to avoid size jumps when the preview panel triggers an async compose.
         let native_preview = if ctx.is_recycle_bin_view || skip_media {
             None
+        } else if !ctx.allow_thumbnail_requests {
+            ctx.folder_preview_cache.peek(&item.path)
         } else {
             ctx.folder_preview_cache.get(&item.path)
         };
@@ -298,6 +300,8 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
                     ops.rename_item(ctx.idx);
                 }
             }
+        } else if !ui.is_rect_visible(text_rect) {
+            ui.advance_cursor_after_rect(text_rect);
         } else {
             // Let the enclosing card handle selection and click-to-rename.
             ui.put(

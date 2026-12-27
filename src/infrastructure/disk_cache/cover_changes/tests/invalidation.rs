@@ -291,7 +291,7 @@ fn folder_preview_late_disk_invalidation_keeps_tracking_the_composed_cover() {
     let cover = folder.join("cover.png");
     std::fs::write(&cover, b"image").unwrap();
     let db = dir.path().join("cache");
-    for reopen in [false, true] {
+    for (reopen, defer) in [(false, false), (true, false), (true, true)] {
         let mut cache = ThumbnailDiskCache::new(db.clone()).unwrap();
         let mut source = FolderPreviewSource::capture(&folder, Some(&cover)).unwrap();
         source.cover_hash = Some(write_thumbnail(&cache, &cover, 30));
@@ -312,8 +312,14 @@ fn folder_preview_late_disk_invalidation_keeps_tracking_the_composed_cover() {
         }
 
         // The invalidation worker can finish after a freshly composed or
-        // restored preview is already on screen.
+        // restored preview is already on screen. Force the deferred case
+        // without depending on a parallel test holding the clear gate.
+        let gate = defer.then(crate::infrastructure::disk_cache::write_gate::exclusive);
         cache.remove_folder_preview_cache(&folder);
+        drop(gate);
+        if defer {
+            assert!(cache.folder_preview_removal_pending(&folder));
+        }
         assert!(cache.get_folder_preview_cache(&folder, 16).is_none());
         assert_eq!(cache.folder_cover_version(&folder, &cover), None);
         write_thumbnail(&cache, &cover, 30);

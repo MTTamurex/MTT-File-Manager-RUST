@@ -3,7 +3,7 @@
 //! Groups requests by directory on HDDs to minimize seek times.
 
 use crate::infrastructure::io_priority::{self, IOPriority};
-use crate::workers::thumbnail::types::{ThumbnailRequest, ThumbnailRequestSource};
+use crate::workers::thumbnail::types::{ThumbnailLoadId, ThumbnailRequest, ThumbnailRequestSource};
 use parking_lot::{Condvar, Mutex};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
@@ -98,18 +98,29 @@ impl PriorityThumbnailQueue {
     /// state. Bulk-scan requests are preserved so navigation does not strand
     /// the bulk progress counters after `total` has already been incremented.
     pub fn clear_pending(&self) -> usize {
-        self.clear_pending_except_paths_internal(None)
+        self.clear_pending_except_paths_internal(None, None)
     }
 
     /// Clears stale normal thumbnail requests while preserving requests for
     /// paths that are still visible in another panel.
     pub fn clear_pending_except_paths(&self, keep_paths: &FxHashSet<PathBuf>) -> usize {
-        self.clear_pending_except_paths_internal(Some(keep_paths))
+        self.clear_pending_except_paths_internal(Some(keep_paths), None)
+    }
+
+    /// A shared job can have been requested by the panel that just navigated
+    /// away. The worker must validate it against the pane that still needs it.
+    pub(crate) fn retain_panel_requests(
+        &self,
+        keep_paths: &FxHashSet<PathBuf>,
+        generation: usize,
+    ) -> usize {
+        self.clear_pending_except_paths_internal(Some(keep_paths), Some(generation))
     }
 
     fn clear_pending_except_paths_internal(
         &self,
         keep_paths: Option<&FxHashSet<PathBuf>>,
+        generation: Option<usize>,
     ) -> usize {
         let mut state = self.state.lock();
 
@@ -117,6 +128,11 @@ impl PriorityThumbnailQueue {
         state.by_directory.retain(|_, items| {
             items.retain_mut(|request| {
                 if keep_paths.is_some_and(|paths| paths.contains(&request.path)) {
+                    if let Some(generation) = generation {
+                        if request.source == ThumbnailRequestSource::Normal {
+                            request.generation = generation;
+                        }
+                    }
                     return true;
                 }
 
@@ -125,6 +141,7 @@ impl PriorityThumbnailQueue {
                 }
 
                 request.source = ThumbnailRequestSource::BulkScan;
+                request.load_id = None;
                 request.directory_index = None;
                 if let Some(priority) = request.bulk_priority {
                     request.priority = priority;
@@ -232,6 +249,33 @@ impl PriorityThumbnailQueue {
             request_epoch,
             ThumbnailRequestSource::Normal,
             None,
+            None,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn push_for_view(
+        &self,
+        path: PathBuf,
+        gen: usize,
+        request_size: u32,
+        priority: IOPriority,
+        directory_index: Option<usize>,
+        modified: u64,
+        request_epoch: u64,
+        load_id: ThumbnailLoadId,
+    ) {
+        self.push_with_index_and_source(
+            path,
+            gen,
+            request_size,
+            priority,
+            directory_index,
+            modified,
+            request_epoch,
+            ThumbnailRequestSource::Normal,
+            None,
+            Some(load_id),
         );
     }
 
@@ -254,6 +298,7 @@ impl PriorityThumbnailQueue {
             0,
             ThumbnailRequestSource::BulkScan,
             Some(bulk_session),
+            None,
         );
     }
 
@@ -266,6 +311,28 @@ impl PriorityThumbnailQueue {
         modified: u64,
         request_epoch: u64,
     ) -> bool {
+        self.promote_request(
+            path,
+            gen,
+            request_size,
+            directory_index,
+            modified,
+            request_epoch,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn promote_request(
+        &self,
+        path: &Path,
+        gen: usize,
+        request_size: u32,
+        directory_index: usize,
+        modified: u64,
+        request_epoch: u64,
+        load_id: Option<ThumbnailLoadId>,
+    ) -> bool {
         let parent = path.parent().unwrap_or(path).to_path_buf();
         let promoted = {
             let mut state = self.state.lock();
@@ -275,8 +342,9 @@ impl PriorityThumbnailQueue {
                 return false;
             };
 
-            let Some(existing_index) = items.iter().position(|req| req.path.as_path() == path)
-            else {
+            let Some(existing_index) = items.iter().position(|req| {
+                req.path.as_path() == path && load_id.is_none_or(|id| req.load_id == Some(id))
+            }) else {
                 return false;
             };
 
@@ -286,13 +354,15 @@ impl PriorityThumbnailQueue {
                 let existing = &mut items[existing_index];
                 existing.priority = IOPriority::Interactive;
                 existing.size = existing.size.max(request_size);
-                existing.generation = existing.generation.max(gen);
+                // The detail panel owns the promoted request, even when the
+                // other pane opened its folder more recently.
+                if request_epoch >= existing.request_epoch {
+                    existing.generation = gen;
+                }
                 existing.directory_index = Some(directory_index);
                 existing.merge_file_version(request_epoch, modified);
+                // A shared scan still counts this file in its total.
                 existing.source = ThumbnailRequestSource::Normal;
-                existing.track_bulk_progress = false;
-                existing.bulk_priority = None;
-                existing.bulk_session = None;
             }
 
             // The sort key always changed (priority/source/index); reinsert at
@@ -332,6 +402,7 @@ impl PriorityThumbnailQueue {
         request_epoch: u64,
         source: ThumbnailRequestSource,
         bulk_session: Option<u64>,
+        load_id: Option<ThumbnailLoadId>,
     ) {
         let parent = path.parent().unwrap_or(&path).to_path_buf();
         let drive = Self::drive_key(&path);
@@ -365,6 +436,7 @@ impl PriorityThumbnailQueue {
                 generation: gen,
                 size: request_size,
                 request_epoch,
+                load_id,
                 priority,
                 directory_index,
                 modified,
@@ -453,6 +525,25 @@ impl PriorityThumbnailQueue {
             {
                 let existing = &mut items[existing_index];
 
+                // An older revision or a bulk scan must not redirect a visible
+                // request to a generation that can disappear with another pane.
+                if incoming.load_id.is_some() {
+                    // The view owns the current revision, including after a
+                    // navigation that reset per-path epochs. An old retry can
+                    // still be waiting in the queue at that point.
+                    existing.load_id = incoming.load_id;
+                    existing.generation = incoming.generation;
+                    existing.request_epoch = incoming.request_epoch;
+                    existing.modified = incoming.modified;
+                } else if existing.load_id.is_none()
+                    && incoming.source == ThumbnailRequestSource::Normal
+                    && (incoming.request_epoch > existing.request_epoch
+                        || (incoming.request_epoch == existing.request_epoch
+                            && (!was_normal || incoming.priority <= existing.priority)))
+                {
+                    existing.generation = incoming.generation;
+                }
+
                 // Promote to the most urgent priority (Interactive < Prefetch < Background).
                 if incoming.priority < existing.priority {
                     existing.priority = incoming.priority;
@@ -464,12 +555,9 @@ impl PriorityThumbnailQueue {
                     existing.size = incoming.size;
                 }
 
-                // Keep the newest generation so stale requests do not win.
-                if incoming.generation > existing.generation {
-                    existing.generation = incoming.generation;
+                if existing.load_id.is_none() {
+                    existing.merge_file_version(incoming.request_epoch, incoming.modified);
                 }
-
-                existing.merge_file_version(incoming.request_epoch, incoming.modified);
 
                 // Prefer lower directory index for earlier on-screen items.
                 if let Some(new_index) = incoming.directory_index {
@@ -535,28 +623,33 @@ impl PriorityThumbnailQueue {
 
     /// Remove specific paths from the queue (e.g., files being deleted)
     pub fn remove_paths(&self, paths: &[PathBuf]) -> usize {
+        self.take_pending_paths(paths).len()
+    }
+
+    /// Return only jobs still owned by the queue. The UI needs their source
+    /// and scan session to release the corresponding loading/progress markers.
+    pub(crate) fn take_pending_paths<'a>(
+        &self,
+        paths: impl IntoIterator<Item = &'a PathBuf>,
+    ) -> Vec<ThumbnailRequest> {
         let mut state = self.state.lock();
-        let mut removed = 0usize;
-        for path in paths {
-            if state.pending.remove(path) {
-                removed += 1;
-                // Remove from the directory-grouped map
-                if let Some(parent) = path.parent() {
-                    let parent_buf = parent.to_path_buf();
-                    if let Some(items) = state.by_directory.get_mut(&parent_buf) {
-                        items.retain(|req| req.path != *path);
-                        if items.is_empty() {
-                            state.by_directory.remove(&parent_buf);
-                        }
-                    }
-                }
-            }
+        if state.pending.is_empty() {
+            return Vec::new();
         }
-        // PERF-03: removals can drop the last Normal request, restoring bulk
-        // sort keys. Recount/re-sort once (rare operation).
-        if removed > 0 {
-            Self::recount_and_resort(&mut state);
+        let targets: FxHashSet<_> = paths
+            .into_iter()
+            .filter(|path| state.pending.remove(*path))
+            .collect();
+        if targets.is_empty() {
+            return Vec::new();
         }
+        // A batch can remove many siblings. Visit each bucket at most once.
+        let mut removed = Vec::with_capacity(targets.len());
+        state.by_directory.retain(|_, items| {
+            removed.extend(items.extract_if(.., |job| targets.contains(&job.path)));
+            !items.is_empty()
+        });
+        Self::recount_and_resort(&mut state);
         removed
     }
 
@@ -564,41 +657,86 @@ impl PriorityThumbnailQueue {
     /// removed. Requests already claimed by a worker are not returned, while
     /// merged bulk requests are restored to bulk-only work.
     pub fn cancel_normal_paths(&self, paths: &[PathBuf]) -> Vec<PathBuf> {
-        let mut state = self.state.lock();
-        let target_paths: FxHashSet<&PathBuf> = paths.iter().collect();
-        let mut cancelled = FxHashSet::default();
-        let mut retained_bulk = FxHashSet::default();
+        self.cancel_queued_paths(paths.iter().map(|path| (path, None)), false)
+    }
 
-        state.by_directory.retain(|_, items| {
+    /// Also release UI markers for work returned to a bulk scan. The scan can
+    /// be cancelled independently and no longer guarantees a worker result.
+    pub(crate) fn cancel_offscreen_paths<'a>(
+        &self,
+        paths: impl IntoIterator<Item = (&'a PathBuf, ThumbnailLoadId)>,
+    ) -> Vec<PathBuf> {
+        self.cancel_queued_paths(paths.into_iter().map(|(path, id)| (path, Some(id))), true)
+    }
+
+    fn cancel_queued_paths<'a>(
+        &self,
+        paths: impl IntoIterator<Item = (&'a PathBuf, Option<ThumbnailLoadId>)>,
+        report_demoted: bool,
+    ) -> Vec<PathBuf> {
+        let target_paths: FxHashMap<_, _> = paths.into_iter().collect();
+        if target_paths.is_empty() {
+            return Vec::new();
+        }
+        let mut state = self.state.lock();
+        // During scrolling the remaining markers often all belong to workers.
+        // Avoid scanning and sorting the queue again in that case.
+        if !target_paths
+            .keys()
+            .any(|path| state.pending.contains(*path))
+        {
+            return Vec::new();
+        }
+        let mut cancelled = Vec::new();
+        let mut demoted = false;
+        let QueueState {
+            by_directory,
+            pending,
+            ..
+        } = &mut *state;
+
+        by_directory.retain(|_, items| {
             items.retain_mut(|request| {
-                if !target_paths.contains(&request.path) {
+                if request.source != ThumbnailRequestSource::Normal
+                    || !target_paths
+                        .get(&request.path)
+                        .is_some_and(|id| id.is_none() || *id == request.load_id)
+                {
                     return true;
                 }
                 if request.track_bulk_progress {
                     request.source = ThumbnailRequestSource::BulkScan;
+                    request.load_id = None;
                     request.directory_index = None;
                     if let Some(priority) = request.bulk_priority {
                         request.priority = priority;
                     }
-                    retained_bulk.insert(request.path.clone());
+                    demoted = true;
+                    if report_demoted {
+                        cancelled.push(request.path.clone());
+                    }
                     return true;
                 }
 
-                cancelled.insert(request.path.clone());
+                if let Some(path) = pending.take(&request.path) {
+                    cancelled.push(path);
+                }
                 false
             });
             !items.is_empty()
         });
 
-        for path in paths {
-            if !retained_bulk.contains(path) && state.pending.remove(path) {
-                cancelled.insert(path.clone());
+        if demoted {
+            Self::recount_and_resort(&mut state);
+        } else {
+            // Removing entries preserves order unless the last normal job
+            // leaves and the remaining bulk jobs regain their original keys.
+            state.normal_count = state.normal_count.saturating_sub(cancelled.len());
+            if !cancelled.is_empty() && state.normal_count == 0 && state.bulk_count > 0 {
+                Self::resort_all(&mut state);
             }
         }
-        // PERF-03: cancelled entries were removed and retained merged entries
-        // had their bulk priority restored — recount and re-sort once.
-        Self::recount_and_resort(&mut state);
-        cancelled.into_iter().collect()
+        cancelled
     }
 
     /// Cancels queued work for a bulk scan session. Pure bulk requests are
@@ -667,6 +805,22 @@ impl PriorityThumbnailQueue {
         bool,
         Option<u64>,
     )> {
+        self.claim().map(|request| {
+            (
+                request.path,
+                request.generation,
+                request.size,
+                request.request_epoch,
+                request.priority,
+                request.modified,
+                request.source,
+                request.track_bulk_progress,
+                request.bulk_session,
+            )
+        })
+    }
+
+    pub(crate) fn claim(&self) -> Option<ThumbnailRequest> {
         let mut state = self.state.lock();
 
         loop {
@@ -698,17 +852,7 @@ impl PriorityThumbnailQueue {
                 // Adjust thread priority based on request priority
                 io_priority::set_thread_priority(request.priority);
 
-                return Some((
-                    request.path,
-                    request.generation,
-                    request.size,
-                    request.request_epoch,
-                    request.priority,
-                    request.modified,
-                    request.source,
-                    request.track_bulk_progress,
-                    request.bulk_session,
-                ));
+                return Some(request);
             }
 
             // Wait for new work
@@ -1016,6 +1160,101 @@ mod tests {
             queue.cancel_normal_paths(&[in_flight, queued.clone()]),
             vec![queued]
         );
+    }
+
+    #[test]
+    fn retained_shared_work_uses_the_remaining_panels_generation() {
+        let shared = PathBuf::from("shared.png");
+        let id = ThumbnailLoadId::new(1).unwrap();
+        let keep = FxHashSet::from_iter([shared.clone()]);
+        for view_first in [true, false] {
+            let queue = PriorityThumbnailQueue::new();
+            let view = || {
+                queue.push_for_view(
+                    shared.clone(),
+                    8,
+                    128,
+                    IOPriority::Interactive,
+                    None,
+                    42,
+                    0,
+                    id,
+                )
+            };
+            if view_first {
+                view();
+            }
+            // A retry from before navigation can have a higher path epoch.
+            queue.push_with_epoch(shared.clone(), 7, 256, IOPriority::Prefetch, 66, 3);
+            queue.push_bulk_scan(shared.clone(), 9, 512, IOPriority::Prefetch, 56, 5);
+            if !view_first {
+                view();
+            }
+            queue.push("old.png".into(), 8, 128, IOPriority::Interactive, 0);
+            assert_eq!(queue.retain_panel_requests(&keep, 2), 1);
+            let job = queue.claim().unwrap();
+            assert_eq!(job.path, shared);
+            assert_eq!(job.load_id, Some(id));
+            assert_eq!(
+                (job.generation, job.size, job.request_epoch, job.modified),
+                (2, 512, 0, 42)
+            );
+            assert!(job.track_bulk_progress);
+            assert_eq!(job.bulk_session, Some(5));
+        }
+    }
+
+    #[test]
+    fn selecting_a_shared_thumbnail_keeps_its_scan_progress_and_active_panel() {
+        let path = PathBuf::from("image.png");
+        let queue = PriorityThumbnailQueue::new();
+        let id = ThumbnailLoadId::new(7).unwrap();
+        queue.push_bulk_scan(path.clone(), 8, 256, IOPriority::Prefetch, 0, 7);
+        queue.push_for_view(
+            path.clone(),
+            8,
+            128,
+            IOPriority::Interactive,
+            None,
+            0,
+            0,
+            id,
+        );
+        // The focused panel can have opened its folder before the other one.
+        assert!(!queue.promote_request(&path, 4, 512, 0, 90, 2, ThumbnailLoadId::new(6)));
+        assert!(queue.promote_request(&path, 3, 512, 0, 42, 1, Some(id)));
+        let job = queue.claim().unwrap();
+        assert_eq!(job.load_id, Some(id));
+        assert_eq!((job.track_bulk_progress, job.bulk_session), (true, Some(7)));
+        assert_eq!(
+            (job.generation, job.size, job.request_epoch, job.modified),
+            (3, 512, 1, 42)
+        );
+        assert_eq!(job.priority, IOPriority::Interactive);
+        assert_eq!(job.source, ThumbnailRequestSource::Normal);
+    }
+
+    #[test]
+    fn scan_and_stale_retries_cannot_reassign_a_newer_file_revision_to_another_panel() {
+        let path = PathBuf::from("image.jpg");
+        for scan_first in [false, true] {
+            let queue = PriorityThumbnailQueue::new();
+            let scan = || queue.push_bulk_scan(path.clone(), 8, 512, IOPriority::Prefetch, 4, 7);
+            if scan_first {
+                scan();
+            }
+            queue.push_with_epoch(path.clone(), 3, 256, IOPriority::Interactive, 2, 1);
+            if !scan_first {
+                scan();
+            }
+            queue.push_with_epoch(path.clone(), 9, 128, IOPriority::Prefetch, 4, 0);
+            let (_, generation, size, epoch, _, modified, source, tracked, session) =
+                queue.pop().unwrap();
+            assert_eq!((generation, size, epoch, modified), (3, 512, 1, 2));
+            assert_eq!(source, ThumbnailRequestSource::Normal);
+            assert!(tracked);
+            assert_eq!(session, Some(7));
+        }
     }
 
     #[test]

@@ -202,11 +202,22 @@ fn long_parent_chains_keep_denials_and_update_ancestors() {
 }
 
 #[test]
+fn estimating_permission_work_never_builds_cold_totals() {
+    let index = sample();
+    assert_eq!(index.cached_subfolder_count(10), None);
+    assert!(index.subtree_totals.get().is_none());
+    index.warm_totals();
+    assert_eq!(index.cached_subfolder_count(10), Some(2));
+    assert_eq!(index.cached_subfolder_count(12), Some(0));
+}
+
+#[test]
 fn a_parent_cycle_counts_as_a_folder_without_contents() {
     let mut index = sample();
     // 10 moved below its own descendant 12: unreachable from the root.
     assert!(index.move_record(10, "d10", 12, true, false));
     index.warm_totals();
+    assert_eq!(index.cached_subfolder_count(10), None);
     assert_matches_walk(&index, "cycle");
 }
 

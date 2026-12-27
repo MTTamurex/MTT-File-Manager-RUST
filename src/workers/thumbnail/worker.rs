@@ -9,7 +9,9 @@ use crate::domain::thumbnail::ThumbnailData;
 use crate::infrastructure::disk_cache::{ThumbnailDiskCache, ThumbnailSource};
 use crate::infrastructure::io_priority::{self, IOPriority};
 use crate::workers::thumbnail::queue::PriorityThumbnailQueue;
-use crate::workers::thumbnail::types::ThumbnailRequestSource;
+use crate::workers::thumbnail::types::{
+    ThumbnailRequest, ThumbnailRequestSource, ThumbnailWorkerResult,
+};
 use crate::workers::thumbnail::SharedBulkThumbnailProgress;
 use crossbeam_channel::Sender;
 use eframe::egui;
@@ -21,6 +23,7 @@ use std::time::Instant;
 use windows::Win32::Media::MediaFoundation::{MFShutdown, MFStartup, MFSTARTUP_NOSOCKET};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
+mod reply;
 mod request_processing;
 pub(crate) use request_processing::decode_cache_entry;
 
@@ -114,7 +117,7 @@ fn compute_decode_limit(worker_count: usize) -> usize {
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_thumbnail_workers(
     queue: Arc<PriorityThumbnailQueue>,
-    tx: Sender<ThumbnailData>,
+    tx: Sender<ThumbnailWorkerResult>,
     ctx: egui::Context,
     generation_gate: Arc<super::ThumbnailGenerationGate>,
     disk_cache: Arc<ThumbnailDiskCache>,
@@ -210,7 +213,6 @@ pub fn spawn_thumbnail_workers(
     // flags), never via the write-lock probe.
     {
         let queue = queue.clone();
-        let tx = tx.clone();
         let ctx = ctx.clone();
         let generation_gate = generation_gate.clone();
         let retry_shutdown = shutdown.clone();
@@ -219,7 +221,7 @@ pub fn spawn_thumbnail_workers(
             .name("thumb-deferred-retry".to_string())
             .stack_size(256 * 1024)
             .spawn(move || {
-                deferred_retry_loop(queue, tx, ctx, generation_gate, retry_shutdown);
+                deferred_retry_loop(queue, ctx, generation_gate, retry_shutdown);
             });
 
         if let Err(e) = spawn_result {
@@ -305,7 +307,6 @@ fn persist_thumbnail(
 /// spike on folders with many partial files.
 fn deferred_retry_loop(
     queue: Arc<PriorityThumbnailQueue>,
-    tx: Sender<ThumbnailData>,
     ctx: egui::Context,
     generation_gate: Arc<super::ThumbnailGenerationGate>,
     shutdown: Arc<AtomicBool>,
@@ -315,28 +316,13 @@ fn deferred_retry_loop(
         clear_transient_failure, deferred_entry_expired, deferred_thumbnail_snapshot,
     };
 
-    // Notify the UI that a deferred request will never be retried, so the
-    // caller-side loading_set marker is cleared and the renderer can
-    // re-request the thumbnail under the current generation. Without this,
-    // a dropped deferred entry leaves the item stuck in the "loading" state
-    // until a manual refresh.
+    // UnsafeToRead already sent its terminal reply. An expired probe may wake
+    // the UI, but it cannot finish another request for the same path.
     let notify_dropped_entry =
         |path: &PathBuf, entry: &crate::workers::thumbnail::DeferredThumbnailEntry| {
-            if !entry.take_if_current(path) {
-                return;
+            if entry.take_if_current(path) {
+                ctx.request_repaint();
             }
-            let _ = tx.send(ThumbnailData {
-                path: path.clone(),
-                image_data: std::sync::Arc::new(Vec::new()),
-                width: 0,
-                height: 0,
-                generation: entry.req_generation,
-                request_epoch: entry.req_epoch,
-                priority: entry.req_priority,
-                not_found: false,
-                premultiplied: false,
-            });
-            ctx.request_repaint();
         };
 
     // 4-permit semaphore: cap concurrent classify probes to avoid I/O spikes.
@@ -441,7 +427,7 @@ impl Drop for ComMfGuard {
 #[allow(clippy::too_many_arguments)]
 fn thumbnail_worker_loop(
     queue: Arc<PriorityThumbnailQueue>,
-    tx: Sender<ThumbnailData>,
+    tx: Sender<ThumbnailWorkerResult>,
     ctx: egui::Context,
     generation_gate: Arc<super::ThumbnailGenerationGate>,
     disk_cache: Arc<ThumbnailDiskCache>,
@@ -480,17 +466,19 @@ fn thumbnail_worker_loop(
     // RAII guard ensures THREAD_MODE_BACKGROUND_END is called even on panic.
     let _priority_guard = io_priority::ThreadPriorityGuard::new(IOPriority::Background);
 
-    while let Some((
+    while let Some(ThumbnailRequest {
         path,
-        req_gen,
-        req_size,
-        req_epoch,
-        req_priority,
-        req_modified,
-        req_source,
+        generation: req_gen,
+        size: req_size,
+        request_epoch: req_epoch,
+        load_id,
+        priority: req_priority,
+        modified: req_modified,
+        source: req_source,
         track_bulk_progress,
-        req_bulk_session,
-    )) = queue.pop()
+        bulk_session: req_bulk_session,
+        ..
+    }) = queue.claim()
     {
         let active_bulk_session = if track_bulk_progress {
             req_bulk_session
@@ -507,22 +495,10 @@ fn thumbnail_worker_loop(
             continue;
         }
 
-        // Check that the request still belongs to a visible physical panel. If
-        // stale, notify the UI so any caller-side loading marker is cleared;
-        // otherwise a dropped request can block retries until a manual refresh.
+        let mut reply = reply::ThumbnailReply::new(&tx, load_id);
+        // Once claimed, the worker owns the UI loading marker until it replies.
         if !participates_in_bulk_scan && !generation_gate.accepts(req_gen) {
-            let _ = tx.send(ThumbnailData {
-                path: path.clone(),
-                image_data: std::sync::Arc::new(Vec::new()),
-                width: 0,
-                height: 0,
-                generation: req_gen,
-                request_epoch: req_epoch,
-                priority: req_priority,
-                not_found: false,
-                premultiplied: false,
-            });
-            ctx.request_repaint();
+            reply.cancel(&ctx, &path, req_gen, req_epoch, req_priority);
             continue;
         }
 
@@ -550,7 +526,7 @@ fn thumbnail_worker_loop(
                 req_epoch,
                 req_priority,
                 req_modified,
-                &tx,
+                &mut reply,
                 &ctx,
                 &disk_cache,
                 &semaphore,
@@ -558,11 +534,12 @@ fn thumbnail_worker_loop(
                 &mut last_repaint,
                 &cache_write_tx,
                 &|| {
-                    if participates_in_bulk_scan {
-                        active_bulk_session != Some(bulk_thumbnail_session.load(Ordering::Relaxed))
-                    } else {
-                        !generation_gate.accepts(req_gen)
-                    }
+                    req_source.cancelled(
+                        active_bulk_session,
+                        &bulk_thumbnail_session,
+                        &generation_gate,
+                        req_gen,
+                    )
                 },
             );
 
@@ -572,6 +549,7 @@ fn thumbnail_worker_loop(
         }));
 
         if let Err(e) = result {
+            reply.cancel(&ctx, &path, req_gen, req_epoch, req_priority);
             let msg = if let Some(s) = e.downcast_ref::<&str>() {
                 s.to_string()
             } else if let Some(s) = e.downcast_ref::<String>() {

@@ -90,7 +90,7 @@ pub struct ItemSlotContext<'a> {
     /// Set of scanned folders
     pub scanned_folders: &'a mut lru::LruCache<std::path::PathBuf, ()>,
     /// Set of items loading (file thumbnails)
-    pub loading_set: &'a mut FxHashSet<std::path::PathBuf>,
+    pub loading_set: &'a mut crate::ui::cache::ThumbnailLoads,
     /// Set of items loading icons (e.g.: .exe)
     pub loading_icons: &'a mut crate::ui::icon_loader::IconLoadTracker,
     /// Set of icons that failed (prevents infinite retry)
@@ -107,6 +107,8 @@ pub struct ItemSlotContext<'a> {
     pub pending_upload_set: &'a mut FxHashSet<std::path::PathBuf>,
     pub is_dense_mode: bool,
     pub is_scrolling: bool,
+    /// The hover card needs the regular icon even if the slot shows a thumbnail.
+    pub icon_for_tooltip: bool,
     /// Use a lower thumbnail bucket while scrolling. Intended for OpenGL,
     /// where texture uploads block the UI thread more aggressively.
     pub low_res_thumbnails_while_scrolling: bool,

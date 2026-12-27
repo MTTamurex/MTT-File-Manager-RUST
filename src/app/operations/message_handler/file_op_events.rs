@@ -682,13 +682,12 @@ impl ImageViewerApp {
         let old_path = old_path.to_path_buf();
         let new_path = new_path.to_path_buf();
 
+        // A deferred retry may have released its loading marker before
+        // the result was sent. Retire both names even in that interval.
+        self.bump_thumbnail_request_epoch(&old_path);
+        let new_epoch = self.bump_thumbnail_request_epoch(&new_path);
+        self.cancel_queued_thumbnails([&old_path, &new_path]);
         for path in [&old_path, &new_path] {
-            self.thumbnail_queue
-                .remove_paths(std::slice::from_ref(path));
-            // A deferred retry may have released its loading marker before
-            // the result was sent. Retire both names even in that interval.
-            self.bump_thumbnail_request_epoch(path);
-            self.cache_manager.finish_loading(path);
             crate::workers::thumbnail::remove_from_unsafe_registry(path);
             crate::workers::thumbnail::clear_failure_cache(path);
         }
@@ -697,6 +696,7 @@ impl ImageViewerApp {
             &mut self.pending_thumbnails,
             &old_path,
             &new_path,
+            new_epoch,
         );
 
         self.scanned_folders.pop(&old_path);

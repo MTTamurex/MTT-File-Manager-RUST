@@ -18,7 +18,7 @@ use image::ImageFormat;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use super::{Semaphore, ThumbnailCacheWriteRequest};
+use super::{reply::ThumbnailReply, Semaphore, ThumbnailCacheWriteRequest};
 
 const SLOW_WORKER_REQUEST_THRESHOLD: Duration = Duration::from_secs(2);
 type SharedThumbnail = (Arc<Vec<u8>>, u32, u32);
@@ -68,7 +68,7 @@ pub(super) fn process_thumbnail_request(
     req_epoch: u64,
     req_priority: IOPriority,
     req_modified: u64,
-    tx: &Sender<ThumbnailData>,
+    reply: &mut ThumbnailReply<'_>,
     ctx: &egui::Context,
     disk_cache: &ThumbnailDiskCache,
     semaphore: &Semaphore,
@@ -100,13 +100,13 @@ pub(super) fn process_thumbnail_request(
             clear_failure_cache(path);
         } else {
             send_thumbnail_result(
-                tx,
-                req_priority,
+                reply,
                 ThumbnailData {
                     path: path.clone(),
                     image_data: std::sync::Arc::new(Vec::new()),
                     width: 0,
                     height: 0,
+                    requested_bucket: 0,
                     generation: req_gen,
                     request_epoch: req_epoch,
                     priority: req_priority,
@@ -166,13 +166,13 @@ pub(super) fn process_thumbnail_request(
         }
         clear_failure_cache(path);
         send_thumbnail_result(
-            tx,
-            req_priority,
+            reply,
             ThumbnailData {
                 path: path.clone(),
                 image_data: data,
                 width: w,
                 height: h,
+                requested_bucket: get_bucket_size(req_size),
                 generation: req_gen,
                 request_epoch: req_epoch,
                 priority: req_priority,
@@ -215,13 +215,13 @@ pub(super) fn process_thumbnail_request(
                 mark_as_transient_failure(path.clone());
             }
             send_thumbnail_result(
-                tx,
-                req_priority,
+                reply,
                 ThumbnailData {
                     path: path.clone(),
                     image_data: std::sync::Arc::new(Vec::new()),
                     width: 0,
                     height: 0,
+                    requested_bucket: 0,
                     generation: req_gen,
                     request_epoch: req_epoch,
                     priority: req_priority,
@@ -244,13 +244,13 @@ pub(super) fn process_thumbnail_request(
         // Cancellation: skip extraction if file is pending deletion.
         if pending_deletions.contains_key(path) {
             send_thumbnail_result(
-                tx,
-                req_priority,
+                reply,
                 ThumbnailData {
                     path: path.clone(),
                     image_data: std::sync::Arc::new(Vec::new()),
                     width: 0,
                     height: 0,
+                    requested_bucket: 0,
                     generation: req_gen,
                     request_epoch: req_epoch,
                     priority: req_priority,
@@ -395,13 +395,13 @@ pub(super) fn process_thumbnail_request(
     let (data, w, h) = final_result.unwrap_or_default();
 
     send_thumbnail_result(
-        tx,
-        req_priority,
+        reply,
         ThumbnailData {
             path: path.clone(),
             image_data: data,
             width: w,
             height: h,
+            requested_bucket: get_bucket_size(req_size),
             generation: req_gen,
             request_epoch: req_epoch,
             priority: req_priority,
@@ -507,11 +507,7 @@ fn log_slow_worker_request(
     );
 }
 
-fn send_thumbnail_result(
-    tx: &Sender<ThumbnailData>,
-    _priority: IOPriority,
-    mut data: ThumbnailData,
-) {
+fn send_thumbnail_result(reply: &mut ThumbnailReply<'_>, mut data: ThumbnailData) {
     // Premultiply alpha off the UI thread so the main thread can use
     // ColorImage::from_rgba_premultiplied (a simple memory copy) instead
     // of ColorImage::from_rgba_unmultiplied (per-pixel alpha multiplication).
@@ -545,9 +541,7 @@ fn send_thumbnail_result(
         }
     }
 
-    // The bounded channel provides backpressure. Dropping a decoded result here
-    // would leave its UI loading marker set with no completion event.
-    let _ = tx.send(data);
+    reply.send(data);
 }
 
 fn premultiply_upload(pixels: &mut Arc<Vec<u8>>) {

@@ -36,27 +36,52 @@ pub(super) fn apply_input(
     *scroll_x = scroll_x.clamp(0.0, max_scroll);
 }
 
-pub(super) fn ensure_selected_visible(
-    selected_item: Option<usize>,
+pub(super) fn selected_scroll_offset(
     requested: bool,
+    selected_item: impl FnOnce() -> Option<usize>,
     rows_per_column: usize,
     viewport_width: f32,
     max_scroll: f32,
-    scroll_x: &mut f32,
-) {
-    if !requested {
-        return;
+    scroll_x: f32,
+) -> f32 {
+    // Looking up a grouped selection can visit every preceding section.
+    if !requested || max_scroll <= 0.0 {
+        return scroll_x;
     }
-    let Some(index) = selected_item else {
-        return;
+    let Some(index) = selected_item() else {
+        return scroll_x;
     };
     let item_left = (index / rows_per_column) as f32 * COLUMN_WIDTH;
     let item_right = item_left + COLUMN_WIDTH;
-    if item_left < *scroll_x {
-        *scroll_x = item_left;
-    } else if item_right > *scroll_x + viewport_width {
-        *scroll_x = (item_right - viewport_width).clamp(0.0, max_scroll);
+    if item_left < scroll_x {
+        item_left
+    } else if item_right > scroll_x + viewport_width {
+        (item_right - viewport_width).clamp(0.0, max_scroll)
+    } else {
+        scroll_x
     }
+}
+
+#[test]
+fn grouped_selection_is_resolved_only_when_navigation_can_scroll() {
+    let unused = || panic!("unexpected selection lookup");
+    let width = COLUMN_WIDTH;
+    assert_eq!(
+        selected_scroll_offset(false, unused, 3, width, width, 5.0),
+        5.0
+    );
+    assert_eq!(
+        selected_scroll_offset(true, unused, 3, width, 0.0, 0.0),
+        0.0
+    );
+    assert_eq!(
+        selected_scroll_offset(true, || Some(5), 3, width, width, 0.0),
+        width
+    );
+    assert_eq!(
+        selected_scroll_offset(true, || Some(2), 3, width, width, width),
+        0.0
+    );
 }
 
 pub(super) fn render_scrollbar(

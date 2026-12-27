@@ -93,7 +93,7 @@ pub fn render_list_view(
         }
     };
     let interaction =
-        virtualization::render_virtualized_content(ui, ctx, ops, available, row_height, &widths);
+        virtualization::render_virtualized_content(ui, ctx, ops, available, row_height, widths);
     autofit::remember_visible_rows(ui, ctx);
     if let Some(key) = interaction.toggled_group {
         return Some(ListViewAction::ToggleGroup(key));

@@ -60,7 +60,8 @@ pub(in crate::app) struct AppBootstrap {
     pub(in crate::app) shared_gen: Arc<AtomicUsize>,
     pub(in crate::app) thumbnail_generation_gate:
         Arc<crate::workers::thumbnail::ThumbnailGenerationGate>,
-    pub(in crate::app) img_rx: crossbeam_channel::Receiver<crate::domain::thumbnail::ThumbnailData>,
+    pub(in crate::app) img_rx:
+        crossbeam_channel::Receiver<crate::workers::thumbnail::ThumbnailWorkerResult>,
     /// EST-05: shutdown flag observed by the thumbnail deferred-retry loop so
     /// the worker fleet can terminate cooperatively (defense in depth on top
     /// of the existing `process::exit` shutdown path).

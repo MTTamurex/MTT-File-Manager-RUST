@@ -29,10 +29,14 @@ pub(super) fn render(
     let clip = rect.intersect(ui.clip_rect());
     let old_clip = ui.clip_rect();
     ui.set_clip_rect(clip);
-    let tint = Color32::WHITE.gamma_multiply(
-        opacity * crate::ui::clipboard_feedback::icon_opacity(ui.ctx(), &item.path),
-    );
-    let icon = super::item_renderer_details::render_item_icon(ui, item, ctx, ops, rect, tint);
+    let icon = if clip.width() > 0.0 || (ctx.hover_preview && response.hovered()) {
+        let tint = Color32::WHITE.gamma_multiply(
+            opacity * crate::ui::clipboard_feedback::icon_opacity(ui.ctx(), &item.path),
+        );
+        super::item_renderer_details::render_item_icon(ui, item, ctx, ops, rect, tint)
+    } else {
+        None
+    };
     let tag_color = first_tag_color(item, ctx);
     let tag_offset = if tag_color.is_some() { 12.0 } else { 0.0 };
     if let Some(color) = tag_color {
@@ -117,7 +121,7 @@ pub(super) fn render(
                 *rename_text = text;
             }
         }
-    } else {
+    } else if ui.is_rect_visible(name_rect) {
         let font = FontId::proportional(12.0);
         let name = crate::ui::components::item_slot::display_name_for_item(item);
         let display = truncate_text_middle(&name, name_rect.width(), &font, ui);

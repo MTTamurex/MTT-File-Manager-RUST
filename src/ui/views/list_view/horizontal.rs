@@ -146,13 +146,14 @@ pub(super) fn render_header(
     ctx: &mut ListViewContext,
     available_w: f32,
 ) -> Option<SortMode> {
-    if content_width(ctx, available_w) <= available_w {
+    let width = content_width(ctx, available_w);
+    if width <= available_w {
         return super::header::render_list_header(ui, ctx, available_w);
     }
     let rect = Rect::from_min_size(ui.cursor().min, egui::vec2(available_w, 22.0));
     let content_rect = Rect::from_min_size(
         rect.min - egui::vec2(*ctx.mut_scroll_offset_x, 0.0),
-        egui::vec2(content_width(ctx, available_w), 22.0),
+        egui::vec2(width, 22.0),
     );
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
@@ -161,12 +162,28 @@ pub(super) fn render_header(
     action
 }
 
-pub(super) fn viewport(ui: &Ui, ctx: &ListViewContext) -> Rect {
-    let mut rect = ui.available_rect_before_wrap();
-    if content_width(ctx, rect.width()) > rect.width() {
+pub(super) fn row_layout(
+    mut rect: Rect,
+    available_width: f32,
+    parent_clip: Rect,
+    scroll_x: f32,
+    widths: &mut super::ColumnWidths,
+) -> (Rect, f32) {
+    let content_width = widths.cells.last().map_or(available_width, |last| {
+        (last.offset + last.width + 8.0).max(available_width)
+    });
+    if content_width > rect.width() {
         rect.max.y = (rect.bottom() - SCROLLBAR_HEIGHT).max(rect.top());
     }
-    rect
+    // Clip once before batching properties for each row. Preserve the full
+    // scroll extent and the original name geometry for the rename editor.
+    let clip = rect.intersect(parent_clip);
+    let origin = rect.left() - scroll_x;
+    widths.cells.retain(|cell| {
+        let left = origin + cell.offset;
+        clip.is_positive() && left < clip.right() && left + cell.width > clip.left()
+    });
+    (rect, content_width)
 }
 
 #[cfg(test)]

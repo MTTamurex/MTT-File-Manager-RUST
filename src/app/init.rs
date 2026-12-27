@@ -484,6 +484,8 @@ impl ImageViewerApp {
             thumbnail_pipeline_shutdown,
             image_receiver: img_rx,
             pending_thumbnails: std::collections::VecDeque::new(),
+            folder_cover_rows: Default::default(),
+            dual_panel_upload_limits: None,
             thumbnail_request_epochs: std::collections::HashMap::new(),
             stale_items_snapshot: None,
             items: Arc::new(Vec::new()),

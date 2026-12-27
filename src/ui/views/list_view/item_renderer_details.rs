@@ -48,8 +48,7 @@ fn resolve_tooltip_live_size(ui: &egui::Ui, item: &FileEntry, ctx: &mut ListView
     resolved
 }
 
-// PERFORMANCE: Tooltip debounce to avoid creation/destruction during scroll
-use super::super::common::{snap_rect_to_physical_pixels, TOOLTIP_DELAY_SECS};
+use super::super::common::snap_rect_to_physical_pixels;
 
 /// Renders the hover card of a list item after the hover delay. `icon` is the
 /// icon the row drew; list rows never draw thumbnails.
@@ -61,30 +60,12 @@ pub(crate) fn render_item_tooltip(
     is_recycle_bin: bool,
     icon: Option<&egui::TextureHandle>,
 ) {
-    let hover_id = response.id.with("list_hover_start").with(&item.path);
-    // Suppress tooltips while the context menu is open
-    if !ctx.hover_preview
-        || crate::ui::context_menu::should_suppress_tooltips(ui.ctx())
-        || !response.hovered()
-    {
-        ui.ctx().data_mut(|data| data.remove::<f64>(hover_id));
-        return;
-    }
-    let current_time = ui.input(|i| i.time);
-    // PERF FIX: Scope hover timing by widget and path so dual-panel
-    // duplicates do not reset each other, while navigation still resets
-    // stale timers for reused item indices.
-    let hover_start_time = ui
-        .ctx()
-        .data_mut(|d| *d.get_temp_mut_or_insert_with(hover_id, || current_time));
-    let hover_duration = (current_time - hover_start_time) as f32;
-
-    // Request repaint when approaching tooltip delay to ensure it appears
-    if hover_duration < TOOLTIP_DELAY_SECS {
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_secs_f32(
-                TOOLTIP_DELAY_SECS - hover_duration + 0.01,
-            ));
+    if !crate::ui::views::file_tooltip::tooltip_ready(
+        ui.ctx(),
+        response.id,
+        &item.path,
+        ctx.hover_preview && response.hovered(),
+    ) {
         return;
     }
 

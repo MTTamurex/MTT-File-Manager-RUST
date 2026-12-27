@@ -4,38 +4,67 @@ use rustc_hash::FxHashMap;
 use std::path::{Path, PathBuf};
 
 pub(super) struct FolderCoverThumbnailUploadIndex<'a> {
-    unlisted_covers: FxHashSet<&'a Path>,
+    unchecked_listings: Option<[&'a [FileEntry]; 3]>,
+    folder_rows: [&'a [FileEntry]; 2],
+    covers: Option<FxHashSet<&'a Path>>,
 }
 
 impl<'a> FolderCoverThumbnailUploadIndex<'a> {
-    pub(super) fn new(
-        active_items: &[FileEntry],
-        all_active_items: &'a [FileEntry],
-        inactive_items: &'a [FileEntry],
-    ) -> Self {
-        // Only covers absent from both file listings can skip a texture.
-        // A directory of ordinary files needs no path allocations at all.
-        let mut unlisted_covers: FxHashSet<_> = all_active_items
-            .iter()
-            .chain(inactive_items)
-            .filter(|item| item.is_dir)
-            .filter_map(|item| item.folder_cover.as_deref())
-            .collect();
-        for item in active_items
-            .iter()
-            .chain(all_active_items)
-            .chain(inactive_items)
-        {
-            if unlisted_covers.is_empty() {
-                break;
-            }
-            unlisted_covers.remove(item.path.as_path());
+    pub(super) fn new(listings: [&'a [FileEntry]; 3], folder_rows: [&'a [FileEntry]; 2]) -> Self {
+        Self {
+            unchecked_listings: Some(listings),
+            folder_rows,
+            covers: None,
         }
-        Self { unlisted_covers }
     }
 
-    pub(super) fn should_skip(&self, path: &PathBuf, selected_path: Option<&PathBuf>) -> bool {
-        selected_path != Some(path) && self.unlisted_covers.contains(path.as_path())
+    pub(super) fn has_folders(&self) -> bool {
+        self.folder_rows.iter().any(|rows| !rows.is_empty())
+    }
+
+    pub(super) fn should_skip(
+        &mut self,
+        path: &Path,
+        selected_path: Option<&Path>,
+        visible: Option<&FxHashSet<PathBuf>>,
+    ) -> bool {
+        // A visible file already proves the texture is needed, even when
+        // another pane lists its parent with this file as the cover.
+        if selected_path == Some(path)
+            || visible.is_some_and(|paths| paths.contains(path))
+            || !self.has_folders()
+        {
+            return false;
+        }
+        let covers = self.covers.get_or_insert_with(|| {
+            self.folder_rows
+                .into_iter()
+                .flatten()
+                .filter(|item| item.is_dir)
+                .filter_map(|item| item.folder_cover.as_deref())
+                .collect()
+        });
+        // Ordinary prefetch hits do not need to hash either file listing.
+        // Check for covers that are also listed files once per drain, on demand.
+        if !covers.contains(path) {
+            return false;
+        }
+        if let Some(listings) = self.unchecked_listings.take() {
+            for (i, listing) in listings.iter().enumerate() {
+                if listings[..i]
+                    .iter()
+                    .any(|other| std::ptr::eq(*other, *listing))
+                {
+                    continue;
+                }
+                for item in *listing {
+                    if covers.remove(item.path.as_path()) && covers.is_empty() {
+                        return false;
+                    }
+                }
+            }
+        }
+        covers.contains(path)
     }
 }
 
@@ -46,8 +75,7 @@ pub(super) struct FolderCoverFollowups {
 
 pub(super) fn folder_cover_followups(
     successful_thumb_paths: &[PathBuf],
-    all_active_items: &[FileEntry],
-    inactive_items: &[FileEntry],
+    folder_rows: [&[FileEntry]; 2],
 ) -> FolderCoverFollowups {
     let successful_set: FxHashSet<_> = successful_thumb_paths.iter().collect();
     // Track only the parents in this bounded batch. A known hint in either
@@ -58,11 +86,7 @@ pub(super) fn folder_cover_followups(
         .collect();
     let mut seen = FxHashSet::default();
     let mut previews_to_load = Vec::new();
-    for item in all_active_items
-        .iter()
-        .chain(inactive_items)
-        .filter(|item| item.is_dir)
-    {
+    for item in folder_rows.into_iter().flatten().filter(|item| item.is_dir) {
         if let Some(cover) = &item.folder_cover {
             parents.remove(item.path.as_path());
             if successful_set.contains(cover) && seen.insert(&item.path) {
@@ -121,22 +145,26 @@ mod tests {
             entry("inactive/visible.jpg", false, None),
             entry("inactive/folder", true, Some("inactive/folder/cover.jpg")),
         ];
-        let index =
-            FolderCoverThumbnailUploadIndex::new(&active_items, &all_active_items, &inactive_items);
+        let mut index = FolderCoverThumbnailUploadIndex::new(
+            [&active_items, &all_active_items, &inactive_items],
+            [&all_active_items[1..], &inactive_items[1..]],
+        );
 
         for item_path in [
             "active/visible.jpg",
             "active/hidden.jpg",
             "inactive/visible.jpg",
         ] {
-            assert!(!index.should_skip(&PathBuf::from(item_path), None));
+            assert!(!index.should_skip(Path::new(item_path), None, None));
         }
-        assert!(index.should_skip(&PathBuf::from("active/folder/cover.jpg"), None));
-        assert!(index.should_skip(&PathBuf::from("inactive/folder/cover.jpg"), None));
-        assert!(!index.should_skip(&PathBuf::from("unrelated.jpg"), None));
+        assert!(index.unchecked_listings.is_some());
+        assert!(index.should_skip(Path::new("active/folder/cover.jpg"), None, None));
+        assert!(index.unchecked_listings.is_none());
+        assert!(index.should_skip(Path::new("inactive/folder/cover.jpg"), None, None));
+        assert!(!index.should_skip(Path::new("unrelated.jpg"), None, None));
 
         let selected = PathBuf::from("active/folder/cover.jpg");
-        assert!(!index.should_skip(&selected, Some(&selected)));
+        assert!(!index.should_skip(&selected, Some(&selected), None));
     }
 
     #[test]
@@ -148,8 +176,13 @@ mod tests {
         let active = [folder];
         let inactive = [file];
         for (a, b) in [(&active, &inactive), (&inactive, &active)] {
-            let index = FolderCoverThumbnailUploadIndex::new(a, a, b);
-            assert!(!index.should_skip(&path, None));
+            let mut index = FolderCoverThumbnailUploadIndex::new([a, a, b], [a, b]);
+            let visible = FxHashSet::from_iter([path.clone()]);
+            assert!(!index.should_skip(&path, None, Some(&visible)));
+            assert!(index.covers.is_none());
+            assert!(!index.should_skip(&path, None, None));
+            assert!(index.unchecked_listings.is_none());
+            assert!(!index.should_skip(&path, None, None));
         }
     }
 
@@ -174,7 +207,7 @@ mod tests {
             "root/known/cover.jpg",
         ]
         .map(PathBuf::from);
-        let followups = folder_cover_followups(&successful, &active, &inactive);
+        let followups = folder_cover_followups(&successful, [&active, &inactive]);
         assert_eq!(
             followups.folders_to_scan,
             ["root/shared", "root/other"].map(PathBuf::from)
@@ -199,7 +232,7 @@ mod tests {
             PathBuf::from("root/folder-b/cover.jpg"),
             PathBuf::from("root/uncovered/second.jpg"),
         ];
-        let followups = folder_cover_followups(&successful, &all_active_items, &[]);
+        let followups = folder_cover_followups(&successful, [&all_active_items, &[]]);
 
         assert_eq!(
             followups.folders_to_scan,

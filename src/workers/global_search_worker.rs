@@ -7,12 +7,13 @@ use std::sync::mpsc::{Receiver, Sender};
 use mtt_search_protocol::search_pattern::{
     SearchMode, SearchPattern, INVALID_REGEX, REGEX_MATCH_FAILED, REGEX_UNSUPPORTED,
 };
-use mtt_search_protocol::{IndexStatusInfo, SearchResultItem, VolumeStatus};
+use mtt_search_protocol::{SearchResultItem, VolumeStatus};
 
 mod continuation;
 mod engine;
 mod everything_page;
 mod first_page_trace;
+mod idle;
 mod page_fetch;
 mod routing;
 mod search_cancellation;
@@ -27,6 +28,7 @@ pub use search_cancellation::SearchCancellation;
 
 use crate::app::global_search_state::service_filter::ServiceFilterSpec;
 use crate::infrastructure::everything_search::TagFilter;
+use crate::infrastructure::global_search::{is_transient_ipc_error, is_transient_status_error};
 
 pub(crate) const MAX_SEARCH_RESULTS: u32 = 10_000;
 
@@ -131,24 +133,11 @@ pub enum GlobalSearchResponse {
 }
 
 const OFFLINE_FAILURE_THRESHOLD: u8 = 3;
-const STATUS_RETRY_COUNT: usize = 1;
 const MIN_QUERY_LEN_FOR_EXACT_TOTAL_COUNT: usize = 2;
 const ACTIVE_STATUS_POLL_MS: u64 = 250;
 const IDLE_STATUS_POLL_MS: u64 = 1_000;
 /// Matches the UI's own availability check while the service is offline.
 const OFFLINE_STATUS_POLL_MS: u64 = 5_000;
-
-fn is_transient_ipc_error(message: &str) -> bool {
-    let m = message.to_ascii_lowercase();
-    m.contains("all pipe instances are busy")
-        || m.contains("no process is on the other end of the pipe")
-        || m.contains("pipe closed during read")
-        || m.contains("search service timeout")
-        || m.contains("peeknamedpipe failed")
-        || m.contains("readfile failed")
-        || m.contains("writefile failed")
-        || message == mtt_search_protocol::SEARCH_INDEX_BUSY
-}
 
 fn normalize_result_path(path: &str) -> String {
     let lower = path.to_ascii_lowercase();
@@ -259,6 +248,7 @@ struct ServiceState {
     executable_path: String,
     consecutive_failures: u8,
     last_sent: Option<status_delivery::StatusSnapshot>,
+    idle_status: idle::StatusChecks,
 }
 
 fn refresh_and_send_status(
@@ -266,29 +256,10 @@ fn refresh_and_send_status(
     session_index: &mut crate::infrastructure::user_session_search::UserSessionSearchIndex,
     service: &mut ServiceState,
 ) -> bool {
-    let ping_ok = crate::infrastructure::global_search::ping();
-    let mut status_ok: Option<IndexStatusInfo> = None;
-    let mut last_error: Option<String> = None;
-
-    if ping_ok {
-        for attempt in 0..STATUS_RETRY_COUNT {
-            match crate::infrastructure::global_search::get_status() {
-                Ok(status) => {
-                    status_ok = Some(status);
-                    break;
-                }
-                Err(e) => {
-                    last_error = Some(e.clone());
-                    if attempt + 1 < STATUS_RETRY_COUNT && is_transient_ipc_error(&e) {
-                        std::thread::sleep(std::time::Duration::from_millis(140));
-                        continue;
-                    }
-                    break;
-                }
-            }
-        }
-
-        if let Some(status) = status_ok {
+    let status = crate::infrastructure::global_search::ping()
+        .then(crate::infrastructure::global_search::get_status);
+    match status {
+        Some(Ok(status)) => {
             if service.executable_path != status.service_executable_path {
                 log::info!(
                     "[GLOBAL-SEARCH] Connected to service binary: {}",
@@ -298,7 +269,7 @@ fn refresh_and_send_status(
             }
             service.available = true;
             service.total_indexed = status.total_files_indexed;
-            service.volumes = status.volumes.clone();
+            service.volumes = status.volumes;
             if service.consecutive_failures > 0 {
                 log::info!(
                     "[GLOBAL-SEARCH] Service status available again after {} failed checks",
@@ -307,45 +278,48 @@ fn refresh_and_send_status(
             }
             service.consecutive_failures = 0;
             refresh_indexing_drives();
-        } else {
+        }
+        Some(Err(error)) => {
             service.consecutive_failures = service.consecutive_failures.saturating_add(1);
-            let transient = last_error.as_deref().is_some_and(is_transient_ipc_error);
-            if !(transient && service.available)
-                && service.consecutive_failures >= OFFLINE_FAILURE_THRESHOLD
-            {
+            if service.available && is_transient_status_error(&error) {
+                service
+                    .idle_status
+                    .retry_after_busy(std::time::Instant::now());
+            } else if service.consecutive_failures >= OFFLINE_FAILURE_THRESHOLD {
                 service.available = false;
             }
-            if let Some(error) = last_error.as_deref() {
-                if service.consecutive_failures == 1 {
-                    log::warn!(
-                        "[GLOBAL-SEARCH] Service status refresh failed attempts={} reason={}",
-                        STATUS_RETRY_COUNT,
-                        error
-                    );
-                } else {
-                    log::debug!(
-                        "[GLOBAL-SEARCH] Service status refresh failed consecutive_failures={} reason={}",
-                        service.consecutive_failures,
-                        error
-                    );
-                }
+            if service.consecutive_failures == 1 {
+                log::warn!("[GLOBAL-SEARCH] Service status refresh failed reason={error}");
+            } else {
+                log::debug!(
+                    "[GLOBAL-SEARCH] Service status refresh failed consecutive_failures={} reason={}",
+                    service.consecutive_failures,
+                    error
+                );
             }
         }
-    } else {
-        service.consecutive_failures = service.consecutive_failures.saturating_add(1);
-        if service.consecutive_failures >= OFFLINE_FAILURE_THRESHOLD {
-            service.available = false;
-        }
-        if service.consecutive_failures == 1 {
-            log::warn!("[GLOBAL-SEARCH] Search service ping failed");
-        } else {
-            log::debug!(
-                "[GLOBAL-SEARCH] Search service ping failed consecutive_failures={}",
-                service.consecutive_failures
-            );
+        None => {
+            service.consecutive_failures = service.consecutive_failures.saturating_add(1);
+            if service.consecutive_failures >= OFFLINE_FAILURE_THRESHOLD {
+                service.available = false;
+            }
+            if service.consecutive_failures == 1 {
+                log::warn!("[GLOBAL-SEARCH] Search service ping failed");
+            } else {
+                log::debug!(
+                    "[GLOBAL-SEARCH] Search service ping failed consecutive_failures={}",
+                    service.consecutive_failures
+                );
+            }
         }
     }
 
+    service.idle_status.after_status_check(
+        std::time::Instant::now(),
+        service.available,
+        service.consecutive_failures,
+        &service.volumes,
+    );
     let service_volume_letters = service_volume_letters(&service.volumes);
     session_index.refresh(&service_volume_letters, service.available, false);
     let local_total = session_index.total_indexed();
@@ -409,19 +383,15 @@ fn start_mtt_search_worker(
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
                         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                     },
-                    None => match receiver.recv_timeout(std::time::Duration::from_secs(30)) {
-                        Ok(request) => Some(request),
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                            // PERF-06: even while idle (search overlay closed),
-                            // drain completed background rescan deliveries so a
-                            // finished scan does not linger in the channel holding
-                            // a full volume's worth of items alongside the stale
-                            // in-memory index.
-                            session_index.drain_completed_rescans();
-                            continue;
-                        }
-                        Err(_) => break,
-                    },
+                    None => {
+                        let Some(request) = service
+                            .idle_status
+                            .wait_for_request(&receiver, &mut session_index)
+                        else {
+                            break;
+                        };
+                        Some(request)
+                    }
                 }
             };
 

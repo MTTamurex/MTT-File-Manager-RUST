@@ -55,6 +55,26 @@ pub fn column_list_visible_columns(available_width: f32) -> usize {
     (available_width / COLUMN_WIDTH).floor().max(1.0) as usize
 }
 
+pub(super) fn visible_item_range(
+    scroll: f32,
+    width: f32,
+    rows: usize,
+    count: usize,
+) -> Option<(usize, usize)> {
+    let columns = crate::ui::views::common::visible_rows(
+        scroll,
+        width,
+        COLUMN_WIDTH,
+        0.0,
+        count.div_ceil(rows),
+    );
+    if columns.is_empty() {
+        return None;
+    }
+    let end = columns.end.saturating_mul(rows).min(count);
+    Some((columns.start * rows, end - 1))
+}
+
 pub(super) fn row_height(ui: &eframe::egui::Ui) -> f32 {
     crate::ui::fonts::layout::row_height(ui, ROW_HEIGHT, 12.0, 6.0)
 }
@@ -112,6 +132,21 @@ pub fn calculate_grouped_layout(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upload_range_excludes_adjacent_columns_and_includes_partial_columns() {
+        let range = |offset| visible_item_range(offset, COLUMN_WIDTH, 3, 8);
+        assert_eq!(range(0.0), Some((0, 2)));
+        assert_eq!(range(COLUMN_WIDTH), Some((3, 5)));
+        assert_eq!(range(COLUMN_WIDTH + 1.0), Some((3, 7)));
+        assert_eq!(range(COLUMN_WIDTH * 2.0), Some((6, 7)));
+    }
+
+    #[test]
+    fn empty_or_fully_clipped_column_lists_have_no_visible_items() {
+        assert_eq!(visible_item_range(0.0, COLUMN_WIDTH, 3, 0), None);
+        assert_eq!(visible_item_range(0.5, 0.0, 3, 10), None);
+    }
 
     #[test]
     fn fills_each_column_top_to_bottom() {

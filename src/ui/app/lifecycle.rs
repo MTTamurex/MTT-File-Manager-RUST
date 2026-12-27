@@ -414,11 +414,7 @@ fn flush_opengl_gpu_textures_for_reupload(app: &mut ImageViewerApp, reason: &str
     let folder_previews = app.cache_manager.folder_preview_cache.len();
     let icons = app.cache_manager.icon_cache.len();
 
-    while let Ok(thumbnail_data) = app.image_receiver.try_recv() {
-        app.cache_manager.finish_loading(&thumbnail_data.path);
-        app.cache_manager
-            .finish_pending_upload(&thumbnail_data.path);
-    }
+    while app.image_receiver.try_recv().is_ok() {}
     while let Ok(preview_data) = app.folder_preview_receiver.try_recv() {
         app.cache_manager
             .finish_folder_preview_loading(&preview_data.path);

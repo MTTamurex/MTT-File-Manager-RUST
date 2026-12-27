@@ -31,6 +31,38 @@ fn only_visible_columns_contribute_to_horizontal_overflow() {
 }
 
 #[test]
+fn clipped_property_columns_do_not_request_metadata_or_change_the_scroll_extent() {
+    use super::super::{columns::ColumnCell, ColumnWidths};
+    use crate::domain::list_columns::{ColumnId, PropertyId};
+
+    let property = |pid| ColumnId::Property(PropertyId { fmtid: 0, pid });
+    let rect = egui::Rect::from_min_size(egui::pos2(50.0, 0.0), egui::vec2(200.0, 90.0));
+    let mut widths = ColumnWidths {
+        name: 100.0,
+        name_offset: 300.0,
+        cells: [property(1), property(2), property(3), ColumnId::Name]
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| ColumnCell {
+                id,
+                offset: i as f32 * 100.0,
+                width: 100.0,
+            })
+            .collect(),
+    };
+    let (_, extent) = super::row_layout(rect, rect.width(), rect, 100.0, &mut widths);
+    assert_eq!(extent, 408.0);
+    assert_eq!(widths.name_offset, 300.0);
+    let cells: Vec<_> = widths.cells.iter().map(|cell| cell.id).collect();
+    assert_eq!(cells, [property(2), property(3)]);
+    let mut clip = rect;
+    clip.min.x += 100.0;
+    super::row_layout(rect, rect.width(), clip, 100.0, &mut widths);
+    assert_eq!(widths.cells.len(), 1);
+    assert_eq!(widths.cells[0].id, property(3));
+}
+
+#[test]
 fn horizontal_offset_is_clamped_after_resizing_or_reenabling_autofit() {
     let ctx = egui::Context::default();
     let mut scroll_x = 500.0;

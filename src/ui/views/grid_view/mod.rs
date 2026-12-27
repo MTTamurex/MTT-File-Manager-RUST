@@ -17,11 +17,12 @@ use crate::ui::views::rectangle_selection::{
 mod hit_testing;
 mod interactions;
 mod item_renderer;
+mod loading;
 mod prefetch;
 mod scroll;
 mod virtualization;
+pub(crate) use loading::needs_loading_cleanup;
 
-use super::common::TOOLTIP_DELAY_SECS;
 // STRICT LIMIT: Minimum zoom allowed to prevent performance degradation
 const MIN_THUMBNAIL_SIZE: f32 = crate::ui::theme::THUMBNAIL_MIN;
 
@@ -153,8 +154,9 @@ pub struct GridViewContext<'a> {
     pub hover_preview: bool,
     pub texture_cache: &'a mut lru::LruCache<PathBuf, egui::TextureHandle>,
     pub attempted_thumbnail_bucket: &'a lru::LruCache<PathBuf, u32>,
-    pub loading_set: &'a mut FxHashSet<PathBuf>,
+    pub loading_set: &'a mut crate::ui::cache::ThumbnailLoads,
     pub thumbnail_queue: &'a crate::workers::thumbnail::PriorityThumbnailQueue,
+    pub cancelled_thumbnail_loads: Vec<PathBuf>,
     pub shared_visible_paths: Option<FxHashSet<PathBuf>>,
     /// Set of icons currently loading (async)
     pub loading_icons: &'a mut crate::ui::icon_loader::IconLoadTracker,
@@ -434,19 +436,12 @@ pub fn render_grid_view(
     );
     let t_after_scroll = std::time::Instant::now();
 
-    // PERFORMANCE: Track scroll changes
-    if (*ctx.mut_scroll_offset_y - *ctx.last_scroll_offset).abs() > 0.1 {
-        *ctx.last_scroll_time = std::time::Instant::now();
-        *ctx.last_scroll_offset = *ctx.mut_scroll_offset_y;
-    }
-    // Is scrolling if visual position is changing (using same threshold)
-    let is_scrolling = scroll_delta > 0.5;
-    if is_scrolling {
-        // Upload processing runs before this render pass. Refreshing the shared
-        // timestamp here keeps the following frame throttled for the full visual
-        // interpolation tail, not merely for the last wheel event.
-        *ctx.last_scroll_time = std::time::Instant::now();
-    }
+    let is_scrolling = super::common::track_thumbnail_scroll(
+        *ctx.mut_scroll_offset_y,
+        scroll_delta,
+        ctx.last_scroll_offset,
+        ctx.last_scroll_time,
+    );
     let thumbnail_work_scrolling = is_scrolling
         || (ctx.low_res_thumbnails_while_scrolling
             && ctx.last_scroll_time.elapsed() < THUMBNAIL_SCROLL_SETTLING_DURATION);
@@ -594,11 +589,7 @@ fn grouped_item_top(
             top += crate::ui::views::group_header::GROUP_GAP;
             continue;
         }
-        if let Some(position) = section
-            .item_indices
-            .iter()
-            .position(|index| *index == selected_index)
-        {
+        if let Ok(position) = section.item_indices.binary_search(&selected_index) {
             return Some(top + (position / cols) as f32 * cell_height + padding);
         }
         top += section.item_indices.len().div_ceil(cols) as f32 * cell_height

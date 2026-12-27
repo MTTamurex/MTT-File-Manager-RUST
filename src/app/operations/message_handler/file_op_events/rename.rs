@@ -12,15 +12,17 @@ pub(super) fn remap_thumbnail(
     pending: &mut VecDeque<ThumbnailData>,
     old: &PathBuf,
     new: &PathBuf,
+    new_epoch: u64,
 ) {
+    // Cancel before moving the texture so a worker upgrade interrupted by
+    // the rename can be retried at the destination. Ready pixels move below.
+    cache.cancel_thumbnail_load(old);
+    cache.finish_loading(new);
     cache.texture_cache.pop(new);
-    cache.pop_rgba_data(new);
+    cache.remap_rgba_data(old, new);
     cache.forget_attempted_thumbnail_bucket(new);
     if let Some(texture) = cache.texture_cache.pop(old) {
         cache.texture_cache.put(new.clone(), texture);
-    }
-    if let Some((data, w, h)) = cache.pop_rgba_data(old) {
-        cache.put_rgba_data(new.clone(), data, w, h);
     }
     if let Some(bucket) = cache.attempted_thumbnail_bucket_for(old) {
         cache.note_attempted_thumbnail_bucket(new, bucket);
@@ -37,6 +39,9 @@ pub(super) fn remap_thumbnail(
         }
         if thumbnail.path == *old {
             thumbnail.path.clone_from(new);
+            // Epochs are local to each path. Future results for the destination
+            // must be compared against its epoch, even if the old one was higher.
+            thumbnail.request_epoch = new_epoch;
             cache.start_pending_upload(new.clone());
         }
         true
@@ -89,6 +94,33 @@ fn folder_preview_rename_rebases_the_cover_and_discards_unrelated_hints() {
 }
 
 #[test]
+fn rename_reopens_the_interrupted_upgrade_but_keeps_completed_small_images() {
+    use eframe::egui;
+    let ctx = egui::Context::default();
+    let old = PathBuf::from("old.png");
+    let new = PathBuf::from("new.png");
+    for loading in [true, false] {
+        let mut cache = CacheManager::new();
+        let image = egui::ColorImage::filled([128, 64], egui::Color32::WHITE);
+        cache.put_thumbnail(
+            old.clone(),
+            ctx.load_texture("test", image, Default::default()),
+        );
+        cache.commit_thumbnail_request(&old, 512);
+        if loading {
+            cache.start_loading(old.clone());
+        }
+        remap_thumbnail(&mut cache, &mut VecDeque::new(), &old, &new, 2);
+        assert_eq!(
+            cache.attempted_thumbnail_bucket_for(&new),
+            Some(if loading { 128 } else { 512 })
+        );
+        assert!(!cache.is_loading(&old));
+        assert!(!cache.thumbnail_bucket_throttled(&new, 512));
+    }
+}
+
+#[test]
 fn folder_preview_replacement_never_reuses_the_destination_file_pixels() {
     use crate::infrastructure::io_priority::IOPriority;
     use eframe::egui;
@@ -108,7 +140,7 @@ fn folder_preview_replacement_never_reuses_the_destination_file_pixels() {
                 path.clone(),
                 ctx.load_texture("file", image, egui::TextureOptions::LINEAR),
             );
-            cache.put_rgba_data(path.clone(), pixels.clone(), 2, 2);
+            cache.put_rgba_for_bucket(path.clone(), pixels.clone(), 2, 2, 512);
             cache.note_attempted_thumbnail_bucket(path, 512);
             cache.note_thumbnail_request_sent(path);
             cache.start_pending_upload(path.clone());
@@ -117,15 +149,16 @@ fn folder_preview_replacement_never_reuses_the_destination_file_pixels() {
                 image_data: pixels,
                 width: 2,
                 height: 2,
+                requested_bucket: 512,
                 generation: 1,
-                request_epoch: 0,
+                request_epoch: 5,
                 priority: IOPriority::Interactive,
                 not_found: false,
                 premultiplied: false,
             });
         }
         let expected = cache.get_thumbnail(&old).map(|t| t.id());
-        remap_thumbnail(&mut cache, &mut pending, &old, &new);
+        remap_thumbnail(&mut cache, &mut pending, &old, &new, 2);
         assert_eq!(cache.get_thumbnail(&new).map(|t| t.id()), expected);
         assert_eq!(cache.is_pending_upload(&new), has_source);
         assert!(!cache.is_pending_upload(&old));
@@ -136,12 +169,17 @@ fn folder_preview_replacement_never_reuses_the_destination_file_pixels() {
             has_source.then_some(512)
         );
         assert_eq!(
-            cache.get_rgba_data(&new).map(|p| p.0[0]),
+            cache.rgba_for_request(&new, 512).map(|p| p.data.0[0]),
             has_source.then_some(200)
+        );
+        assert_eq!(
+            cache.estimate_ram_cache_usage(),
+            if has_source { 16 } else { 0 }
         );
         assert_eq!(pending.len(), usize::from(has_source));
         if let Some(upload) = pending.front() {
             assert_eq!(upload.path, new);
+            assert_eq!(upload.request_epoch, 2);
             assert_eq!(upload.image_data[0], 200);
         }
     }

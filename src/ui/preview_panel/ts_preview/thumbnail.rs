@@ -104,6 +104,7 @@ fn read_thumbnail(
         image_data: pixels,
         width,
         height,
+        requested_bucket: DETAIL_PREVIEW_SIZE,
         generation,
         request_epoch: epoch,
         priority: ThumbnailPriority::Interactive,

@@ -36,19 +36,19 @@ pub fn render_column_list_view(
     let header_height = if grouped { header_height(ui) } else { 0.0 };
     let row_height = geometry::row_height(ui);
     let layout_height = (available_rect.height() - header_height).max(0.0);
-    let group_counts: Vec<usize> = ctx
-        .group_projection
-        .sections
-        .iter()
-        .map(|section| {
-            if ctx.collapsed_groups.contains(&section.key) {
-                1
-            } else {
-                section.item_indices.len().max(1)
-            }
-        })
-        .collect();
     let layout = if grouped {
+        let group_counts: Vec<usize> = ctx
+            .group_projection
+            .sections
+            .iter()
+            .map(|section| {
+                if ctx.collapsed_groups.contains(&section.key) {
+                    1
+                } else {
+                    section.item_indices.len().max(1)
+                }
+            })
+            .collect();
         calculate_grouped_layout(
             &group_counts,
             available_rect.width(),
@@ -80,19 +80,19 @@ pub fn render_column_list_view(
         ctx.global_search_active,
         ctx.scroll_interpolation_enabled,
     );
-    let selected_layout_index = if grouped {
-        ctx.selected_item
-            .and_then(|selected| grouped_layout_index(selected, layout.rows_per_column, ctx))
-    } else {
-        ctx.selected_item
-    };
-    scroll::ensure_selected_visible(
-        selected_layout_index,
+    *ctx.mut_scroll_offset_x = scroll::selected_scroll_offset(
         ctx.scroll_to_selected,
+        || {
+            if grouped {
+                grouped_layout_index(ctx.selected_item?, layout.rows_per_column, ctx)
+            } else {
+                ctx.selected_item
+            }
+        },
         layout.rows_per_column,
         viewport_rect.width(),
         max_scroll,
-        ctx.mut_scroll_offset_x,
+        *ctx.mut_scroll_offset_x,
     );
     if layout.has_horizontal_scrollbar && max_scroll > 0.0 {
         scroll::render_scrollbar(
@@ -105,6 +105,12 @@ pub fn render_column_list_view(
     }
 
     let current_scroll = *ctx.mut_scroll_offset_x;
+    super::common::track_thumbnail_scroll(
+        current_scroll,
+        0.0,
+        ctx.last_scroll_offset,
+        ctx.last_scroll_time,
+    );
     let background = ui.interact(
         viewport_rect,
         ui.id().with("column_list_bg"),
@@ -170,24 +176,12 @@ pub fn render_column_list_view(
             ctx,
             &mut toggled_group,
         );
-        let groups: Vec<(&[usize], bool)> = ctx
-            .group_projection
-            .sections
-            .iter()
-            .map(|section| {
-                (
-                    section.item_indices.as_ref(),
-                    ctx.collapsed_groups.contains(&section.key),
-                )
-            })
-            .collect();
         render_grouped_columns(
             ui,
             viewport_rect,
             viewport_rect.top() + header_height,
             current_scroll,
             layout.rows_per_column,
-            &groups,
             ctx,
             ops,
             &mut clicked_item,
@@ -300,11 +294,7 @@ fn grouped_layout_index(
             start += rows_per_column;
             continue;
         }
-        if let Some(position) = section
-            .item_indices
-            .iter()
-            .position(|index| *index == item_index)
-        {
+        if let Ok(position) = section.item_indices.binary_search(&item_index) {
             return Some(start + position);
         }
         start += section.item_indices.len().div_ceil(rows_per_column).max(1) * rows_per_column;
@@ -321,14 +311,16 @@ fn render_group_headers(
     toggled_group: &mut Option<crate::application::grouping::GroupKey>,
 ) {
     let mut start_column = 0usize;
+    let height = header_height(ui);
     for section in &ctx.group_projection.sections {
+        let left = viewport_rect.left() + start_column as f32 * COLUMN_WIDTH - scroll_x;
+        if left >= viewport_rect.right() {
+            break;
+        }
         let collapsed = ctx.collapsed_groups.contains(&section.key);
         let rect = Rect::from_min_size(
-            egui::pos2(
-                viewport_rect.left() + start_column as f32 * COLUMN_WIDTH - scroll_x,
-                viewport_rect.top(),
-            ),
-            egui::vec2(COLUMN_WIDTH, header_height(ui)),
+            egui::pos2(left, viewport_rect.top()),
+            egui::vec2(COLUMN_WIDTH, height),
         );
         if rect.intersects(viewport_rect)
             && crate::ui::views::group_header::render_group_header(

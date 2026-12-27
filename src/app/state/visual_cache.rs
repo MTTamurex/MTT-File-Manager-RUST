@@ -97,9 +97,7 @@ impl ImageViewerApp {
         self.stale_items_snapshot =
             StaleItemsSnapshot::capture(self.all_items.iter().filter(|item| {
                 let path = &item.path;
-                self.cache_manager.has_thumbnail(path)
-                    || self.cache_manager.has_rgba_data(path)
-                    || self.cache_manager.is_failed(path)
+                self.cache_manager.has_thumbnail_state(path)
                     || (item.is_dir
                         && (self.cache_manager.has_folder_preview_state(path)
                             || self.scanned_folders.contains(path)))
@@ -117,19 +115,11 @@ impl ImageViewerApp {
         if snapshot.0.is_empty() {
             return;
         }
-        self.pending_thumbnails
-            .retain(|thumbnail| !snapshot.0.contains_key(&thumbnail.path));
+        self.invalidate_thumbnail_paths(snapshot.0.keys());
         for (path, old) in &snapshot.0 {
             if old.is_dir {
                 self.invalidate_listed_folder_preview(path);
             }
-            self.cache_manager.texture_cache.pop(path);
-            self.cache_manager.pop_rgba_data(path);
-            self.cache_manager.failed_thumbnails.pop(path);
-            self.cache_manager.forget_attempted_thumbnail_bucket(path);
-            self.cache_manager.loading_set.remove(path);
-            self.cache_manager.finish_pending_upload(path);
-            crate::workers::thumbnail::clear_failure_cache(path);
             self.item_icon_loader.invalidate_file_icons(path);
             self.loading_icons.remove_path(path);
             self.failed_icons.remove_path(path);

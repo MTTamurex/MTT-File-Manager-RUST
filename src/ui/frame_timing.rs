@@ -36,6 +36,7 @@ pub(crate) struct FrameTimingSummary {
 pub(crate) struct Percentiles {
     pub p50: f32,
     pub p95: f32,
+    pub p99: f32,
     pub max: f32,
 }
 
@@ -48,6 +49,7 @@ pub(crate) fn percentiles(values: &mut [f32]) -> Option<Percentiles> {
     Some(Percentiles {
         p50: at(0.5),
         p95: at(0.95),
+        p99: at(0.99),
         max: values[values.len() - 1],
     })
 }
@@ -97,11 +99,11 @@ impl FrameTimingSummary {
             0.0
         };
         let fmt = |p: Option<Percentiles>| {
-            p.map(|p| format!("{:.1}/{:.1}/{:.1}", p.p50, p.p95, p.max))
+            p.map(|p| format!("{:.1}/{:.1}/{:.1}/{:.1}", p.p50, p.p95, p.p99, p.max))
                 .unwrap_or_else(|| "-".to_string())
         };
         log::info!(
-            "[PERF] frame timing frames={} fps={:.0} interval_ms(p50/p95/max)={} cpu_ms={} ui_ms={} wait_share={:.0}% {}",
+            "[PERF] frame timing frames={} fps={:.0} interval_ms(p50/p95/p99/max)={} cpu_ms={} ui_ms={} wait_share={:.0}% {}",
             frames,
             fps,
             fmt(percentiles(&mut self.interval_ms)),
@@ -189,6 +191,7 @@ mod tests {
         let p = percentiles(&mut values).unwrap();
         assert_eq!(p.p50, 51.0);
         assert_eq!(p.p95, 95.0);
+        assert_eq!(p.p99, 99.0);
         assert_eq!(p.max, 100.0);
         assert_eq!(percentiles(&mut []), None);
     }

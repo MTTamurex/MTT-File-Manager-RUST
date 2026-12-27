@@ -1,4 +1,4 @@
-use super::{GridViewContext, PendingOperations, TOOLTIP_DELAY_SECS};
+use super::{GridViewContext, PendingOperations};
 use crate::domain::file_entry::FileEntry;
 use crate::ui::components::item_slot::SlotVisual;
 use eframe::egui::{self, Color32, Rect, Sense, Ui};
@@ -100,6 +100,11 @@ pub(super) fn render_grid_item(
             *ctx.drag_started_item = Some(index);
         }
     }
+    // Keep the interaction above for an ongoing drag. Fully clipped cards
+    // need no hover animation, icon lookups or badges during a scroll.
+    if is_scrolling && !allow_thumbnail_requests && ctx.renaming_state.is_none() {
+        return;
+    }
     let is_pointer_over = if let Some(pointer_pos) = ctx.external_drop_pointer_pos {
         rect.contains(pointer_pos)
     } else {
@@ -189,6 +194,15 @@ pub(super) fn render_grid_item(
     }
 
     let inner_rect = rect.shrink(3.0);
+    let show_tooltip = crate::ui::views::file_tooltip::tooltip_ready(
+        ui.ctx(),
+        response.id,
+        &item.path,
+        response.hovered()
+            && ctx.hover_preview
+            && !ctx.is_item_dragging
+            && !rectangle_select_active,
+    );
     let (rename_name_rect, drawn) = render_item_slot_for_grid(
         ui,
         inner_rect,
@@ -198,13 +212,16 @@ pub(super) fn render_grid_item(
         ctx,
         is_scrolling,
         allow_thumbnail_requests,
+        show_tooltip,
         hover_scale,
     );
     // Hover zoom can reach the inset border; paint it above the item content.
     crate::ui::clipboard_feedback::paint(ui, rect, &item.path);
     // The card goes on the tooltip layer; it runs after the slot so it knows
     // whether the slot already shows the thumbnail.
-    render_item_tooltip(ui, &response, item, ctx, rectangle_select_active, &drawn);
+    if show_tooltip {
+        render_item_tooltip(ui, &response, item, ctx, &drawn);
+    }
     if !ctx.is_recycle_bin_view
         && !ctx.global_search_active
         && !is_renaming
@@ -225,43 +242,13 @@ pub(super) fn render_grid_item(
     }
 }
 
-/// Hover card of a grid item after the hover delay. The thumbnail is left
-/// out when the slot already shows it.
 fn render_item_tooltip(
     ui: &mut Ui,
     response: &egui::Response,
     item: &FileEntry,
     ctx: &mut GridViewContext,
-    rectangle_select_active: bool,
     drawn: &SlotVisual,
 ) {
-    let hover_id = response.id.with("grid_hover_start").with(&item.path);
-    // Suppress tooltips while the context menu is open
-    if !response.hovered()
-        || ctx.is_item_dragging
-        || rectangle_select_active
-        || !ctx.hover_preview
-        || crate::ui::context_menu::should_suppress_tooltips(ui.ctx())
-    {
-        ui.ctx().data_mut(|d| d.remove::<f64>(hover_id));
-        return;
-    }
-    let current_time = ui.input(|i| i.time);
-    // PERF FIX: Scope hover timing by widget and path so dual-panel
-    // duplicates do not reset each other, while navigation still resets
-    // stale timers for reused item indices.
-    let hover_start_time = ui
-        .ctx()
-        .data_mut(|d| *d.get_temp_mut_or_insert_with(hover_id, || current_time));
-    let hover_duration = (current_time - hover_start_time) as f32;
-    if hover_duration < TOOLTIP_DELAY_SECS {
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_secs_f32(
-                TOOLTIP_DELAY_SECS - hover_duration + 0.01,
-            ));
-        return;
-    }
-
     let thumbnail = if item.drive_info.is_some() {
         None
     } else {
@@ -310,6 +297,7 @@ fn render_item_slot_for_grid(
     ctx: &mut GridViewContext,
     is_scrolling: bool,
     allow_thumbnail_requests: bool,
+    icon_for_tooltip: bool,
     hover_scale: f32,
 ) -> (Option<Rect>, SlotVisual) {
     use crate::ui::components::item_slot::{render_item_slot, ItemSlotContext};
@@ -353,6 +341,7 @@ fn render_item_slot_for_grid(
             pending_upload_set: ctx.pending_upload_set,
             is_dense_mode: false,
             is_scrolling,
+            icon_for_tooltip,
             low_res_thumbnails_while_scrolling: ctx.low_res_thumbnails_while_scrolling,
             low_res_folder_previews_while_scrolling: ctx.low_res_folder_previews_while_scrolling,
             allow_thumbnail_requests,

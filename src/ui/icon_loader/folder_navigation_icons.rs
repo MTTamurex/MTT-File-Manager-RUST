@@ -25,12 +25,12 @@ impl IconLoader {
         area: IconArea,
         path: &str,
     ) -> Option<egui::TextureHandle> {
-        let archive_icon =
-            crate::domain::file_entry::is_archive_extension(path.trim_end_matches(['\\', '/']))
-                .then(|| self.archive_navigation_icon(ctx, area, path))
-                .flatten();
-        if archive_icon.is_some() {
-            return archive_icon;
+        if crate::domain::file_entry::is_archive_extension(path.trim_end_matches(['\\', '/'])) {
+            // If the Shell lookup fails, keep the native fallback. Looking up
+            // the folder pack here would override the user's Files setting.
+            return self
+                .archive_navigation_icon(ctx, area, path)
+                .or_else(|| self.native_folder_icon().cloned());
         }
         if uses_native_icon(path, self.has_registered_folder_icon(path)) {
             self.get_or_load_registered_folder_icon(ctx, area, path)
@@ -172,6 +172,17 @@ mod tests {
         let pack_folder = crate::ui::icon_pack::folder_texture(&ctx, IconArea::Folders);
         assert!(pack_archive().is_none());
         assert_ne!(icon.map(|t| t.id()), pack_folder.map(|t| t.id()));
+
+        let shell = ctx.load_texture(
+            "native_archive",
+            egui::ColorImage::filled([1, 1], egui::Color32::WHITE),
+            egui::TextureOptions::LINEAR,
+        );
+        loader
+            .extension_cache
+            .put("zip_Large".into(), shell.clone());
+        let icon = loader.get_or_load_folder_navigation_icon(&ctx, IconArea::Folders, path);
+        assert_eq!(icon.unwrap().id(), shell.id());
     }
 
     #[test]

@@ -20,7 +20,7 @@ pub use progress::{
     set_bulk_thumbnail_current_file, BulkThumbnailProgress, SharedBulkThumbnailProgress,
 };
 pub use queue::PriorityThumbnailQueue;
-pub use types::{ThumbnailPriority, ThumbnailRequest};
+pub use types::{ThumbnailLoadId, ThumbnailPriority, ThumbnailRequest, ThumbnailWorkerResult};
 pub use worker::spawn_thumbnail_workers;
 pub(crate) use worker::{available_cpu_count, compute_thumbnail_worker_count};
 
@@ -37,8 +37,14 @@ impl ThumbnailGenerationGate {
         *self.visible.write() = [active, inactive];
     }
 
+    /// The active pane stays first even during a temporary swap for rendering.
+    pub(crate) fn visible_generations(&self) -> [usize; 2] {
+        *self.visible.read()
+    }
+
     pub fn accepts(&self, generation: usize) -> bool {
-        self.visible.read().contains(&generation)
+        let [active, inactive] = self.visible_generations();
+        generation == active || (inactive != 0 && generation == inactive)
     }
 }
 
@@ -54,6 +60,13 @@ mod generation_gate_tests {
         assert!(gate.accepts(11));
         assert!(gate.accepts(12));
         assert!(!gate.accepts(10));
+    }
+
+    #[test]
+    fn an_absent_inactive_pane_does_not_accept_uninitialized_work() {
+        let gate = ThumbnailGenerationGate::default();
+        gate.set_visible_generations(12, 0);
+        assert!(!gate.accepts(0));
     }
 
     #[test]

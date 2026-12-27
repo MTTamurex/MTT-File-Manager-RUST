@@ -81,18 +81,22 @@ impl VolumeIndex {
 
     /// Directories changed after `seq`, or `None` when that is no longer
     /// known (the scope must be rebuilt).
+    #[cfg(test)]
     pub(crate) fn scope_changes_since(&self, seq: u64) -> Option<Vec<u64>> {
+        self.pending_scope_changes(seq).map(Iterator::collect)
+    }
+
+    /// Changes after `seq` without copying the log, or `None` for lost history.
+    pub(crate) fn pending_scope_changes(
+        &self,
+        seq: u64,
+    ) -> Option<impl ExactSizeIterator<Item = u64> + '_> {
         let log = &self.scope_log;
         if seq < log.floor || seq > log.seq {
             return None;
         }
-        Some(
-            log.changes
-                .iter()
-                .filter(|(change, _)| *change > seq)
-                .map(|(_, frn)| *frn)
-                .collect(),
-        )
+        let start = log.changes.partition_point(|(change, _)| *change <= seq);
+        Some(log.changes.range(start..).map(|(_, frn)| *frn))
     }
 }
 

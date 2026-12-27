@@ -191,7 +191,7 @@ impl ImageViewerApp {
                 .pending_deletions
                 .insert(path.clone(), ());
         }
-        self.thumbnail_queue.remove_paths(paths);
+        self.cancel_queued_thumbnails(paths);
         true
     }
 
@@ -236,7 +236,7 @@ impl ImageViewerApp {
                 .pending_deletions
                 .insert(path.clone(), ());
         }
-        self.thumbnail_queue.remove_paths(paths);
+        self.cancel_queued_thumbnails(paths);
         true
     }
 

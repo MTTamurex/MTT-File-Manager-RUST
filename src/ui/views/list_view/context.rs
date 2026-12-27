@@ -45,7 +45,7 @@ pub struct ListViewContext<'a> {
     pub hover_preview: bool,
     pub texture_cache: &'a mut lru::LruCache<PathBuf, egui::TextureHandle>,
     pub attempted_thumbnail_bucket: &'a lru::LruCache<PathBuf, u32>,
-    pub loading_set: &'a mut FxHashSet<PathBuf>,
+    pub loading_set: &'a mut crate::ui::cache::ThumbnailLoads,
     pub loading_icons: &'a mut crate::ui::icon_loader::IconLoadTracker,
     pub failed_icons: &'a crate::ui::icon_loader::IconFailureTracker,
     pub scanned_folders: &'a mut lru::LruCache<PathBuf, ()>,

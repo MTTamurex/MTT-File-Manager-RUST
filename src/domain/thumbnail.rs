@@ -35,6 +35,9 @@ pub struct ThumbnailData {
     pub image_data: Arc<Vec<u8>>,
     pub width: u32,
     pub height: u32,
+    /// Resolution requested for these pixels. A small source can satisfy a
+    /// larger bucket without being upscaled.
+    pub requested_bucket: u32,
     pub generation: usize,
     pub request_epoch: u64,
     pub priority: IOPriority,

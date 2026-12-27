@@ -24,12 +24,19 @@ pub(super) fn render_visible_columns(
     let first_column = ((scroll_x / COLUMN_WIDTH).floor() as usize).saturating_sub(1);
     let last_column =
         (((scroll_x + viewport_rect.width()) / COLUMN_WIDTH).ceil() as usize + 1).min(column_count);
-    let first_index = first_column * rows_per_column;
-    let last_index = (last_column * rows_per_column).min(ctx.items.len());
-    *ctx.visible_index_range = (first_index < last_index).then_some((first_index, last_index - 1));
-
     let mut child_ui = ui.new_child(egui::UiBuilder::new().max_rect(viewport_rect));
     child_ui.set_clip_rect(viewport_rect.intersect(ui.clip_rect()));
+    let clip = child_ui.clip_rect();
+    *ctx.visible_index_range = super::geometry::visible_item_range(
+        scroll_x + (clip.left() - viewport_rect.left()),
+        if clip.is_positive() {
+            clip.width()
+        } else {
+            0.0
+        },
+        rows_per_column,
+        ctx.items.len(),
+    );
 
     for column in first_column..last_column {
         for row in 0..rows_per_column {
@@ -67,7 +74,6 @@ pub(super) fn render_grouped_columns(
     item_top: f32,
     scroll_x: f32,
     rows_per_column: usize,
-    groups: &[(&[usize], bool)],
     ctx: &mut ListViewContext,
     ops: &mut dyn ListViewOperations,
     clicked_item: &mut Option<usize>,
@@ -86,11 +92,15 @@ pub(super) fn render_grouped_columns(
     let mut visible_min = usize::MAX;
     let mut visible_max = 0usize;
 
-    for (indices, collapsed) in groups {
-        if *collapsed {
+    for section in &ctx.group_projection.sections {
+        if group_start_column >= last_visible_column {
+            break;
+        }
+        if ctx.collapsed_groups.contains(&section.key) {
             group_start_column += 1;
             continue;
         }
+        let indices = &section.item_indices;
         let group_columns = indices.len().div_ceil(rows_per_column).max(1);
         let visible_start = first_visible_column.max(group_start_column);
         let visible_end = last_visible_column.min(group_start_column + group_columns);
@@ -109,7 +119,7 @@ pub(super) fn render_grouped_columns(
                     ),
                     egui::vec2(COLUMN_WIDTH, row_height),
                 );
-                if child_ui.is_rect_visible(rect) {
+                if child_ui.is_visible() && rect.intersect(child_ui.clip_rect()).is_positive() {
                     visible_min = visible_min.min(item_index);
                     visible_max = visible_max.max(item_index);
                     ctx.visible_group_paths
@@ -148,8 +158,12 @@ fn render_column_item(
     secondary_clicked_empty_area: &mut bool,
 ) {
     let item = &ctx.items[index];
-    prepare_list_item_resources(ui, index, item, ctx, ops);
-    let item = &ctx.items[index];
+    let visible = ui.is_visible() && rect.intersect(ui.clip_rect()).is_positive();
+    let prepare = visible
+        || ctx.last_scroll_time.elapsed() >= crate::app::state::THUMBNAIL_SCROLL_SETTLING_DURATION;
+    if prepare {
+        prepare_list_item_resources(ui, index, item, ctx, ops);
+    }
 
     ui.push_id(("column_item", index), |ui| {
         let response = ui.interact(rect, ui.id().with(index), Sense::click_and_drag());
@@ -231,6 +245,14 @@ fn render_column_item(
                     ctx.rectangle_selection_frame.request_start(origin);
                 }
             }
+        }
+        if !prepare
+            && ctx
+                .renaming_state
+                .as_ref()
+                .is_none_or(|(path, _)| *path != item.path)
+        {
+            return;
         }
         let pointer_over_drop_candidate = ctx.is_item_dragging
             && item.is_dir

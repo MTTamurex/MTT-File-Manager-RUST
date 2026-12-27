@@ -72,7 +72,8 @@ mod key;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupSection {
     pub key: GroupKey,
-    /// Indices into the filtered and sorted `items` snapshot.
+    /// Ascending indices into the filtered and sorted `items` snapshot.
+    /// Descending grouping reverses section order only; views binary-search these indices.
     pub item_indices: Arc<[usize]>,
 }
 

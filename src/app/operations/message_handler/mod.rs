@@ -30,6 +30,7 @@ mod file_op_sizes;
 mod folder_timestamps;
 mod global_search_events;
 mod helpers;
+mod inactive_paths;
 mod panel_tab_cache;
 mod probe_paths;
 mod rebuild_events;

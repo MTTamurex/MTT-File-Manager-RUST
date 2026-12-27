@@ -1,4 +1,6 @@
-//! Manual virtualization, scroll handling, scrollbar, and prefetch logic
+//! Manual virtualization, scroll handling and visible row tracking.
+
+mod rows;
 
 use eframe::egui::{self, Rect, Sense, Ui};
 
@@ -23,14 +25,14 @@ pub(super) struct InteractionResult {
     pub toggled_group: Option<GroupKey>,
 }
 
-/// Renders the virtualized list content with scroll handling and prefetch.
+/// Renders the virtualized list content and records the visible items.
 pub(super) fn render_virtualized_content(
     ui: &mut Ui,
     ctx: &mut ListViewContext,
     ops: &mut dyn ListViewOperations,
     available_w: f32,
     row_height: f32,
-    col_widths: &ColumnWidths,
+    mut col_widths: ColumnWidths,
 ) -> InteractionResult {
     let total_rows = ctx.items.len();
     let grouped = ctx.group_projection.is_grouped();
@@ -46,9 +48,14 @@ pub(super) fn render_virtualized_content(
     } else {
         total_rows as f32 * row_height
     };
-    let viewport_rect = super::horizontal::viewport(ui, ctx);
-    let content_width = super::horizontal::content_width(ctx, available_w);
     let scroll_x = *ctx.mut_scroll_offset_x;
+    let (viewport_rect, content_width) = super::horizontal::row_layout(
+        ui.available_rect_before_wrap(),
+        available_w,
+        ui.clip_rect(),
+        scroll_x,
+        &mut col_widths,
+    );
     let max_scroll_x = (content_width - viewport_rect.width()).max(0.0);
     let viewport_h = viewport_rect.height();
     let max_scroll = (total_content_height - viewport_h).max(0.0);
@@ -110,7 +117,12 @@ pub(super) fn render_virtualized_content(
         ctx.generation,
         ctx.scroll_interpolation_enabled,
     );
-    let is_scrolling = scroll_delta > 0.5;
+    let is_scrolling = crate::ui::views::common::track_thumbnail_scroll(
+        target_scroll,
+        scroll_delta,
+        ctx.last_scroll_offset,
+        ctx.last_scroll_time,
+    );
 
     let bg_response = ui.interact(
         viewport_rect,
@@ -144,12 +156,6 @@ pub(super) fn render_virtualized_content(
         max_scroll,
         rectangle_metrics,
     );
-
-    // PERFORMANCE: Track scroll changes for GPU upload throttling
-    if (target_scroll - *ctx.last_scroll_offset).abs() > 0.1 {
-        *ctx.last_scroll_time = std::time::Instant::now();
-        *ctx.last_scroll_offset = target_scroll;
-    }
 
     // 3. Render Virtual List
     if !ctx.is_computer_view
@@ -187,7 +193,7 @@ pub(super) fn render_virtualized_content(
             current_scroll,
             content_width,
             row_height,
-            col_widths,
+            &col_widths,
             viewport_h,
             &mut clicked_item,
             &mut double_clicked_item,
@@ -202,11 +208,10 @@ pub(super) fn render_virtualized_content(
             ops,
             content_min,
             current_scroll,
-            viewport_h,
             total_rows,
             content_width,
             row_height,
-            col_widths,
+            &col_widths,
             is_scrolling,
             &mut clicked_item,
             &mut double_clicked_item,
@@ -248,19 +253,6 @@ pub(super) fn render_virtualized_content(
         );
     }
     // --- MANUAL VIRTUALIZATION END ---
-
-    // Prefetch and visible range tracking
-    if total_rows > 0 && !grouped {
-        handle_prefetch(
-            ctx,
-            ops,
-            current_scroll,
-            viewport_h,
-            row_height,
-            total_rows,
-            is_scrolling,
-        );
-    }
 
     // Fallback global: detect secondary click on empty area if no item was clicked
     let empty_area_secondary_click = secondary_clicked_item.is_none()
@@ -333,11 +325,7 @@ fn grouped_item_top(ctx: &ListViewContext, selected_index: usize, row_height: f3
             top += GROUP_GAP;
             continue;
         }
-        if let Some(position) = section
-            .item_indices
-            .iter()
-            .position(|index| *index == selected_index)
-        {
+        if let Ok(position) = section.item_indices.binary_search(&selected_index) {
             return Some(top + position as f32 * row_height);
         }
         top += section.item_indices.len() as f32 * row_height + GROUP_GAP;
@@ -365,18 +353,19 @@ fn render_grouped_virtualized(
     let mut content_y = 0.0;
     let mut visible_min = usize::MAX;
     let mut visible_max = 0usize;
-    for section_index in 0..ctx.group_projection.sections.len() {
-        let key = ctx.group_projection.sections[section_index].key.clone();
-        let item_count = ctx.group_projection.sections[section_index]
-            .item_indices
-            .len();
-        let collapsed = ctx.collapsed_groups.contains(&key);
+    for section in &ctx.group_projection.sections {
+        if content_y > current_scroll + viewport_h + 3.0 * row_height {
+            break;
+        }
+        let key = &section.key;
+        let item_count = section.item_indices.len();
+        let collapsed = ctx.collapsed_groups.contains(key);
         let header_rect = Rect::from_min_size(
             egui::pos2(content_min.x, content_min.y + content_y - current_scroll),
             egui::vec2(available_w, GROUP_HEADER_HEIGHT),
         );
         if child_ui.is_rect_visible(header_rect)
-            && render_group_header(child_ui, header_rect, &key, item_count, collapsed).clicked()
+            && render_group_header(child_ui, header_rect, key, item_count, collapsed).clicked()
         {
             *toggled_group = Some(key.clone());
         }
@@ -389,7 +378,7 @@ fn render_grouped_virtualized(
                 + 3)
             .max(0) as usize;
             for position in first..last.min(item_count) {
-                let index = ctx.group_projection.sections[section_index].item_indices[position];
+                let index = section.item_indices[position];
                 let Some(item) = ctx.items.get(index) else {
                     continue;
                 };
@@ -400,7 +389,9 @@ fn render_grouped_virtualized(
                     ),
                     egui::vec2(available_w, row_height),
                 );
-                if child_ui.is_rect_visible(item_rect) {
+                let visible =
+                    child_ui.is_visible() && rows::is_visible(item_rect, child_ui.clip_rect());
+                if visible {
                     ctx.autofit_visible_indices.push(index);
                     visible_min = visible_min.min(index);
                     visible_max = visible_max.max(index);
@@ -419,7 +410,7 @@ fn render_grouped_virtualized(
                     secondary_clicked_item,
                     secondary_clicked_empty_area,
                     col_widths,
-                    row_height,
+                    visible,
                 );
             }
             content_y += item_count as f32 * row_height;
@@ -437,7 +428,6 @@ fn render_regular_virtualized(
     ops: &mut dyn ListViewOperations,
     content_min: egui::Pos2,
     current_scroll: f32,
-    viewport_h: f32,
     total_rows: usize,
     available_w: f32,
     row_height: f32,
@@ -448,26 +438,20 @@ fn render_regular_virtualized(
     secondary_clicked_item: &mut Option<usize>,
     secondary_clicked_empty_area: &mut bool,
 ) {
-    let overscan = if is_scrolling { 2 } else { 5 };
-    let vis_min_row = ((current_scroll / row_height).floor() as usize).saturating_sub(overscan);
-    let vis_max_row = (((current_scroll + viewport_h) / row_height).ceil() as usize) + overscan;
-    let vis_max_row = vis_max_row.min(total_rows);
-
-    // PERFORMANCE: During fast scroll, reduce overscan to minimize rendering work
-    const SCROLL_RENDER_OVERSCAN: usize = 1;
-    let effective_min_row = if is_scrolling {
-        vis_min_row.saturating_add(overscan.saturating_sub(SCROLL_RENDER_OVERSCAN))
-    } else {
-        vis_min_row
-    };
-    let effective_max_row = if is_scrolling {
-        (vis_max_row.saturating_sub(overscan.saturating_sub(SCROLL_RENDER_OVERSCAN)))
-            .min(total_rows)
-    } else {
-        vis_max_row
-    };
-
-    for i in effective_min_row..effective_max_row {
+    let clip = child_ui.clip_rect();
+    let (visible_range, render) = rows::ranges(
+        current_scroll + (clip.top() - content_min.y),
+        if clip.is_positive() {
+            clip.height()
+        } else {
+            0.0
+        },
+        row_height,
+        total_rows,
+        is_scrolling,
+    );
+    *ctx.visible_index_range = visible_range;
+    for i in render {
         let item = &ctx.items[i];
         let item_rect = Rect::from_min_size(
             egui::pos2(
@@ -477,7 +461,8 @@ fn render_regular_virtualized(
             egui::vec2(available_w, row_height),
         );
 
-        if child_ui.is_rect_visible(item_rect) {
+        let visible = child_ui.is_visible() && rows::is_visible(item_rect, child_ui.clip_rect());
+        if visible {
             ctx.autofit_visible_indices.push(i);
         }
 
@@ -494,26 +479,7 @@ fn render_regular_virtualized(
             secondary_clicked_item,
             secondary_clicked_empty_area,
             col_widths,
-            row_height,
+            visible,
         );
     }
-}
-
-/// Handles prefetch of thumbnails for items near the viewport
-fn handle_prefetch(
-    ctx: &mut ListViewContext,
-    _ops: &mut dyn ListViewOperations,
-    current_scroll: f32,
-    viewport_h: f32,
-    row_height: f32,
-    total_rows: usize,
-    _is_scrolling: bool,
-) {
-    let first_visible_index = (current_scroll / row_height).floor() as usize;
-    let last_visible_index = ((current_scroll + viewport_h) / row_height).ceil() as usize;
-    let first_visible_index = first_visible_index.min(total_rows.saturating_sub(1));
-    let last_visible_index = last_visible_index.min(total_rows).saturating_sub(1);
-
-    // Export visible range for GPU upload prioritization
-    *ctx.visible_index_range = Some((first_visible_index, last_visible_index));
 }

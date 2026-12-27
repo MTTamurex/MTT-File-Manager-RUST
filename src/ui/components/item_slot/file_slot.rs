@@ -2,6 +2,9 @@ use super::badges::{render_sync_badge, render_tag_badge};
 use super::*;
 use crate::domain::file_entry::IconSize;
 
+#[cfg(test)]
+mod tests;
+
 /// Renders a file slot
 pub(super) fn render_file_slot<O: ItemSlotOperations>(
     ui: &mut egui::Ui,
@@ -17,9 +20,22 @@ pub(super) fn render_file_slot<O: ItemSlotOperations>(
     // PERFORMANCE: Use is_media() method to avoid registry lookups per frame.
     // With thumbnails switched off, media files draw their type icon.
     let is_media_file = item.is_media() && crate::ui::media_previews::thumbnails_enabled(ui.ctx());
+    let thumbnail = if !is_media_file {
+        None
+    } else if ctx.allow_thumbnail_requests {
+        ctx.texture_cache.get(&item.path)
+    } else {
+        // Overscan renders after the visible rows and must not displace them
+        // at the front of the LRU.
+        ctx.texture_cache.peek(&item.path)
+    };
 
     // Thumbnail loading for media files (disabled in Recycle Bin and system folders)
-    if is_media_file && !ctx.is_recycle_bin_view && !ctx.skip_folder_media_reads {
+    if is_media_file
+        && ctx.allow_thumbnail_requests
+        && !ctx.is_recycle_bin_view
+        && !ctx.skip_folder_media_reads
+    {
         // CRITICAL: compute the bucket EXACTLY the way `request_thumbnail_load_internal`
         // does. Previously the slot used `ctx.thumbnail_size as f32 * ppp` (preserving
         // fractional part), while internal used `(ctx.thumbnail_size as u32) as f32 * ppp`
@@ -43,28 +59,6 @@ pub(super) fn render_file_slot<O: ItemSlotOperations>(
         } else {
             display_bucket.max(crate::ui::theme::MIN_GRID_THUMBNAIL_BUCKET)
         };
-        let min_effective_size_for_bucket = match desired_thumbnail_bucket {
-            0..=128 => 1,
-            129..=256 => 129,
-            257..=512 => 257,
-            _ => 513,
-        };
-        let min_request_size_for_bucket =
-            ((min_effective_size_for_bucket as f32) / ppp).ceil() as u32;
-        let request_size_px = if scroll_lod {
-            min_request_size_for_bucket
-        } else {
-            display_request_size_px.max(min_request_size_for_bucket)
-        };
-        let has_texture = ctx.texture_cache.peek(&item.path).is_some();
-        let attempted_bucket = ctx.attempted_thumbnail_bucket.peek(&item.path).copied();
-        let needs_bucket_refresh = match attempted_bucket {
-            Some(b) => b < desired_thumbnail_bucket,
-            None => false,
-        };
-        let is_loading = ctx.loading_set.contains(&item.path);
-        let is_failed = ctx.failed_thumbnails.contains(&item.path);
-        let is_pending_upload = ctx.pending_upload_set.contains(&item.path);
 
         // Queue all visible cache hits quickly; worker decode and GPU upload remain
         // separately throttled, so this does not increase per-frame upload cost.
@@ -82,18 +76,33 @@ pub(super) fn render_file_slot<O: ItemSlotOperations>(
         };
 
         // Allow a request whenever the texture is missing or the cached bucket
-        // is too small. Per-path cooldown in `should_throttle_thumbnail_request`
-        // (2s) prevents the upload->evict->re-request feedback loop after the
-        // texture cache is at capacity.
-        if (!has_texture || needs_bucket_refresh)
-            && ctx.allow_thumbnail_requests
-            && !is_loading
-            && !is_failed
-            && !is_pending_upload
+        // is too small. The per-path cooldown prevents an upload/evict loop.
+        let needs_load = crate::ui::cache::thumbnail_needs_load(
+            thumbnail,
+            ctx.attempted_thumbnail_bucket,
+            &item.path,
+            desired_thumbnail_bucket,
+        );
+        if needs_load
             && ctx.loading_set.len() < crate::ui::cache::MAX_THUMBNAIL_LOADING_SET_ITEMS
             && *ctx.thumbnail_requests_this_frame < max_thumbnail_requests
+            && !ctx.loading_set.contains(&item.path)
+            && !ctx.failed_thumbnails.contains(&item.path)
+            && !ctx.pending_upload_set.contains(&item.path)
         {
-            // MAX_CONCURRENT_LOADS (increased for performance - stale entries are cleaned by grid_view)
+            let min_effective_size_for_bucket = match desired_thumbnail_bucket {
+                0..=128 => 1,
+                129..=256 => 129,
+                257..=512 => 257,
+                _ => 513,
+            };
+            let min_request_size_for_bucket =
+                ((min_effective_size_for_bucket as f32) / ppp).ceil() as u32;
+            let request_size_px = if scroll_lod {
+                min_request_size_for_bucket
+            } else {
+                display_request_size_px.max(min_request_size_for_bucket)
+            };
             *ctx.thumbnail_requests_this_frame += 1;
             ctx.loading_set.insert(item.path.clone());
             ops.request_thumbnail_load(
@@ -103,26 +112,6 @@ pub(super) fn render_file_slot<O: ItemSlotOperations>(
                 ctx.item.modified,
             );
         }
-    }
-
-    // Load icon (always, serves as fallback)
-    // In Recycle Bin, uses get_or_load_icon which now supports virtual paths with extension
-    // PERFORMANCE: allow_blocking=false prevents UI stutter on slow icons (exe/lnk)
-    // Grid keeps Jumbo quality and does not flash a lower-resolution icon first.
-    let file_icon =
-        ctx.icon_loader
-            .get_or_load_icon_sized(ui.ctx(), &item.path, IconSize::Jumbo, false, false);
-
-    // If icon is not cached AND not loading AND not failed:
-    // Triggers async loading (only for slow cases where allow_blocking=false returned None)
-    // NOTE: Do NOT insert into loading_icons here - request_icon_load handles it.
-    // Inserting here would cause the deferred request_icon_load to skip (already in set).
-    // NOTE: Also works for Recycle Bin - physical_path ($R files) contain embedded icons.
-    if file_icon.is_none()
-        && !ctx.loading_icons.contains(&item.path, IconSize::Jumbo)
-        && !ctx.failed_icons.contains(&item.path, IconSize::Jumbo)
-    {
-        ops.request_icon_load(item.path.clone());
     }
 
     // GEOMETRY - reduce size to fit area with margin
@@ -138,62 +127,67 @@ pub(super) fn render_file_slot<O: ItemSlotOperations>(
     let start_pos = rect.min + egui::vec2(x_offset.max(0.0), vertical_margin);
     let thumb_rect = egui::Rect::from_min_size(start_pos, egui::vec2(thumb_size, thumb_size));
 
-    // Draw thumbnail or icon
-    let mut drew_something = false;
-    if is_media_file {
-        if let Some(texture) = ctx.texture_cache.get(&item.path) {
-            // Thumbnail loaded - maintain aspect ratio
-            let tex_size = texture.size_vec2();
-            let aspect = tex_size.x / tex_size.y;
-            let (draw_w, draw_h) = if aspect > 1.0 {
-                (thumb_size, thumb_size / aspect)
-            } else {
-                (thumb_size * aspect, thumb_size)
-            };
-            let offset_x = (thumb_size - draw_w) / 2.0;
-            let offset_y = (thumb_size - draw_h) / 2.0;
-            let draw_rect = egui::Rect::from_min_size(
-                thumb_rect.min + egui::vec2(offset_x, offset_y),
-                egui::vec2(draw_w, draw_h),
-            );
-            let draw_rect = scaled_visual_rect(draw_rect, ctx.hover_scale);
-            ui.painter().image(
-                texture.id(),
-                draw_rect,
-                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                icon_tint,
-            );
-            drew_something = true;
+    // Keep the usual icon warm-up at rest. During motion only the fallback
+    // and the hover card need the regular file icon.
+    let need_icon = !ctx.is_scrolling
+        || ctx.icon_for_tooltip
+        || (thumbnail.is_none() && ui.is_rect_visible(thumb_rect));
+    ctx.drawn.icon = if need_icon {
+        let icon = ctx.icon_loader.get_or_load_icon_sized(
+            ui.ctx(),
+            &item.path,
+            IconSize::Jumbo,
+            false,
+            false,
+        );
+        // The deferred request owns insertion into loading_icons.
+        if icon.is_none()
+            && !ctx.loading_icons.contains(&item.path, IconSize::Jumbo)
+            && !ctx.failed_icons.contains(&item.path, IconSize::Jumbo)
+        {
+            ops.request_icon_load(item.path.clone());
         }
-    }
-    ctx.drawn = SlotVisual {
-        icon: file_icon.clone(),
-        shows_thumbnail: drew_something,
+        icon
+    } else {
+        None
     };
-
-    if !drew_something {
-        // Render Windows Shell icon directly — it IS the final content for this file type.
-        // No grey rect: if the icon hasn't loaded yet the space is left empty (no placeholder).
-        if let Some(icon_texture) = file_icon {
-            let icon_size = thumb_size * 0.5;
-            let icon_rect = crate::ui::views::common::snap_rect_to_physical_pixels(
-                ui.ctx(),
-                scaled_visual_rect(
-                    egui::Rect::from_center_size(
-                        thumb_rect.center(),
-                        egui::vec2(icon_size, icon_size),
-                    ),
-                    ctx.hover_scale,
-                ),
-            );
-            ui.painter().image(
-                icon_texture.id(),
-                icon_rect,
-                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                icon_tint,
-            );
-        }
-        // If icon not yet loaded: space stays empty — no placeholder
+    ctx.drawn.shows_thumbnail = thumbnail.is_some();
+    if let Some(texture) = thumbnail {
+        let tex_size = texture.size_vec2();
+        let aspect = tex_size.x / tex_size.y;
+        let (draw_w, draw_h) = if aspect > 1.0 {
+            (thumb_size, thumb_size / aspect)
+        } else {
+            (thumb_size * aspect, thumb_size)
+        };
+        let offset_x = (thumb_size - draw_w) / 2.0;
+        let offset_y = (thumb_size - draw_h) / 2.0;
+        let draw_rect = egui::Rect::from_min_size(
+            thumb_rect.min + egui::vec2(offset_x, offset_y),
+            egui::vec2(draw_w, draw_h),
+        );
+        let draw_rect = scaled_visual_rect(draw_rect, ctx.hover_scale);
+        ui.painter().image(
+            texture.id(),
+            draw_rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            icon_tint,
+        );
+    } else if let Some(icon_texture) = &ctx.drawn.icon {
+        let icon_size = thumb_size * 0.5;
+        let icon_rect = crate::ui::views::common::snap_rect_to_physical_pixels(
+            ui.ctx(),
+            scaled_visual_rect(
+                egui::Rect::from_center_size(thumb_rect.center(), egui::vec2(icon_size, icon_size)),
+                ctx.hover_scale,
+            ),
+        );
+        ui.painter().image(
+            icon_texture.id(),
+            icon_rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            icon_tint,
+        );
     }
 
     // Render sync status badge (OneDrive)
@@ -262,6 +256,9 @@ pub(super) fn render_file_slot<O: ItemSlotOperations>(
                     ops.rename_item(ctx.idx);
                 }
             }
+        } else if !ui.is_rect_visible(text_rect) {
+            // Preserve the label's layout and auto ID without shaping clipped text.
+            ui.advance_cursor_after_rect(text_rect);
         } else {
             // Let the enclosing card handle selection and click-to-rename.
             ui.put(

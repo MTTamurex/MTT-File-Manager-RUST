@@ -121,6 +121,7 @@ impl ImageViewerApp {
         };
         timing.lap("delete_item_caches_and_index");
         let mut index_invalidations = Vec::new();
+        let mut thumbnail_paths = Vec::new();
         for path in &deleted_paths {
             let path_norm = Self::normalize_for_match(path);
             if known_directories.contains(&path_norm)
@@ -132,10 +133,17 @@ impl ImageViewerApp {
                 index_invalidations.push((path.clone(), true));
                 self.miller_columns.invalidate(path);
             }
-            self.cache_manager.texture_cache.pop(path);
-            self.cache_manager.loading_set.remove(path);
-            self.cache_manager.pop_rgba_data(path);
-            self.cache_manager.failed_thumbnails.pop(path);
+            // Large delete batches include many paths never requested by the UI.
+            // Retire only tracked thumbnails and scan pending uploads once.
+            if self.cache_manager.has_thumbnail_state(path) {
+                thumbnail_paths.push(path);
+            }
+            // The parent refresh cannot retire a deleted folder's own preview.
+            if self.cache_manager.has_folder_preview_state(path)
+                || self.scanned_folders.contains(path)
+            {
+                self.invalidate_listed_folder_preview(path);
+            }
             self.multi_selection.remove(path);
             if self.file_operation_state.pending_deletions.len() < 10_000 {
                 self.file_operation_state
@@ -143,6 +151,7 @@ impl ImageViewerApp {
                     .insert(path.clone(), ());
             }
         }
+        self.invalidate_thumbnail_paths(thumbnail_paths);
         if let Some(index) = &self.directory_index {
             if !index.invalidate_later(index_invalidations) {
                 log::warn!("[DELETE] Could not queue removed-directory cleanup");
@@ -155,6 +164,8 @@ impl ImageViewerApp {
         {
             self.selected_item = None;
             self.selected_file = None;
+            self.selected_thumbnail = None;
+            self.selected_metadata = None;
         }
         timing.lap("delete_active_listing_rebuild");
         if affects_current_listing {

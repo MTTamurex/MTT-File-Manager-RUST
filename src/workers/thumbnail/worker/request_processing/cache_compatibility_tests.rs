@@ -25,7 +25,7 @@ fn folder_preview_reuses_file_thumbnail_from_whole_second_listing() {
         1,
         IOPriority::Interactive,
         42,
-        &tx,
+        &mut ThumbnailReply::new(&tx, None),
         &ctx,
         &cache,
         &Semaphore::new(1),
@@ -34,7 +34,7 @@ fn folder_preview_reuses_file_thumbnail_from_whole_second_listing() {
         &writes,
         &|| false,
     );
-    assert!(!rx.try_recv().unwrap().image_data.is_empty());
+    assert!(!rx.try_recv().unwrap().data.image_data.is_empty());
     drop(writes);
     super::super::thumbnail_cache_writer_loop(cache.clone(), pending, ctx);
     assert!(cache
@@ -65,7 +65,7 @@ fn folder_preview_only_a_missing_file_invalidates_the_cover_hint() {
             1,
             IOPriority::Interactive,
             0,
-            &tx,
+            &mut ThumbnailReply::new(&tx, None),
             &egui::Context::default(),
             &cache,
             &Semaphore::new(1),
@@ -74,7 +74,7 @@ fn folder_preview_only_a_missing_file_invalidates_the_cover_hint() {
             &writes,
             &|| false,
         );
-        let result = rx.try_recv().unwrap();
+        let result = rx.try_recv().unwrap().data;
         assert!(result.image_data.is_empty() && is_permanent_failure(source));
         assert_eq!(result.not_found, source == &missing);
         clear_failure_cache(source);
@@ -103,17 +103,28 @@ fn folder_preview_manual_retry_keeps_the_epoch_until_the_cover_is_committed() {
     let (tx, rx) = crossbeam_channel::unbounded();
     let (writes, pending) = crossbeam_channel::unbounded();
     let queue = PriorityThumbnailQueue::new();
-    queue.push_with_epoch(cover.clone(), 1, 512, IOPriority::Interactive, 0, 7);
-    let run = || {
-        let (path, generation, size, epoch, priority, modified, ..) = queue.pop().unwrap();
+    let load_id = crate::workers::thumbnail::ThumbnailLoadId::new(1).unwrap();
+    queue.push_for_view(
+        cover.clone(),
+        1,
+        512,
+        IOPriority::Interactive,
+        None,
+        0,
+        7,
+        load_id,
+    );
+    let run = |expected_id| {
+        let job = queue.claim().unwrap();
+        assert_eq!(job.load_id, expected_id);
         process_thumbnail_request(
-            &path,
-            generation,
-            size,
-            epoch,
-            priority,
-            modified,
-            &tx,
+            &job.path,
+            job.generation,
+            job.size,
+            job.request_epoch,
+            job.priority,
+            job.modified,
+            &mut ThumbnailReply::new(&tx, job.load_id),
             &ctx,
             &cache,
             &Semaphore::new(1),
@@ -122,10 +133,13 @@ fn folder_preview_manual_retry_keeps_the_epoch_until_the_cover_is_committed() {
             &writes,
             &|| false,
         );
-        rx.try_recv().unwrap()
+        let result = rx.try_recv().unwrap();
+        assert_eq!(result.load_id, expected_id);
+        assert!(rx.is_empty());
+        result.data
     };
     mark_recent_write_activity(&cover);
-    let blocked = run();
+    let blocked = run(Some(load_id));
     clear_write_activity_for_path(&cover);
     assert!(blocked.image_data.is_empty() && !blocked.not_found);
     assert!(pending.is_empty());
@@ -136,9 +150,10 @@ fn folder_preview_manual_retry_keeps_the_epoch_until_the_cover_is_committed() {
     assert!(retry.take_if_current(&cover));
     clear_transient_failure(&cover);
     retry.requeue(&queue, cover.clone());
-    let delivered = run();
+    let delivered = run(None);
     assert!(!delivered.image_data.is_empty());
     assert_eq!(delivered.request_epoch, 7);
+    assert_eq!(delivered.requested_bucket, 512);
     drop(writes);
     super::super::thumbnail_cache_writer_loop(cache.clone(), pending, ctx);
     assert!(cache
@@ -167,7 +182,7 @@ fn folder_preview_navigation_after_file_delivery_does_not_lose_the_cover_write()
         1,
         IOPriority::Interactive,
         0,
-        &tx,
+        &mut ThumbnailReply::new(&tx, None),
         &ctx,
         &cache,
         &Semaphore::new(1),
@@ -177,7 +192,7 @@ fn folder_preview_navigation_after_file_delivery_does_not_lose_the_cover_write()
         // Simulate a change of panel generation exactly when the UI gets the pixels.
         &|| !rx.is_empty(),
     );
-    assert!(!rx.try_recv().unwrap().image_data.is_empty());
+    assert!(!rx.try_recv().unwrap().data.image_data.is_empty());
     drop(writes);
     super::super::thumbnail_cache_writer_loop(cache.clone(), pending, ctx);
     assert!(cache.get_latest(&source).is_some());
@@ -249,7 +264,7 @@ fn check_cover_with_full_queue(state: CoverState) {
         1,
         IOPriority::Interactive,
         0,
-        &tx,
+        &mut ThumbnailReply::new(&tx, None),
         &egui::Context::default(),
         &cache,
         &Semaphore::new(1),
@@ -258,7 +273,7 @@ fn check_cover_with_full_queue(state: CoverState) {
         &writes,
         &|| false,
     );
-    assert!(!rx.try_recv().unwrap().image_data.is_empty());
+    assert!(!rx.try_recv().unwrap().data.image_data.is_empty());
     assert!(cache
         .get_folder_cover_thumbnail(&source, modified)
         .is_some());
@@ -310,7 +325,7 @@ fn existing_video_cache_hit_skips_source_io_and_both_extractors() {
         1,
         IOPriority::Interactive,
         42,
-        &tx,
+        &mut ThumbnailReply::new(&tx, None),
         &egui::Context::default(),
         &cache,
         &Semaphore::new(1),
@@ -319,9 +334,10 @@ fn existing_video_cache_hit_skips_source_io_and_both_extractors() {
         &cache_write_tx,
         &|| panic!("Cache hit must never enter extraction"),
     );
-    let result = rx.try_recv().unwrap();
+    let result = rx.try_recv().unwrap().data;
     assert!(!result.not_found);
     assert_eq!((result.width, result.height), (2, 2));
+    assert_eq!(result.requested_bucket, 256);
     assert!(!result.image_data.is_empty());
     assert!(
         cache_write_rx.is_empty(),

@@ -35,6 +35,10 @@ impl Deref for RestrictedDirs {
 }
 
 impl RestrictedDirs {
+    pub(super) fn same_snapshot(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub(crate) fn new(ids: HashSet<u64>) -> Self {
         Self(Arc::new(Snapshot {
             ids,

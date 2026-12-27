@@ -4,6 +4,7 @@ use crate::app::ImageViewerApp;
 use crate::domain::file_entry::{FileEntry, SyncStatus};
 use crate::domain::special_paths::{COMPUTER_VIEW_ID, RECYCLE_BIN_VIEW_ID};
 use crate::infrastructure::windows as windows_infra;
+use crate::ui::cache::FxHashSet;
 use crate::ui::components::tag_chips;
 use eframe::egui;
 use rust_i18n::t;
@@ -385,29 +386,8 @@ pub(super) fn render_preview_panel_layout(
                                         // a manual refresh must not race the worker and re-use the old SQLite blob.
                                         app.disk_cache.remove_cache_for_path(&path);
                                         log::debug!("[REFRESH THUMBNAIL] Disk cache cleared");
-                                        // The previous result can already be in the channel
-                                        // even when the queue and loading set look empty.
-                                        app.bump_thumbnail_request_epoch(&path);
-                                        app.thumbnail_queue
-                                            .remove_paths(std::slice::from_ref(&path));
-                                        crate::workers::thumbnail::remove_from_unsafe_registry(
-                                            &path,
-                                        );
-                                        app.cache_manager.texture_cache.pop(&path);
+                                        app.invalidate_thumbnail_paths([&path]);
                                         app.selected_thumbnail = None;
-                                        app.cache_manager.failed_thumbnails.pop(&path);
-                                        app.cache_manager.forget_attempted_thumbnail_bucket(&path);
-                                        app.cache_manager.forget_thumbnail_request_cooldown(&path);
-                                        log::debug!("[REFRESH THUMBNAIL] Texture cache cleared");
-                                        app.cache_manager.finish_pending_upload(&path);
-                                        app.pending_thumbnails.retain(|thumb| thumb.path != path);
-                                        // CRITICAL: Also clear RAM cache (rgba_data_cache) or
-                                        // request_thumbnail_load will return early without re-extracting
-                                        app.cache_manager.pop_rgba_data(&path);
-                                        log::debug!("[REFRESH THUMBNAIL] RGBA cache cleared");
-                                        // Clear failure cache so it will be retried
-                                        crate::workers::thumbnail::clear_failure_cache(&path);
-                                        log::debug!("[REFRESH THUMBNAIL] Failure cache cleared");
                                         app.cache_manager.loading_set.insert(path.clone());
                                         app.request_thumbnail_load_with_modified(
                                             path.clone(),
@@ -738,6 +718,7 @@ fn render_physical_panel_content(
     panel: ActivePanel,
     content_rect: egui::Rect,
     clip_rect: egui::Rect,
+    protected_paths: Option<FxHashSet<PathBuf>>,
 ) -> Option<super::folder_error::Back> {
     let panel_id = physical_panel_ui_id(ui.id(), panel);
     crate::ui::new_tab_request::set_render_panel(
@@ -751,7 +732,7 @@ fn render_physical_panel_content(
         egui::UiBuilder::new().id(panel_id).max_rect(content_rect),
         |ui| {
             ui.set_clip_rect(content_rect.intersect(clip_rect));
-            render_single_panel_content(app, ui)
+            render_single_panel_content(app, ui, protected_paths)
         },
     );
     crate::ui::new_tab_request::set_render_panel(ui.ctx(), panel, false);
@@ -786,7 +767,7 @@ pub(super) fn render_central_panel_layout(app: &mut ImageViewerApp, root_ui: &mu
             } else {
                 let panel = app.dual_panel_active;
                 let content_rect = ui.available_rect_before_wrap().intersect(ui.clip_rect());
-                if render_physical_panel_content(app, ui, panel, content_rect, ui.clip_rect())
+                if render_physical_panel_content(app, ui, panel, content_rect, ui.clip_rect(), None)
                     .is_some()
                 {
                     app.go_back();
@@ -1141,10 +1122,27 @@ fn render_dual_panel(app: &mut ImageViewerApp, ui: &mut egui::Ui) {
     // Keep each physical panel's egui identity stable when switching between
     // dual and single layouts so its visual scroll state survives the transition.
     let central_clip = ui.clip_rect().intersect(total_rect);
+    // Calculate once while both listings are available. A smaller limit during
+    // the swap could hide the slot reserved for a visible hit in the other pane.
+    app.dual_panel_upload_limits = Some((
+        app.current_pending_thumbnail_upload_limit(),
+        app.current_pending_thumbnail_upload_byte_limit(),
+    ));
     let mut back_from =
-        render_physical_panel_content(app, ui, active, active_content_rect, central_clip)
+        render_physical_panel_content(app, ui, active, active_content_rect, central_clip, None)
             .map(|_| active);
 
+    // During the swap the grid cannot see the active listing. Capture its
+    // newly visible paths before allowing the other pane to cancel stale work.
+    let protected_paths = if app
+        .dual_panel_inactive_state
+        .as_ref()
+        .is_some_and(|pane| pane.view_mode == crate::domain::file_entry::ViewMode::Grid)
+    {
+        app.shared_grid_loading_paths()
+    } else {
+        None
+    };
     // ── Render INACTIVE panel content with unique ID scope ──
     app.with_inactive_panel(|app_with_inactive| {
         // The unfocused pane is still visible; only route its thumbnail requests
@@ -1158,6 +1156,7 @@ fn render_dual_panel(app: &mut ImageViewerApp, ui: &mut egui::Ui) {
             active.other(),
             inactive_content_rect,
             central_clip,
+            protected_paths,
         )
         .is_some()
         {
@@ -1166,6 +1165,7 @@ fn render_dual_panel(app: &mut ImageViewerApp, ui: &mut egui::Ui) {
         app_with_inactive.drag_drop_cross_panel_context = false;
         app_with_inactive.suppress_file_panel_keyboard = false;
     });
+    app.dual_panel_upload_limits = None;
 
     // Draw the focus border after panel contents so thumbnails cannot paint over it.
     ui.painter().rect_stroke(
@@ -1232,6 +1232,7 @@ fn render_dual_panel(app: &mut ImageViewerApp, ui: &mut egui::Ui) {
 fn render_single_panel_content(
     app: &mut ImageViewerApp,
     ui: &mut egui::Ui,
+    protected_paths: Option<FxHashSet<PathBuf>>,
 ) -> Option<super::folder_error::Back> {
     use crate::domain::file_entry::ViewMode;
 
@@ -1332,6 +1333,9 @@ fn render_single_panel_content(
         app.cache_manager.prune_stale_folder_preview_loading();
         let t_view_render = std::time::Instant::now();
         match app.view_mode {
+            ViewMode::Grid if app.in_inactive_panel_context => {
+                app.render_grid_with_protected_paths(ui, protected_paths)
+            }
             ViewMode::Grid => app.render_grid_view(ui),
             ViewMode::List => app.render_list_view(ui),
             ViewMode::ColumnList => app.render_column_list_view(ui),

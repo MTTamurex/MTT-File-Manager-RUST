@@ -62,8 +62,11 @@ impl ImageViewerApp {
         if !has_required_texture {
             if request_in_flight {
                 // Keep selected media ahead of list/grid prefetch requests.
-                if self.cache_manager.is_loading(&path)
-                    && !self.cache_manager.is_pending_upload(&path)
+                if let Some(load_id) = self
+                    .cache_manager
+                    .loading_set
+                    .id(&path)
+                    .filter(|_| !self.cache_manager.is_pending_upload(&path))
                 {
                     let effective_gen = self.generation;
                     let request_epoch = self
@@ -71,16 +74,19 @@ impl ImageViewerApp {
                         .get(&path)
                         .copied()
                         .unwrap_or(0);
-                    if self.thumbnail_queue.promote_pending_to_interactive(
+                    if self.thumbnail_queue.promote_request(
                         &path,
                         effective_gen,
                         effective_req_size,
                         0,
                         modified,
                         request_epoch,
-                    ) {
+                        Some(load_id),
+                    ) && attempted_bucket
+                        .is_none_or(|previous| previous < required_preview_bucket)
+                    {
                         self.cache_manager
-                            .note_attempted_thumbnail_bucket(&path, required_preview_bucket);
+                            .commit_thumbnail_request(&path, required_preview_bucket);
                     }
                 }
             } else if best_effort_available {
@@ -122,7 +128,10 @@ impl ImageViewerApp {
         {
             return true;
         }
-        if self.thumbnail_bucket_throttled(&file.path, bucket) {
+        if self
+            .cache_manager
+            .thumbnail_bucket_throttled(&file.path, bucket)
+        {
             self.ui_ctx
                 .request_repaint_after(crate::ui::cache::THUMBNAIL_REQUEST_COOLDOWN);
             return true;
@@ -150,7 +159,6 @@ impl ImageViewerApp {
             }
         };
         self.queue_cached_thumbnail_upload(data, bucket);
-        self.ui_ctx.request_repaint();
         true
     }
 }

@@ -179,8 +179,14 @@ fn working_set_trim_was_effective(
         >= WORKING_SET_TRIM_EFFECTIVE_REDUCTION_BYTES
 }
 
-fn thumbnail_scroll_is_settling_at(last_scroll_time: Instant, now: Instant) -> bool {
-    now.saturating_duration_since(last_scroll_time) < THUMBNAIL_SCROLL_SETTLING_DURATION
+fn thumbnail_scroll_is_settling_at(
+    active: Instant,
+    inactive: Option<Instant>,
+    now: Instant,
+) -> bool {
+    // Hover scrolling can move either panel while uploads and caches are shared.
+    let latest = inactive.map_or(active, |other| active.max(other));
+    now.saturating_duration_since(latest) < THUMBNAIL_SCROLL_SETTLING_DURATION
 }
 
 /// Inter-frame intervals at or above this are reported as frame hitches.
@@ -323,6 +329,24 @@ fn panel_thumbnail_caches_active(
         && item_count > 0
 }
 
+fn other_panel_uses_thumbnails(
+    enabled: bool,
+    swapped: bool,
+    panel: Option<&crate::app::dual_panel::PanelSnapshot>,
+) -> bool {
+    // with_inactive_panel temporarily holds the active snapshot on the stack.
+    // Refreshing This PC or the Recycle Bin there must preserve shared work.
+    enabled
+        && panel.map_or(swapped, |snapshot| {
+            panel_thumbnail_caches_active(
+                snapshot.view_mode,
+                snapshot.is_computer_view,
+                snapshot.is_recycle_bin_view,
+                visible_items_for_snapshot(snapshot).len(),
+            )
+        })
+}
+
 fn detail_panel_thumbnail_active(
     show_preview_panel: bool,
     selection_count: usize,
@@ -347,10 +371,16 @@ fn visible_count_from_range(
 pub(crate) fn visible_items_for_snapshot(
     snapshot: &crate::app::dual_panel::PanelSnapshot,
 ) -> &[FileEntry] {
+    visible_listing_for_snapshot(snapshot)
+}
+
+pub(super) fn visible_listing_for_snapshot(
+    snapshot: &crate::app::dual_panel::PanelSnapshot,
+) -> &Arc<Vec<FileEntry>> {
     if snapshot.items_snapshot_compact && snapshot.items.is_empty() {
-        snapshot.all_items.as_ref().as_slice()
+        &snapshot.all_items
     } else {
-        snapshot.items.as_ref().as_slice()
+        &snapshot.items
     }
 }
 
@@ -361,24 +391,6 @@ fn insert_item_reference_paths(set: &mut FxHashSet<std::path::PathBuf>, item: &F
     if let Some(cover) = item.folder_cover.as_ref() {
         set.insert(cover.clone());
     }
-}
-
-/// Builds the set of every path the inactive panel snapshot can reference:
-/// its selection (path + cover) and its visible items (path + cover).
-///
-/// Built as an O(n) one-shot so a burst of `m` stale results costs O(n+m)
-/// instead of O(n*m) linear rescans.
-fn collect_inactive_snapshot_paths(
-    snapshot: &crate::app::dual_panel::PanelSnapshot,
-) -> FxHashSet<std::path::PathBuf> {
-    let mut set = FxHashSet::default();
-    if let Some(selected) = snapshot.selected_file.as_ref() {
-        insert_item_reference_paths(&mut set, selected);
-    }
-    for item in visible_items_for_snapshot(snapshot) {
-        insert_item_reference_paths(&mut set, item);
-    }
-    set
 }
 
 fn insert_visible_paths_from_range(
@@ -476,32 +488,11 @@ impl ImageViewerApp {
     }
 
     pub(crate) fn should_preserve_inactive_dual_panel_thumbnail_pipeline(&self) -> bool {
-        self.dual_panel_enabled
-            && self
-                .dual_panel_inactive_state
-                .as_ref()
-                .is_some_and(|snapshot| {
-                    panel_thumbnail_caches_active(
-                        snapshot.view_mode,
-                        snapshot.is_computer_view,
-                        snapshot.is_recycle_bin_view,
-                        visible_items_for_snapshot(snapshot).len(),
-                    )
-                })
-    }
-
-    /// Builds a reusable snapshot of all paths owned by the inactive panel.
-    ///
-    /// Returns `None` when there is no inactive panel (dual panel disabled or no
-    /// snapshot), in which case no stale result can belong to it. Callers build
-    /// this lazily on the first result whose generation diverges and reuse it
-    /// for the rest of the drain, turning O(n*m) rescans into O(n+m).
-    pub(crate) fn collect_inactive_panel_paths(&self) -> Option<FxHashSet<std::path::PathBuf>> {
-        if !self.dual_panel_enabled {
-            return None;
-        }
-        let snapshot = self.dual_panel_inactive_state.as_ref()?;
-        Some(collect_inactive_snapshot_paths(snapshot))
+        other_panel_uses_thumbnails(
+            self.dual_panel_enabled,
+            self.in_inactive_panel_context,
+            self.dual_panel_inactive_state.as_ref(),
+        )
     }
 
     /// Returns `true` while the post-restore burst window is active.
@@ -845,24 +836,37 @@ impl ImageViewerApp {
             .sum()
     }
 
-    pub(crate) fn trim_pending_thumbnail_uploads_to_limit(
+    fn trim_pending_thumbnail_uploads_to_limit(
         &mut self,
         pending_bytes: usize,
         visible_paths: Option<&FxHashSet<std::path::PathBuf>>,
     ) -> usize {
-        let max_pending = self.current_pending_thumbnail_upload_limit();
-        let max_pending_bytes = self.current_pending_thumbnail_upload_byte_limit();
-        let selected_path = self.selected_file.as_ref().map(|file| file.path.clone());
+        self.trim_pending_thumbnail_uploads(
+            pending_bytes,
+            visible_paths,
+            self.current_pending_thumbnail_upload_limit(),
+            self.current_pending_thumbnail_upload_byte_limit(),
+        )
+    }
+
+    pub(crate) fn trim_pending_thumbnail_uploads(
+        &mut self,
+        pending_bytes: usize,
+        visible_paths: Option<&FxHashSet<std::path::PathBuf>>,
+        max_pending: usize,
+        max_pending_bytes: usize,
+    ) -> usize {
         let (removed, final_pending_bytes) = trim_pending_thumbnail_queue(
             &mut self.pending_thumbnails,
             pending_bytes,
             max_pending,
             max_pending_bytes,
             visible_paths,
-            selected_path.as_ref(),
+            self.selected_file.as_ref().map(|file| &file.path),
         );
         for thumbnail in removed {
-            self.cache_manager.finish_pending_upload(&thumbnail.path);
+            self.cache_manager
+                .discard_pending_upload(&thumbnail.path, thumbnail.width.max(thumbnail.height));
         }
         final_pending_bytes
     }
@@ -1199,7 +1203,12 @@ impl ImageViewerApp {
     }
 
     pub(crate) fn thumbnail_scroll_is_settling(&self) -> bool {
-        thumbnail_scroll_is_settling_at(self.last_scroll_time, Instant::now())
+        let inactive = self
+            .dual_panel_inactive_state
+            .as_ref()
+            .filter(|_| self.dual_panel_enabled)
+            .map(|panel| panel.last_scroll_time);
+        thumbnail_scroll_is_settling_at(self.last_scroll_time, inactive, Instant::now())
     }
 
     fn working_set_trim_blocker_reason(&self) -> Option<&'static str> {
@@ -1600,10 +1609,14 @@ impl ImageViewerApp {
     }
 
     fn discard_background_thumbnail_results(&mut self) {
-        while let Ok(thumbnail_data) = self.image_receiver.try_recv() {
-            self.cache_manager.finish_loading(&thumbnail_data.path);
-            self.cache_manager
-                .finish_pending_upload(&thumbnail_data.path);
+        while let Ok(result) = self.image_receiver.try_recv() {
+            if self
+                .cache_manager
+                .loading_set
+                .accepts_result(&result, &self.thumbnail_request_epochs)
+            {
+                self.cache_manager.cancel_thumbnail_load(&result.data.path);
+            }
         }
         while let Ok(preview_data) = self.folder_preview_receiver.try_recv() {
             if preview_data.validity.is_current() && !preview_data.is_background_validation() {
@@ -1611,19 +1624,22 @@ impl ImageViewerApp {
                     .finish_folder_preview_loading(&preview_data.path);
             }
         }
-        self.pending_thumbnails.clear();
+        for thumbnail in self.pending_thumbnails.drain(..) {
+            self.cache_manager
+                .discard_pending_upload(&thumbnail.path, thumbnail.width.max(thumbnail.height));
+        }
         self.cache_manager.pending_upload_set.clear();
     }
 
     fn release_thumbnail_memory_for_background(&mut self) {
-        let loading_paths: Vec<_> = self.cache_manager.loading_set.iter().cloned().collect();
-        for path in self.thumbnail_queue.cancel_normal_paths(&loading_paths) {
-            self.cache_manager.finish_loading(&path);
+        for path in self
+            .thumbnail_queue
+            .cancel_offscreen_paths(self.cache_manager.loading_set.dispatched())
+        {
+            self.cache_manager.cancel_thumbnail_load(&path);
         }
         self.discard_background_thumbnail_results();
-        self.pending_thumbnails.clear();
         self.pending_thumbnails.shrink_to_fit();
-        self.cache_manager.pending_upload_set.clear();
 
         let (textures, rgba, folder_previews, rgba_bytes) = self
             .cache_manager
@@ -1662,10 +1678,7 @@ impl ImageViewerApp {
         let queued_removed = self.thumbnail_queue.clear_pending();
 
         let mut receiver_drained = 0usize;
-        while let Ok(thumbnail_data) = self.image_receiver.try_recv() {
-            self.cache_manager.finish_loading(&thumbnail_data.path);
-            self.cache_manager
-                .finish_pending_upload(&thumbnail_data.path);
+        while self.image_receiver.try_recv().is_ok() {
             receiver_drained += 1;
         }
 
@@ -1779,25 +1792,24 @@ impl ImageViewerApp {
             return;
         };
 
+        let generation = self
+            .dual_panel_inactive_state
+            .as_ref()
+            .map_or(self.generation, |panel| panel.generation);
         let queued_removed = self
             .thumbnail_queue
-            .clear_pending_except_paths(&visible_paths);
+            .retain_panel_requests(&visible_paths, generation);
 
         let pending_before = self.pending_thumbnails.len();
-        self.pending_thumbnails
-            .retain(|thumbnail| visible_paths.contains(&thumbnail.path));
-        let pending_removed = pending_before.saturating_sub(self.pending_thumbnails.len());
-
         let loading_before = self.cache_manager.loading_set.len();
-        self.cache_manager
-            .loading_set
-            .retain(|path| visible_paths.contains(path));
-        let loading_removed = loading_before.saturating_sub(self.cache_manager.loading_set.len());
-
         let pending_upload_before = self.cache_manager.pending_upload_set.len();
-        self.cache_manager
-            .pending_upload_set
-            .retain(|path| visible_paths.contains(path));
+        self.cache_manager.retain_thumbnail_requests(
+            &mut self.pending_thumbnails,
+            &visible_paths,
+            generation,
+        );
+        let pending_removed = pending_before.saturating_sub(self.pending_thumbnails.len());
+        let loading_removed = loading_before.saturating_sub(self.cache_manager.loading_set.len());
         let pending_upload_removed =
             pending_upload_before.saturating_sub(self.cache_manager.pending_upload_set.len());
 
@@ -1874,10 +1886,7 @@ impl ImageViewerApp {
         }
 
         if let Some(selected) = snapshot.selected_file.as_ref() {
-            visible_paths.insert(selected.path.clone());
-            if let Some(cover) = selected.folder_cover.as_ref() {
-                visible_paths.insert(cover.clone());
-            }
+            insert_item_reference_paths(&mut visible_paths, selected);
         }
 
         (!visible_paths.is_empty()).then_some(visible_paths)
@@ -1897,12 +1906,8 @@ impl ImageViewerApp {
 
         let mut receiver_drained = 0usize;
         let mut receiver_rgba_bytes = 0usize;
-        while let Ok(thumbnail_data) = self.image_receiver.try_recv() {
-            receiver_rgba_bytes =
-                receiver_rgba_bytes.saturating_add(thumbnail_data.image_data.len());
-            self.cache_manager.finish_loading(&thumbnail_data.path);
-            self.cache_manager
-                .finish_pending_upload(&thumbnail_data.path);
+        while let Ok(result) = self.image_receiver.try_recv() {
+            receiver_rgba_bytes = receiver_rgba_bytes.saturating_add(result.data.image_data.len());
             receiver_drained += 1;
         }
 
@@ -2116,13 +2121,12 @@ impl ImageViewerApp {
         let aggressive = pressure == MemoryPressure::Hard;
         let is_burst = self.is_in_restore_burst();
         let pending_thumbnail_bytes = self.pending_thumbnail_rgba_bytes();
-        let visible_paths_for_pending = self.visible_grid_paths_snapshot();
+        let visible_paths = self.visible_grid_paths_snapshot();
         self.trim_pending_thumbnail_uploads_to_limit(
             pending_thumbnail_bytes,
-            visible_paths_for_pending.as_ref(),
+            visible_paths.as_ref(),
         );
         let visible_grid_items = self.visible_grid_items_for_cache();
-        let visible_paths = self.visible_grid_paths_snapshot();
         let texture_keep = self.current_dynamic_texture_keep_count();
         let folder_preview_keep = self.current_dynamic_folder_preview_keep_count();
         let rgba_budget = self.current_thumbnail_rgba_budget_bytes();
@@ -2292,24 +2296,17 @@ impl ImageViewerApp {
     /// rendered. Used to size the folder preview cache so it never thrashes
     /// when every folder slot is asking for its preview each frame.
     pub(crate) fn current_directory_folder_count(&self) -> usize {
-        let mut count = self
-            .items
+        let other = self
+            .dual_panel_inactive_state
+            .as_ref()
+            .filter(|_| self.dual_panel_enabled)
+            .map_or(&[][..], visible_items_for_snapshot);
+        self.items
             .iter()
+            .chain(other)
             .filter(|item| item.is_dir && !item.is_archive())
-            .count();
-
-        if self.dual_panel_enabled {
-            if let Some(snapshot) = self.dual_panel_inactive_state.as_ref() {
-                count = count.saturating_add(
-                    visible_items_for_snapshot(snapshot)
-                        .iter()
-                        .filter(|item| item.is_dir && !item.is_archive())
-                        .count(),
-                );
-            }
-        }
-
-        count.min(MAX_DYNAMIC_FOLDER_PREVIEW_ITEMS)
+            .take(MAX_DYNAMIC_FOLDER_PREVIEW_ITEMS)
+            .count()
     }
 
     pub(crate) fn thumbnail_caches_active(&self) -> bool {
@@ -2330,18 +2327,7 @@ impl ImageViewerApp {
             return true;
         }
 
-        self.dual_panel_enabled
-            && self
-                .dual_panel_inactive_state
-                .as_ref()
-                .is_some_and(|snapshot| {
-                    panel_thumbnail_caches_active(
-                        snapshot.view_mode,
-                        snapshot.is_computer_view,
-                        snapshot.is_recycle_bin_view,
-                        visible_items_for_snapshot(snapshot).len(),
-                    )
-                })
+        self.should_preserve_inactive_dual_panel_thumbnail_pipeline()
     }
 
     pub(crate) fn visible_grid_items_for_cache(&self) -> usize {
@@ -3052,12 +3038,27 @@ mod inactive_panel_paths_tests {
     }
 
     #[test]
+    fn refreshing_an_inactive_special_view_preserves_the_swapped_out_panel() {
+        use super::other_panel_uses_thumbnails;
+
+        let mut panel = crate::tabs::test_panel_snapshot("C:\\");
+        panel.items = Arc::new(vec![entry("image.jpg", None)]);
+        assert!(other_panel_uses_thumbnails(true, false, Some(&panel)));
+        assert!(!other_panel_uses_thumbnails(false, false, Some(&panel)));
+        panel.is_computer_view = true;
+        assert!(!other_panel_uses_thumbnails(true, false, Some(&panel)));
+        assert!(!other_panel_uses_thumbnails(true, false, None));
+        assert!(other_panel_uses_thumbnails(true, true, None));
+    }
+
+    #[test]
     fn pending_thumbnail_eviction_preserves_selected_then_visible() {
         let thumbnail = |path: &str| ThumbnailData {
             path: PathBuf::from(path),
             image_data: Arc::new(vec![0; 4]),
             width: 1,
             height: 1,
+            requested_bucket: 128,
             generation: 0,
             request_epoch: 0,
             priority: IOPriority::Interactive,
@@ -3104,6 +3105,7 @@ mod inactive_panel_paths_tests {
             image_data: Arc::new(vec![0; bytes]),
             width: 1,
             height: 1,
+            requested_bucket: 128,
             generation: 0,
             request_epoch: 0,
             priority: IOPriority::Interactive,
@@ -3179,15 +3181,13 @@ mod inactive_panel_paths_tests {
     #[test]
     fn thumbnail_scroll_settling_covers_the_full_visual_quiet_window() {
         let now = std::time::Instant::now();
-
-        assert!(thumbnail_scroll_is_settling_at(
-            now - THUMBNAIL_SCROLL_SETTLING_DURATION + std::time::Duration::from_millis(1),
-            now,
-        ));
-        assert!(!thumbnail_scroll_is_settling_at(
-            now - THUMBNAIL_SCROLL_SETTLING_DURATION,
-            now,
-        ));
+        let idle = now - THUMBNAIL_SCROLL_SETTLING_DURATION;
+        let moving = idle + std::time::Duration::from_millis(1);
+        assert!(thumbnail_scroll_is_settling_at(moving, None, now));
+        assert!(!thumbnail_scroll_is_settling_at(idle, None, now));
+        assert!(thumbnail_scroll_is_settling_at(idle, Some(moving), now));
+        assert!(thumbnail_scroll_is_settling_at(moving, Some(idle), now));
+        assert!(!thumbnail_scroll_is_settling_at(idle, Some(idle), now));
     }
 
     #[test]

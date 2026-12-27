@@ -1,5 +1,6 @@
 //! Row interactions; cell geometry and painting live in separate modules.
 use super::{cell_content, ColumnWidths, ListViewContext, ListViewOperations};
+use crate::app::state::THUMBNAIL_SCROLL_SETTLING_DURATION;
 use crate::domain::file_entry::FileEntry;
 use eframe::egui::{self, Color32, Rect, Sense, Ui};
 
@@ -55,12 +56,12 @@ pub(crate) fn prepare_list_item_resources(
         _ => 513,
     };
     let size = display_size.max(((minimum as f32) / ppp).ceil() as u32);
-    let refresh = ctx
-        .attempted_thumbnail_bucket
-        .peek(&item.path)
-        .is_some_and(|old| *old < bucket);
-    if (ctx.texture_cache.peek(&item.path).is_none() || refresh)
-        && !ctx.loading_set.contains(&item.path)
+    if crate::ui::cache::thumbnail_needs_load(
+        ctx.texture_cache.peek(&item.path),
+        ctx.attempted_thumbnail_bucket,
+        &item.path,
+        bucket,
+    ) && !ctx.loading_set.contains(&item.path)
         && !ctx.pending_upload_set.contains(&item.path)
         && ctx.thumbnail_requests_this_frame < 96
     {
@@ -84,9 +85,14 @@ pub(super) fn render_list_item(
     secondary_clicked_item: &mut Option<usize>,
     secondary_clicked_empty_area: &mut bool,
     col_widths: &ColumnWidths,
-    _row_height: f32,
+    visible: bool,
 ) {
-    prepare_list_item_resources(ui, i, item, ctx, ops);
+    // Rows above the viewport render first. Let visible items use the available
+    // upload slots during motion, then warm the surrounding rows at rest.
+    let prepare = visible || ctx.last_scroll_time.elapsed() >= THUMBNAIL_SCROLL_SETTLING_DURATION;
+    if prepare {
+        prepare_list_item_resources(ui, i, item, ctx, ops);
+    }
     ui.push_id(i, |ui| {
         let opacity = if item.is_hidden { 0.5 } else { 1.0 };
         let response = ui.interact(rect, ui.id().with(i), Sense::click_and_drag());
@@ -143,6 +149,16 @@ pub(super) fn render_list_item(
             } else {
                 *ctx.drag_started_item = Some(i);
             }
+        }
+        // Keep drag capture and the focused editor alive, but don't ask for
+        // icons or column metadata on the extra rows during a scroll.
+        if !prepare
+            && ctx
+                .renaming_state
+                .as_ref()
+                .is_none_or(|(path, _)| *path != item.path)
+        {
+            return;
         }
         let pointer_over = ctx
             .external_drop_pointer_pos

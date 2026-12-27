@@ -9,6 +9,36 @@ use rust_i18n::t;
 pub const TOOLTIP_DELAY_SECS: f32 = 0.3;
 pub const ITEM_DRAG_START_THRESHOLD: f32 = 5.0;
 
+/// Rows with a positive overlap, excluding the gap before each grid card.
+/// List rows have no gap. The end is exclusive.
+pub(super) fn visible_rows(
+    scroll: f32,
+    height: f32,
+    stride: f32,
+    gap: f32,
+    count: usize,
+) -> std::ops::Range<usize> {
+    let first = ((scroll / stride).floor() as usize).min(count);
+    let end = (((scroll + height - gap) / stride).ceil() as usize).min(count);
+    first..if height > 0.0 { end.max(first) } else { first }
+}
+
+/// A wheel step without interpolation changes the target with no visual gap.
+/// During interpolation the gap can persist after the last wheel step.
+pub(super) fn track_thumbnail_scroll(
+    target: f32,
+    visual_gap: f32,
+    last_target: &mut f32,
+    last_scroll_time: &mut std::time::Instant,
+) -> bool {
+    let scrolling = visual_gap > 0.5 || (target - *last_target).abs() > 0.1;
+    if scrolling {
+        *last_target = target;
+        *last_scroll_time = std::time::Instant::now();
+    }
+    scrolling
+}
+
 /// Aligns a paint rect to physical pixels to avoid shimmer on thin icon details
 /// during smooth, subpixel scrolling.
 pub fn snap_rect_to_physical_pixels(ctx: &egui::Context, rect: egui::Rect) -> egui::Rect {
@@ -165,6 +195,35 @@ impl Default for ViewportTracker {
 mod tests {
     use super::{effective_item_selection, secondary_click_targets_item, should_start_item_drag};
     use eframe::egui;
+
+    #[test]
+    fn grid_padding_does_not_give_an_offscreen_row_upload_priority() {
+        let rows = |scroll, height| super::visible_rows(scroll, height, 100.0, 8.0, 4);
+        assert_eq!(rows(0.0, 108.0), 0..1);
+        assert_eq!(rows(0.0, 108.5), 0..2);
+        assert_eq!(rows(100.0, 8.0), 1..1);
+        assert_eq!(rows(99.5, 9.0), 0..2);
+        assert_eq!(rows(300.0, 150.0), 3..4);
+        assert!(rows(25.0, 0.0).is_empty());
+    }
+
+    #[test]
+    fn thumbnail_work_tracks_direct_scroll_and_interpolation_until_idle() {
+        use super::track_thumbnail_scroll;
+
+        let mut offset = 0.0;
+        let idle = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        let mut last = idle;
+        assert!(track_thumbnail_scroll(40.0, 0.0, &mut offset, &mut last));
+        assert_eq!(offset, 40.0);
+        assert!(last > idle);
+        last = idle;
+        assert!(track_thumbnail_scroll(40.0, 2.0, &mut offset, &mut last));
+        assert!(last > idle);
+        last = idle;
+        assert!(!track_thumbnail_scroll(40.0, 0.0, &mut offset, &mut last));
+        assert_eq!(last, idle);
+    }
 
     #[test]
     fn explicit_drag_response_starts_item_drag() {

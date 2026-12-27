@@ -81,10 +81,11 @@ pub fn ping() -> bool {
 
     match &ping_read {
         Ok(SearchResponse::Pong) => true,
+        Ok(SearchResponse::Error(message)) => is_transient_status_error(message),
         Ok(_) => false,
         Err(e) => {
             // Transient pipe errors still mean the service is alive.
-            if is_transient_pipe_error(e) {
+            if is_transient_ipc_error(e) {
                 return true;
             }
             log::warn!("[GLOBAL-SEARCH] Ping failed: {}", e);
@@ -93,15 +94,23 @@ pub fn ping() -> bool {
     }
 }
 
-fn is_transient_pipe_error(message: &str) -> bool {
+pub(crate) fn is_transient_ipc_error(message: &str) -> bool {
     let m = message.to_ascii_lowercase();
     m.contains("all pipe instances are busy")
         || m.contains("no process is on the other end of the pipe")
         || m.contains("pipe closed during read")
+        || m.contains("pipe closed during write")
         || m.contains("peeknamedpipe failed")
         || m.contains("search service timeout")
         || m.contains("readfile failed")
         || m.contains("writefile failed")
+        || message == SEARCH_INDEX_BUSY
+}
+
+// A saturated service can answer Ping or GetStatus with a busy response.
+// Keep maintenance enabled without triggering a search index warm-up.
+pub(crate) fn is_transient_status_error(message: &str) -> bool {
+    message.starts_with("Server busy") || is_transient_ipc_error(message)
 }
 
 /// Get index status from the service.

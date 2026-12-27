@@ -7,10 +7,12 @@
 
 mod entry;
 mod header;
+mod hover;
 mod metadata;
 mod thumbnail;
 
 pub(crate) use entry::{cached_media_thumbnail, entry_card, EntryCardInput};
+pub(crate) use hover::tooltip_ready;
 pub(crate) use metadata::{MetaIcon, MetaRow};
 pub(crate) use tag_chips::resolve as resolve_tags;
 pub(crate) use thumbnail::tooltip_thumbnail;

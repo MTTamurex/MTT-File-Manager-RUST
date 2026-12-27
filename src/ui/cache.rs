@@ -16,12 +16,19 @@ pub use rustc_hash::FxHashSet;
 
 const DEFAULT_TEXTURE_CACHE_ITEMS: usize = 64;
 mod folder_preview_jobs;
+mod thumbnail_loads;
+pub use thumbnail_loads::ThumbnailLoads;
+mod thumbnail_rgba;
+pub use thumbnail_rgba::CachedRgba;
 mod folder_preview_rgba;
 mod folder_preview_texture;
 pub use folder_preview_texture::FolderPreviewCache;
 #[cfg(test)]
 mod folder_preview_validity_tests;
+mod pending_upload;
+pub(crate) use pending_upload::thumbnail_needs_load;
 mod texture_byte_budget;
+pub(crate) use texture_byte_budget::prepare_texture_slot;
 const DEFAULT_FOLDER_PREVIEW_CACHE_ITEMS: usize = 192;
 const DEFAULT_RGBA_CACHE_ITEMS: usize = 32;
 const DEFAULT_MAX_CONCURRENT_LOADS: usize = 80;
@@ -208,7 +215,7 @@ impl Default for TextureCacheConfig {
 pub struct CacheManager {
     pub texture_cache: LruCache<PathBuf, egui::TextureHandle>,
     pub icon_cache: LruCache<String, egui::TextureHandle>,
-    pub loading_set: FxHashSet<PathBuf>,
+    pub loading_set: ThumbnailLoads,
     pub folder_icon_texture: Option<egui::TextureHandle>,
     pub computer_icon: Option<egui::TextureHandle>,
     pub drive_icon_cache: LruCache<String, egui::TextureHandle>,
@@ -223,13 +230,12 @@ pub struct CacheManager {
     /// frame by the renderer when the LRU cap is smaller than the directory's
     /// folder set. Bounded LRU keeps memory ceiling deterministic.
     folder_preview_request_debounce: LruCache<PathBuf, (Instant, u32)>,
-    /// Per-path debounce for `request_thumbnail_load_internal` — pairs with
-    /// `THUMBNAIL_REQUEST_COOLDOWN`. Bounded LRU keeps memory ceiling
-    /// deterministic and behaves identically to `folder_preview_request_debounce`.
-    thumbnail_request_debounce: LruCache<PathBuf, Instant>,
+    /// Keep the last dispatched bucket even when cancellation reopens an upgrade.
+    thumbnail_request_debounce: LruCache<PathBuf, (Instant, u32)>,
     /// Set of paths that failed thumbnail extraction (LRU bounded to 1000)
     pub failed_thumbnails: LruCache<PathBuf, ()>,
-    /// Set of paths received from worker but waiting for GPU upload
+    /// Paths queued for GPU upload from workers or RAM. A cached texture for
+    /// the same path can be evicted while a higher resolution is still queued.
     pub pending_upload_set: FxHashSet<PathBuf>,
     pub(crate) folder_preview_trace:
         Arc<crate::workers::folder_preview_worker::FolderPreviewTraceCounters>,
@@ -253,7 +259,7 @@ pub struct CacheManager {
     /// When a texture is evicted from VRAM, the RGBA data remains here for fast re-upload
     /// without needing disk I/O. This is critical for HDD performance during video playback.
     /// Uses `Arc<Vec<u8>>` so cloning from cache to pending queue is O(1) instead of O(pixels).
-    pub rgba_data_cache: LruCache<PathBuf, (Arc<Vec<u8>>, u32, u32)>,
+    pub rgba_data_cache: LruCache<PathBuf, CachedRgba>,
     rgba_data_bytes: usize,
     max_rgba_data_bytes: usize,
     /// Retained pixels are source-validated by a worker before reuse.
@@ -286,7 +292,7 @@ impl CacheManager {
                 "texture_cache",
             )),
             icon_cache: LruCache::new(nz_cache_size(100, "icon_cache")),
-            loading_set: FxHashSet::default(),
+            loading_set: ThumbnailLoads::default(),
             folder_icon_texture: None,
             computer_icon: None,
             drive_icon_cache: LruCache::new(nz_cache_size(10, "drive_icon_cache")),
@@ -362,7 +368,7 @@ impl CacheManager {
                 "texture_cache(config.max_size)",
             )),
             icon_cache: LruCache::new(nz_cache_size(100, "icon_cache")),
-            loading_set: FxHashSet::default(),
+            loading_set: ThumbnailLoads::default(),
             folder_icon_texture: None,
             computer_icon: None,
             drive_icon_cache: LruCache::new(nz_cache_size(10, "drive_icon_cache")),
@@ -429,75 +435,25 @@ impl CacheManager {
             return;
         }
 
+        // Let the LRU evict the texture. Queue membership and the request
+        // cooldown survive eviction so the slot cannot trigger a reload loop.
         if self.texture_cache.len() >= self.texture_cache.cap().get() {
-            if let Some((old_path, _)) = self.texture_cache.pop_lru() {
-                // NOTE: Do NOT call forget_attempted_thumbnail_bucket here.
-                // Doing so clears the per-path request cooldown debounce,
-                // which immediately re-arms the slot to re-request the
-                // evicted thumbnail next frame, producing a feedback loop:
-                // upload -> evict -> forget cooldown -> slot re-requests ->
-                // upload -> evict ... draining GPU staging memory.
-                // The attempted_bucket map and cooldown are intentionally
-                // sticky; explicit invalidation paths (rename/delete/refresh)
-                // call forget_attempted_thumbnail_bucket directly.
-                self.pending_upload_set.remove(&old_path);
-            }
             self.thumbnail_trace.record_upload_eviction();
         }
 
         self.texture_cache.put(path, texture);
     }
 
-    /// Puts a thumbnail while preserving visible textures when possible.
-    /// `LruCache::put` evicts the current LRU blindly; during thumbnail churn
-    /// that can evict a visible tile and immediately trigger another upload on
-    /// the next frame. This method first removes an offscreen LRU entry, then
-    /// restores any visible entries it had to walk past.
+    /// An offscreen thumbnail may only replace another offscreen texture.
     pub fn put_thumbnail_preserving_visible(
         &mut self,
         path: PathBuf,
         texture: egui::TextureHandle,
         visible_paths: &FxHashSet<PathBuf>,
     ) {
-        if self.texture_cache.contains(&path) {
-            self.thumbnail_trace.record_upload_already_cached();
-            self.texture_cache.put(path, texture);
-            return;
+        if prepare_texture_slot(&mut self.texture_cache, &path, Some(visible_paths)) {
+            self.put_thumbnail(path, texture);
         }
-
-        if self.texture_cache.len() >= self.texture_cache.cap().get() {
-            let mut protected_entries = Vec::new();
-            let mut removed_offscreen = false;
-
-            while let Some((old_path, old_texture)) = self.texture_cache.pop_lru() {
-                if visible_paths.contains(&old_path) {
-                    protected_entries.push((old_path, old_texture));
-                } else {
-                    // See note in put_thumbnail: do NOT clear cooldown on
-                    // LRU eviction or the slot will re-request next frame.
-                    self.pending_upload_set.remove(&old_path);
-                    removed_offscreen = true;
-                    break;
-                }
-            }
-
-            for (old_path, old_texture) in protected_entries {
-                self.texture_cache.put(old_path, old_texture);
-            }
-
-            if removed_offscreen || self.texture_cache.len() >= self.texture_cache.cap().get() {
-                self.thumbnail_trace.record_upload_eviction();
-            }
-
-            if self.texture_cache.len() >= self.texture_cache.cap().get() {
-                if let Some((old_path, _)) = self.texture_cache.pop_lru() {
-                    // See note in put_thumbnail: do NOT clear cooldown here.
-                    self.pending_upload_set.remove(&old_path);
-                }
-            }
-        }
-
-        self.texture_cache.put(path, texture);
     }
 
     /// Records the bucket size that was requested from the worker for `path`.
@@ -509,15 +465,12 @@ impl CacheManager {
         // Never reduce the largest bucket already recorded for this path; a
         // later request for a smaller bucket must not erase the fact that a
         // higher-quality extraction was already attempted (loop protection).
-        // `put` also refreshes recency, so a path that keeps being requested is
-        // kept warm and survives LRU eviction.
-        let current = self
-            .attempted_thumbnail_bucket
-            .get(path)
-            .copied()
-            .unwrap_or(0);
-        self.attempted_thumbnail_bucket
-            .put(path.clone(), bucket.max(current));
+        // get_mut refreshes recency without cloning a path on repeated hits.
+        if let Some(current) = self.attempted_thumbnail_bucket.get_mut(path) {
+            *current = bucket.max(*current);
+        } else {
+            self.attempted_thumbnail_bucket.put(path.clone(), bucket);
+        }
     }
 
     /// Returns the bucket size most recently requested for `path`, if any.
@@ -633,10 +586,7 @@ impl CacheManager {
         }
 
         while self.rgba_data_cache.len() > target_items {
-            if let Some((_, (data, _, _))) = self.rgba_data_cache.pop_lru() {
-                self.rgba_data_bytes = self.rgba_data_bytes.saturating_sub(data.len());
-            } else {
-                self.rgba_data_bytes = 0;
+            if !self.evict_lru_rgba() {
                 break;
             }
         }
@@ -648,7 +598,7 @@ impl CacheManager {
     }
 
     /// Checks if a thumbnail is being loaded
-    pub fn is_loading(&self, path: &PathBuf) -> bool {
+    pub fn is_loading(&self, path: &Path) -> bool {
         self.loading_set.contains(path)
     }
 
@@ -663,32 +613,8 @@ impl CacheManager {
     }
 
     /// Finishes loading a thumbnail
-    pub fn finish_loading(&mut self, path: &PathBuf) {
+    pub fn finish_loading(&mut self, path: &Path) {
         self.loading_set.remove(path);
-    }
-
-    /// Checks if a thumbnail is waiting for upload
-    pub fn is_pending_upload(&self, path: &PathBuf) -> bool {
-        self.pending_upload_set.contains(path)
-    }
-
-    /// Marks a thumbnail as waiting for upload
-    pub fn start_pending_upload(&mut self, path: PathBuf) {
-        if self.pending_upload_set.len() >= MAX_PENDING_UPLOAD_SET_ITEMS
-            && !self.pending_upload_set.contains(&path)
-        {
-            log::warn!(
-                "[CACHE] pending_upload_set reached {} entries; clearing stale markers",
-                self.pending_upload_set.len()
-            );
-            self.pending_upload_set.clear();
-        }
-        self.pending_upload_set.insert(path);
-    }
-
-    /// Removes a thumbnail from pending upload status
-    pub fn finish_pending_upload(&mut self, path: &PathBuf) {
-        self.pending_upload_set.remove(path);
     }
 
     /// Clears all caches
@@ -821,49 +747,6 @@ impl CacheManager {
         )
     }
 
-    // ========== RAM Cache Methods (Layer 2 - RGBA Data) ==========
-
-    /// Checks if RGBA data is in the RAM cache
-    pub fn has_rgba_data(&self, path: &PathBuf) -> bool {
-        self.rgba_data_cache.contains(path)
-    }
-
-    /// Gets RGBA data from the RAM cache
-    pub fn get_rgba_data(&mut self, path: &PathBuf) -> Option<&(Arc<Vec<u8>>, u32, u32)> {
-        self.rgba_data_cache.get(path)
-    }
-
-    /// Stores RGBA data in the RAM cache
-    pub fn put_rgba_data(&mut self, path: PathBuf, data: Arc<Vec<u8>>, width: u32, height: u32) {
-        let new_bytes = data.len();
-
-        if let Some((old_data, _, _)) = self.rgba_data_cache.pop(&path) {
-            self.rgba_data_bytes = self.rgba_data_bytes.saturating_sub(old_data.len());
-        }
-
-        if let Some((_, (evicted_data, _, _))) =
-            self.rgba_data_cache.push(path, (data, width, height))
-        {
-            self.rgba_data_bytes = self.rgba_data_bytes.saturating_sub(evicted_data.len());
-        }
-        self.rgba_data_bytes = self.rgba_data_bytes.saturating_add(new_bytes);
-        self.enforce_rgba_budget(self.max_rgba_data_bytes);
-        self.enforce_folder_preview_rgba_budget(
-            self.max_rgba_data_bytes
-                .saturating_sub(self.rgba_data_bytes),
-        );
-    }
-
-    /// Removes RGBA data for a specific path and updates memory accounting.
-    pub fn pop_rgba_data(&mut self, path: &PathBuf) -> Option<(Arc<Vec<u8>>, u32, u32)> {
-        if let Some((data, width, height)) = self.rgba_data_cache.pop(path) {
-            self.rgba_data_bytes = self.rgba_data_bytes.saturating_sub(data.len());
-            Some((data, width, height))
-        } else {
-            None
-        }
-    }
-
     /// Trims thumbnail-related caches to target sizes.
     /// Returns `(textures_removed, rgba_removed, folder_previews_removed)`.
     pub fn trim_thumbnail_caches(
@@ -873,57 +756,26 @@ impl CacheManager {
         target_folder_preview_items: usize,
         visible_paths: Option<&FxHashSet<PathBuf>>,
     ) -> (usize, usize, usize) {
-        let mut textures_removed = 0;
-        let mut rgba_removed = 0;
-        let mut folder_previews_removed = 0;
-
         if let Some(visible_paths) = visible_paths {
             self.promote_visible(visible_paths);
         }
+        let textures_removed = texture_byte_budget::trim_promoted(
+            &mut self.texture_cache,
+            target_texture_items,
+            visible_paths,
+        );
+        let folder_previews_removed = texture_byte_budget::trim_promoted(
+            &mut self.folder_preview_cache,
+            target_folder_preview_items,
+            visible_paths,
+        );
 
-        while self.texture_cache.len() > target_texture_items {
-            if let Some((path, _)) = self.texture_cache.pop_lru() {
-                self.pending_upload_set.remove(&path);
-                textures_removed += 1;
-            } else {
-                break;
-            }
-        }
-
-        while self.folder_preview_cache.len() > target_folder_preview_items {
-            if self.folder_preview_cache.pop_lru().is_some() {
-                folder_previews_removed += 1;
-            } else {
-                break;
-            }
-        }
-
-        while self.rgba_data_bytes > target_rgba_bytes {
-            if let Some((_, (data, _, _))) = self.rgba_data_cache.pop_lru() {
-                self.rgba_data_bytes = self.rgba_data_bytes.saturating_sub(data.len());
-                rgba_removed += 1;
-            } else {
-                self.rgba_data_bytes = 0;
-                break;
-            }
-        }
-
+        let mut rgba_removed = self.enforce_rgba_budget(target_rgba_bytes);
         rgba_removed += self.enforce_folder_preview_rgba_budget(
             target_rgba_bytes.saturating_sub(self.rgba_data_bytes),
         );
 
         (textures_removed, rgba_removed, folder_previews_removed)
-    }
-
-    fn enforce_rgba_budget(&mut self, budget_bytes: usize) {
-        while self.rgba_data_bytes > budget_bytes {
-            if let Some((_, (data, _, _))) = self.rgba_data_cache.pop_lru() {
-                self.rgba_data_bytes = self.rgba_data_bytes.saturating_sub(data.len());
-            } else {
-                self.rgba_data_bytes = 0;
-                break;
-            }
-        }
     }
 
     /// Marks a path as having failed thumbnail extraction
@@ -996,12 +848,8 @@ impl CacheManager {
     /// (worker dispatch or RAM-cache pending push) within
     /// `THUMBNAIL_REQUEST_COOLDOWN`. Pure read — does NOT poison the cooldown
     /// when the caller cannot enqueue.
-    pub fn should_throttle_thumbnail_request(&mut self, path: &PathBuf) -> bool {
-        let now = Instant::now();
-        if let Some(last) = self.thumbnail_request_debounce.get(path) {
-            return now.duration_since(*last) < THUMBNAIL_REQUEST_COOLDOWN;
-        }
-        false
+    pub fn should_throttle_thumbnail_request(&self, path: &Path) -> bool {
+        self.thumbnail_bucket_throttled(path, 0)
     }
 
     /// Records the timestamp of a successfully-committed thumbnail request
@@ -1009,8 +857,17 @@ impl CacheManager {
     /// is in flight so transient failures don't lock the path out for the
     /// thumbnail request cooldown.
     pub fn note_thumbnail_request_sent(&mut self, path: &Path) {
+        let bucket = self
+            .attempted_thumbnail_bucket
+            .peek(path)
+            .copied()
+            .unwrap_or(u32::MAX);
+        self.record_thumbnail_dispatch(path, bucket);
+    }
+
+    fn record_thumbnail_dispatch(&mut self, path: &Path, bucket: u32) {
         self.thumbnail_request_debounce
-            .put(path.to_path_buf(), Instant::now());
+            .put(path.to_path_buf(), (Instant::now(), bucket));
     }
 
     /// Clears the cooldown entry for `path`. Callers MUST invoke this when the

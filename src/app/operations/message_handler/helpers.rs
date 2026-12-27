@@ -371,53 +371,42 @@ impl ImageViewerApp {
         }
     }
 
-    pub(super) fn evict_stale_path_caches(&mut self, path: &Path) {
-        let cleaned = Self::clean_path(path);
-        let is_known_directory = self.is_known_directory_path(&cleaned);
-        let remove_paths = vec![cleaned.clone()];
-
-        self.thumbnail_queue.remove_paths(&remove_paths);
-        self.cache_manager.texture_cache.pop(&cleaned);
-        self.cache_manager
-            .forget_attempted_thumbnail_bucket(&cleaned);
-        self.cache_manager
-            .forget_thumbnail_request_cooldown(&cleaned);
-        crate::workers::thumbnail::remove_from_unsafe_registry(&cleaned);
-        self.cache_manager.loading_set.remove(&cleaned);
-        self.cache_manager.pop_rgba_data(&cleaned);
-        self.cache_manager.failed_thumbnails.pop(&cleaned);
-        self.invalidate_metadata_for_path(&cleaned);
-        crate::app::live_file_size::invalidate_live_file_size(
-            &cleaned,
-            &mut self.live_file_size_cache,
-            &mut self.live_file_size_loading,
-        );
-        self.disk_cache.remove_cache_for_path(&cleaned);
-        self.app_state_db.remove_covers_for_path(&cleaned);
-        crate::workers::thumbnail::clear_failure_cache(&cleaned);
-
-        // A deleted folder can later be reached through navigation history;
-        // evict its own directory listing so a missing path cannot resurrect
-        // stale contents from the in-memory or persistent index. Avoid doing
-        // SQLite work for every deleted file in a watcher batch.
-        if is_known_directory || self.cache_manager.has_folder_preview_state(&cleaned) {
-            self.invalidate_listed_folder_preview(&cleaned);
-        }
-        if is_known_directory {
-            self.directory_cache.invalidate_children(&cleaned);
-            if let Some(directory_index) = &self.directory_index {
-                let _ = directory_index.invalidate_recursive(&cleaned);
+    /// Watcher paths have already passed through `clean_path`. Mark the batch
+    /// first so workers can skip deleted files while the queues are drained.
+    fn evict_deleted_path_caches(&mut self, paths: &[PathBuf]) {
+        for path in paths {
+            if self.file_operation_state.pending_deletions.len() >= 10_000 {
+                break;
             }
-            self.miller_columns.invalidate(&cleaned);
+            self.file_operation_state
+                .pending_deletions
+                .insert(path.clone(), ());
         }
+        self.invalidate_thumbnail_paths(paths);
+        for path in paths {
+            let is_known_directory = self.is_known_directory_path(path);
+            self.invalidate_metadata_for_path(path);
+            crate::app::live_file_size::invalidate_live_file_size(
+                path,
+                &mut self.live_file_size_cache,
+                &mut self.live_file_size_loading,
+            );
+            self.disk_cache.remove_cache_for_path(path);
+            self.app_state_db.remove_covers_for_path(path);
 
-        // Drain any stale thumbnail data from the GPU upload queue so it
-        // cannot re-insert an outdated texture into texture_cache later
-        // in the same (or next) frame.
-        self.pending_thumbnails.retain(|t| t.path != cleaned);
-        self.cache_manager.finish_pending_upload(&cleaned);
-
-        self.bump_thumbnail_request_epoch(&cleaned);
+            // A deleted folder can later be reached through navigation history.
+            if is_known_directory || self.cache_manager.has_folder_preview_state(path) {
+                self.invalidate_listed_folder_preview(path);
+            }
+            if is_known_directory {
+                self.directory_cache.invalidate_children(path);
+                if let Some(directory_index) = &self.directory_index {
+                    let _ = directory_index.invalidate_recursive(path);
+                }
+                self.miller_columns.invalidate(path);
+            }
+        }
+        self.enqueue_disk_cache_invalidations_forced(paths.to_vec());
     }
 
     pub(in crate::app::operations) fn normalize_for_match(p: &Path) -> String {
@@ -483,19 +472,10 @@ impl ImageViewerApp {
 
         self.invalidate_listed_folder_preview(&folder_path);
 
-        let mut stale_cover_paths = std::collections::HashSet::new();
-        super::cover_updates::CoverUpdate::Invalidated(folder).apply(self, |item| {
-            if let Some(cover) = &item.folder_cover {
-                stale_cover_paths.insert(cover.clone());
-            }
-        });
-
-        for cover in stale_cover_paths {
-            self.cache_manager.texture_cache.pop(&cover);
-            self.cache_manager.loading_set.remove(&cover);
-            self.cache_manager.pop_rgba_data(&cover);
-            self.cache_manager.failed_thumbnails.pop(&cover);
-        }
+        // A sibling rename or deletion can change the chosen cover. The file
+        // itself may still be visible in the other pane, or about to be remapped
+        // by the rename handler. Its own change event retires its pixels.
+        super::cover_updates::CoverUpdate::Invalidated(folder).apply(self, |_| {});
 
         self.enqueue_disk_cache_invalidations(vec![folder_path.clone()]);
         self.remove_folder_cover_without_blocking(&folder_path, true);
@@ -527,18 +507,10 @@ impl ImageViewerApp {
     }
 
     pub(super) fn try_remove_deleted_path_from_ui(&mut self, path: &Path) -> bool {
-        let path_to_remove = path.to_path_buf();
+        let path_to_remove = Self::clean_path(path);
         let path_norm = Self::normalize_for_match(&path_to_remove);
 
-        // Prevent unbounded growth of pending_deletions from rapid watcher events.
-        // A single folder rarely contains more than 10 000 deletions between reloads.
-        if self.file_operation_state.pending_deletions.len() < 10_000 {
-            self.file_operation_state
-                .pending_deletions
-                .insert(path_to_remove.clone(), ());
-        }
-        self.evict_stale_path_caches(&path_to_remove);
-        self.enqueue_disk_cache_invalidations_forced(vec![path_to_remove.clone()]);
+        self.evict_deleted_path_caches(std::slice::from_ref(&path_to_remove));
         // Drop the persistent FileEntry cache row so the next tag view load
         // does not surface a deleted/missing file. Idempotent: invalidate is
         // a DELETE so a missing row is a no-op.
@@ -607,15 +579,7 @@ impl ImageViewerApp {
             return false;
         }
 
-        for path in paths {
-            if self.file_operation_state.pending_deletions.len() < 10_000 {
-                self.file_operation_state
-                    .pending_deletions
-                    .insert(path.clone(), ());
-            }
-            self.evict_stale_path_caches(path);
-        }
-        self.enqueue_disk_cache_invalidations_forced(paths.to_vec());
+        self.evict_deleted_path_caches(paths);
         self.remove_deleted_paths_from_listing(paths)
     }
 
@@ -691,24 +655,13 @@ impl ImageViewerApp {
         }
 
         self.file_operation_state.pending_deletions.remove(&cleaned);
-        self.thumbnail_queue
-            .remove_paths(std::slice::from_ref(&cleaned));
-        self.cache_manager.texture_cache.pop(&cleaned);
-        self.cache_manager
-            .forget_attempted_thumbnail_bucket(&cleaned);
-        self.cache_manager.loading_set.remove(&cleaned);
-        self.cache_manager.pop_rgba_data(&cleaned);
-        self.cache_manager.failed_thumbnails.pop(&cleaned);
+        self.invalidate_thumbnail_paths([&cleaned]);
         self.invalidate_metadata_for_path(&cleaned);
         crate::app::live_file_size::invalidate_live_file_size(
             &cleaned,
             &mut self.live_file_size_cache,
             &mut self.live_file_size_loading,
         );
-        self.pending_thumbnails.retain(|t| t.path != cleaned);
-        self.cache_manager.finish_pending_upload(&cleaned);
-        crate::workers::thumbnail::clear_failure_cache(&cleaned);
-
         let is_dir = crate::infrastructure::onedrive::fast_is_dir(&cleaned);
         if is_dir {
             self.invalidate_listed_folder_preview(&cleaned);
@@ -769,7 +722,7 @@ impl ImageViewerApp {
         self.app_state_db
             .rename_cached_file_entry(&cleaned_old, &cleaned_new);
 
-        // NOTE: evict_stale_path_caches / enqueue_disk_cache_invalidations_forced
+        // NOTE: evict_deleted_path_caches / enqueue_disk_cache_invalidations_forced
         // are called inside the sub-methods below.  Calling them here too would
         // double-bump thumbnail_request_epochs and queue redundant invalidations.
         let removed_old = self.try_remove_deleted_path_from_ui(&cleaned_old);

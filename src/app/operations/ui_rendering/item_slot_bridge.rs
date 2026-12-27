@@ -74,6 +74,7 @@ impl ImageViewerApp {
                 pending_upload_set: &mut self.cache_manager.pending_upload_set,
                 is_dense_mode: false,
                 is_scrolling: false,
+                icon_for_tooltip: false,
                 low_res_thumbnails_while_scrolling: false,
                 low_res_folder_previews_while_scrolling: false,
                 allow_thumbnail_requests: true,

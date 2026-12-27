@@ -10,6 +10,7 @@ use std::time::Instant;
 use crate::app::operations::navigation::{process_grid_keyboard_input, should_handle_navigation};
 use crate::app::state::ImageViewerApp;
 use crate::infrastructure::io_priority;
+use crate::ui::cache::FxHashSet;
 use crate::ui::views::rectangle_selection::{RectangleSelectionFrame, RectangleSelectionView};
 use crate::ui::views::{grid_view, GridViewContext, GridViewOperations};
 
@@ -107,8 +108,27 @@ impl<'a> GridViewOperations for GridOps<'a> {
 }
 
 impl ImageViewerApp {
+    pub(crate) fn shared_grid_loading_paths(&mut self) -> Option<FxHashSet<PathBuf>> {
+        if self.dual_panel_enabled
+            && grid_view::needs_loading_cleanup(self.cache_manager.loading_set.len())
+        {
+            self.visible_grid_paths_snapshot()
+        } else {
+            None
+        }
+    }
+
     /// Render grid view with extracted navigation logic
     pub fn render_grid_view(&mut self, ui: &mut egui::Ui) {
+        let protected = self.shared_grid_loading_paths();
+        self.render_grid_with_protected_paths(ui, protected);
+    }
+
+    pub(crate) fn render_grid_with_protected_paths(
+        &mut self,
+        ui: &mut egui::Ui,
+        shared_visible_paths: Option<FxHashSet<PathBuf>>,
+    ) {
         let t_total = Instant::now();
         // Calculate cols for keyboard navigation
         let padding = 8.0;
@@ -265,12 +285,6 @@ impl ImageViewerApp {
         let computer_icon =
             self.computer_icon_in(ui.ctx(), crate::domain::icon_area::IconArea::ListPlaces);
 
-        let shared_visible_paths = if self.dual_panel_enabled {
-            self.visible_grid_paths_snapshot()
-        } else {
-            None
-        };
-
         // Create context with separate mutable references
         let scroll_to_selected = self.scroll_to_selected;
         let multi_selection = &self.multi_selection;
@@ -343,6 +357,7 @@ impl ImageViewerApp {
             attempted_thumbnail_bucket: &self.cache_manager.attempted_thumbnail_bucket,
             loading_set: &mut self.cache_manager.loading_set,
             thumbnail_queue: &self.thumbnail_queue,
+            cancelled_thumbnail_loads: Vec::new(),
             shared_visible_paths,
             loading_icons: &mut self.loading_icons,
             failed_icons: &self.failed_icons,
@@ -407,7 +422,11 @@ impl ImageViewerApp {
         // Update state from context
         let last_grid_cols = ctx.last_grid_cols;
         let renaming_state = ctx.renaming_state.take();
+        let cancelled = std::mem::take(&mut ctx.cancelled_thumbnail_loads);
         drop(ctx);
+        for path in cancelled {
+            self.cache_manager.retry_cancelled_thumbnail_upgrade(&path);
+        }
         self.last_grid_cols = last_grid_cols;
         self.renaming_state = renaming_state;
         // Always consume focus_rename after one frame (cursor selection applied once)

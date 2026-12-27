@@ -294,6 +294,11 @@ impl ThumbnailDiskCache {
     /// Validation of a RAM snapshot must also notice a thumbnail replaced
     /// by another window, even when the file's metadata stayed identical.
     pub(crate) fn folder_cover_version(&self, folder: &Path, cover: &Path) -> Option<[u8; 32]> {
+        // The preview and its version become unavailable together, even if
+        // the next writer still has to apply the removal to SQLite.
+        if self.folder_preview_removal_pending(folder) {
+            return None;
+        }
         self.reader
             .lock()
             .prepare_cached(

@@ -74,24 +74,7 @@ impl ImageViewerApp {
     pub(crate) fn invalidate_changed_path_preview_state(&mut self, path: &Path) {
         self.invalidate_metadata_for_path(path);
         let path = path.to_path_buf();
-        let was_loading = self.cache_manager.loading_set.contains(&path);
-        let was_pending_upload = self.cache_manager.pending_upload_set.contains(&path);
-        let had_pending_thumbnail = self
-            .pending_thumbnails
-            .iter()
-            .any(|thumb| thumb.path == path);
-        let queued_removed = self
-            .thumbnail_queue
-            .remove_paths(std::slice::from_ref(&path));
-
-        self.cache_manager.texture_cache.pop(&path);
-        self.cache_manager.pop_rgba_data(&path);
-        self.cache_manager.failed_thumbnails.pop(&path);
-        self.cache_manager.forget_attempted_thumbnail_bucket(&path);
-        self.cache_manager.loading_set.remove(&path);
-        self.cache_manager.finish_pending_upload(&path);
-        self.pending_thumbnails.retain(|thumb| thumb.path != path);
-        crate::workers::thumbnail::clear_failure_cache(&path);
+        self.invalidate_thumbnail_paths([&path]);
 
         crate::app::live_file_size::invalidate_live_file_size(
             &path,
@@ -111,10 +94,6 @@ impl ImageViewerApp {
         if self.last_file_hash_selection.as_ref() == Some(&path) {
             self.selected_file_hash = None;
             self.file_hash_loading.remove(&path);
-        }
-
-        if was_loading || was_pending_upload || had_pending_thumbnail || queued_removed > 0 {
-            self.bump_thumbnail_request_epoch(&path);
         }
     }
 
