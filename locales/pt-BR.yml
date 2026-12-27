@@ -639,6 +639,11 @@ operations:
   selection_operation_blocked: "A seleção contém itens que não podem ser excluídos ou movidos com segurança. Nenhuma operação foi iniciada."
   invalid_move_destination: "Escolha uma pasta de destino gravável fora dos itens selecionados."
   new_folder: "Nova Pasta"
+  folder_name: "Nome da pasta"
+  folder_selection_count: "Itens selecionados para mover: %{count}"
+  create_and_move: "Criar e mover"
+  folder_name_invalid: "Digite um nome de pasta válido para o Windows."
+  folder_name_taken: "Já existe um arquivo ou uma pasta com esse nome. Escolha outro nome."
   new_folder_n: "Nova Pasta (%{n})"
   pasted_text: 'Texto colado %{stamp}'
   pasted_image: 'Imagem colada %{stamp}'
@@ -693,6 +698,7 @@ quick_access_bar:
   pin_current_folder_tooltip: "Fixar pasta atual no Acesso Rápido"
 context_menu:
   move_to: "Mover para…"
+  folder_with_selection: "Criar pasta com a seleção…"
   add_to_shelf: "Adicionar à bandeja"
   view: "Exibir"
   sort_by: "Classificar por"

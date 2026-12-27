@@ -81,6 +81,7 @@ pub fn render(app: &mut ImageViewerApp, ctx: &egui::Context) -> bool {
         || app.pending_drag_move_confirmation.is_some()
         || app.command_palette.active
         || app.tab_dialog.is_some()
+        || app.folder_with_selection.is_some()
         || app.cleanup_state.is_open()
     {
         // Defer new requests and restore safe focus when the modal goes away.

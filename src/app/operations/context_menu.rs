@@ -767,6 +767,17 @@ impl ImageViewerApp {
                         .with_svg_icon("folder")
                         .enabled(can_cut_target),
                 );
+                if !saved_network_locations
+                    && crate::application::folder_with_selection::selection_parent(paths)
+                        .is_some_and(super::file_operation_policy::path_accepts_file_children)
+                {
+                    items.push(
+                        ContextMenuItem::new(-94, t!("context_menu.folder_with_selection"))
+                            .with_command("folder_with_selection")
+                            .with_svg_icon("folder_new")
+                            .enabled(can_cut_target),
+                    );
+                }
             }
             if !is_drive {
                 items.push(

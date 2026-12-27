@@ -100,6 +100,8 @@ const KNOWN_VERBS: &[&str] = &[
     "rversions",
     "copyaspath",
     "link",
+    "TeraCopy.Folder",
+    "newfolderwithselection",
 ];
 
 /// Check if a verb should be filtered (handled by our UI)
@@ -135,7 +137,19 @@ pub fn is_filtered_shell_text(text: &str) -> bool {
         "открыть в терминале (администратор)",
     ];
     let lower = text.to_lowercase();
-    FILTERED_TEXT.iter().any(|entry| lower.contains(entry))
+    // Some extensions don't expose a verb. Match only the full action label.
+    let label = lower.split('\t').next().unwrap_or_default().trim();
+    matches!(
+        label.trim_end_matches(['.', '…']).trim_end(),
+        "new folder with selection"
+            | "nova pasta com a seleção"
+            | "nova pasta com seleção"
+            | "criar pasta com a seleção"
+            | "νέος φάκελος με την επιλογή"
+            | "новая папка с выделенным"
+            | "новая папка с выделенными элементами"
+            | "用所选项目新建文件夹"
+    ) || FILTERED_TEXT.iter().any(|entry| lower.contains(entry))
 }
 
 pub(crate) fn selection_has_single_parent(paths: &[std::path::PathBuf]) -> bool {
@@ -672,8 +686,26 @@ pub fn show_properties_dialogs(hwnd: HWND, paths: &[std::path::PathBuf]) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use super::{find_properties_command, selection_has_single_parent, ShellMenuItem};
+    use super::{
+        find_properties_command, is_filtered_shell_text, is_known_verb,
+        selection_has_single_parent, ShellMenuItem,
+    };
     use std::path::PathBuf;
+
+    #[test]
+    fn folder_with_selection_replaces_only_the_equivalent_shell_action() {
+        assert!(is_known_verb("TeraCopy.Folder"));
+        assert!(is_known_verb("newFolderWithSelection"));
+        assert!(is_filtered_shell_text("New folder with selection…\tCtrl+F"));
+        assert!(is_filtered_shell_text("Nova pasta com a seleção"));
+        for verb in ["newfolder", "TeraCopy.Copy", "TeraCopy.Move"] {
+            assert!(!is_known_verb(verb));
+        }
+        assert!(!is_filtered_shell_text("New folder"));
+        assert!(!is_filtered_shell_text(
+            "New folder with selection and open"
+        ));
+    }
 
     #[test]
     fn shell_selection_requires_one_parent_folder() {

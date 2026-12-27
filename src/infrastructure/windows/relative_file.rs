@@ -56,7 +56,7 @@ fn component(name: &OsStr) -> io::Result<Vec<u16>> {
 pub(crate) struct Directory(File);
 
 enum Operation {
-    CreateDirectory,
+    CreateDirectory { exclusive: bool },
     OpenDirectory(FILE_ACCESS_RIGHTS),
     CreateFile,
     InspectEntry,
@@ -115,8 +115,19 @@ impl Directory {
         Self::plain(Self::open_component(
             &self.0,
             name,
-            Operation::CreateDirectory,
+            Operation::CreateDirectory { exclusive: false },
         )?)
+    }
+
+    /// Create a new directory and keep it pinned for the operation that fills
+    /// it. An existing name, including a junction, is always a conflict.
+    pub(crate) fn create_new_child(&self, name: &OsStr) -> io::Result<Self> {
+        Self::open_component(
+            &self.0,
+            name,
+            Operation::CreateDirectory { exclusive: true },
+        )
+        .map(Self)
     }
 
     /// Never create missing system directories or resolve links in their place.
@@ -173,10 +184,10 @@ impl Directory {
         // FILE_TRAVERSE counts as read access for Windows sharing checks.
         // Omitting FILE_SHARE_DELETE pins every directory until its handle closes.
         let (access, sharing, disposition, kind) = match operation {
-            Operation::CreateDirectory => (
+            Operation::CreateDirectory { exclusive } => (
                 FILE_TRAVERSE | FILE_READ_ATTRIBUTES,
                 FILE_SHARE_READ | FILE_SHARE_WRITE,
-                FILE_OPEN_IF,
+                if exclusive { FILE_CREATE } else { FILE_OPEN_IF },
                 FILE_DIRECTORY_FILE,
             ),
             Operation::OpenDirectory(access) => (

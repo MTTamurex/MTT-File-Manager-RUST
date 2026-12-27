@@ -639,6 +639,11 @@ operations:
   selection_operation_blocked: "Выбор содержит элементы, которые нельзя безопасно удалить или переместить. Операция не запущена."
   invalid_move_destination: "Выберите доступную для записи папку вне выбранных элементов."
   new_folder: "Новая папка"
+  folder_name: "Имя папки"
+  folder_selection_count: "Выбрано для перемещения: %{count}"
+  create_and_move: "Создать и переместить"
+  folder_name_invalid: "Введите допустимое имя папки Windows."
+  folder_name_taken: "Файл или папка с таким именем уже существует. Выберите другое имя."
   new_folder_n: "Новая папка (%{n})"
   pasted_text: 'Вставленный текст %{stamp}'
   pasted_image: 'Вставленное изображение %{stamp}'
@@ -693,6 +698,7 @@ quick_access_bar:
   pin_current_folder_tooltip: "Закрепить текущую папку в быстром доступе"
 context_menu:
   move_to: "Переместить в…"
+  folder_with_selection: "Новая папка с выделенными элементами…"
   add_to_shelf: "Добавить в лоток"
   view: "Вид"
   sort_by: "Сортировать по"

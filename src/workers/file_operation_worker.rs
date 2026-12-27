@@ -13,6 +13,7 @@ mod batch_outcome;
 mod batch_rename;
 mod cleanup;
 mod clipboard_file;
+mod folder_with_selection;
 mod handlers;
 #[cfg(test)]
 mod link_path_tests;
@@ -437,6 +438,13 @@ pub(crate) enum FileOperationRequest {
     PasteClipboardAsFile {
         dest_folder: PathBuf,
     },
+    /// The reply unblocks the name editor as soon as creation succeeds or fails.
+    FolderWithSelection {
+        paths: Vec<PathBuf>,
+        name: String,
+        hwnd: SendHwnd,
+        reply: std::sync::mpsc::Sender<Result<(), String>>,
+    },
     /// Batch move: all files in a single Shell operation (single progress dialog)
     MoveBatch {
         paths: Vec<PathBuf>,
@@ -453,6 +461,7 @@ pub(crate) enum FileOperationRequest {
     /// new undo entry.
     UndoMove {
         items: Vec<crate::domain::undo::MovedItem>,
+        created_folder: Option<(PathBuf, crate::domain::undo::FileIdentity)>,
     },
     /// Sends recorded copies to the Recycle Bin when nothing in them changed
     /// since `finished_at`. Never deletes anything for good.
@@ -737,12 +746,20 @@ impl FileOperationRequest {
             Self::PasteClipboardAsFile { dest_folder } => {
                 Self::PasteClipboardAsFile { dest_folder }
             }
+            Self::FolderWithSelection {
+                paths, name, reply, ..
+            } => Self::FolderWithSelection {
+                paths,
+                name,
+                hwnd,
+                reply,
+            },
             Self::DeletePermanently { physical_paths, .. } => Self::DeletePermanently {
                 physical_paths,
                 hwnd,
             },
             Self::EmptyRecycleBin { .. } => Self::EmptyRecycleBin { hwnd },
-            Self::UndoMove { items } => Self::UndoMove { items },
+            Self::UndoMove { .. } => self,
             Self::UndoDelete { items } => Self::UndoDelete { items },
             Self::UndoNewFolder { path, identity } => Self::UndoNewFolder { path, identity },
             Self::UndoCopy {
@@ -1138,6 +1155,22 @@ fn run_file_operation_loop(
                     clipboard_file::paste(dest_folder, &result_sender);
                     return CompletionBehavior::SendFinishedNoRefresh;
                 }
+                FileOperationRequest::FolderWithSelection {
+                    paths,
+                    name,
+                    hwnd,
+                    reply,
+                } => {
+                    return folder_with_selection::handle(
+                        paths,
+                        &name,
+                        hwnd,
+                        reply,
+                        &result_sender,
+                        &archive_extract_sender,
+                        &copy_runtime,
+                    );
+                }
                 FileOperationRequest::MoveBatch {
                     paths,
                     dest_folder,
@@ -1166,8 +1199,11 @@ fn run_file_operation_loop(
                 FileOperationRequest::RestoreFromRecycleBin { items } => {
                     recycle_restore::handle_restore_from_recycle_bin(items, &result_sender);
                 }
-                FileOperationRequest::UndoMove { items } => {
-                    undo_moves::handle_undo_move(items, &result_sender);
+                FileOperationRequest::UndoMove {
+                    items,
+                    created_folder,
+                } => {
+                    folder_with_selection::undo_move(items, created_folder, &result_sender);
                     // MoveBatchCompleted already refreshed the affected views.
                     return CompletionBehavior::SendFinishedNoRefresh;
                 }

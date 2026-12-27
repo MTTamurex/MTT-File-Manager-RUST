@@ -966,6 +966,7 @@ impl ImageViewerApp {
             save_group_name: String::new(),
             show_save_group_dialog: false,
             tab_dialog: None,
+            folder_with_selection: None,
 
             tag_definitions,
             sorted_tag_ids,

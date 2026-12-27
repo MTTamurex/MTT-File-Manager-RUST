@@ -16,6 +16,7 @@ pub mod drag_move_confirmation_modal;
 mod explorer_settings;
 pub(crate) mod folder_export;
 pub mod folder_group_modal;
+pub(crate) mod folder_with_selection;
 mod font_settings;
 pub mod general_settings;
 pub mod gif_manager;

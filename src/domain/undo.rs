@@ -71,6 +71,14 @@ pub enum UndoEntry {
         items: Vec<MovedItem>,
         left_behind: usize,
     },
+    /// One user action. Restore the moved items before checking whether the
+    /// folder created for them is still ours and empty.
+    FolderWithSelection {
+        path: PathBuf,
+        identity: FileIdentity,
+        items: Vec<MovedItem>,
+        left_behind: usize,
+    },
     /// One copy: the items it created, which undo sends to the Recycle Bin,
     /// and how many others it changed that undo leaves alone (they merged
     /// into or replaced an existing item).

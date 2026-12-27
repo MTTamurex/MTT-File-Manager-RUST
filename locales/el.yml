@@ -639,6 +639,11 @@ operations:
   selection_operation_blocked: "Η επιλογή περιέχει στοιχεία που δεν μπορούν να διαγραφούν ή να μετακινηθούν με ασφάλεια. Δεν ξεκίνησε καμία ενέργεια."
   invalid_move_destination: "Επιλέξτε έναν εγγράψιμο φάκελο εκτός των επιλεγμένων στοιχείων."
   new_folder: "Νέος φάκελος"
+  folder_name: "Όνομα φακέλου"
+  folder_selection_count: "Επιλεγμένα στοιχεία για μετακίνηση: %{count}"
+  create_and_move: "Δημιουργία και μετακίνηση"
+  folder_name_invalid: "Εισαγάγετε ένα έγκυρο όνομα φακέλου για τα Windows."
+  folder_name_taken: "Υπάρχει ήδη αρχείο ή φάκελος με αυτό το όνομα. Επιλέξτε άλλο όνομα."
   new_folder_n: "Νέος φάκελος (%{n})"
   pasted_text: 'Επικολλημένο κείμενο %{stamp}'
   pasted_image: 'Επικολλημένη εικόνα %{stamp}'
@@ -693,6 +698,7 @@ quick_access_bar:
   pin_current_folder_tooltip: "Καρφίτσωμα τρέχοντος φακέλου στη γρήγορη πρόσβαση"
 context_menu:
   move_to: "Μετακίνηση σε…"
+  folder_with_selection: "Νέος φάκελος με την επιλογή…"
   add_to_shelf: "Προσθήκη στο ράφι"
   view: "Προβολή"
   sort_by: "Ταξινόμηση κατά"

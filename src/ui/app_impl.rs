@@ -655,9 +655,13 @@ impl eframe::App for ImageViewerApp {
         // Render first so the modal owns input before any file view sees this frame.
         // Defer execution until the underlying UI has finished rendering.
         let palette_blocks_frame = self.command_palette.active;
-        let tab_dialog_blocks_frame = self.tab_dialog.is_some();
-        let palette_command = if palette_blocks_frame || tab_dialog_blocks_frame {
-            let command = if tab_dialog_blocks_frame {
+        let folder_dialog_blocks_frame = self.folder_with_selection.is_some();
+        let dialog_blocks_frame = folder_dialog_blocks_frame || self.tab_dialog.is_some();
+        let palette_command = if palette_blocks_frame || dialog_blocks_frame {
+            let command = if folder_dialog_blocks_frame {
+                crate::ui::components::folder_with_selection::render(self, ctx);
+                None
+            } else if self.tab_dialog.is_some() {
                 crate::ui::tab_bar::dialogs::render(self, ctx);
                 None
             } else {
@@ -672,7 +676,7 @@ impl eframe::App for ImageViewerApp {
         } else {
             None
         };
-        if cleanup_blocks_frame || palette_blocks_frame || tab_dialog_blocks_frame {
+        if cleanup_blocks_frame || palette_blocks_frame || dialog_blocks_frame {
             crate::ui::command_palette::block_background_input(ctx);
             self.reset_external_drop_state();
         }
@@ -726,7 +730,7 @@ impl eframe::App for ImageViewerApp {
         // 10. Operations: Context Menu (Rendering & Actions)
         if !self.global_search.active
             && !palette_blocks_frame
-            && !tab_dialog_blocks_frame
+            && !dialog_blocks_frame
             && !cleanup_blocks_frame
         {
             app::menu_handler::handle_context_menu(self, ctx);
@@ -841,7 +845,8 @@ impl eframe::App for ImageViewerApp {
         }
 
         // 14. Notifications
-        let operations_over_search = crate::ui::components::copy_progress_panel::render(self, ctx);
+        let operations_over_search = crate::ui::components::copy_progress_panel::render(self, ctx)
+            || folder_dialog_blocks_frame;
         app::notifications::render_notifications(self, ctx);
 
         // 15. Global Search Overlay

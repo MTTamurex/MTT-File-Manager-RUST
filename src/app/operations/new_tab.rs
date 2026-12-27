@@ -55,6 +55,7 @@ impl ImageViewerApp {
     pub(crate) fn tab_navigation_blocked(&self) -> bool {
         self.navigation_state.show_settings_window
             || self.tab_dialog.is_some()
+            || self.folder_with_selection.is_some()
             || self.folder_export.is_some()
             || self.global_search.active
             || self.context_menu.is_open

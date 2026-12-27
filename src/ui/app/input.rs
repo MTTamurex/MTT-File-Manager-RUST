@@ -116,6 +116,7 @@ pub fn handle_input(app: &mut ImageViewerApp, ctx: &egui::Context) {
     // hardware keys directly, before egui processes the focused control.
     if app.command_palette.active
         || app.tab_dialog.is_some()
+        || app.folder_with_selection.is_some()
         || app.navigation_state.show_settings_window
         || crate::ui::components::shelf_dock::block_panel_shortcuts(ctx)
     {

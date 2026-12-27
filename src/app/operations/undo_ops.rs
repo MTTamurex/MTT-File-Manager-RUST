@@ -81,7 +81,26 @@ impl ImageViewerApp {
                 if items.is_empty() {
                     return;
                 }
-                FileOperationRequest::UndoMove { items }
+                FileOperationRequest::UndoMove {
+                    items,
+                    created_folder: None,
+                }
+            }
+            UndoEntry::FolderWithSelection {
+                path,
+                identity,
+                items,
+                left_behind,
+            } => {
+                if left_behind > 0 {
+                    self.notifications.warning(
+                        rust_i18n::t!("undo.move_left_behind", count = left_behind).to_string(),
+                    );
+                }
+                FileOperationRequest::UndoMove {
+                    items,
+                    created_folder: Some((path, identity)),
+                }
             }
             UndoEntry::Copy {
                 items,

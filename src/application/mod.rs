@@ -7,6 +7,7 @@ pub mod context_menu;
 pub(crate) mod disk_analysis_policy;
 pub mod file_operations;
 pub(crate) mod folder_export;
+pub(crate) mod folder_with_selection;
 pub mod grouping;
 pub mod navigation;
 pub mod notification;

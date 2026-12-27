@@ -3,9 +3,13 @@
 use super::recycle_restore::restore_entries;
 use super::{sanitize_operation_path, FileOperationResult};
 use crate::domain::undo::{FileIdentity, RecycledItem, UndoEntry};
-use crate::infrastructure::windows::shell_operations::item_identity;
+use crate::infrastructure::windows::relative_file::Directory;
+use crate::infrastructure::windows::shell_operations::{
+    delete_checked_entry, item_identity, item_identity_from_handle,
+};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
+use windows::Win32::Storage::FileSystem::DELETE;
 
 /// Records a delete that removed `deleted` of the requested items, of which
 /// `recycled` (`(original, bin entry)`) are known to be in the Recycle Bin.
@@ -55,17 +59,25 @@ pub(super) fn handle_undo_delete(items: Vec<RecycledItem>, sender: &Sender<FileO
     }
 }
 
-/// Removes a folder the app created when it is still that folder. Removing a
-/// folder fails unless it is empty, so nothing put into it is ever lost.
+/// Check and remove the same open directory. Windows refuses removal if it
+/// contains anything, including files added since the move.
+pub(super) fn remove_created_folder(path: &Path, identity: FileIdentity) -> Option<PathBuf> {
+    let path = sanitize_operation_path(path).ok()?;
+    let parent = Directory::open_root(path.parent()?).ok()?;
+    let folder = parent.existing_child(path.file_name()?, DELETE).ok()?;
+    if item_identity_from_handle(folder.file()).ok()? != identity {
+        return None;
+    }
+    delete_checked_entry(folder.file(), false).ok()?;
+    Some(path)
+}
+
 pub(super) fn handle_undo_new_folder(
     path: &Path,
     identity: FileIdentity,
     sender: &Sender<FileOperationResult>,
 ) {
-    let removed = sanitize_operation_path(path).ok().filter(|path| {
-        item_identity(path).ok() == Some(identity) && std::fs::remove_dir(path).is_ok()
-    });
-    let Some(path) = removed else {
+    let Some(path) = remove_created_folder(path, identity) else {
         let _ = sender.send(FileOperationResult::OperationFailed {
             message: rust_i18n::t!("undo.new_folder_kept").to_string(),
         });
