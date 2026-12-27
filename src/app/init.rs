@@ -914,6 +914,7 @@ impl ImageViewerApp {
             preferences_dirty: false,
             command_bar_visibility_dirty: false,
             window_effects_dirty: false,
+            reuse_open_tabs_dirty: false,
             global_search_engine_dirty: false,
             folder_size_policy_dirty: false,
             folder_size_unavailable_drives: 0,
@@ -964,6 +965,7 @@ impl ImageViewerApp {
             auto_reveal_last_owner: None,
             save_group_name: String::new(),
             show_save_group_dialog: false,
+            tab_dialog: None,
 
             tag_definitions,
             sorted_tag_ids,

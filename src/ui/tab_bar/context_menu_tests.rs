@@ -23,6 +23,11 @@ fn tab_context_menu_duplicates_the_clicked_tab_without_selecting_it_first() {
 }
 
 #[test]
+fn customize_targets_the_clicked_tab_without_switching() {
+    click_command_without_selecting_tab(None, TabAction::Customize, "tabs.customize", false);
+}
+
+#[test]
 fn right_click_on_pin_keeps_the_tab_context_menu_available() {
     click_command_without_selecting_tab(None, TabAction::TogglePin, "tabs.unpin", true);
 }
@@ -36,8 +41,8 @@ fn context_menu_reopens_a_closed_tab_without_selecting_the_clicked_tab() {
 fn clicking_empty_title_strip_dismisses_tab_menu_without_opening_a_tab_or_dragging() {
     use crate::infrastructure::windows::window_subclass::is_caption_drag_region_active;
 
-    let ctx = Context::default();
-    let mut new_tab_clicked = false;
+    let ctx = crate::ui::components::settings_ui::context_with_icon_font();
+    let mut strip_action = None;
     let mut action = None;
     let mut render = |ui: &mut egui::Ui| {
         ui.horizontal(|ui| {
@@ -57,7 +62,7 @@ fn clicking_empty_title_strip_dismisses_tab_menu_without_opening_a_tab_or_draggi
                     auto_expand_tree: false,
                 },
             ));
-            new_tab_clicked |= super::new_tab_area::render_new_tab_and_drag_area(
+            let button = super::new_tab_area::render_new_tab_and_drag_area(
                 ui,
                 &ctx,
                 36.0,
@@ -67,6 +72,9 @@ fn clicking_empty_title_strip_dismisses_tab_menu_without_opening_a_tab_or_draggi
                 egui::Color32::WHITE,
                 false,
             );
+            if !matches!(button, super::TabBarAction::None) {
+                strip_action = Some(button);
+            }
         });
     };
     let _ = ctx.run_ui(RawInput::default(), &mut render);
@@ -96,7 +104,7 @@ fn clicking_empty_title_strip_dismisses_tab_menu_without_opening_a_tab_or_draggi
     }
     assert!(!egui::Popup::is_any_open(&ctx));
     assert!(is_caption_drag_region_active());
-    assert!(!new_tab_clicked);
+    assert!(strip_action.is_none());
     assert_eq!(action, None);
 }
 

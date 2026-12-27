@@ -153,6 +153,7 @@ impl ImageViewerApp {
     fn runtime_tab_from_group(&mut self, saved: &SavedGroupTab) -> TabState {
         let path = self.resolve_group_path(&saved.path);
         let mut tab = TabState::new_at_path(0, &path);
+        tab.appearance = saved.appearance.clone();
         tab.sort_mode = self.sort_mode;
         tab.sort_descending = self.sort_descending;
         tab.folders_position = self.folders_position;
@@ -206,6 +207,7 @@ impl ImageViewerApp {
             }
             tabs.push(PanelTab {
                 id: id_offset + index,
+                appearance: saved_tab.appearance.clone(),
                 pinned: saved_tab.pinned,
                 snapshot,
             });

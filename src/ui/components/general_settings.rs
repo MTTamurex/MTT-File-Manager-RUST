@@ -38,8 +38,15 @@ pub fn render_general_settings_section(
         let prefs = &mut app.tab_preferences;
         let location = card.row(|ui| super::tab_settings::render_location_row(ui, prefs));
         let activate = card.row(|ui| super::tab_settings::render_activate_row(ui, prefs));
+        let reuse = card.row(|ui| {
+            SettingRow::new(&t!("settings.reuse_open_tabs"))
+                .icon(SettingsIcon::Tabs)
+                .description(&t!("settings.reuse_open_tabs_description"))
+                .toggle(ui, &mut prefs.reuse_open_tabs)
+        });
         let archives = card.row(|ui| super::tab_settings::render_archives_row(ui, prefs));
-        startup || location || activate || archives
+        app.reuse_open_tabs_dirty |= reuse;
+        startup || location || activate || reuse || archives
     });
 
     let mut quick_access_changed = false;

@@ -20,6 +20,7 @@ impl TabManager {
                 .tabs
                 .iter()
                 .map(|tab| SavedGroupTab {
+                    appearance: tab.appearance.clone(),
                     path: tab.path.clone(),
                     view_mode: Some(tab.view_mode.preference_value().to_owned()),
                     dual_panel: if tab.dual_panel_enabled {
@@ -50,6 +51,7 @@ impl SavedGroupPanelTabs {
                 .tabs
                 .iter()
                 .map(|tab| SavedGroupPanelTab {
+                    appearance: tab.appearance.clone(),
                     path: tab.snapshot.path.clone(),
                     view_mode: Some(tab.snapshot.view_mode.preference_value().to_owned()),
                     pinned: tab.pinned,
@@ -161,6 +163,8 @@ mod tests {
             .unwrap();
         panels.right.select(1);
         panels.left.tabs[0].pinned = true;
+        panels.left.tabs[0].appearance.name = "Source".into();
+        manager.active_mut().appearance.color = Some([10, 45, 90]);
         manager.active_mut().dual_panel_tabs = Some(panels);
 
         let saved = manager.saved_group_tabs();
@@ -170,6 +174,7 @@ mod tests {
         assert!(saved.tabs[0].dual_panel.is_none());
         assert_eq!(saved.tabs[0].view_mode.as_deref(), Some("miller"));
         assert_eq!(saved.tabs[1].path, r"D:\Videos\FolderB");
+        assert_eq!(saved.tabs[1].appearance.color, Some([10, 45, 90]));
         assert_eq!(
             saved.tabs[1].view_mode.as_deref().unwrap(),
             crate::domain::file_entry::ViewMode::ColumnList.preference_value()
@@ -184,6 +189,7 @@ mod tests {
             r"C:\Users\user\Documents\Project\FolderA"
         );
         assert!(dual.left.tabs[0].pinned);
+        assert_eq!(dual.left.tabs[0].appearance.name, "Source");
         assert_eq!(
             dual.left.tabs[1].path,
             r"C:\Users\user\Documents\Project\FolderB"
@@ -255,11 +261,13 @@ mod tests {
                 active: 1,
                 tabs: vec![
                     SavedGroupPanelTab {
+                        appearance: Default::default(),
                         path: r"C:\Users\user\Documents\Project\FolderA".to_owned(),
                         view_mode: Some("grid".to_owned()),
                         pinned: false,
                     },
                     SavedGroupPanelTab {
+                        appearance: Default::default(),
                         path: r"C:\Users\user\Documents\Project\FolderB".to_owned(),
                         view_mode: Some("list".to_owned()),
                         pinned: true,
@@ -270,11 +278,13 @@ mod tests {
                 active: 1,
                 tabs: vec![
                     SavedGroupPanelTab {
+                        appearance: Default::default(),
                         path: r"D:\Videos\FolderA".to_owned(),
                         view_mode: Some("column_list".to_owned()),
                         pinned: false,
                     },
                     SavedGroupPanelTab {
+                        appearance: Default::default(),
                         path: r"D:\Videos\FolderB".to_owned(),
                         view_mode: Some("miller".to_owned()),
                         pinned: false,
@@ -290,6 +300,7 @@ mod tests {
                 .enumerate()
                 .map(|(index, tab)| PanelTab {
                     id: offset + index,
+                    appearance: tab.appearance.clone(),
                     pinned: tab.pinned,
                     snapshot: {
                         let mut snapshot = snapshot(&tab.path);

@@ -1,6 +1,6 @@
 //! Lightweight transfer records; listings and GPU resources stay process-local.
 use super::session::SessionPanelTabSet;
-use super::{TabManager, TabManagerSession, TabState};
+use super::{PanelTab, TabManager, TabManagerSession, TabState};
 use crate::app::dual_panel::PanelSnapshot;
 use crate::application::navigation::NavigationHistory;
 use serde::{Deserialize, Serialize};
@@ -110,10 +110,10 @@ impl TabTransfer {
         }
     }
 
-    pub(crate) fn from_panel(snapshot: &PanelSnapshot, pinned: bool, workspace: &TabState) -> Self {
+    pub(crate) fn from_panel(tab: &PanelTab, workspace: &TabState) -> Self {
         Self {
-            session: TabManagerSession::for_transferred_panel(snapshot, pinned, workspace),
-            browser: BrowserState::from_panel(snapshot),
+            session: TabManagerSession::for_transferred_panel(tab, workspace),
+            browser: BrowserState::from_panel(&tab.snapshot),
             panels: None,
         }
     }
@@ -163,6 +163,7 @@ impl TabTransfer {
         let actual = &actual.tabs[0];
         expected.path == actual.path
             && expected.pinned == actual.pinned
+            && expected.appearance == actual.appearance
             && expected.dual_panel_enabled == actual.dual_panel_enabled
             && expected.dual_panel_active == actual.dual_panel_active
             && match (&expected.dual_panel_tabs, &actual.dual_panel_tabs) {
@@ -225,7 +226,9 @@ fn panel_locations_match(expected: &SessionPanelTabSet, actual: &SessionPanelTab
             .iter()
             .zip(&actual.tabs)
             .all(|(expected, actual)| {
-                expected.path == actual.path && expected.pinned == actual.pinned
+                expected.path == actual.path
+                    && expected.pinned == actual.pinned
+                    && expected.appearance == actual.appearance
             })
 }
 
@@ -236,13 +239,11 @@ impl TabManagerSession {
         Self::from_tab_manager(&manager)
     }
 
-    pub(crate) fn for_transferred_panel(
-        snapshot: &PanelSnapshot,
-        pinned: bool,
-        workspace: &TabState,
-    ) -> Self {
+    pub(crate) fn for_transferred_panel(panel: &PanelTab, workspace: &TabState) -> Self {
+        let snapshot = &panel.snapshot;
         let mut tab = TabState::new_at_path(0, &snapshot.path);
-        tab.pinned = pinned;
+        tab.pinned = panel.pinned;
+        tab.appearance = panel.appearance.clone();
         tab.show_preview_panel = workspace.show_preview_panel;
         tab.collapse_tags = workspace.collapse_tags;
         tab.view_mode = snapshot.view_mode;
@@ -308,15 +309,25 @@ mod tests {
         let mut workspace = TabState::new_at_computer(0);
         workspace.show_preview_panel = false;
         workspace.collapse_tags = true;
-        let transfer = TabTransfer::from_panel(&snapshot, true, &workspace);
+        let panel = PanelTab {
+            id: 1,
+            pinned: true,
+            snapshot,
+            appearance: crate::domain::tab_appearance::TabAppearance {
+                name: "Project".into(),
+                color: Some([10, 20, 30]),
+            },
+        };
+        let transfer = TabTransfer::from_panel(&panel, &workspace);
         let transfer = TabTransfer::from_json(&serde_json::to_string(&transfer).unwrap()).unwrap();
         let restored = transfer.session.clone().into_tab_manager();
         let tab = restored.active();
         assert!(!tab.show_preview_panel);
         assert!(tab.collapse_tags);
         assert!(tab.pinned);
-        assert_eq!(tab.view_mode, snapshot.view_mode);
+        assert_eq!(tab.appearance, panel.appearance);
+        assert_eq!(tab.view_mode, panel.snapshot.view_mode);
         assert!(!tab.dual_panel_enabled);
-        assert_eq!(transfer.browser.search, snapshot.search_query);
+        assert_eq!(transfer.browser.search, panel.snapshot.search_query);
     }
 }

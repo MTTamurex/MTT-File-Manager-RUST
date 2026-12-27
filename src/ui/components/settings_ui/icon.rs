@@ -43,6 +43,7 @@ settings_icons! {
     Audio => "file_audio", "\u{ecf7}"; // file-music-line
     Calendar => "calendar", "\u{eb27}"; // calendar-line
     Back => "nav_back", "\u{ea64}"; // arrow-left-line
+    Bookmark => "bookmark", "\u{eae5}"; // bookmark-line
     CheckCircle => "check_circle", "\u{eb81}"; // checkbox-circle-line
     ChevronLeft => "chevron_left", "\u{ea64}"; // arrow-left-s-line
     ChevronRight => "chevron_right", "\u{ea6e}"; // arrow-right-s-line

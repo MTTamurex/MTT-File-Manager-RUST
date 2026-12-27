@@ -1,5 +1,6 @@
 use super::{TabManager, TabState, MAX_PANEL_TABS, MAX_TABS};
 use crate::domain::special_paths::COMPUTER_VIEW_ID;
+use crate::domain::tab_appearance::TabAppearance;
 use serde::{Deserialize, Serialize};
 
 const SESSION_VERSION: u32 = 1;
@@ -16,6 +17,8 @@ pub struct TabManagerSession {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct SessionTab {
+    #[serde(default, skip_serializing_if = "TabAppearance::is_default")]
+    pub(crate) appearance: TabAppearance,
     #[serde(default)]
     pub(crate) pinned: bool,
     pub(crate) path: String,
@@ -54,6 +57,8 @@ pub(crate) struct SessionPanelTabSet {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct SessionPanelTab {
+    #[serde(default, skip_serializing_if = "TabAppearance::is_default")]
+    pub(crate) appearance: TabAppearance,
     #[serde(default)]
     pub(crate) pinned: bool,
     pub(crate) id: usize,
@@ -204,6 +209,39 @@ mod tests {
     use crate::domain::file_entry::ViewMode;
 
     #[test]
+    fn custom_names_and_colors_survive_duplication_and_session_storage() {
+        use crate::tabs::{test_panel_snapshot as snapshot, DualPanelTabs};
+        let mut manager = TabManager::new_at_path("C:\\");
+        let mut panels = DualPanelTabs::new(snapshot("C:\\"), snapshot("D:\\"));
+        panels.right.tabs[0].appearance.name = "Preview".into();
+        panels.left.tabs[0].appearance.color = Some([5, 10, 15]);
+        let outer = TabAppearance {
+            name: "Project".into(),
+            color: Some([35, 75, 115]),
+        };
+        manager.active_mut().appearance = outer.clone();
+        manager.active_mut().dual_panel_enabled = true;
+        manager.active_mut().dual_panel_tabs = Some(panels);
+        assert!(manager.duplicate_at(0));
+        manager.active_mut().appearance.name.clear();
+        let json = TabManagerSession::from_tab_manager(&manager)
+            .to_json()
+            .unwrap();
+        let restored = TabManagerSession::from_json(&json).unwrap();
+        let inner = restored
+            .active_tab_record()
+            .dual_panel_tabs
+            .as_ref()
+            .unwrap();
+        assert_eq!(inner.right.tabs[0].appearance.name, "Preview");
+        assert_eq!(inner.left.tabs[0].appearance.color, Some([5, 10, 15]));
+        let tabs = restored.into_tab_manager();
+        assert_eq!(tabs.tabs[0].appearance, outer);
+        assert_eq!(tabs.active().appearance.title("Auto"), "Auto");
+        assert_eq!(tabs.active().appearance.color, outer.color);
+    }
+
+    #[test]
     fn session_round_trips_outer_tab_order_and_active_index() {
         let mut manager = TabManager::new_at_path(r"C:\FolderOne");
         manager.new_tab_at(r"D:\FolderTwo");
@@ -231,6 +269,7 @@ mod tests {
         let mut session = TabManagerSession::from_tab_manager(&manager);
         let panel_tab = |id, path: &str| SessionPanelTab {
             id,
+            appearance: Default::default(),
             pinned: false,
             path: path.to_owned(),
             view_mode: "grid".to_owned(),

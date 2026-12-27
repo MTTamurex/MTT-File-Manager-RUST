@@ -1,6 +1,6 @@
 //! Title row: icon, title, engine picker, index status and close button.
 
-use super::layout::{HEADER_HEIGHT, PADDING_X};
+use super::layout::{CONTROL_HEIGHT, HEADER_HEIGHT, PADDING_X};
 use super::{engine_picker, index_status};
 use crate::app::state::ImageViewerApp;
 use crate::ui::components::settings_ui::{self, SettingsIcon};
@@ -32,6 +32,7 @@ pub(super) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) -> bool {
 
 fn row(ui: &mut egui::Ui, app: &mut ImageViewerApp, colors: &theme::SettingsColors) -> bool {
     ui.spacing_mut().item_spacing.x = 8.0;
+    ui.spacing_mut().interact_size.y = CONTROL_HEIGHT;
 
     let (icon_rect, _) =
         ui.allocate_exact_size(egui::Vec2::splat(ICON_SIZE + 4.0), egui::Sense::hover());
@@ -49,6 +50,7 @@ fn row(ui: &mut egui::Ui, app: &mut ImageViewerApp, colors: &theme::SettingsColo
             .color(colors.text),
     );
     engine_picker::render(ui, app);
+    super::saved_searches::button(ui, app);
 
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;

@@ -27,6 +27,7 @@ impl SessionTab {
     pub(crate) fn from_tab(tab: &TabState) -> Self {
         Self {
             pinned: tab.pinned,
+            appearance: tab.appearance.clone(),
             path: tab.path.clone(),
             view_mode: tab.view_mode.preference_value().to_string(),
             sort_mode: sort_mode_preference(tab.sort_mode).to_string(),
@@ -62,6 +63,7 @@ impl SessionTab {
         };
         tab.path = self.path.clone();
         tab.pinned = self.pinned;
+        tab.appearance = self.appearance.clone();
         tab.path_input = self.path.clone();
         tab.is_computer_view = self.path == COMPUTER_VIEW_ID;
         tab.is_recycle_bin_view = self.path == RECYCLE_BIN_VIEW_ID;
@@ -98,24 +100,18 @@ impl SessionPanelTabSet {
     fn from_tab_set(set: &PanelTabSet) -> Self {
         Self {
             active_tab: set.active_tab,
-            tabs: set
-                .tabs
-                .iter()
-                .map(|tab| {
-                    let mut saved = SessionPanelTab::from_snapshot(tab.id, &tab.snapshot);
-                    saved.pinned = tab.pinned;
-                    saved
-                })
-                .collect(),
+            tabs: set.tabs.iter().map(SessionPanelTab::from_tab).collect(),
         }
     }
 }
 
 impl SessionPanelTab {
-    fn from_snapshot(id: usize, snapshot: &PanelSnapshot) -> Self {
+    fn from_tab(tab: &PanelTab) -> Self {
+        let snapshot = &tab.snapshot;
         Self {
-            id,
-            pinned: false,
+            id: tab.id,
+            pinned: tab.pinned,
+            appearance: tab.appearance.clone(),
             path: snapshot.path.clone(),
             view_mode: snapshot.view_mode.preference_value().to_string(),
             sort_mode: sort_mode_preference(snapshot.sort_mode).to_string(),
@@ -268,6 +264,7 @@ fn restore_panel_tab_set(app: &mut ImageViewerApp, saved: &SessionPanelTabSet) -
             PanelTab {
                 id: saved_tab.id,
                 pinned: saved_tab.pinned,
+                appearance: saved_tab.appearance.clone(),
                 snapshot,
             }
         })

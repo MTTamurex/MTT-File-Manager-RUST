@@ -1,3 +1,4 @@
+use crate::ui::dialog_input::{composition_uses_input, consume_enter};
 use eframe::egui;
 
 pub(crate) fn consume_toggle(
@@ -42,15 +43,9 @@ pub(super) fn read(ctx: &egui::Context, search_composing: &mut bool, query_empty
         *search_composing = false;
     }
     let keys = ctx.input_mut(|input| {
-        // A held Enter must not confirm a replacement command after the list changes.
-        let fresh_enter = input.events.iter().any(|event| {
-            matches!(event, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, modifiers, .. }
-                if modifiers.matches_logically(egui::Modifiers::NONE))
-        });
         let composing = search_focused && composition_uses_input(&input.events, search_composing);
-        let enter = input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
-        let steps_categories =
-            categories_focused || (search_focused && query_empty && !composing);
+        let enter = consume_enter(input);
+        let steps_categories = categories_focused || (search_focused && query_empty && !composing);
         let mut step = |key| steps_categories && input.consume_key(egui::Modifiers::NONE, key);
         let (left, right) = (step(egui::Key::ArrowLeft), step(egui::Key::ArrowRight));
         Keys {
@@ -58,7 +53,7 @@ pub(super) fn read(ctx: &egui::Context, search_composing: &mut bool, query_empty
             down: input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) && !composing,
             left,
             right,
-            run: enter && fresh_enter && !composing,
+            run: enter && !composing,
             close: input.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
             focused,
         }
@@ -69,24 +64,4 @@ pub(super) fn read(ctx: &egui::Context, search_composing: &mut bool, query_empty
         ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
     }
     keys
-}
-
-fn composition_uses_input(events: &[egui::Event], composing: &mut bool) -> bool {
-    let mut uses_input = *composing;
-    for event in events {
-        #[expect(deprecated)] // Windows can still deliver an explicit end-of-composition event.
-        match event {
-            egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
-                *composing = !text.is_empty();
-                uses_input |= *composing;
-            }
-            egui::Event::Ime(egui::ImeEvent::Commit(text)) => {
-                *composing = false;
-                uses_input |= !text.is_empty();
-            }
-            egui::Event::Ime(egui::ImeEvent::Disabled) => *composing = false,
-            _ => {}
-        }
-    }
-    uses_input
 }

@@ -64,12 +64,19 @@ impl ImageViewerApp {
         self.global_search.sort_descending = false;
         self.global_search.reset_advanced_filters();
         crate::ui::global_search_overlay::reset_popups(&self.ui_ctx);
+        self.global_search.saved.dismiss();
+        self.global_search.saved.submit(
+            crate::app::global_search_state::saved::Action::Load,
+            &self.app_state_db,
+            &self.ui_ctx,
+        );
 
         self.sync_global_search_status_tracking();
         self.request_global_search_status_refresh();
     }
 
     pub(crate) fn close_global_search(&mut self) {
+        self.global_search.saved.dismiss();
         if self.context_menu.origin
             == crate::application::context_menu::ContextMenuOrigin::GlobalSearch
         {

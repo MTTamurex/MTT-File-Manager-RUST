@@ -25,6 +25,7 @@ mod query_dispatch;
 mod result_row;
 mod results_panel;
 mod results_toolbar;
+mod saved_searches;
 mod scrollbar;
 mod search_field;
 mod search_status;
@@ -54,6 +55,7 @@ pub fn render_global_search_overlay(
     ctx: &egui::Context,
     operations_over_search: bool,
 ) {
+    saved_searches::receive(ctx, app);
     if !app.global_search.active {
         return;
     }
@@ -95,13 +97,18 @@ pub fn render_global_search_overlay(
             }
         });
 
-    keyboard::sync_input_focus(ctx, &mut app.global_search, operations_over_search);
+    let popup_open = app.global_search.saved.popup.is_some();
+    if !popup_open {
+        keyboard::sync_input_focus(ctx, &mut app.global_search, operations_over_search);
+    }
     if operations_over_search {
         return;
     }
 
-    // Escape cancels an inline rename before closing the overlay.
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    // Dismiss one layer at a time, keeping the search visible underneath.
+    if popup_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        saved_searches::back(ctx, &mut app.global_search);
+    } else if !popup_open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         if app.context_menu.is_open
             && app.context_menu.origin
                 == crate::application::context_menu::ContextMenuOrigin::GlobalSearch
@@ -156,6 +163,13 @@ pub fn render_global_search_overlay(
             .show(ui, |ui| {
                 ui.set_width(modal_size.x);
                 ui.set_height(modal_size.y);
+                if popup_open {
+                    // Outside clicks dismiss the popup without activating a
+                    // result or changing a filter in the same gesture.
+                    let opacity = ui.opacity();
+                    ui.disable();
+                    ui.set_opacity(opacity);
+                }
                 ui.spacing_mut().item_spacing.y = 0.0;
                 close = header::render(ui, app);
                 layout::divider(ui);
@@ -218,7 +232,10 @@ pub fn render_global_search_overlay(
                 }
             });
     });
-    if close || backdrop_click.is_some_and(|pos| !modal.response.rect.contains(pos)) {
+    let outside = backdrop_click.is_some_and(|pos| !modal.response.rect.contains(pos));
+    if close || (outside && !popup_open) {
         app.close_global_search();
+    } else if app.global_search.active {
+        saved_searches::render_popup(ctx, app);
     }
 }

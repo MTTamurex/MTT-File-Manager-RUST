@@ -2,7 +2,7 @@
 //! active restrictions, so the UI can show, count and remove each one.
 //! Categories are not advanced filters: they have their own bar.
 
-use super::{GlobalSearchState, GlobalSearchTagFilter};
+use super::{GlobalSearchFilters, GlobalSearchState, GlobalSearchTagFilter};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ActiveFilter {
@@ -17,6 +17,21 @@ pub(crate) enum ActiveFilter {
 }
 
 impl GlobalSearchState {
+    pub(super) fn filters_with_tags(
+        &self,
+        tag_filter: &GlobalSearchTagFilter,
+    ) -> GlobalSearchFilters {
+        GlobalSearchFilters {
+            category: self.category,
+            drive_filter: self.drive_filter,
+            min_size_mb: self.min_size_mb,
+            max_size_mb: self.max_size_mb,
+            created_after: self.created_after,
+            created_before: self.created_before,
+            tag_filter: tag_filter.clone(),
+        }
+    }
+
     /// Filters that currently restrict the results, in display order. A date
     /// whose text does not parse is not applied, so it is not listed.
     pub(crate) fn active_filters(&self) -> Vec<ActiveFilter> {

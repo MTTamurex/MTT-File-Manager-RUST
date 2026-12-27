@@ -176,6 +176,12 @@ impl ImageViewerApp {
         }
         // A different window may have changed this preference since startup.
         // Only an explicit selection in this window should write the key.
+        if self.reuse_open_tabs_dirty {
+            snapshot.push((
+                "reuse_open_tabs",
+                self.tab_preferences.reuse_open_tabs.to_string(),
+            ));
+        }
         if self.global_search_engine_dirty {
             snapshot.push((
                 crate::workers::global_search_worker::ENGINE_PREFERENCE,
@@ -195,6 +201,7 @@ impl ImageViewerApp {
         self.command_bar_visibility_dirty = false;
         self.submitted_shortcuts.clone_from(&self.shortcuts);
         self.upload_budget_persist_pending = false;
+        self.reuse_open_tabs_dirty = false;
         self.global_search_engine_dirty = false;
         self.folder_size_policy_dirty = false;
         Some(id)

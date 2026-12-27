@@ -116,6 +116,7 @@ pub(super) fn render_tabs(
             is_item_dragging,
         );
 
+        super::paint_accent(ui, rect, tab.appearance.color);
         let content_rect = rect.shrink2(Vec2::new(tab_padding, 4.0));
 
         let icon_size = 16.0;
@@ -198,7 +199,17 @@ pub(super) fn render_tabs(
 
         // Translate special folder names (Desktop, Documents, etc.) for tab title
         let translated_title = display_title_for_tab_path(&tab.path, &tab.title, tag_definitions);
-        let full_text: &str = &translated_title;
+        let full_text = tab.appearance.title(&translated_title);
+        if !tab.appearance.name.is_empty() && !is_item_dragging && drag_src.is_none() {
+            let path = if is_active { live_path } else { &tab.path };
+            response.clone().on_hover_text(
+                if crate::domain::special_paths::is_virtual_path(path) {
+                    translated_title.as_str()
+                } else {
+                    path
+                },
+            );
+        }
 
         let galley =
             ui.painter()

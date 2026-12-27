@@ -25,6 +25,7 @@ pub mod pinned_folder;
 pub mod quick_access_item;
 mod sort_mode;
 pub mod special_paths;
+pub mod tab_appearance;
 pub mod tag_tree;
 pub mod thumbnail;
 pub mod undo;

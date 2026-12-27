@@ -817,6 +817,7 @@ pub struct ImageViewerApp {
     pub preferences_dirty: bool,
     pub(crate) command_bar_visibility_dirty: bool,
     pub(crate) window_effects_dirty: bool,
+    pub(crate) reuse_open_tabs_dirty: bool,
     pub(crate) global_search_engine_dirty: bool,
     /// The folder-size setting for unindexed drives changed in this window.
     pub(crate) folder_size_policy_dirty: bool,
@@ -883,6 +884,7 @@ pub struct ImageViewerApp {
     pub(crate) auto_reveal_last_owner: Option<sidebar_tree_state::reveal::RevealOwner>,
     pub save_group_name: String,
     pub show_save_group_dialog: bool,
+    pub(crate) tab_dialog: Option<crate::ui::tab_bar::dialogs::TabDialog>,
 
     // File tags / color labels (persistent metadata keyed by path)
     pub tag_definitions: rustc_hash::FxHashMap<i64, crate::domain::file_tag::FileTag>,

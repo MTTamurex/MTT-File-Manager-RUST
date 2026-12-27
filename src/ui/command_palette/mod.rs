@@ -39,12 +39,7 @@ fn modal_id() -> egui::Id {
 }
 
 pub(crate) fn surrender_focus(ctx: &egui::Context) {
-    let focused = ctx.memory(|memory| memory.focused());
-    if let Some(response) = focused.and_then(|id| ctx.read_response(id)) {
-        if response.layer_id.id == modal_id() {
-            response.surrender_focus();
-        }
-    }
+    crate::ui::dialog_input::surrender_focus(ctx, modal_id());
 }
 
 pub(crate) fn render(app: &mut ImageViewerApp, ctx: &egui::Context) -> Option<Command> {
@@ -157,6 +152,7 @@ pub(crate) fn block_background_input(ctx: &egui::Context) {
                 event,
                 egui::Event::Key { .. }
                     | egui::Event::Text(_)
+                    | egui::Event::Ime(_)
                     | egui::Event::Copy
                     | egui::Event::Cut
                     | egui::Event::Paste(_)

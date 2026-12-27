@@ -41,7 +41,7 @@ pub enum TooltipResponse {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum GlobalSearchCategory {
     All,
     Files,
@@ -53,14 +53,14 @@ pub enum GlobalSearchCategory {
     Applications,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum GlobalSearchSortMode {
     Relevance,
     ModifiedDate,
     Name,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum GlobalSearchTagFilter {
     /// No tag filter applied — show all results, regardless of whether they have tags.
     #[default]
@@ -103,7 +103,7 @@ pub struct GlobalSearchRenameState {
 }
 
 /// Combined filter parameters used for cache invalidation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GlobalSearchFilters {
     pub category: GlobalSearchCategory,
     pub drive_filter: Option<char>,
@@ -126,6 +126,7 @@ pub struct GlobalSearchState {
     pub sender: Sender<crate::workers::global_search_worker::GlobalSearchRequest>,
     pub receiver: Receiver<crate::workers::global_search_worker::GlobalSearchResponse>,
     pub query: String,
+    pub(crate) saved: saved::SavedSearches,
     pub(crate) search_mode: mtt_search_protocol::search_pattern::SearchMode,
     pub(crate) engine: crate::workers::global_search_worker::SearchEngine,
     pub(crate) result_source: Option<crate::workers::global_search_worker::SearchSource>,
@@ -279,6 +280,7 @@ pub(crate) mod row_order;
 pub(crate) use row_order::RowOrder;
 pub(crate) mod match_highlight;
 mod result_refinement;
+pub(crate) mod saved;
 pub(crate) mod service_filter;
 #[cfg(test)]
 mod tag_cache_tests;
@@ -316,6 +318,7 @@ impl GlobalSearchState {
             sender,
             receiver,
             query: String::new(),
+            saved: Default::default(),
             search_mode: Default::default(),
             engine: Default::default(),
             result_source: None,
@@ -917,15 +920,7 @@ impl GlobalSearchState {
         } else {
             tag_assignments_epoch
         };
-        let filters = GlobalSearchFilters {
-            category: self.category,
-            drive_filter: self.drive_filter,
-            min_size_mb: self.min_size_mb,
-            max_size_mb: self.max_size_mb,
-            created_after: self.created_after,
-            created_before: self.created_before,
-            tag_filter: tag_filter.clone(),
-        };
+        let filters = self.filters_with_tags(tag_filter);
         let key = (
             self.results_generation,
             filters,
@@ -993,15 +988,7 @@ impl GlobalSearchState {
             tag_assignments_epoch
         };
         self.ensure_filter_cache(tag_assignments, tag_assignments_epoch, tag_filter);
-        let filters = GlobalSearchFilters {
-            category: self.category,
-            drive_filter: self.drive_filter,
-            min_size_mb: self.min_size_mb,
-            max_size_mb: self.max_size_mb,
-            created_after: self.created_after,
-            created_before: self.created_before,
-            tag_filter: tag_filter.clone(),
-        };
+        let filters = self.filters_with_tags(tag_filter);
         let key = (
             self.results_generation,
             filters,

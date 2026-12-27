@@ -13,7 +13,7 @@ pub(super) struct StripLayout {
 impl StripLayout {
     pub fn new(rect: egui::Rect, count: usize) -> Self {
         let controls_left = (rect.right() - WINDOW_BUTTON_WIDTH * 3.0).max(rect.left());
-        let available = (controls_left - rect.left() - NEW_TAB_WIDTH).max(0.0);
+        let available = (controls_left - rect.left() - 2.0 * NEW_TAB_WIDTH).max(0.0);
         let tab_width = (available / count.max(1) as f32).clamp(100.0, 200.0);
         let tabs_right = rect.left() + (tab_width * count as f32).min(available);
         Self {
@@ -83,7 +83,7 @@ mod tests {
                 let layout = StripLayout::new(rect, count);
                 assert_eq!(layout.controls.right(), rect.right());
                 assert_eq!(layout.controls.width(), WINDOW_BUTTON_WIDTH * 3.0);
-                assert!(layout.new_tab_and_drag.width() >= NEW_TAB_WIDTH);
+                assert!(layout.new_tab_and_drag.width() >= 2.0 * NEW_TAB_WIDTH);
                 assert_eq!(layout.tabs.right(), layout.new_tab_and_drag.left());
                 assert_eq!(layout.new_tab_and_drag.right(), layout.controls.left());
                 assert!((100.0..=200.0).contains(&layout.tab_width));

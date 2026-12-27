@@ -8,6 +8,7 @@ pub(crate) mod clipboard_feedback;
 pub(crate) mod command_palette;
 pub mod components;
 pub mod context_menu;
+mod dialog_input;
 pub(crate) mod disclosure;
 pub(crate) mod disk_analysis;
 pub(crate) mod drive_health_badge;

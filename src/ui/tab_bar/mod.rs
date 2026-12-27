@@ -19,6 +19,7 @@ pub(crate) mod context_menu;
 #[cfg(test)]
 mod context_menu_tests;
 pub(crate) mod detach;
+pub(crate) mod dialogs;
 mod drag_dwell;
 mod icon_style;
 mod new_tab_area;
@@ -29,6 +30,7 @@ mod strip_tests;
 mod tabs_renderer;
 mod window_controls;
 
+pub(crate) use appearance::paint_accent;
 pub(crate) use background::TabBackgrounds;
 pub(crate) use drag_dwell::should_activate_tab_on_drag_hover;
 pub(crate) use icon_style::tab_icon_style;
@@ -45,6 +47,7 @@ pub enum TabBarAction {
     },
     DetachTab(usize),
     NewTab,
+    FindTab,
     CloseApp,
     ToggleMaximize,
     Minimize,
@@ -171,7 +174,7 @@ pub fn render_tab_bar(
             ui.shrink_clip_rect(layout.new_tab_and_drag);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                if new_tab_area::render_new_tab_and_drag_area(
+                let button = new_tab_area::render_new_tab_and_drag_area(
                     ui,
                     &ctx,
                     tab_height,
@@ -180,9 +183,10 @@ pub fn render_tab_bar(
                     backgrounds.hover,
                     text_color,
                     tab_reorder_active,
-                ) && !tab_reorder_active
+                );
+                if !tab_reorder_active && !is_item_dragging && !matches!(button, TabBarAction::None)
                 {
-                    action = TabBarAction::NewTab;
+                    action = button;
                 }
             });
         },

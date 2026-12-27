@@ -3,7 +3,7 @@
 
 use super::layout::{CONTROL_RADIUS, SEARCH_HEIGHT};
 use super::query_dispatch;
-use super::{engine_picker, keyboard};
+use super::{engine_picker, keyboard, saved_searches};
 use crate::app::global_search_state::{GlobalSearchInteractionTarget, RegexSearchError};
 use crate::app::state::ImageViewerApp;
 use crate::application::context_menu::ContextMenuOrigin;
@@ -30,14 +30,17 @@ pub(super) fn render(
         egui::vec2(ui.available_width(), SEARCH_HEIGHT),
         egui::Sense::hover(),
     );
+    let filters_rect =
+        Rect::from_min_max(egui::pos2(row.right() - filters_width, row.top()), row.max);
+    let save_width = saved_searches::save_width(ui, row.width() - filters_width - 2.0 * GAP);
+    let save_rect = Rect::from_min_size(
+        egui::pos2(filters_rect.left() - GAP - save_width, row.top()),
+        egui::vec2(save_width, row.height()),
+    );
     let field = Rect::from_min_max(
         row.min,
-        egui::pos2(
-            (row.right() - filters_width - GAP).max(row.left() + 1.0),
-            row.bottom(),
-        ),
+        egui::pos2((save_rect.left() - GAP).max(row.left() + 1.0), row.bottom()),
     );
-    let filters_rect = Rect::from_min_max(egui::pos2(field.right() + GAP, row.top()), row.max);
 
     let container = ui.interact(
         field,
@@ -151,12 +154,6 @@ pub(super) fn render(
         search_resp.request_focus();
     }
 
-    if filters_button(ui, app, filters_rect, panel_fits).clicked() {
-        app.global_search.view.filters_panel_visible =
-            !app.global_search.view.filters_panel_visible;
-        app.save_preferences_async();
-    }
-
     if container.clicked() {
         search_resp.request_focus();
         app.global_search.interaction_target = GlobalSearchInteractionTarget::SearchInput;
@@ -178,6 +175,12 @@ pub(super) fn render(
         {
             app.context_menu.close();
         }
+    }
+    saved_searches::save_button(ui, app, save_rect);
+    if filters_button(ui, app, filters_rect, panel_fits).clicked() {
+        app.global_search.view.filters_panel_visible =
+            !app.global_search.view.filters_panel_visible;
+        app.save_preferences_async();
     }
     search_resp
 }

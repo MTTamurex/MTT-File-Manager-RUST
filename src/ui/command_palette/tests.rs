@@ -46,7 +46,11 @@ fn disabled_enter_does_not_execute_and_background_shortcuts_are_blocked() {
     let _ =
         ctx.run_ui(
             egui::RawInput {
-                events: vec![key(egui::Key::Enter), key(egui::Key::Delete)],
+                events: vec![
+                    key(egui::Key::Enter),
+                    key(egui::Key::Delete),
+                    egui::Event::Ime(egui::ImeEvent::Commit("字".into())),
+                ],
                 ..Default::default()
             },
             |ui| {
@@ -62,6 +66,10 @@ fn disabled_enter_does_not_execute_and_background_shortcuts_are_blocked() {
                 block_background_input(ui.ctx());
                 assert!(!ui.ctx().input(|input| input.key_pressed(egui::Key::Enter)
                     || input.key_pressed(egui::Key::Delete)));
+                assert!(!ui.input(|input| input
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::Ime(_)))));
             },
         );
 }

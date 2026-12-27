@@ -2,7 +2,7 @@ use crate::infrastructure::everything_search::Unavailable;
 
 pub(crate) const ENGINE_PREFERENCE: &str = "global_search_engine";
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum SearchEngine {
     #[default]
     Mtt,

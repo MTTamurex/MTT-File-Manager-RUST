@@ -1,3 +1,4 @@
+use super::TabBarAction;
 use crate::infrastructure::windows::window_subclass::{
     clear_caption_drag_region, is_native_caption_drag_enabled, set_caption_drag_region_px,
 };
@@ -13,7 +14,7 @@ pub(super) fn render_new_tab_and_drag_area(
     hover_bg: Color32,
     text_color: Color32,
     tab_reorder_active: bool,
-) -> bool {
+) -> TabBarAction {
     let new_tab_btn_width = super::strip::NEW_TAB_WIDTH;
     let (new_tab_rect, new_tab_response) = ui.allocate_exact_size(
         Vec2::new(new_tab_btn_width, tab_height),
@@ -21,6 +22,20 @@ pub(super) fn render_new_tab_and_drag_area(
     );
 
     let new_tab_clicked = new_tab_response.clicked();
+    let (find_rect, find) = ui.allocate_exact_size(new_tab_rect.size(), egui::Sense::click());
+    if find.hovered() {
+        ui.painter()
+            .rect_filled(find_rect.shrink(4.0), 4.0, hover_bg);
+    }
+    use crate::ui::components::settings_ui::{paint_icon, SettingsIcon};
+    paint_icon(
+        ui.painter(),
+        SettingsIcon::Search,
+        find_rect.center(),
+        15.0,
+        text_color,
+    );
+    let find_clicked = find.on_hover_text(rust_i18n::t!("tabs.find")).clicked();
 
     let remaining_width = ui.available_width() - window_controls_width;
     let tab_reorder_dragging = ctx
@@ -94,5 +109,11 @@ pub(super) fn render_new_tab_and_drag_area(
         plus_stroke,
     );
 
-    new_tab_clicked
+    if new_tab_clicked {
+        TabBarAction::NewTab
+    } else if find_clicked {
+        TabBarAction::FindTab
+    } else {
+        TabBarAction::None
+    }
 }

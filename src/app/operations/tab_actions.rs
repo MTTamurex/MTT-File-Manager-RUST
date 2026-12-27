@@ -3,6 +3,23 @@ use crate::app::{dual_panel::ActivePanel, ImageViewerApp};
 use crate::tabs::actions::{close_candidates, detach_snapshot, TabAction};
 
 impl ImageViewerApp {
+    pub(crate) fn activate_tab_at(
+        &mut self,
+        workspace: usize,
+        panel: Option<(ActivePanel, usize)>,
+    ) {
+        if self.tab_manager.active_tab != workspace {
+            self.sync_to_tab();
+            self.tab_manager.switch_to(workspace);
+            self.sync_from_tab();
+        }
+        if let Some((side, index)) = panel {
+            self.dual_panel_select_tab(side, index);
+        }
+        self.update_video_visibility();
+        self.save_preferences();
+    }
+
     pub(crate) fn switch_main_tab(&mut self, previous: bool) {
         self.sync_to_tab();
         if previous {
@@ -73,6 +90,7 @@ impl ImageViewerApp {
             return;
         }
         match action {
+            TabAction::Customize => crate::ui::tab_bar::dialogs::open_editor(self, None, index),
             TabAction::ExpandFolderTree | TabAction::CollapseFolderTree => {
                 let owner = crate::app::state::sidebar_tree_state::reveal::RevealOwner::workspace(
                     self.tab_manager.tabs[index].id,
@@ -155,6 +173,9 @@ impl ImageViewerApp {
         match action {
             // Closed workspace tabs belong to the main strip, not pane tabs.
             TabAction::ReopenClosed => (),
+            TabAction::Customize => {
+                crate::ui::tab_bar::dialogs::open_editor(self, Some(panel), index)
+            }
             TabAction::ExpandFolderTree | TabAction::CollapseFolderTree => {
                 let owner = crate::app::state::sidebar_tree_state::reveal::RevealOwner::panel(
                     self.tab_manager.active().id,
@@ -195,6 +216,7 @@ impl ImageViewerApp {
                     return;
                 }
                 let mut snapshot = set.tabs[index].snapshot.clone();
+                let appearance = set.tabs[index].appearance.clone();
                 detach_snapshot(&mut snapshot);
                 let boundary = set.tabs.iter().take_while(|tab| tab.pinned).count();
                 let insert = (index + 1).max(boundary);
@@ -217,6 +239,7 @@ impl ImageViewerApp {
                     .unwrap()
                     .panel_mut(panel);
                 set.active_tab = previous_active;
+                set.tabs[new_index].appearance = appearance;
                 set.move_tab_to_gap(new_index, insert);
                 self.dual_panel_select_tab(panel, insert);
             }

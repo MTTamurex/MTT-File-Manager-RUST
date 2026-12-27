@@ -4,6 +4,22 @@ use crate::infrastructure::onedrive::special_folder_display_name;
 use rust_i18n::t;
 use std::path::Path;
 
+pub(crate) fn paint_accent(
+    ui: &eframe::egui::Ui,
+    rect: eframe::egui::Rect,
+    color: Option<[u8; 3]>,
+) {
+    use eframe::egui::{pos2, Color32, Rect};
+    if let Some([r, g, b]) = color {
+        let stripe = Rect::from_min_max(
+            pos2(rect.left() + 8.0, rect.top() + 1.0),
+            pos2(rect.right() - 8.0, rect.top() + 4.0),
+        );
+        ui.painter()
+            .rect_filled(stripe, 1.5, Color32::from_rgb(r, g, b));
+    }
+}
+
 pub(super) fn display_title_for_tab_path(
     path: &str,
     fallback_title: &str,

@@ -88,7 +88,7 @@ impl ImageViewerApp {
             panel,
             tab: tab.id,
         };
-        let session = TabTransfer::from_panel(&tab.snapshot, tab.pinned, workspace);
+        let session = TabTransfer::from_panel(tab, workspace);
         self.begin_tab_transfer(source, session);
     }
 
@@ -183,10 +183,7 @@ impl ImageViewerApp {
                     let snapshot =
                         self.new_panel_tab_snapshot(crate::domain::special_paths::COMPUTER_VIEW_ID);
                     if let Some(tabs) = self.tab_manager.active_mut().dual_panel_tabs.as_mut() {
-                        if let Some(entry) = tabs.panel_mut(panel).tabs.first_mut() {
-                            entry.snapshot = snapshot;
-                            entry.pinned = false;
-                        }
+                        tabs.replace_detached_tab(panel, snapshot);
                     }
                 }
                 self.sync_to_tab();

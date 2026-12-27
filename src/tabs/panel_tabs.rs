@@ -33,7 +33,19 @@ fn active_index_after_close(
 pub struct PanelTab {
     pub id: usize,
     pub pinned: bool,
+    pub appearance: crate::domain::tab_appearance::TabAppearance,
     pub snapshot: PanelSnapshot,
+}
+
+impl PanelTab {
+    fn new(id: usize, snapshot: PanelSnapshot) -> Self {
+        Self {
+            id,
+            pinned: false,
+            appearance: Default::default(),
+            snapshot,
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -122,19 +134,11 @@ impl DualPanelTabs {
     pub fn new(left: PanelSnapshot, right: PanelSnapshot) -> Self {
         Self {
             left: PanelTabSet {
-                tabs: vec![PanelTab {
-                    id: 0,
-                    pinned: false,
-                    snapshot: left,
-                }],
+                tabs: vec![PanelTab::new(0, left)],
                 active_tab: 0,
             },
             right: PanelTabSet {
-                tabs: vec![PanelTab {
-                    id: 1,
-                    pinned: false,
-                    snapshot: right,
-                }],
+                tabs: vec![PanelTab::new(1, right)],
                 active_tab: 0,
             },
             next_id: 2,
@@ -198,12 +202,17 @@ impl DualPanelTabs {
         self.next_id = self.next_id.wrapping_add(1);
         let tabs = self.panel_mut(panel);
         let insert_at = tabs.tabs.len();
-        tabs.tabs.push(PanelTab {
-            id,
-            pinned: false,
-            snapshot,
-        });
+        tabs.tabs.push(PanelTab::new(id, snapshot));
         Some(insert_at)
+    }
+
+    /// The remaining slot belongs to a new tab when split mode resumes.
+    pub(crate) fn replace_detached_tab(&mut self, panel: ActivePanel, snapshot: PanelSnapshot) {
+        let id = self.next_id;
+        if let [tab] = self.panel_mut(panel).tabs.as_mut_slice() {
+            *tab = PanelTab::new(id, snapshot);
+            self.next_id = id.wrapping_add(1);
+        }
     }
 
     pub fn remove_deleted_paths_from_histories(&mut self, deleted_paths: &[PathBuf]) {
@@ -216,6 +225,27 @@ impl DualPanelTabs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detaching_the_only_tab_in_a_panel_leaves_a_fresh_tab_for_resume() {
+        use snapshot_sync_tests::snapshot;
+        let mut tabs = DualPanelTabs::new(snapshot("C:\\"), snapshot("D:\\"));
+        tabs.left.tabs[0].appearance.name = "Keep".into();
+        let source = &mut tabs.right.tabs[0];
+        source.pinned = true;
+        source.appearance.name = "Moved".into();
+        source.appearance.color = Some([1, 2, 3]);
+        let original_id = source.id;
+        tabs.replace_detached_tab(ActivePanel::Right, snapshot("E:\\"));
+        let replacement = tabs.right.active().unwrap();
+        assert_ne!(replacement.id, original_id);
+        assert!(!replacement.pinned);
+        assert!(replacement.appearance.is_default());
+        assert_eq!(replacement.snapshot.path, "E:\\");
+        assert_eq!(tabs.left.tabs[0].appearance.name, "Keep");
+        tabs.add_tab(ActivePanel::Right, snapshot("F:\\"));
+        assert_ne!(tabs.right.tabs[0].id, tabs.right.tabs[1].id);
+    }
 
     #[test]
     fn panel_tab_limit_is_shared_between_both_sides() {

@@ -97,22 +97,17 @@ impl ImageViewerApp {
         let Some(resolved) = self.tray_snapshot().resolve(target) else {
             return;
         };
-        let index = resolved.workspace_index;
-        if self.tab_manager.active_tab != index {
-            self.sync_to_tab();
-            self.tab_manager.switch_to(index);
-            self.sync_from_tab();
-        }
-        if let Some((right, index)) = resolved.panel {
-            let panel = if right {
-                ActivePanel::Right
-            } else {
-                ActivePanel::Left
-            };
-            self.dual_panel_select_tab(panel, index);
-        }
-        self.update_video_visibility();
-        self.save_preferences();
+        let panel = resolved.panel.map(|(right, index)| {
+            (
+                if right {
+                    ActivePanel::Right
+                } else {
+                    ActivePanel::Left
+                },
+                index,
+            )
+        });
+        self.activate_tab_at(resolved.workspace_index, panel);
         self.publish_tray_snapshot(true);
     }
 }

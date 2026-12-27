@@ -1,4 +1,5 @@
 use crate::app::{dual_panel::ActivePanel, ImageViewerApp};
+use crate::tabs::TabManager;
 
 pub(crate) struct PendingNavigation {
     workspace: usize,
@@ -91,7 +92,10 @@ impl ImageViewerApp {
     }
 
     pub(super) fn open_pinned_destination(&mut self, panel: ActivePanel, path: &str) {
-        let source = if self.dual_panel_enabled {
+        // Activating an existing workspace can change the panel mode. Keep
+        // both the count and the insertion point tied to the original strip.
+        let strip = self.dual_panel_enabled.then_some(panel);
+        let source = if let Some(panel) = strip {
             self.tab_manager
                 .active()
                 .dual_panel_tabs
@@ -110,29 +114,96 @@ impl ImageViewerApp {
             return;
         }
         // Navigation redirected by a pinned tab must still reach its destination.
-        self.open_locations_in_new_tabs(
+        if !self.open_locations_in_new_tabs(
             panel,
             &[path.to_owned()],
             !self.tab_preferences.activate_new_tabs,
-        );
-        if self.dual_panel_enabled {
-            if let Some(tabs) = self.tab_manager.active_mut().dual_panel_tabs.as_mut() {
-                let set = tabs.panel_mut(panel);
-                if set.tabs.len() > count {
-                    let boundary = set.tabs.iter().take_while(|tab| tab.pinned).count();
-                    set.move_tab_to_gap(set.active_tab, (source + 1).max(boundary));
-                }
-            }
-        } else if self.tab_manager.tabs.len() > count {
-            let boundary = self
-                .tab_manager
-                .tabs
-                .iter()
-                .take_while(|tab| tab.pinned)
-                .count();
-            self.tab_manager
-                .move_tab_to_gap(self.tab_manager.active_tab, (source + 1).max(boundary));
+        ) {
+            return;
         }
-        self.save_preferences();
+        if position_new_destination(&mut self.tab_manager, strip, source, count) {
+            self.save_preferences();
+        } else if let Some(target) = self.pending_select_path.clone() {
+            // A reused listing may already be complete, with no rebuild left
+            // to reveal the requested file or the folder we just left.
+            if self.select_item_by_path(&target) {
+                self.pending_select_path = None;
+            }
+        }
+    }
+}
+
+fn position_new_destination(
+    manager: &mut TabManager,
+    strip: Option<ActivePanel>,
+    source: usize,
+    count: usize,
+) -> bool {
+    if let Some(panel) = strip {
+        let Some(tabs) = manager.active_mut().dual_panel_tabs.as_mut() else {
+            return false;
+        };
+        let set = tabs.panel_mut(panel);
+        if set.tabs.len() <= count {
+            return false;
+        }
+        let boundary = set.tabs.iter().take_while(|tab| tab.pinned).count();
+        set.move_tab_to_gap(set.active_tab, (source + 1).max(boundary));
+    } else {
+        if manager.tabs.len() <= count {
+            return false;
+        }
+        let boundary = manager.tabs.iter().take_while(|tab| tab.pinned).count();
+        manager.move_tab_to_gap(manager.active_tab, (source + 1).max(boundary));
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tabs::{test_panel_snapshot as snapshot, DualPanelTabs};
+
+    #[test]
+    fn reusing_a_split_workspace_from_a_pinned_tab_preserves_its_inner_order() {
+        let mut manager = TabManager::new_at_path("C:\\");
+        manager.active_mut().pinned = true;
+        manager.new_tab_at("D:\\");
+        let mut tabs = DualPanelTabs::new(snapshot("F:\\"), snapshot("E:\\"));
+        tabs.add_background_tab(ActivePanel::Left, snapshot("G:\\"));
+        tabs.add_tab(ActivePanel::Left, snapshot("D:\\"));
+        manager.active_mut().dual_panel_tabs = Some(tabs);
+        manager.active_mut().dual_panel_enabled = true;
+        manager.switch_to(0);
+        let count = manager.tabs.len();
+        manager.switch_to(manager.matching_tab(None, "D:\\").unwrap());
+        assert!(!position_new_destination(&mut manager, None, 0, count));
+        let left = &manager.active().dual_panel_tabs.as_ref().unwrap().left;
+        assert_eq!(left.active_tab, 2);
+        assert_eq!(left.tabs[0].snapshot.path, "F:\\");
+        assert_eq!(left.tabs[1].snapshot.path, "G:\\");
+        assert_eq!(left.tabs[2].snapshot.path, "D:\\");
+    }
+
+    #[test]
+    fn only_an_appended_tab_moves_next_to_the_pinned_source() {
+        let mut manager = TabManager::new_at_path("C:\\");
+        manager.active_mut().pinned = true;
+        manager.new_background_tab_at("D:\\");
+        manager.new_tab_at("E:\\");
+        assert!(position_new_destination(&mut manager, None, 0, 2));
+        assert_eq!(manager.active_tab, 1);
+        assert_eq!(manager.active().path, "E:\\");
+        let mut tabs = DualPanelTabs::new(snapshot("C:\\"), snapshot("D:\\"));
+        tabs.right.tabs[0].pinned = true;
+        tabs.add_background_tab(ActivePanel::Right, snapshot("E:\\"));
+        tabs.add_tab(ActivePanel::Right, snapshot("F:\\"));
+        manager.active_mut().dual_panel_tabs = Some(tabs);
+        let strip = Some(ActivePanel::Right);
+        assert!(!position_new_destination(&mut manager, strip, 0, 3));
+        assert!(position_new_destination(&mut manager, strip, 0, 2));
+        let right = &manager.active().dual_panel_tabs.as_ref().unwrap().right;
+        assert_eq!(right.active_tab, 1);
+        assert_eq!(right.tabs[1].snapshot.path, "F:\\");
     }
 }

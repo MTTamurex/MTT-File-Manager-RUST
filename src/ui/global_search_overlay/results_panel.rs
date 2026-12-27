@@ -44,7 +44,8 @@ pub(super) fn render_results_panel(
         );
         RowOrder::Indices(std::mem::take(&mut app.global_search.cached_sorted_indices))
     };
-    let context_menu_open = app.context_menu.is_open;
+    let popup_open = app.global_search.saved.popup.is_some();
+    let context_menu_open = app.context_menu.is_open || popup_open;
     let refreshing = !app.global_search.can_act_on_search_results();
 
     let toolbar_rect =
@@ -74,10 +75,17 @@ pub(super) fn render_results_panel(
         if !waiting {
             search.empty_results_loading_since = None;
         }
-        if let Some(state) = search_status::empty_state(search, waiting, waiting_visible) {
-            search_status::render(ui, list_rect, state);
-        }
         search.cached_sorted_indices = filtered_indices.into_indices();
+        if let Some(state) = search_status::empty_state(search, waiting, waiting_visible) {
+            if state == search_status::EmptyState::Start
+                && !search.loading
+                && !search.saved.entries.is_empty()
+            {
+                super::saved_searches::quick_access(ui, app, list_rect);
+            } else {
+                search_status::render(ui, list_rect, state);
+            }
+        }
         return;
     }
     app.global_search.empty_results_loading_since = None;
@@ -187,7 +195,7 @@ pub(super) fn render_results_panel(
         .ctx()
         .pointer_hover_pos()
         .is_some_and(|pos| viewport_rect.contains(pos));
-    if pointer_over && app.global_search.rename_state.is_none() {
+    if pointer_over && !popup_open && app.global_search.rename_state.is_none() {
         let scroll_interpolation_enabled = app.uses_scroll_interpolation();
         let viewport_h = viewport_rect.height();
         let delta = ui.input(|i| {

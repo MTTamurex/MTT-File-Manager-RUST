@@ -25,7 +25,12 @@ impl ImageViewerApp {
             &self.tab_preferences.custom_path,
         );
         // Ctrl belongs to the New Tab shortcut itself, not to a focus override.
-        self.open_locations_in_new_tabs(self.dual_panel_active, &[path], false);
+        self.open_tab_batch(
+            self.dual_panel_enabled.then_some(self.dual_panel_active),
+            &[path],
+            false,
+            false,
+        );
     }
 
     pub(crate) fn create_default_main_tab(&mut self) {
@@ -33,7 +38,10 @@ impl ImageViewerApp {
             &self.navigation_state.current_path,
             &self.tab_preferences.custom_path,
         );
-        self.open_location_in_main_tab(&path);
+        if !self.tab_navigation_blocked() {
+            let ctrl = self.ui_ctx.input(|input| input.modifiers.ctrl);
+            self.open_tab_batch(None, &[path], ctrl, false);
+        }
     }
 
     pub(crate) fn open_location_in_new_tab(&mut self, panel: ActivePanel, path: &str) {
@@ -44,16 +52,9 @@ impl ImageViewerApp {
         self.open_locations_in_new_tabs(panel, &[path.to_owned()], ctrl);
     }
 
-    fn open_location_in_main_tab(&mut self, path: &str) {
-        if self.tab_navigation_blocked() {
-            return;
-        }
-        let ctrl = self.ui_ctx.input(|input| input.modifiers.ctrl);
-        self.open_main_tabs(&[path.to_owned()], ctrl);
-    }
-
     pub(crate) fn tab_navigation_blocked(&self) -> bool {
         self.navigation_state.show_settings_window
+            || self.tab_dialog.is_some()
             || self.folder_export.is_some()
             || self.global_search.active
             || self.context_menu.is_open

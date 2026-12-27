@@ -36,6 +36,7 @@ pub(crate) fn tab_context_menu(
         for (command, enabled, label) in [
             (TabAction::Close, !pinned, t!("tabs.close")),
             (TabAction::Duplicate, can_duplicate, t!("tabs.duplicate")),
+            (TabAction::Customize, true, t!("tabs.customize")),
             (TabAction::CloseLeft, can_close_left, t!("tabs.close_left")),
             (
                 TabAction::CloseRight,

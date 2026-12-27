@@ -235,6 +235,10 @@ mod tests {
         let saved = SavedGroupTabs {
             active_tab: 0,
             tabs: vec![SavedGroupTab {
+                appearance: crate::domain::tab_appearance::TabAppearance {
+                    name: "Workspace".into(),
+                    color: Some([15, 30, 45]),
+                },
                 path: r"D:\Videos\Folder".to_owned(),
                 view_mode: Some("miller".to_owned()),
                 dual_panel: Some(SavedGroupDualPanel {
@@ -244,11 +248,13 @@ mod tests {
                         active: 1,
                         tabs: vec![
                             SavedGroupPanelTab {
+                                appearance: Default::default(),
                                 path: r"C:\Users\user\Documents\Project\FolderA".to_owned(),
                                 view_mode: Some("list".to_owned()),
                                 pinned: true,
                             },
                             SavedGroupPanelTab {
+                                appearance: Default::default(),
                                 path: r"C:\Users\user\Documents\Project\FolderB".to_owned(),
                                 view_mode: Some("column_list".to_owned()),
                                 pinned: false,
@@ -258,6 +264,7 @@ mod tests {
                     right: SavedGroupPanelTabs {
                         active: 0,
                         tabs: vec![SavedGroupPanelTab {
+                            appearance: Default::default(),
                             path: r"D:\Videos\Folder".to_owned(),
                             view_mode: Some("grid".to_owned()),
                             pinned: false,
@@ -295,6 +302,7 @@ mod tests {
         let saved = SavedGroupTabs {
             active_tab: 0,
             tabs: vec![SavedGroupTab {
+                appearance: Default::default(),
                 path: "folder".repeat(MAX_GROUP_TABS_JSON_BYTES / 6 + 1),
                 view_mode: Some("grid".to_owned()),
                 dual_panel: None,

@@ -78,6 +78,7 @@ pub struct TabPreferences {
     pub custom_path: String,
     pub archive_open: ArchiveOpenMode,
     pub activate_new_tabs: bool,
+    pub reuse_open_tabs: bool,
 }
 
 impl Default for TabPreferences {
@@ -87,6 +88,7 @@ impl Default for TabPreferences {
             custom_path: String::new(),
             archive_open: ArchiveOpenMode::default(),
             activate_new_tabs: true,
+            reuse_open_tabs: false,
         }
     }
 }
@@ -140,6 +142,7 @@ impl TabPreferences {
                 .unwrap_or_default(),
             archive_open: Self::load_archive_open(prefs),
             activate_new_tabs: prefs.get("activate_new_tabs").is_none_or(|v| v != "false"),
+            reuse_open_tabs: prefs.get("reuse_open_tabs").is_some_and(|v| v == "true"),
         }
     }
 }
@@ -148,6 +151,21 @@ impl TabPreferences {
 mod tests {
     use super::*;
     use crate::domain::special_paths::{COMPUTER_VIEW_ID, RECYCLE_BIN_VIEW_ID};
+
+    #[test]
+    fn reuse_requires_explicit_opt_in() {
+        assert!(!TabPreferences::default().reuse_open_tabs);
+        for value in [None, Some("false"), Some("invalid"), Some("true")] {
+            let prefs = value
+                .map(|v| ("reuse_open_tabs".to_owned(), v.to_owned()))
+                .into_iter()
+                .collect();
+            assert_eq!(
+                TabPreferences::load(&prefs).reuse_open_tabs,
+                value == Some("true")
+            );
+        }
+    }
 
     #[test]
     fn ctrl_reverses_focus_preference_and_existing_profiles_default_to_activation() {

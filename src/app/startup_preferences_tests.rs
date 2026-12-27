@@ -340,6 +340,7 @@ fn tab_preferences_load_independently_from_startup_location() {
         ArchiveOpenMode::CurrentTab
     );
     assert!(defaults.tab_preferences.activate_new_tabs);
+    assert!(!defaults.tab_preferences.reuse_open_tabs);
     db.set_preference("startup_location", "documents").unwrap();
     db.set_preference("new_tab_location", "custom").unwrap();
     db.set_preference("new_tab_custom_path", r"D:\Documents\Project")
@@ -347,6 +348,7 @@ fn tab_preferences_load_independently_from_startup_location() {
     db.set_preference("archive_open_mode", "default_app")
         .unwrap();
     db.set_preference("activate_new_tabs", "false").unwrap();
+    db.set_preference("reuse_open_tabs", "true").unwrap();
     let loaded = StartupPreferences::load(&db);
     assert_eq!(loaded.startup_location, StartupLocation::Documents);
     assert_eq!(loaded.tab_preferences.location, NewTabLocation::Custom);
@@ -356,6 +358,7 @@ fn tab_preferences_load_independently_from_startup_location() {
         ArchiveOpenMode::DefaultApp
     );
     assert!(!loaded.tab_preferences.activate_new_tabs);
+    assert!(loaded.tab_preferences.reuse_open_tabs);
     db.set_preference("new_tab_location", "invalid").unwrap();
     assert_eq!(
         StartupPreferences::load(&db).tab_preferences.location,

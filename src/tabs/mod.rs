@@ -18,6 +18,8 @@ use std::sync::Arc;
 pub(crate) mod actions;
 mod creation;
 mod group;
+mod lookup;
+pub(crate) use lookup::TabTarget;
 mod panel_tabs;
 pub(crate) mod quick_access;
 mod reopen;
@@ -56,6 +58,7 @@ pub struct TabState {
     /// Unique identifier for this tab
     pub id: usize,
     pub pinned: bool,
+    pub appearance: crate::domain::tab_appearance::TabAppearance,
     /// Current directory path
     pub path: String,
     /// Cached filesystem timestamps for this tab's current folder.
@@ -160,6 +163,7 @@ impl TabState {
         Self {
             id,
             pinned: false,
+            appearance: Default::default(),
             path: COMPUTER_VIEW_ID.to_string(),
             current_folder_modified_hint: None,
             current_folder_created_hint: None,
@@ -224,6 +228,7 @@ impl TabState {
         Self {
             id,
             pinned: false,
+            appearance: Default::default(),
             path: path.to_string(),
             current_folder_modified_hint: None,
             current_folder_created_hint: None,

@@ -58,6 +58,7 @@ fn tab_label(
     tag_definitions: &FxHashMap<i64, FileTag>,
 ) -> String {
     let tab_number = t!("tray.tab_number", number = index + 1);
+    let tab_number = tab.appearance.title(&tab_number);
     match &tab.dual_panel {
         Some(dual) => format!(
             "{} — {}: {} · {}: {}",
@@ -78,6 +79,11 @@ fn panel_label(panel: &SavedGroupPanelTabs, tag_definitions: &FxHashMap<i64, Fil
         .enumerate()
         .map(|(index, tab)| {
             let label = path_label(&tab.path, tag_definitions);
+            let label = if tab.appearance.title(&label) == label {
+                label
+            } else {
+                format!("{}: {label}", tab.appearance.name)
+            };
             if index == panel.active {
                 format!("[{label}]")
             } else {
@@ -118,12 +124,24 @@ mod tests {
             tabs: paths
                 .iter()
                 .map(|path| SavedGroupPanelTab {
+                    appearance: Default::default(),
                     path: (*path).to_owned(),
                     view_mode: Some("grid".to_owned()),
                     pinned: false,
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn custom_panel_names_keep_the_original_location_in_the_tooltip() {
+        let mut saved = panel(1, &[r"C:\Folder", r"D:\Other"]);
+        saved.tabs[0].appearance.name = "Source".into();
+        saved.tabs[1].appearance.name = "Destination".into();
+        assert_eq!(
+            panel_label(&saved, &FxHashMap::default()),
+            "Source: Folder · [Destination: Other]"
+        );
     }
 
     #[test]
@@ -140,11 +158,13 @@ mod tests {
                 active_tab: 0,
                 tabs: vec![
                     SavedGroupTab {
+                        appearance: Default::default(),
                         path: r"C:\Users\user\Documents\Project".to_owned(),
                         view_mode: Some("grid".to_owned()),
                         dual_panel: None,
                     },
                     SavedGroupTab {
+                        appearance: Default::default(),
                         path: r"D:\Videos\Folder".to_owned(),
                         view_mode: Some("grid".to_owned()),
                         dual_panel: None,
@@ -172,6 +192,7 @@ mod tests {
             saved_tabs: Some(SavedGroupTabs {
                 active_tab: 0,
                 tabs: vec![SavedGroupTab {
+                    appearance: Default::default(),
                     path: r"C:\Users\user\Documents\Project\FolderB".to_owned(),
                     view_mode: Some("grid".to_owned()),
                     dual_panel: Some(SavedGroupDualPanel {

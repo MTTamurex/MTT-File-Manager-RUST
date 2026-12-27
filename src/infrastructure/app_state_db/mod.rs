@@ -31,6 +31,7 @@ mod organizer_pause;
 mod organizer_rules;
 mod pinned_folders;
 mod preferences;
+pub(crate) mod saved_searches;
 
 pub use folder_covers::{FolderCoverReadOutcome, FolderCoverRemoveOutcome};
 pub use organizer_conflicts::{
@@ -256,6 +257,7 @@ impl AppStateDb {
     }
 
     fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
+        saved_searches::create_table(conn)?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS folder_column_widths (
             location TEXT NOT NULL,

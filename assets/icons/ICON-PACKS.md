@@ -51,6 +51,7 @@ in `src/embedded_assets/icon_packs.rs`; a missing file fails the build.
 | Semantic name | Lucide | Phosphor (regular) | Fluent (`_24_regular`) | Tabler (outline) | Solar (`-line-duotone`) |
 | --- | --- | --- | --- | --- | --- |
 | `activity` | `activity` | `pulse` | `pulse` | `activity` | `pulse-2` |
+| `bookmark` | `bookmark` | `bookmark-simple` | `bookmark` | `bookmark` | `bookmark` |
 | `broom` | `brush-cleaning` | `broom` | `broom` | `eraser` | `broom` |
 | `calendar` | `calendar` | `calendar-blank` | `calendar_ltr` | `calendar` | `calendar` |
 | `check_circle` | `circle-check` | `check-circle` | `checkmark_circle` | `circle-check` | `check-circle` |

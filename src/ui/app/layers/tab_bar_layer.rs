@@ -64,6 +64,7 @@ pub(crate) fn render_tab_bar_layer(
                 TabBarAction::NewTab => {
                     app.create_default_main_tab();
                 }
+                TabBarAction::FindTab => crate::ui::tab_bar::dialogs::open_finder(app),
                 TabBarAction::CloseTab(idx) => {
                     app.close_main_tab(idx);
                 }

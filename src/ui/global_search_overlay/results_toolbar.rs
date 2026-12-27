@@ -15,7 +15,7 @@ const SORT_MODES: [GlobalSearchSortMode; 3] = [
     GlobalSearchSortMode::Name,
 ];
 
-fn sort_label(mode: GlobalSearchSortMode) -> String {
+pub(super) fn sort_label(mode: GlobalSearchSortMode) -> String {
     match mode {
         GlobalSearchSortMode::Relevance => t!("search.sort_relevance"),
         GlobalSearchSortMode::ModifiedDate => t!("search.sort_modified_date"),

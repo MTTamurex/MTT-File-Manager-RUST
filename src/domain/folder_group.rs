@@ -1,3 +1,4 @@
+use super::tab_appearance::TabAppearance;
 use serde::{Deserialize, Serialize};
 
 /// A named group of workspace tab paths shown in Quick Access.
@@ -22,6 +23,8 @@ pub struct SavedGroupTabs {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedGroupTab {
+    #[serde(default, skip_serializing_if = "TabAppearance::is_default")]
+    pub appearance: TabAppearance,
     pub path: String,
     #[serde(default)]
     pub view_mode: Option<String>,
@@ -53,6 +56,8 @@ pub struct SavedGroupPanelTabs {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedGroupPanelTab {
+    #[serde(default, skip_serializing_if = "TabAppearance::is_default")]
+    pub appearance: TabAppearance,
     pub path: String,
     #[serde(default)]
     pub view_mode: Option<String>,
@@ -107,6 +112,7 @@ mod tests {
         SavedGroupPanelTabs {
             active: 5,
             tabs: vec![SavedGroupPanelTab {
+                appearance: Default::default(),
                 path: path.to_owned(),
                 view_mode: Some("grid".to_owned()),
                 pinned: false,
@@ -119,6 +125,7 @@ mod tests {
         let mut saved = SavedGroupTabs {
             active_tab: 9,
             tabs: vec![SavedGroupTab {
+                appearance: Default::default(),
                 path: "C:\\Users\\user\\Documents\\Project".to_owned(),
                 view_mode: Some("list".to_owned()),
                 dual_panel: Some(SavedGroupDualPanel {
@@ -144,6 +151,7 @@ mod tests {
         let mut saved = SavedGroupTabs {
             active_tab: 0,
             tabs: vec![SavedGroupTab {
+                appearance: Default::default(),
                 path: "C:\\Users\\user\\Documents\\Project".to_owned(),
                 view_mode: Some("grid".to_owned()),
                 dual_panel: Some(SavedGroupDualPanel {
@@ -169,6 +177,7 @@ mod tests {
             let mut saved = SavedGroupTabs {
                 active_tab: 0,
                 tabs: vec![SavedGroupTab {
+                    appearance: Default::default(),
                     path: "C:\\".to_owned(),
                     view_mode: Some("grid".to_owned()),
                     dual_panel: Some(SavedGroupDualPanel {

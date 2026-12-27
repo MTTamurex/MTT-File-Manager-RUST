@@ -127,6 +127,14 @@ fn integrated_folder_destination(
 
 impl ImageViewerApp {
     pub(crate) fn open_integrated_folder_in_new_context(&mut self, path: &str) -> bool {
+        if self.tab_preferences.reuse_open_tabs {
+            // Explorer activations always bring the destination to the foreground.
+            return self.open_locations_in_new_tabs(
+                self.dual_panel_active,
+                &[path.to_owned()],
+                !self.tab_preferences.activate_new_tabs,
+            );
+        }
         if let IntegratedFolderDestination::Panel(panel) =
             integrated_folder_destination(self.dual_panel_enabled, self.dual_panel_active)
         {

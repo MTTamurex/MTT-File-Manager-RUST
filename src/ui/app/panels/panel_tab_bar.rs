@@ -176,6 +176,11 @@ pub(super) fn render_panel_tab_bar(
                                     drag_hovering,
                                     is_item_dragging,
                                 );
+                                crate::ui::tab_bar::paint_accent(
+                                    ui,
+                                    tab_rect,
+                                    tab.appearance.color,
+                                );
                                 if tab_response.clicked() || activate_on_drag {
                                     action = Some(PanelTabAction::Select(panel, index));
                                 }
@@ -297,7 +302,8 @@ pub(super) fn render_panel_tab_bar(
                                 }
 
                                 let title_x = icon_rect.right() + 6.0;
-                                let title = titles.get(index).map_or(path, String::as_str);
+                                let automatic = titles.get(index).map_or(path, String::as_str);
+                                let title = tab.appearance.title(automatic);
                                 let title_max_width = close_rect.left() - title_x - 4.0;
                                 let galley = layout_tab_title(
                                     ui,
@@ -322,7 +328,7 @@ pub(super) fn render_panel_tab_bar(
                                 {
                                     tab_response
                                         .clone()
-                                        .on_hover_text(tab_tooltip_text(path, title));
+                                        .on_hover_text(tab_tooltip_text(path, automatic));
                                 }
                                 if !is_item_dragging {
                                     use crate::tabs::actions::{close_candidates, TabAction};

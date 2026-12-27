@@ -6,6 +6,7 @@ pub enum TabAction {
     Close,
     ReopenClosed,
     Duplicate,
+    Customize,
     CloseLeft,
     CloseRight,
     TogglePin,

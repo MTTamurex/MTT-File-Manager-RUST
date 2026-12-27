@@ -655,8 +655,14 @@ impl eframe::App for ImageViewerApp {
         // Render first so the modal owns input before any file view sees this frame.
         // Defer execution until the underlying UI has finished rendering.
         let palette_blocks_frame = self.command_palette.active;
-        let palette_command = if palette_blocks_frame {
-            let command = crate::ui::command_palette::render(self, ctx);
+        let tab_dialog_blocks_frame = self.tab_dialog.is_some();
+        let palette_command = if palette_blocks_frame || tab_dialog_blocks_frame {
+            let command = if tab_dialog_blocks_frame {
+                crate::ui::tab_bar::dialogs::render(self, ctx);
+                None
+            } else {
+                crate::ui::command_palette::render(self, ctx)
+            };
             // The modal backdrop already dims the window. Disabling also halves
             // the opacity, which turns light themes gray over the cleared viewport.
             let opacity = ui.opacity();
@@ -666,7 +672,7 @@ impl eframe::App for ImageViewerApp {
         } else {
             None
         };
-        if cleanup_blocks_frame || palette_blocks_frame {
+        if cleanup_blocks_frame || palette_blocks_frame || tab_dialog_blocks_frame {
             crate::ui::command_palette::block_background_input(ctx);
             self.reset_external_drop_state();
         }
@@ -718,7 +724,11 @@ impl eframe::App for ImageViewerApp {
         }
 
         // 10. Operations: Context Menu (Rendering & Actions)
-        if !self.global_search.active && !palette_blocks_frame && !cleanup_blocks_frame {
+        if !self.global_search.active
+            && !palette_blocks_frame
+            && !tab_dialog_blocks_frame
+            && !cleanup_blocks_frame
+        {
             app::menu_handler::handle_context_menu(self, ctx);
         }
         // Menu actions happen after the panels; publish them and repaint promptly.

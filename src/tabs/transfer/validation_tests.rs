@@ -9,6 +9,7 @@ fn split_transfer() -> TabTransfer {
     let mut transfer = TabTransfer::from_tab(manager.active());
     let panel = |id, path: &str| SessionPanelTab {
         pinned: false,
+        appearance: Default::default(),
         id,
         path: path.to_owned(),
         view_mode: "grid".to_owned(),
