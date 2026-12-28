@@ -2379,6 +2379,7 @@ recycle_bin_repair:
   confirm_button: "Удалить"
   recovered: "Восстановлено элементов: %{count}."
   deleted: "Удалено элементов: %{count}."
+  pending_deletion: "Ожидают удаления: %{count}. Windows ждёт, пока программы освободят эти элементы. После перезагрузки Windows удаление должно завершиться."
   skipped_title: "Необработанные элементы:"
   skipped_more: "…и ещё %{count}"
   failed: "Не удалось проверить корзину."
@@ -2388,6 +2389,7 @@ recycle_bin_repair:
   unreadable_bins: "Не удалось прочитать папки корзины (%{count}); они пропущены."
   skip:
     no_longer_hidden: "снова отображается в корзине или больше не существует"
+    delete_pending: "ожидает удаления"
     failed: "ошибка"
     cancelled: "отменено"
 properties:

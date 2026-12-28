@@ -28,9 +28,7 @@ pub(super) fn filter_terms(filters: &Filters) -> Vec<String> {
     if let Some(names) = filters.tags.as_ref().and_then(tagged_names) {
         terms.push(names);
     }
-    if let Some(drive) = filter.drive.filter(char::is_ascii_alphabetic) {
-        terms.push(format!("{drive}:"));
-    }
+    terms.extend(super::drive_term(filter.drives));
     if !filter.extensions.is_empty()
         && filter
             .extensions
@@ -76,7 +74,6 @@ pub(super) fn filter_terms_exact(filters: &Filters) -> bool {
     let filter = &filters.file;
     filters.tags.is_none()
         && filters.created == (None, None)
-        && filter.drive.is_none_or(|drive| drive.is_ascii_alphabetic())
         // Extension terms keep every folder as a candidate.
         && (filter.extensions.is_empty()
             || (filter.is_dir == Some(false)
@@ -223,10 +220,7 @@ pub(super) fn result_item(
     let path = entry.path.to_str()?;
     let drive = local_drive(path)?;
     let filter = &filters.file;
-    if filter
-        .drive
-        .is_some_and(|wanted| !drive.eq_ignore_ascii_case(&wanted))
-    {
+    if !filter.drives.is_all() && !filter.drives.contains(drive) {
         return None;
     }
     let name = Path::new(path).file_name()?.to_str()?;
@@ -320,7 +314,7 @@ fn local_drive(path: &str) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mtt_search_protocol::SearchFilter;
+    use crate::app::global_search_state::service_filter::SearchFilter;
 
     #[test]
     fn safe_filename_candidates_preserve_alternatives_and_literal_operators() {
@@ -366,7 +360,7 @@ mod tests {
         };
         assert!(exact(SearchFilter::default()));
         assert!(exact(SearchFilter {
-            drive: Some('C'),
+            drives: 'C'.into(),
             is_dir: Some(false),
             extensions: vec!["jpg".into()],
             ..SearchFilter::default()
@@ -388,6 +382,24 @@ mod tests {
             created: (Some(1), None),
             ..Filters::default()
         }));
+    }
+
+    #[test]
+    fn selected_drives_restrict_both_the_query_and_loaded_candidates() {
+        let mut filters = Filters::default();
+        filters.file.drives.set('D', true);
+        filters.file.drives.set('E', true);
+        assert_eq!(filter_terms(&filters), ["<D:|E:>"]);
+        for drive in ['C', 'D', 'E'] {
+            let entry = Entry {
+                path: format!(r"{drive}:\Data\file.ts").into(),
+                is_dir: false,
+                size: Some(32),
+                created: None,
+                modified: None,
+            };
+            assert_eq!(result_item(&entry, None, &filters).is_some(), drive != 'C');
+        }
     }
 
     #[test]

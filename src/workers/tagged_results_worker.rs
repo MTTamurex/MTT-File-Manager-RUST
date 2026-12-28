@@ -1,4 +1,5 @@
-use crate::app::global_search_state::{GlobalSearchState, GlobalSearchTagFilter};
+use crate::app::global_search_state::{DriveFilter, GlobalSearchState, GlobalSearchTagFilter};
+use crate::ui::global_search_overlay::filters::extract_drive_letter;
 use mtt_search_protocol::search_pattern::{NameMatcher, SearchMode, SearchPattern};
 use mtt_search_protocol::SearchResultItem;
 use rustc_hash::FxHashMap;
@@ -17,6 +18,7 @@ pub struct TaggedResultsCacheKey {
     pub(crate) tag_filter: GlobalSearchTagFilter,
     tag_assignments_epoch: u64,
     mode: SearchMode,
+    drives: DriveFilter,
     regex_filters: Option<RegexFilters>,
 }
 
@@ -31,6 +33,7 @@ impl TaggedResultsCacheKey {
             tag_filter,
             tag_assignments_epoch,
             mode: search.search_mode,
+            drives: search.drive_filter,
             regex_filters: (search.search_mode == SearchMode::Regex)
                 .then(|| RegexFilters::from_search(search)),
         }
@@ -113,6 +116,7 @@ pub(super) fn supplement_everything_text(
                 tag_filter: tags.selection.clone(),
                 tag_assignments_epoch: tags.epoch,
                 mode: SearchMode::Text,
+                drives: filter.drives,
                 regex_filters: Some(RegexFilters::from_service_filter(filter)),
             },
             tag_assignments: tags.paths.clone(),
@@ -166,10 +170,13 @@ fn scan_tagged_results(
         if items.len() >= request.limit {
             break;
         }
-        if !tag_filter_matches_ids(&request.cache_key.tag_filter, tag_ids)
-            || regex_filters
-                .as_ref()
-                .is_some_and(|(filters, _)| !filters.accepts_drive(path))
+        if !tag_filter_matches_ids(&request.cache_key.tag_filter, tag_ids) {
+            continue;
+        }
+        // Out-of-scope tags must not consume the supplement's result budget.
+        let drives = request.cache_key.drives;
+        if !drives.is_all()
+            && !extract_drive_letter(&path.to_string_lossy()).is_some_and(|d| drives.contains(d))
         {
             continue;
         }
@@ -252,17 +259,7 @@ pub(crate) fn path_name_matches_query(
 }
 
 pub(crate) fn normalize_search_path_key(path: &str) -> String {
-    let slash_normalized = path.replace('/', "\\");
-    let stripped = slash_normalized
-        .strip_prefix(r"\\?\")
-        .or_else(|| slash_normalized.strip_prefix(r"\\.\"))
-        .unwrap_or(&slash_normalized);
-
-    if stripped.len() > 3 {
-        stripped.trim_end_matches('\\').to_lowercase()
-    } else {
-        stripped.to_lowercase()
-    }
+    crate::domain::file_tag::normalize_tag_path_key(Path::new(path))
 }
 
 #[cfg(test)]
@@ -288,6 +285,7 @@ mod tests {
             tag_filter,
             tag_assignments_epoch: 0,
             mode,
+            drives: Default::default(),
             regex_filters: None,
         }
     }

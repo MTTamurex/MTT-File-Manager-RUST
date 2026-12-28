@@ -36,7 +36,7 @@ fn count_text(search: &GlobalSearchState, shown: usize) -> Option<String> {
         t!("search.searching").into_owned()
     } else if search.regex_error == Some(RegexSearchError::TimedOut) {
         t!("search.regex_timed_out").into_owned()
-    } else if let Some(total) = search.total_matches {
+    } else if let Some(total) = search.total_matches.filter(|&total| total >= shown as u64) {
         t!("search.results_count", shown = shown, total = total).into_owned()
     } else {
         t!("search.results_count_partial", shown = shown).into_owned()

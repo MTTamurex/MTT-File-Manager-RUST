@@ -212,14 +212,14 @@ fn handle(ctx: &egui::Context, app: &mut ImageViewerApp, command: Command) {
             run(search, &saved);
             // Keep the original scope even if an indexed drive is now offline.
             let mask = app.drive_state.last_drive_bitmask;
-            if let Some(drive) = saved.filters.drive_filter.filter(|drive| {
-                mask != 0
-                    && mtt_search_protocol::drive_bit(*drive).is_some_and(|bit| mask & bit == 0)
-            }) {
-                app.notifications.warning(t!(
-                    "search.saved_drive_missing",
-                    drive = format!("{drive}:")
-                ));
+            for drive in saved.filters.drive_filter.letters() {
+                if mask != 0 && mtt_search_protocol::drive_bit(drive).is_some_and(|b| mask & b == 0)
+                {
+                    app.notifications.warning(t!(
+                        "search.saved_drive_missing",
+                        drive = format!("{drive}:")
+                    ));
+                }
             }
             if changed {
                 app.save_global_search_engine_preference();

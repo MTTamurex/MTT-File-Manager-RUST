@@ -1,5 +1,5 @@
 use crate::app::global_search_state::{
-    CreatedMetadataState, GlobalSearchCategory, GlobalSearchTagFilter,
+    CreatedMetadataState, DriveFilter, GlobalSearchCategory, GlobalSearchTagFilter,
 };
 use rust_i18n::t;
 use std::path::Path;
@@ -21,7 +21,7 @@ pub(super) fn category_label(category: GlobalSearchCategory) -> String {
 pub(crate) fn build_filtered_indices(
     results: &[mtt_search_protocol::SearchResultItem],
     category: GlobalSearchCategory,
-    drive_filter: Option<char>,
+    drive_filter: DriveFilter,
     min_size_bytes: Option<u64>,
     max_size_bytes: Option<u64>,
     created_after: Option<u64>,
@@ -34,10 +34,10 @@ pub(crate) fn build_filtered_indices(
 
     for (idx, result) in results.iter().enumerate() {
         // Drive filter
-        if let Some(drive) = drive_filter {
-            if extract_drive_letter(&result.full_path) != Some(drive) {
-                continue;
-            }
+        if !drive_filter.is_all()
+            && !extract_drive_letter(&result.full_path).is_some_and(|d| drive_filter.contains(d))
+        {
+            continue;
         }
 
         // Category filter
@@ -129,25 +129,7 @@ pub(crate) fn available_drives(
         .filter_map(|r| extract_drive_letter(&r.full_path))
         .filter_map(mtt_search_protocol::drive_bit)
         .fold(known, |mask, bit| mask | bit);
-    drives_from_mask(mask)
-}
-
-/// Drive letters of a `GetLogicalDrives` mask (bit 0 = A:).
-pub(super) fn drives_from_mask(mask: u32) -> Vec<char> {
-    (0..26u8)
-        .filter(|bit| mask & (1 << bit) != 0)
-        .map(|bit| char::from(b'A' + bit))
-        .collect()
-}
-
-pub(super) fn drive_choices(available: &[char], selected: Option<char>) -> Vec<char> {
-    let mut choices = available.to_vec();
-    if let Some(drive) = selected {
-        if let Err(index) = choices.binary_search(&drive) {
-            choices.insert(index, drive);
-        }
-    }
-    choices
+    mtt_search_protocol::drive_letters(mask)
 }
 
 pub(crate) fn extract_drive_letter(path: &str) -> Option<char> {
@@ -248,23 +230,7 @@ mod application_tests;
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn selected_drive_remains_available_without_matching_rows() {
-        assert_eq!(super::drive_choices(&[], Some('D')), ['D']);
-        assert_eq!(
-            super::drive_choices(&['C', 'E'], Some('D')),
-            ['C', 'D', 'E']
-        );
-        assert_eq!(super::drive_choices(&['C', 'D'], Some('D')), ['C', 'D']);
-    }
-
     use super::{build_filtered_indices, extract_drive_letter};
-
-    #[test]
-    fn logical_drive_mask_maps_bits_to_letters() {
-        assert_eq!(super::drives_from_mask((1 << 2) | (1 << 25)), ['C', 'Z']);
-        assert!(super::drives_from_mask(0).is_empty());
-    }
     use crate::app::global_search_state::{
         CreatedMetadataState, GlobalSearchCategory, GlobalSearchTagFilter,
     };
@@ -308,7 +274,7 @@ mod tests {
         let filtered = build_filtered_indices(
             &results,
             GlobalSearchCategory::Videos,
-            None,
+            Default::default(),
             None,
             None,
             None,
@@ -352,7 +318,7 @@ mod tests {
         let filtered = build_filtered_indices(
             &results,
             GlobalSearchCategory::All,
-            None,
+            Default::default(),
             Some(2 * 1024 * 1024),  // min 2 MB
             Some(50 * 1024 * 1024), // max 50 MB
             None,
@@ -377,7 +343,7 @@ mod tests {
         let filtered = build_filtered_indices(
             &results,
             GlobalSearchCategory::All,
-            None,
+            Default::default(),
             Some(1024 * 1024),
             None,
             None,
@@ -402,7 +368,7 @@ mod tests {
         let filtered = build_filtered_indices(
             &results,
             GlobalSearchCategory::All,
-            None,
+            Default::default(),
             None,
             None,
             Some(1000), // created after ts=1000
@@ -428,7 +394,7 @@ mod tests {
         let filtered = build_filtered_indices(
             &results,
             GlobalSearchCategory::All,
-            None,
+            Default::default(),
             None,
             None,
             Some(1000),
@@ -464,7 +430,7 @@ mod tests {
         let filtered = build_filtered_indices(
             &results,
             GlobalSearchCategory::All,
-            None,
+            Default::default(),
             None,
             None,
             Some(1000), // created after ts=1000
@@ -522,7 +488,7 @@ mod tests {
         let filtered = build_filtered_indices(
             &sample_results(),
             GlobalSearchCategory::All,
-            None,
+            Default::default(),
             None,
             None,
             None,
@@ -539,7 +505,7 @@ mod tests {
         let filtered = build_filtered_indices(
             &sample_results(),
             GlobalSearchCategory::All,
-            None,
+            Default::default(),
             None,
             None,
             None,
@@ -558,7 +524,7 @@ mod tests {
         let filtered = build_filtered_indices(
             &sample_results(),
             GlobalSearchCategory::All,
-            None,
+            Default::default(),
             None,
             None,
             None,
@@ -577,7 +543,7 @@ mod tests {
         let filtered = build_filtered_indices(
             &sample_results(),
             GlobalSearchCategory::All,
-            None,
+            Default::default(),
             None,
             None,
             None,
@@ -596,7 +562,7 @@ mod tests {
         let filtered = build_filtered_indices(
             &sample_results(),
             GlobalSearchCategory::All,
-            None,
+            Default::default(),
             None,
             None,
             None,

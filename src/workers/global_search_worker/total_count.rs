@@ -3,9 +3,9 @@ use std::time::{Duration, Instant};
 
 use super::page_fetch::with_retry;
 use super::{FirstPageTrace, GlobalSearchResponse, SearchCancellation};
+use crate::app::global_search_state::service_filter::SearchFilter;
 use crate::infrastructure::global_search;
 use mtt_search_protocol::search_pattern::{SearchMode, SearchPattern, REGEX_MATCH_FAILED};
-use mtt_search_protocol::SearchFilter;
 
 /// Lets a quick follow-up keystroke cancel the count before it starts.
 const COUNT_DELAY: Duration = Duration::from_millis(150);
@@ -132,15 +132,45 @@ fn load_exact_service_total_matches(
     filter: &SearchFilter,
     cancellation: &SearchCancellation,
 ) -> Result<Option<u32>, String> {
-    let count = with_retry(cancellation, |is_cancelled| {
-        global_search::count_matches(pattern, filter, is_cancelled)
-    })?;
-    Ok(count.and_then(|(total, complete)| complete.then_some(total)))
+    count_scopes(filter, |scope| {
+        with_retry(cancellation, |is_cancelled| {
+            global_search::count_matches(pattern, scope, is_cancelled)
+        })
+    })
+}
+
+fn count_scopes(
+    filter: &SearchFilter,
+    mut count: impl FnMut(&mtt_search_protocol::SearchFilter) -> Result<Option<(u32, bool)>, String>,
+) -> Result<Option<u32>, String> {
+    let mut total = 0u32;
+    for scope in filter.requests() {
+        let Some((matches, true)) = count(&scope)? else {
+            return Ok(None);
+        };
+        total = total.saturating_add(matches);
+    }
+    Ok(Some(total))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_count_requires_all_selected_drives() {
+        let mut filter = SearchFilter::default();
+        filter.drives.set('E', true);
+        filter.drives.set('D', true);
+        for complete in [true, false] {
+            let total = count_scopes(&filter, |scope| match scope.drive {
+                Some('D') => Ok(Some((12_000, true))),
+                Some('E') => Ok(Some((33_551, complete))),
+                _ => panic!("unexpected drive"),
+            });
+            assert_eq!(total.unwrap(), complete.then_some(45_551));
+        }
+    }
 
     #[test]
     fn only_the_latest_queued_count_is_selected() {

@@ -324,7 +324,7 @@ fn criteria_and_validation_follow_the_saved_definition() {
     search.category = GlobalSearchCategory::Videos;
     search.min_size_mb = Some(1024);
     search.max_size_mb = Some(1500);
-    search.drive_filter = Some('D');
+    search.drive_filter = 'D'.into();
     search.search_mode = SearchMode::Regex;
     search.sort_mode = GlobalSearchSortMode::Name;
     search.sort_descending = true;
@@ -358,7 +358,7 @@ fn criteria_and_validation_follow_the_saved_definition() {
     assert!(!controls::can_save(&search, &tags));
     search.regex_error = None;
     search.query.clear();
-    search.drive_filter = Some('D');
+    search.drive_filter = 'D'.into();
     assert!(!controls::can_save(&search, &tags));
     assert_eq!(parts, summary::criteria(&saved, &tags));
 }

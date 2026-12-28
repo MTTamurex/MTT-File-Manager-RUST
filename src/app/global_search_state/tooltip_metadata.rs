@@ -72,8 +72,8 @@ impl GlobalSearchState {
         if cached.is_none()
             && (modified.is_none() || creation_missing)
             && !self.tooltip_metadata_inflight.contains(path)
-            && (self.sort_metadata_inflight.contains(path)
-                || self.created_metadata_inflight.contains(path)
+            && (self.sort_metadata_inflight.contains_key(path)
+                || self.created_metadata_inflight.contains_key(path)
                 || self
                     .tooltip_sender
                     .send(TooltipRequest::Metadata(path.to_owned()))
@@ -88,6 +88,18 @@ impl GlobalSearchState {
         }
     }
 
+    /// A page append preserves the prefix, so a date sort or filter usually
+    /// resolves in constant time. A tagged row can move while the read runs.
+    pub(super) fn metadata_row(&self, path: &str, requested: Option<usize>) -> Option<usize> {
+        requested
+            .filter(|&index| {
+                self.results
+                    .get(index)
+                    .is_some_and(|row| row.full_path == path)
+            })
+            .or_else(|| self.results.iter().position(|row| row.full_path == path))
+    }
+
     pub(crate) fn apply_tooltip_metadata(
         &mut self,
         path: String,
@@ -96,8 +108,9 @@ impl GlobalSearchState {
         created: Option<u64>,
     ) {
         let was_tooltip_request = self.tooltip_metadata_inflight.remove(&path);
-        self.apply_sort_metadata(&path, modified);
+        // The creation date can reuse a pending sort request's row index.
         self.apply_created_metadata(&path, created);
+        self.apply_sort_metadata(&path, modified);
         if was_tooltip_request {
             if let Some(size) = size {
                 self.size_cache.put(path.clone(), Some(size));
@@ -167,6 +180,38 @@ mod tests {
         search.apply_tooltip_metadata(path.clone(), None, 0, None);
         assert_eq!(search.tooltip_timestamps(0, &path).created, None);
         assert!(requests.try_recv().is_err());
+    }
+
+    #[test]
+    fn date_sort_and_filter_share_one_read_even_when_a_tagged_row_moves() {
+        use super::super::{GlobalSearchSortMode, GlobalSearchTagFilter};
+        let (sender, _) = std::sync::mpsc::channel();
+        let (_, receiver) = std::sync::mpsc::channel();
+        let (tooltip_sender, requests) = std::sync::mpsc::channel();
+        let mut search = GlobalSearchState::new(sender, receiver);
+        search.tooltip_sender = tooltip_sender;
+        search.sort_mode = GlobalSearchSortMode::ModifiedDate;
+        search.created_after = Some(10);
+        let view = test_view(2, 0..2);
+        let tagged = view.row(0).unwrap().item.clone();
+        let path = tagged.full_path.clone();
+        search.results.push(tagged);
+        search.ensure_sorted_indices(&Default::default(), 0, &GlobalSearchTagFilter::All);
+        assert_eq!(requests.try_iter().count(), 1);
+
+        search.update_result_tail(|search, tagged| {
+            search.results.push(view.row(1).unwrap().item.clone());
+            search.service_results_prefix_len = 1;
+            search.results.extend(tagged);
+        });
+        search.results_generation += 1;
+        search.ensure_sorted_indices(&Default::default(), 0, &GlobalSearchTagFilter::All);
+        assert_eq!(requests.try_iter().count(), 1);
+        search.apply_tooltip_metadata(path, None, 20, Some(15));
+        assert_eq!(search.sort_modified_ts_for_index(0), None);
+        assert_eq!(search.created_ts_for_index(0), None);
+        assert_eq!(search.sort_modified_ts_for_index(1), Some(20));
+        assert_eq!(search.created_ts_for_index(1), Some(15));
     }
 
     #[test]

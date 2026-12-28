@@ -4,6 +4,8 @@ use super::*;
 use std::time::{Duration, SystemTime};
 use windows::Win32::Foundation::{E_ABORT, E_ACCESSDENIED};
 
+mod pending_deletion;
+
 const BIN: &str = r"C:\$Recycle.Bin\account";
 
 fn listed(name: &str, is_dir: bool, age: Duration, now: SystemTime) -> Listed {

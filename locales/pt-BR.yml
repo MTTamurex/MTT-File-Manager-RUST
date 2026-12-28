@@ -2388,6 +2388,7 @@ recycle_bin_repair:
   confirm_button: "Excluir"
   recovered: "%{count} itens recuperados."
   deleted: "%{count} itens excluídos."
+  pending_deletion: "Exclusões pendentes: %{count}. O Windows aguarda que os programas liberem os itens em uso. Reiniciar o Windows deve concluir a exclusão."
   skipped_title: "Itens não processados:"
   skipped_more: "…e mais %{count}"
   failed: "A verificação da Lixeira falhou."
@@ -2397,6 +2398,7 @@ recycle_bin_repair:
   unreadable_bins: "%{count} pastas da Lixeira não puderam ser lidas e foram ignoradas."
   skip:
     no_longer_hidden: "voltou a aparecer na Lixeira ou já não existe"
+    delete_pending: "exclusão pendente"
     failed: "falhou"
     cancelled: "cancelado"
 properties:

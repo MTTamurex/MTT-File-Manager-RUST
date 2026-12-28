@@ -33,6 +33,9 @@ pub(super) fn render_results_panel(
 
     let filtered_indices = if app.global_search.everything_view.is_active() {
         // Everything filters and sorts; its rows are shown as they come.
+        if !app.global_search.everything_view.waiting() {
+            app.global_search.retain_valid_result_selection();
+        }
         RowOrder::Rows(app.global_search.result_count())
     } else {
         // Use cached sorted indices to avoid O(N) recomputation every frame.
@@ -64,6 +67,9 @@ pub(super) fn render_results_panel(
 
     if filtered_indices.is_empty() || app.global_search.query.is_empty() {
         let search = &mut app.global_search;
+        // Local filters may hide every row of the current pages. There is
+        // then no scrollbar to drive the next request.
+        super::pagination::load_near_end(search, 0, 0, 0);
         let waiting = !search.query.is_empty()
             && (search.loading || search.tagged_results_inflight.is_some());
         let waiting_visible = waiting
@@ -89,29 +95,6 @@ pub(super) fn render_results_panel(
         return;
     }
     app.global_search.empty_results_loading_since = None;
-
-    app.global_search.retain_valid_result_selection();
-    app.global_search
-        .selected_indices
-        .retain(|idx| filtered_indices.contains(*idx));
-    if app
-        .global_search
-        .rename_state
-        .as_ref()
-        .is_some_and(|rename| !filtered_indices.contains(rename.source_index))
-    {
-        app.global_search.rename_state = None;
-        app.global_search.interaction_target =
-            crate::app::global_search_state::GlobalSearchInteractionTarget::Results;
-    }
-    if app
-        .global_search
-        .selected_index
-        .is_some_and(|idx| !filtered_indices.contains(idx))
-    {
-        app.global_search.selected_index =
-            app.global_search.selected_indices.iter().copied().next();
-    }
 
     // --- MANUAL VIRTUALIZATION (same approach as list view) ---
     let total_rows = filtered_indices.len();
@@ -282,6 +265,14 @@ pub(super) fn render_results_panel(
             ctx,
         );
         super::everything_list::pin_selection(&mut app.global_search, ctx);
+    } else {
+        let screen = ((viewport_h / row_height).ceil() as usize).max(1);
+        super::pagination::load_near_end(
+            &mut app.global_search,
+            total_rows,
+            render_max_row,
+            screen,
+        );
     }
     let mut icon_request_budget = if is_scrolling { 2usize } else { 6usize };
     let labels = result_row::RowLabels {

@@ -6,11 +6,11 @@ use std::path::Path;
 use std::time::Instant;
 
 use mtt_search_protocol::search_pattern::{SearchMode, SearchPattern};
-use mtt_search_protocol::{SearchFilter, SearchResultItem};
+use mtt_search_protocol::SearchResultItem;
 
 use super::protocol::{Fields, Sort};
 use super::transport::{find_instance, Instance, ReplyWindow};
-use super::{Interrupted, Unavailable};
+use super::{Interrupted, SearchFilter, Unavailable};
 use crate::application::grouping::{unix_to_local_date, CivilDate};
 
 /// What to ask Everything: the user's text in Everything syntax and the
@@ -65,9 +65,7 @@ impl WindowQuery {
 /// in the MTT engine.
 fn filter_terms(filter: &SearchFilter, created: (Option<u64>, Option<u64>)) -> Option<Vec<String>> {
     let mut terms = Vec::new();
-    if let Some(drive) = filter.drive.filter(char::is_ascii_alphabetic) {
-        terms.push(format!("{drive}:"));
-    }
+    terms.extend(super::drive_term(filter.drives));
     if let Some(is_dir) = filter.is_dir {
         terms.push(if is_dir { "folder:*" } else { "file:*" }.to_owned());
     }
@@ -214,7 +212,7 @@ mod tests {
         let filter = SearchFilter {
             is_dir: Some(false),
             extensions: vec!["jpg".into(), "png".into()],
-            drive: Some('D'),
+            drives: 'D'.into(),
             min_size: Some(1024),
             max_size: None,
         };
@@ -253,7 +251,7 @@ mod tests {
             Some("^a.*b$".to_owned())
         );
         let filter = SearchFilter {
-            drive: Some('C'),
+            drives: 'C'.into(),
             ..SearchFilter::default()
         };
         assert_eq!(query("^a", SearchMode::Regex, filter).search_text(), None);

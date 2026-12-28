@@ -2388,6 +2388,7 @@ recycle_bin_repair:
   confirm_button: "Delete"
   recovered: "%{count} items recovered."
   deleted: "%{count} items deleted."
+  pending_deletion: "Pending deletion: %{count}. Windows is waiting for programs to close these items. Restarting Windows should complete the deletion."
   skipped_title: "Items not processed:"
   skipped_more: "…and %{count} more"
   failed: "The Recycle Bin check failed."
@@ -2397,6 +2398,7 @@ recycle_bin_repair:
   unreadable_bins: "%{count} Recycle Bin folders could not be read and were skipped."
   skip:
     no_longer_hidden: "appears in the Recycle Bin again or no longer exists"
+    delete_pending: "pending deletion"
     failed: "failed"
     cancelled: "cancelled"
 properties:

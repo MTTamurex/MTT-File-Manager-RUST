@@ -199,10 +199,10 @@ mod tests {
         assert!(db.insert_saved_search("Documents", original).unwrap());
         let (_, rows) = execute(Action::Load, &db).unwrap();
         let previous = rows[0].search.as_ref().unwrap();
-        assert_eq!(previous.filters.drive_filter, Some('D'));
+        assert_eq!(previous.filters.drive_filter.letters(), ['D']);
         let mut next = previous.clone();
         next.engine = SearchEngine::Everything;
-        next.filters.drive_filter = Some('C');
+        next.filters.drive_filter.set('C', true);
         let (status, rows) = execute(Action::Save("Other".into(), next.clone()), &db).unwrap();
         assert!(status == Status::Saved);
         assert_eq!(rows.len(), 2);
@@ -222,7 +222,7 @@ mod tests {
         let (_, receiver) = mpsc::channel();
         let mut search = GlobalSearchState::new(sender, receiver);
         search.query = "file".into();
-        search.drive_filter = Some('D');
+        search.drive_filter = 'D'.into();
         let saved = SavedSearch::capture(&search);
         let save = |name: &str| Action::Save(name.into(), saved.clone());
         assert!(execute(save("  "), &db).is_none());

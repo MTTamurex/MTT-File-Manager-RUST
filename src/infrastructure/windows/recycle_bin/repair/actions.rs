@@ -2,6 +2,7 @@
 //! still exist and still be absent from a fresh Shell listing.
 use super::{shell_listed, shell_ops, HiddenEntry, Listing, MIN_RECORD_AGE};
 use crate::infrastructure::windows::recycle_bin::{entries, ComApartmentGuard};
+use crate::infrastructure::windows::relative_file::is_delete_pending;
 use std::io;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::E_ABORT;
@@ -10,11 +11,13 @@ use windows::Win32::Foundation::E_ABORT;
 pub(crate) enum Skip {
     /// The bin lists it again, or it is gone.
     NoLongerHidden,
+    /// Windows is waiting for the last open handle to close.
+    DeletePending,
     Failed,
     Cancelled,
 }
 
-/// An entry an action left alone, and why.
+/// An entry whose action did not finish, and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Skipped {
     pub(crate) data: PathBuf,
@@ -25,6 +28,8 @@ pub(crate) struct Skipped {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct ActionReport {
     pub(crate) completed: usize,
+    /// Includes pending entries beyond the rows displayed in the modal.
+    pub(crate) pending_deletion: usize,
     pub(crate) skipped: Vec<Skipped>,
 }
 
@@ -82,14 +87,16 @@ pub(super) fn apply(
     for entry in hidden {
         let skip = if cancelled() {
             Some(Skip::Cancelled)
-        } else if !still_hidden(entry, listing) {
-            Some(Skip::NoLongerHidden)
+        } else if let Err(reason) = check_hidden(entry, listing) {
+            Some(reason)
         } else {
             // The disk decides: Shell may report a denial it overcame through
             // its elevation prompt, or success while the data remains.
             let result = operation(entry);
             if is_gone(&entry.data) {
                 None
+            } else if is_delete_pending(&entry.data) {
+                Some(Skip::DeletePending)
             } else if result.is_err_and(|error| error.code() == E_ABORT) {
                 Some(Skip::Cancelled)
             } else {
@@ -97,11 +104,14 @@ pub(super) fn apply(
             }
         };
         match skip {
-            Some(reason) => report.skipped.push(Skipped {
-                data: entry.data.clone(),
-                name: entry.name.clone(),
-                reason,
-            }),
+            Some(reason) => {
+                report.pending_deletion += usize::from(reason == Skip::DeletePending);
+                report.skipped.push(Skipped {
+                    data: entry.data.clone(),
+                    name: entry.name.clone(),
+                    reason,
+                });
+            }
             None => {
                 if let Some(index) = &entry.index {
                     let _ = remove_record(index);
@@ -139,12 +149,21 @@ fn remove_record(record: &Path) -> io::Result<()> {
     }
 }
 
-/// The data is still there, no index record appeared since the scan, and
-/// the bin still does not list it.
-fn still_hidden(entry: &HiddenEntry, listing: &Listing) -> bool {
+/// Recheck visibility before probing the data. An already pending item
+/// can still appear in the directory even though Shell cannot reopen it.
+fn check_hidden(entry: &HiddenEntry, listing: &Listing) -> Result<(), Skip> {
     let index_appeared = entry.index.is_none()
         && entries::index_file(&entry.data).is_some_and(|index| exists(&index));
-    exists(&entry.data) && !index_appeared && listing.hides(&entry.data, entry.index.is_some())
+    if index_appeared || !listing.hides(&entry.data, entry.index.is_some()) {
+        return Err(Skip::NoLongerHidden);
+    }
+    if is_delete_pending(&entry.data) {
+        return Err(Skip::DeletePending);
+    }
+    if !exists(&entry.data) {
+        return Err(Skip::NoLongerHidden);
+    }
+    Ok(())
 }
 
 fn exists(path: &Path) -> bool {

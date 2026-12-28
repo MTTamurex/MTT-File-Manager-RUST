@@ -5,7 +5,9 @@
 use super::layout::CONTROL_RADIUS;
 use super::query_dispatch;
 use crate::app::global_search_state::advanced_filters::ActiveFilter;
-use crate::app::global_search_state::{GlobalSearchState, GlobalSearchTagFilter, RegexSearchError};
+use crate::app::global_search_state::{
+    DriveFilter, GlobalSearchState, GlobalSearchTagFilter, RegexSearchError,
+};
 use crate::app::state::ImageViewerApp;
 use crate::ui::components::settings_ui::{self, SettingsIcon};
 use crate::ui::theme;
@@ -19,7 +21,7 @@ const REMOVE_SIZE: f32 = 18.0;
 /// The advanced filter values, to tell whether a frame changed them.
 #[derive(Clone, PartialEq)]
 pub(super) struct FilterSnapshot {
-    drive: Option<char>,
+    drive: DriveFilter,
     tags: GlobalSearchTagFilter,
     sizes: (Option<u64>, Option<u64>),
     created: (Option<u64>, Option<u64>),

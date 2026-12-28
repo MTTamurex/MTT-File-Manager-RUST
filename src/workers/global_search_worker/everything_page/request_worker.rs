@@ -122,7 +122,7 @@ impl Worker {
             text: job.query.clone(),
             mode: job.mode,
             filters: Filters {
-                file: job.filter.to_protocol(),
+                file: job.filter.resolve(),
                 tags: job.everything_tags.clone(),
                 created: job.filter.created,
             },

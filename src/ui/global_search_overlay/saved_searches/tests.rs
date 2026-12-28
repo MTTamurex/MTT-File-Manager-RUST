@@ -206,7 +206,8 @@ fn date_inputs_use_the_current_format_and_keep_both_local_day_boundaries() {
 fn reapplying_a_search_cancels_stale_work_and_dispatches_from_the_start() {
     let (mut search, requests) = state();
     search.search_mode = SearchMode::Regex;
-    search.drive_filter = Some('D');
+    search.drive_filter = 'D'.into();
+    search.drive_filter.set('E', true);
     search.tag_filter = GlobalSearchTagFilter::Any;
     let saved = SavedSearch::capture(&search);
     search.reset_advanced_filters();
@@ -228,7 +229,7 @@ fn reapplying_a_search_cancels_stale_work_and_dispatches_from_the_start() {
     }
     assert!(matches!(requests.try_recv().unwrap(),
         GlobalSearchRequest::Search { mode: SearchMode::Regex, filter, offset: 0, page: None, .. }
-            if filter.drive == Some('D')));
+            if filter.drives.letters() == ['D', 'E']));
     assert!(requests.try_recv().is_err());
 }
 

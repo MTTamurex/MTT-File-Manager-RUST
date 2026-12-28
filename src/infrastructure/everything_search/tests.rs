@@ -163,7 +163,7 @@ fn everything_size_prefilter_keeps_unindexed_sizes_and_matches_the_drive() {
         file: SearchFilter {
             min_size: Some(32),
             max_size: Some(32),
-            drive: Some(drive),
+            drives: drive.into(),
             is_dir: Some(false),
             extensions: vec!["bin".into()],
         },

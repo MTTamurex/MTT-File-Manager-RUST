@@ -65,7 +65,7 @@ impl SavedSearch {
             && f.tag_filter == GlobalSearchTagFilter::All
             && (mode != SearchMode::Regex
                 || (f.category == GlobalSearchCategory::All
-                    && f.drive_filter.is_none()
+                    && f.drive_filter.is_all()
                     && f.min_size_mb.is_none()
                     && f.max_size_mb.is_none()
                     && f.created_after.is_none()
@@ -105,10 +105,9 @@ impl SavedSearch {
         {
             return false;
         }
-        f.drive_filter.is_none_or(|d| d.is_ascii_uppercase())
-            && f.min_size_mb
-                .zip(f.max_size_mb)
-                .is_none_or(|(min, max)| min <= max)
+        f.min_size_mb
+            .zip(f.max_size_mb)
+            .is_none_or(|(min, max)| min <= max)
             && f.created_after
                 .zip(f.created_before)
                 .is_none_or(|(start, end)| start <= end)
@@ -208,7 +207,8 @@ mod tests {
         search.sort_mode = GlobalSearchSortMode::ModifiedDate;
         search.sort_descending = true;
         search.category = GlobalSearchCategory::Documents;
-        search.drive_filter = Some('D');
+        search.drive_filter = 'D'.into();
+        search.drive_filter.set('E', true);
         search.tag_filter = GlobalSearchTagFilter::Selected(vec![4, 5]);
         search.min_size_mb = Some(1);
         search.max_size_mb = Some(50);
@@ -263,11 +263,11 @@ mod tests {
         search.tag_filter = GlobalSearchTagFilter::Any;
         assert!(SavedSearch::capture(&search).encode().is_none());
         search.tag_filter = GlobalSearchTagFilter::All;
-        search.drive_filter = Some('D');
+        search.drive_filter = 'D'.into();
         assert!(SavedSearch::capture(&search).encode().is_some());
         search.search_mode = SearchMode::Regex;
         assert!(SavedSearch::capture(&search).encode().is_none());
-        search.drive_filter = None;
+        search.drive_filter = Default::default();
         assert!(SavedSearch::capture(&search).encode().is_some());
     }
 

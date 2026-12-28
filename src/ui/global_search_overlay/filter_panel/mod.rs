@@ -2,9 +2,9 @@
 //! restrict. Hiding the panel keeps every filter as it is.
 
 mod date_input;
+mod drive_picker;
 mod tag_picker;
 
-use super::filters;
 use super::layout::CONTROL_HEIGHT;
 use crate::app::state::ImageViewerApp;
 use crate::ui::components::settings_ui::{self, SettingsIcon};
@@ -52,7 +52,7 @@ pub(super) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp, rect: egui::Re
 fn groups(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
     group_title(ui, SettingsIcon::Drive, &t!("search.filter_group_location"));
     field_label(ui, &t!("search.filter_drive"));
-    drive_choice(ui, app);
+    drive_picker::render(ui, app);
     separator(ui);
 
     group_title(ui, SettingsIcon::Tag, &t!("search.filter_group_tags"));
@@ -154,39 +154,6 @@ fn separator(ui: &mut egui::Ui) {
     ui.painter()
         .hline(rect.x_range(), rect.center().y, (1.0, color));
     ui.add_space(6.0);
-}
-
-fn drive_choice(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
-    app.global_search.ensure_filter_cache(
-        app.tag_assignments_normalized.as_ref(),
-        app.tag_assignments_epoch,
-        &app.expanded_global_tag_filter(),
-    );
-    let search = &mut app.global_search;
-    // A drive filter can move an Everything regex from the virtual list to
-    // loaded rows. Keep the same choices across that transition.
-    if search.everything_view.is_active() {
-        search.cached_available_drives = filters::drives_from_mask(
-            crate::infrastructure::windows::drives::get_logical_drives_bitmask(),
-        );
-    }
-    let drives = filters::drive_choices(&search.cached_available_drives, search.drive_filter);
-    // The ID includes the drives so egui creates a fresh popup (no cached
-    // size) whenever the drive list changes.
-    egui::ComboBox::from_id_salt(egui::Id::new("global_search_drive_filter").with(&drives))
-        .popup_style(theme::stable_menu_rows.into())
-        .width(ui.available_width())
-        .height(800.0)
-        .selected_text(match search.drive_filter {
-            Some(drive) => format!("{drive}:\\"),
-            None => t!("search.all_drives").into_owned(),
-        })
-        .show_ui(ui, |ui| {
-            ui.selectable_value(&mut search.drive_filter, None, t!("search.all_drives"));
-            for drive in drives {
-                ui.selectable_value(&mut search.drive_filter, Some(drive), format!("{drive}:\\"));
-            }
-        });
 }
 
 /// Megabytes; zero means no limit.

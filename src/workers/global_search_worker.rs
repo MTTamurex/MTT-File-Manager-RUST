@@ -19,6 +19,7 @@ mod routing;
 mod search_cancellation;
 mod status_delivery;
 mod total_count;
+pub(crate) use continuation::MTT_PAGE_LIMIT;
 pub use engine::SearchSource;
 pub(crate) use engine::{SearchEngine, ENGINE_PREFERENCE};
 pub use first_page_trace::FirstPageTrace;
@@ -29,7 +30,9 @@ pub use search_cancellation::SearchCancellation;
 use crate::app::global_search_state::service_filter::ServiceFilterSpec;
 use crate::infrastructure::everything_search::TagFilter;
 use crate::infrastructure::global_search::{is_transient_ipc_error, is_transient_status_error};
+use crate::workers::tagged_results_worker::normalize_search_path_key;
 
+/// Everything queries that require local filtering use a bounded loaded list.
 pub(crate) const MAX_SEARCH_RESULTS: u32 = 10_000;
 
 /// One page request, from the UI or a prefetch.
@@ -101,7 +104,7 @@ pub enum GlobalSearchResponse {
         total_matches: u32,
         cancellation: SearchCancellation,
     },
-    EverythingProgress {
+    Progress {
         query: String,
         cancellation: SearchCancellation,
     },
@@ -138,17 +141,6 @@ const ACTIVE_STATUS_POLL_MS: u64 = 250;
 const IDLE_STATUS_POLL_MS: u64 = 1_000;
 /// Matches the UI's own availability check while the service is offline.
 const OFFLINE_STATUS_POLL_MS: u64 = 5_000;
-
-fn normalize_result_path(path: &str) -> String {
-    let lower = path.to_ascii_lowercase();
-    let stripped = lower.strip_prefix(r"\\?\").unwrap_or(&lower);
-
-    if stripped.len() > 3 {
-        stripped.trim_end_matches('\\').to_string()
-    } else {
-        stripped.to_string()
-    }
-}
 
 fn service_volume_letters(volumes: &[VolumeStatus]) -> HashSet<char> {
     volumes.iter().map(|volume| volume.drive_letter).collect()
@@ -196,13 +188,13 @@ fn append_unique_items(
     extra: Vec<SearchResultItem>,
     max_limit: usize,
 ) {
-    if target.len() >= max_limit {
+    if extra.is_empty() || target.len() >= max_limit {
         return;
     }
 
     let mut seen_paths = HashSet::with_capacity((target.len() + extra.len()).min(2048));
     for item in target.iter() {
-        seen_paths.insert(normalize_result_path(&item.full_path));
+        seen_paths.insert(normalize_search_path_key(&item.full_path));
     }
 
     for item in extra {
@@ -210,7 +202,7 @@ fn append_unique_items(
             break;
         }
 
-        let key = normalize_result_path(&item.full_path);
+        let key = normalize_search_path_key(&item.full_path);
         if seen_paths.insert(key) {
             target.push(item);
         }
@@ -465,11 +457,11 @@ fn start_mtt_search_worker(
                 if let Some(trace) = trace {
                     trace.stage("worker_started");
                 }
-                // Session matches follow the service ones; without a session
-                // cursor the UI count is the best session position known.
+                // Until the service finishes, no session matches have been
+                // consumed, regardless of how far the user has scrolled.
                 let session_offset = match page {
                     Some(PageCursor::Session(consumed)) => consumed,
-                    _ => offset as usize,
+                    _ => 0,
                 };
                 let pattern = SearchPattern { text: &query, mode };
                 if pattern.is_empty() || limit == 0 {
@@ -519,15 +511,31 @@ fn start_mtt_search_worker(
                 if let Some(trace) = trace {
                     trace.stage("service_query_started");
                 }
-                let service_filter = filter.to_protocol();
+                let service_filter = filter.resolve();
                 let fetched = page_fetch::fetch_page(
                     &session_index,
-                    pattern,
                     &mut matcher,
                     &service_filter,
                     page,
                     limit,
                     &cancellation,
+                    |scope, cursor, size| {
+                        let result = page_fetch::with_retry(&cancellation, |cancelled| {
+                            crate::infrastructure::global_search::search(
+                                pattern, scope, cursor, size, cancelled,
+                            )
+                        });
+                        // Several empty volumes or scan slices can take longer
+                        // than the UI timeout even while the service advances.
+                        if matches!(&result, Ok(Some(page)) if page.items.is_empty()) {
+                            let _ = sender.send(GlobalSearchResponse::Progress {
+                                query: query.clone(),
+                                cancellation: cancellation.clone(),
+                            });
+                            ctx.request_repaint();
+                        }
+                        result
+                    },
                 );
                 if let Some(trace) = trace {
                     trace.stage("service_query_finished");
@@ -676,7 +684,11 @@ fn start_mtt_search_worker(
                                 next_page: local.next_page.as_ref(),
                             });
                             let _ = sender.send(GlobalSearchResponse::Results {
-                                total_matches: Some(local_total_matches),
+                                total_matches: Some(
+                                    offset
+                                        .saturating_sub(session_offset as u32)
+                                        .saturating_add(local_total_matches),
+                                ),
                                 query,
                                 source,
                                 items: local.items,

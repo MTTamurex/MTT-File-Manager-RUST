@@ -23,9 +23,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mtt_search_protocol::search_pattern::NameMatcher;
-use mtt_search_protocol::{SearchFilter, SearchResultItem};
+use mtt_search_protocol::SearchResultItem;
 
-use crate::app::global_search_state::service_filter::item_matches;
+use crate::app::global_search_state::service_filter::{item_matches, SearchFilter};
 use crate::infrastructure::drive_watcher::{DriveWatcher, DriveWatcherEvent};
 use watcher_retry::WatcherRetryState;
 
@@ -511,13 +511,13 @@ impl UserSessionSearchIndex {
         &'a self,
         filter: &SearchFilter,
     ) -> impl Iterator<Item = &'a IndexedVolume> + 'a {
-        let wanted = filter.drive.map(|letter| letter.to_ascii_uppercase());
-        self.searchable_volumes()
-            .filter_map(move |(drive, volume)| {
-                wanted
-                    .is_none_or(|wanted| drive.eq_ignore_ascii_case(&wanted))
-                    .then_some(volume)
-            })
+        let drives = filter.drives;
+        // A page offset must refer to the same volume order across requests,
+        // including when discovery changes the hash table's iteration order.
+        ('A'..='Z')
+            .filter(move |&drive| drives.is_all() || drives.contains(drive))
+            .filter(|&drive| !crate::infrastructure::indexing_drives::is_disabled(drive))
+            .filter_map(|drive| self.volumes.get(&drive))
     }
 
     /// Volumes whose indexing is on. A drive turned off stays in `volumes`

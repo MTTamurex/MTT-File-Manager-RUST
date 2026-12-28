@@ -3,7 +3,7 @@ use std::time::Duration;
 use mtt_search_protocol::name_query::NameQuery;
 use mtt_search_protocol::search_pattern::SearchMode;
 
-use super::{GlobalSearchState, RegexSearchError};
+use super::{GlobalSearchInteractionTarget, GlobalSearchState, RegexSearchError};
 use crate::workers::global_search_worker::{SearchEngine, SearchSource};
 
 impl GlobalSearchState {
@@ -26,6 +26,32 @@ impl GlobalSearchState {
 
     pub(crate) fn can_act_on_search_results(&self) -> bool {
         !self.everything_view.waiting() && !self.refreshing_everything_results()
+    }
+
+    /// Run when visibility changes, including when a late date hides the last
+    /// row. A hidden rename editor would otherwise block the next page.
+    pub fn retain_valid_result_selection(&mut self) {
+        let count = self.result_count();
+        let filtered = &self.cached_filtered_indices;
+        let all_visible = self.everything_view.is_active() || filtered.len() == count;
+        // The filter cache is in ascending source order even for sorted views.
+        let visible =
+            |index| index < count && (all_visible || filtered.binary_search(&index).is_ok());
+        self.selected_indices.retain(|&index| visible(index));
+        if self.selected_index.is_some_and(|index| !visible(index)) {
+            self.selected_index = self.selected_indices.iter().copied().next();
+        }
+        if self.selection_anchor.is_some_and(|index| !visible(index)) {
+            self.selection_anchor = self.selected_index;
+        }
+        if self
+            .rename_state
+            .as_ref()
+            .is_some_and(|rename| !visible(rename.source_index))
+        {
+            self.rename_state = None;
+            self.interaction_target = GlobalSearchInteractionTarget::Results;
+        }
     }
 
     pub(crate) fn expire_search_if_due(&mut self, timeout: Duration) -> bool {
@@ -94,7 +120,7 @@ impl GlobalSearchState {
         // Row indices changed.
         self.clear_result_selection();
         self.cached_filtered_indices.clear();
-        if self.drive_filter.is_none() {
+        if self.drive_filter.is_all() {
             self.cached_available_drives.clear();
         }
         self.reset_sort_metadata_for_current_results();
@@ -138,6 +164,75 @@ mod tests {
         assert_eq!(search.service_results_prefix_len, 1);
         assert_eq!(search.selected_index, None);
         assert!(search.next_page.is_none());
+    }
+
+    #[test]
+    fn sorting_pages_keeps_equal_names_in_source_order_and_ignores_tooltip_dates() {
+        use crate::app::global_search_state::{GlobalSearchSortMode, GlobalSearchTagFilter};
+        let (sender, _) = std::sync::mpsc::channel();
+        let (_, receiver) = std::sync::mpsc::channel();
+        let mut search = GlobalSearchState::new(sender, receiver);
+        search.sort_mode = GlobalSearchSortMode::Name;
+        search.results = vec![row("b.ts"), row("a.ts")];
+        let sort = |search: &mut GlobalSearchState| {
+            search.ensure_sorted_indices(&Default::default(), 0, &GlobalSearchTagFilter::All);
+        };
+        sort(&mut search);
+        assert_eq!(search.cached_sorted_indices, [1, 0]);
+        let mut another = row("B.ts");
+        another.full_path = r"D:\Data\B.ts".into();
+        search.results.push(another);
+        search.results_generation += 1;
+        sort(&mut search);
+        assert_eq!(search.cached_sorted_indices, [1, 0, 2]);
+        search.sort_descending = true;
+        sort(&mut search);
+        assert_eq!(search.cached_sorted_indices, [0, 2, 1]);
+        let key = search.sort_cache_key.clone();
+        search.apply_created_metadata(&row("a.ts").full_path, Some(50));
+        sort(&mut search);
+        assert_eq!(search.sort_cache_key, key);
+    }
+
+    #[test]
+    fn date_filter_hiding_the_last_row_releases_the_editor_for_pagination() {
+        use crate::app::global_search_state::{
+            GlobalSearchInteractionTarget, GlobalSearchRenameState, GlobalSearchTagFilter,
+            RenameFocus,
+        };
+        let (sender, _) = std::sync::mpsc::channel();
+        let (_, receiver) = std::sync::mpsc::channel();
+        let mut search = GlobalSearchState::new(sender, receiver);
+        search.results = vec![row("a.ts"), row("b.ts")];
+        search.created_after = Some(100);
+        search.select_single_result(0);
+        search.toggle_result_selection(1);
+        search.apply_created_metadata(&row("b.ts").full_path, Some(50));
+        let filter = |search: &mut GlobalSearchState| {
+            search.ensure_sorted_indices(&Default::default(), 0, &GlobalSearchTagFilter::All);
+        };
+        filter(&mut search);
+        assert_eq!(search.selected_indices, [0].into_iter().collect());
+        assert_eq!(search.selected_index, Some(0));
+        assert_eq!(search.selection_anchor, Some(0));
+        search.rename_state = Some(GlobalSearchRenameState {
+            source_index: 0,
+            path: row("a.ts").full_path,
+            original_name: "a.ts".into(),
+            text: "edited.ts".into(),
+            is_dir: false,
+            focus: RenameFocus::Editing,
+        });
+        search.interaction_target = GlobalSearchInteractionTarget::RenameInput;
+        search.apply_created_metadata(&row("a.ts").full_path, Some(50));
+        filter(&mut search);
+        assert!(search.cached_sorted_indices.is_empty());
+        assert!(search.selected_indices.is_empty());
+        assert!(search.rename_state.is_none());
+        assert_eq!(
+            search.interaction_target,
+            GlobalSearchInteractionTarget::Results
+        );
     }
 
     #[test]

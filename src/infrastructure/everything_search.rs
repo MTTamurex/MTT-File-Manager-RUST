@@ -13,14 +13,28 @@ use std::time::{Duration, Instant};
 
 use mtt_search_protocol::name_query::NameQuery;
 use mtt_search_protocol::search_pattern::{SearchMode, SearchPattern, INVALID_REGEX};
-use mtt_search_protocol::{SearchFilter, SearchResultItem, MAX_QUERY_TEXT_LEN};
+use mtt_search_protocol::{SearchResultItem, MAX_QUERY_TEXT_LEN};
 use rustc_hash::FxHashMap;
 
-use crate::app::global_search_state::GlobalSearchTagFilter;
+use crate::app::global_search_state::service_filter::SearchFilter;
+use crate::app::global_search_state::{DriveFilter, GlobalSearchTagFilter};
 use crate::workers::tagged_results_worker::tag_filter_matches_ids;
 
 use self::candidates::{filter_terms, filter_terms_exact, index_query, result_item};
 use self::transport::{find_instance, Instance, ReplyWindow};
+
+/// Group the alternatives so they cannot escape the other search terms.
+fn drive_term(drives: DriveFilter) -> Option<String> {
+    let letters = drives.letters();
+    match letters.as_slice() {
+        [] => None,
+        [drive] => Some(format!("{drive}:")),
+        _ => {
+            let terms: Vec<_> = letters.iter().map(|drive| format!("{drive}:")).collect();
+            Some(format!("<{}>", terms.join("|")))
+        }
+    }
+}
 
 // A batch started just before a scan slice ends still has time to reply.
 const TEXT_BATCH_TIMEOUT: Duration = Duration::from_secs(1);

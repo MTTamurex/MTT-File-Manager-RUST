@@ -14,7 +14,8 @@ pub(super) fn render(
     rect: egui::Rect,
     font: egui::FontId,
 ) -> RenameInputAction {
-    let id = ui.make_persistent_id(("global_search_rename", rename.source_index));
+    // A tagged result can move when an earlier page finishes loading.
+    let id = ui.make_persistent_id(("global_search_rename", &rename.path));
     if rename.focus != RenameFocus::Editing {
         // F2 may have been interrupted before the editor's first frame. Select
         // the stem before TextEdit handles the first character, never after it.

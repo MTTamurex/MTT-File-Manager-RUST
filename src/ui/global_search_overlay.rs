@@ -22,6 +22,7 @@ mod header;
 mod index_status;
 mod keyboard;
 mod layout;
+mod pagination;
 mod query_dispatch;
 mod result_row;
 mod results_panel;

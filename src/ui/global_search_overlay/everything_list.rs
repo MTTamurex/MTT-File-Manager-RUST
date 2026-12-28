@@ -42,7 +42,7 @@ fn window_query(search: &GlobalSearchState) -> Option<WindowQuery> {
     let query = WindowQuery {
         text: search.query.clone(),
         mode: search.search_mode,
-        filter: filter.to_protocol(),
+        filter: filter.resolve(),
         created: filter.created,
         sort: sort(search),
     };
@@ -244,7 +244,12 @@ mod tests {
     fn everything_serves_plain_and_filtered_searches_alone() {
         let mut search = search("gi");
         assert_eq!(window_query(&search).unwrap().text, "gi");
-        search.drive_filter = Some('C');
+        search.drive_filter = 'C'.into();
+        search.drive_filter.set('E', true);
+        assert_eq!(
+            window_query(&search).unwrap().search_text().as_deref(),
+            Some("<gi> <C:|E:>")
+        );
         search.min_size_mb = Some(1);
         assert!(window_query(&search).is_some());
     }
@@ -260,7 +265,7 @@ mod tests {
         let mut search = super::tests::search("^a");
         search.search_mode = SearchMode::Regex;
         assert!(window_query(&search).is_some());
-        search.drive_filter = Some('C');
+        search.drive_filter = 'C'.into();
         assert!(window_query(&search).is_none());
     }
 
@@ -289,12 +294,12 @@ mod tests {
             })
             .unwrap();
 
-        search.drive_filter = Some('D');
+        search.drive_filter = 'D'.into();
         poll(&mut search);
         assert!(search.loading);
         assert_eq!(search.total_matches, None);
 
-        search.drive_filter = None;
+        search.drive_filter = Default::default();
         poll(&mut search);
         assert!(!search.loading);
         assert_eq!(search.total_matches, Some(0));

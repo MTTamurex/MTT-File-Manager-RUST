@@ -2379,6 +2379,7 @@ recycle_bin_repair:
   confirm_button: "删除"
   recovered: "已恢复 %{count} 个项目。"
   deleted: "已删除 %{count} 个项目。"
+  pending_deletion: "有 %{count} 个项目仍被占用，正在等待删除。Windows 会在程序释放这些项目后将其删除。重启 Windows 通常即可完成删除。"
   skipped_title: "未处理的项目："
   skipped_more: "…以及另外 %{count} 个"
   failed: "回收站检查失败。"
@@ -2388,6 +2389,7 @@ recycle_bin_repair:
   unreadable_bins: "有 %{count} 个回收站文件夹无法读取，已跳过。"
   skip:
     no_longer_hidden: "已重新显示在回收站中或已不存在"
+    delete_pending: "等待删除"
     failed: "失败"
     cancelled: "已取消"
 properties:

@@ -1,12 +1,11 @@
 use std::fs::Metadata;
-use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-use mtt_search_protocol::SearchFilter;
-
-use crate::app::global_search_state::service_filter::{item_matches, ServiceFilterSpec};
+use crate::app::global_search_state::service_filter::{
+    item_matches, SearchFilter, ServiceFilterSpec,
+};
 use crate::app::global_search_state::GlobalSearchState;
-use crate::ui::global_search_overlay::filters::{created_date_matches, extract_drive_letter};
+use crate::ui::global_search_overlay::filters::created_date_matches;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct RegexFilters {
@@ -33,13 +32,7 @@ impl RegexFilters {
     }
 
     pub(super) fn file_filter(self) -> SearchFilter {
-        self.service.to_protocol()
-    }
-
-    pub(super) fn accepts_drive(self, path: &Path) -> bool {
-        self.service.drive.is_none_or(|drive| {
-            extract_drive_letter(&path.to_string_lossy()) == Some(drive.to_ascii_uppercase())
-        })
+        self.service.resolve()
     }
 
     pub(super) fn accepts_metadata(

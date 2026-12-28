@@ -2,9 +2,7 @@
 //! the total only hold matches of the chosen category, drive and size.
 //! The MTT wire format does not include creation dates or tags.
 
-use mtt_search_protocol::SearchFilter;
-
-use super::{GlobalSearchCategory, GlobalSearchState};
+use super::{DriveFilter, GlobalSearchCategory, GlobalSearchState};
 
 pub(crate) const IMAGE_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "png", "gif", "bmp", "webp", "tiff", "tif", "svg", "heic", "avif", "ico",
@@ -23,7 +21,7 @@ pub(crate) const DOCUMENT_EXTENSIONS: &[&str] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ServiceFilterSpec {
     pub category: GlobalSearchCategory,
-    pub drive: Option<char>,
+    pub drives: DriveFilter,
     pub min_size_bytes: Option<u64>,
     pub max_size_bytes: Option<u64>,
     pub(crate) created: (Option<u64>, Option<u64>),
@@ -33,7 +31,7 @@ impl Default for ServiceFilterSpec {
     fn default() -> Self {
         Self {
             category: GlobalSearchCategory::All,
-            drive: None,
+            drives: DriveFilter::default(),
             min_size_bytes: None,
             max_size_bytes: None,
             created: (None, None),
@@ -48,8 +46,35 @@ fn owned(extensions: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// Resolved once on the worker. Only the MTT wire format needs to split
+/// this into one request per selected drive.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SearchFilter {
+    pub is_dir: Option<bool>,
+    pub extensions: Vec<String>,
+    pub drives: DriveFilter,
+    pub min_size: Option<u64>,
+    pub max_size: Option<u64>,
+}
+
+impl SearchFilter {
+    pub(crate) fn requests(&self) -> impl Iterator<Item = mtt_search_protocol::SearchFilter> + '_ {
+        let all = self.drives.is_all().then_some(None);
+        let selected = self.drives.letters().into_iter().map(Some);
+        all.into_iter()
+            .chain(selected)
+            .map(|drive| mtt_search_protocol::SearchFilter {
+                is_dir: self.is_dir,
+                extensions: self.extensions.clone(),
+                drive,
+                min_size: self.min_size,
+                max_size: self.max_size,
+            })
+    }
+}
+
 impl ServiceFilterSpec {
-    pub fn to_protocol(self) -> SearchFilter {
+    pub(crate) fn resolve(self) -> SearchFilter {
         let (is_dir, extensions) = match self.category {
             GlobalSearchCategory::All => (None, Vec::new()),
             GlobalSearchCategory::Files => (Some(false), Vec::new()),
@@ -66,7 +91,7 @@ impl ServiceFilterSpec {
         SearchFilter {
             is_dir,
             extensions,
-            drive: self.drive,
+            drives: self.drives,
             min_size: self.min_size_bytes,
             max_size: self.max_size_bytes,
         }
@@ -77,7 +102,7 @@ impl GlobalSearchState {
     pub(crate) fn service_filter(&self) -> ServiceFilterSpec {
         ServiceFilterSpec {
             category: self.category,
-            drive: self.drive_filter,
+            drives: self.drive_filter,
             min_size_bytes: self.min_size_mb.map(|mb| mb * 1024 * 1024),
             max_size_bytes: self.max_size_mb.map(|mb| mb * 1024 * 1024),
             created: if self.engine
@@ -121,21 +146,24 @@ mod tests {
             category: GlobalSearchCategory::Images,
             ..Default::default()
         }
-        .to_protocol();
+        .resolve();
         assert!(images.extensions.iter().any(|ext| ext == "png"));
         assert_eq!(images.is_dir, None);
 
         let folders = ServiceFilterSpec {
             category: GlobalSearchCategory::Folders,
-            drive: Some('D'),
+            drives: 'D'.into(),
             ..Default::default()
         }
-        .to_protocol();
+        .resolve();
         assert_eq!(folders.is_dir, Some(true));
-        assert_eq!(folders.drive, Some('D'));
+        assert_eq!(folders.requests().next().unwrap().drive, Some('D'));
         assert_eq!(
-            ServiceFilterSpec::default().to_protocol(),
-            SearchFilter::default()
+            ServiceFilterSpec::default()
+                .resolve()
+                .requests()
+                .collect::<Vec<_>>(),
+            [mtt_search_protocol::SearchFilter::default()]
         );
     }
 
@@ -143,11 +171,11 @@ mod tests {
     fn session_items_follow_the_service_rules() {
         let documents = ServiceFilterSpec {
             category: GlobalSearchCategory::Documents,
-            drive: Some('e'),
+            drives: 'e'.into(),
             min_size_bytes: Some(10),
             ..Default::default()
         }
-        .to_protocol();
+        .resolve();
         assert!(item_matches(&documents, "report.PDF", false, 50));
         assert!(!item_matches(&documents, "report.pdf", false, 5));
         assert!(!item_matches(&documents, "clip.mp4", false, 50));

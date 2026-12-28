@@ -176,6 +176,7 @@ mod tests {
             RepairAction::Delete,
             ActionReport {
                 completed: 1,
+                pending_deletion: 0,
                 skipped: vec![Skipped {
                     data: entry("SKIPPED.txt", 2).data,
                     name: "SKIPPED.txt".to_string(),

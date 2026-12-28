@@ -164,6 +164,7 @@ fn render_confirm_delete(app: &mut ImageViewerApp, ctx: &egui::Context, screen_r
 fn skip_label(reason: Skip) -> String {
     match reason {
         Skip::NoLongerHidden => t!("recycle_bin_repair.skip.no_longer_hidden"),
+        Skip::DeletePending => t!("recycle_bin_repair.skip.delete_pending"),
         Skip::Failed => t!("recycle_bin_repair.skip.failed"),
         Skip::Cancelled => t!("recycle_bin_repair.skip.cancelled"),
     }
@@ -177,11 +178,13 @@ fn render_done(
     action: RepairAction,
 ) {
     let state = &app.recycle_bin_repair_state;
-    let completed = state.report.as_ref().map_or(0, |report| report.completed);
-    let all_skipped = state
-        .report
-        .as_ref()
-        .map_or(0, |report| report.skipped.len());
+    let (completed, pending, all_skipped) = state.report.as_ref().map_or((0, 0, 0), |report| {
+        (
+            report.completed,
+            report.pending_deletion,
+            report.skipped.len(),
+        )
+    });
     let skipped: Vec<(String, String)> = state
         .report
         .iter()
@@ -190,18 +193,30 @@ fn render_done(
         .map(|skipped| (skipped.name.clone(), skip_label(skipped.reason)))
         .collect();
     let more_skipped = all_skipped - skipped.len();
+    let all_pending = completed == 0 && pending > 0 && pending == all_skipped;
     let has_remaining = !state.hidden.is_empty();
     let summary = match action {
         RepairAction::Recover => t!("recycle_bin_repair.recovered", count = completed),
         RepairAction::Delete => t!("recycle_bin_repair.deleted", count = completed),
     };
     let (mut back, mut close) = (false, false);
-    modal_frame(ctx, screen_rect, 200.0, |ui| {
+    let height = if pending > 0 { 320.0 } else { 200.0 };
+    modal_frame(ctx, screen_rect, height, |ui| {
         title_label(ui, t!("recycle_bin_repair.title"));
-        body_label(ui, summary);
+        if action == RepairAction::Recover || !all_pending {
+            body_label(ui, summary);
+        }
+        if pending > 0 {
+            body_label(
+                ui,
+                t!("recycle_bin_repair.pending_deletion", count = pending),
+            );
+        }
         if !skipped.is_empty() {
             ui.add_space(10.0);
-            body_label(ui, t!("recycle_bin_repair.skipped_title"));
+            if pending == 0 {
+                body_label(ui, t!("recycle_bin_repair.skipped_title"));
+            }
             scroll_area_with_bar_space(ui, 160.0, "recycle_bin_repair_skipped", |ui| {
                 for (name, reason) in &skipped {
                     ui.label(

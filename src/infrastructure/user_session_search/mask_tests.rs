@@ -2,6 +2,32 @@ use super::tests::{empty_index, test_volume};
 use mtt_search_protocol::search_pattern::{SearchMode, SearchPattern};
 
 #[test]
+fn selected_session_volumes_share_one_page_offset_and_count() {
+    let mut index = empty_index();
+    index.volumes.insert('C', test_volume(&["skip.ts"], false));
+    index.volumes.insert('E', test_volume(&["last.ts"], true));
+    index
+        .volumes
+        .insert('D', test_volume(&["first.TS", "skip.tsx"], true));
+    let mut filter = super::SearchFilter::default();
+    filter.drives.set('D', true);
+    filter.drives.set('E', true);
+    let mut matcher = SearchPattern::from("*.ts").compile().unwrap();
+    assert_eq!(
+        index.count_matching(&mut matcher, &filter, || false),
+        Ok(Some(2))
+    );
+    for (offset, name) in ["first.TS", "last.ts"].into_iter().enumerate() {
+        let (rows, more) = index
+            .search_matching(&mut matcher, &filter, offset, 1, || false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(rows[0].name, name);
+        assert_eq!(more, offset == 0);
+    }
+}
+
+#[test]
 fn regex_session_results_apply_filters_before_paging_and_counting() {
     let mut index = empty_index();
     index.volumes.insert(
@@ -15,8 +41,8 @@ fn regex_session_results_apply_filters_before_paging_and_counting() {
     }
     .compile()
     .unwrap();
-    let filter = mtt_search_protocol::SearchFilter {
-        drive: Some('c'),
+    let filter = super::SearchFilter {
+        drives: 'c'.into(),
         extensions: vec!["mp4".into(), "mkv".into()],
         ..Default::default()
     };
@@ -62,7 +88,7 @@ fn regex_session_scan_checks_cancellation_even_when_nothing_matches() {
     super::visit_volume_matching(
         &volume,
         &mut matcher,
-        &mtt_search_protocol::SearchFilter::default(),
+        &super::SearchFilter::default(),
         &|| {
             checks.set(checks.get() + 1);
             checks.get() >= 2

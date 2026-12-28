@@ -36,7 +36,9 @@ impl GlobalSearchState {
     /// whose text does not parse is not applied, so it is not listed.
     pub(crate) fn active_filters(&self) -> Vec<ActiveFilter> {
         let mut active = Vec::new();
-        active.extend(self.drive_filter.map(ActiveFilter::Drive));
+        for drive in self.drive_filter.letters() {
+            active.push(ActiveFilter::Drive(drive));
+        }
         match &self.tag_filter {
             GlobalSearchTagFilter::All => {}
             GlobalSearchTagFilter::Any => active.push(ActiveFilter::AnyTag),
@@ -57,7 +59,7 @@ impl GlobalSearchState {
 
     pub(crate) fn remove_filter(&mut self, filter: ActiveFilter) {
         match filter {
-            ActiveFilter::Drive(_) => self.drive_filter = None,
+            ActiveFilter::Drive(drive) => self.drive_filter.set(drive, false),
             ActiveFilter::AnyTag => self.tag_filter = GlobalSearchTagFilter::All,
             ActiveFilter::Tag(id) => {
                 if let GlobalSearchTagFilter::Selected(ids) = &mut self.tag_filter {
@@ -83,7 +85,7 @@ impl GlobalSearchState {
     /// Restores every advanced filter to its default. The query, engine and
     /// category are not advanced filters and stay as they are.
     pub(crate) fn reset_advanced_filters(&mut self) {
-        self.drive_filter = None;
+        self.drive_filter = Default::default();
         self.tag_filter = GlobalSearchTagFilter::All;
         self.min_size_mb = None;
         self.max_size_mb = None;
@@ -127,12 +129,12 @@ mod tests {
         page(&mut search, &['D', 'C']);
         assert_eq!(search.cached_available_drives, ['C', 'D']);
 
-        search.drive_filter = Some('C');
+        search.drive_filter = 'C'.into();
         page(&mut search, &['C']);
         assert_eq!(search.cached_available_drives, ['C', 'D']);
 
-        search.drive_filter = Some('D');
-        assert_eq!(search.service_filter().drive, Some('D'));
+        search.drive_filter = 'D'.into();
+        assert_eq!(search.service_filter().drives.letters(), ['D']);
         search.clear_transient_results();
         page(&mut search, &[]);
         assert_eq!(search.cached_available_drives, ['C', 'D']);
@@ -147,6 +149,36 @@ mod tests {
     }
 
     #[test]
+    fn selected_drives_match_as_alternatives_and_can_be_removed_individually() {
+        let mut search = state();
+        search.results = ['C', 'D', 'E']
+            .into_iter()
+            .map(|drive| mtt_search_protocol::SearchResultItem {
+                name: "file.ts".into(),
+                full_path: format!(r"{drive}:\file.ts"),
+                is_dir: false,
+                size: 1,
+            })
+            .collect();
+        search.drive_filter.set('E', true);
+        search.drive_filter.set('D', true);
+        assert_eq!(
+            search.active_filters(),
+            [ActiveFilter::Drive('D'), ActiveFilter::Drive('E')]
+        );
+        let visible = |search: &mut GlobalSearchState| {
+            search
+                .ensure_filter_cache(&Default::default(), 0, &GlobalSearchTagFilter::All)
+                .to_vec()
+        };
+        assert_eq!(visible(&mut search), [1, 2]);
+        search.remove_filter(ActiveFilter::Drive('D'));
+        assert_eq!(visible(&mut search), [2]);
+        search.remove_filter(ActiveFilter::Drive('E'));
+        assert_eq!(visible(&mut search), [0, 1, 2]);
+    }
+
+    #[test]
     fn defaults_and_unparsed_dates_are_not_active() {
         let mut search = state();
         assert!(search.active_filters().is_empty());
@@ -157,7 +189,7 @@ mod tests {
     #[test]
     fn each_restriction_is_listed_and_removed_on_its_own() {
         let mut search = state();
-        search.drive_filter = Some('D');
+        search.drive_filter = 'D'.into();
         search.tag_filter = GlobalSearchTagFilter::Selected(vec![4, 9]);
         search.min_size_mb = Some(100);
         search.created_before = Some(1_700_000_000);
@@ -190,7 +222,7 @@ mod tests {
         let mut search = state();
         search.query = "report".into();
         search.category = GlobalSearchCategory::Documents;
-        search.drive_filter = Some('C');
+        search.drive_filter = 'C'.into();
         search.tag_filter = GlobalSearchTagFilter::Any;
         search.max_size_mb = Some(5);
         search.created_after = Some(1);

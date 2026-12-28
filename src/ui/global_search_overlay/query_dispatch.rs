@@ -153,6 +153,10 @@ pub(super) fn refilter_if_changed(search: &mut GlobalSearchState, ctx: &egui::Co
         return;
     }
     search.invalidate_search();
+    if search.drive_filter != search.dispatched_filter.drives {
+        search.scroll_offset_y = 0.0;
+        search.last_scroll_offset_y = 0.0;
+    }
     if search.engine == SearchEngine::Everything {
         search.clear_transient_results();
         search.result_source = None;
@@ -311,7 +315,7 @@ mod tests {
         let old_request = search.next_tagged_results_request_id();
         search.tagged_results_inflight = Some((old_request, old_key.clone()));
 
-        search.drive_filter = Some('D');
+        search.drive_filter = 'D'.into();
         refilter_if_changed(&mut search, &ctx);
 
         let new_key = TaggedResultsCacheKey::new(&search, GlobalSearchTagFilter::Any, 0);
@@ -328,7 +332,7 @@ mod tests {
         assert!(matches!(
             requests.try_recv().unwrap(),
             GlobalSearchRequest::Search { filter, mode: SearchMode::Regex, .. }
-                if filter.drive == Some('D')
+                if filter.drives.letters() == ['D']
         ));
     }
 

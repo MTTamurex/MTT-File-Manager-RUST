@@ -10,7 +10,7 @@ use mtt_search_protocol::search_pattern::{
 use std::time::{Duration, Instant};
 
 mod service_pages;
-use service_pages::{merge_service_results, ServicePage};
+use service_pages::{current_search, merge_service_results, ServicePage};
 
 const SEARCH_LOADING_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -56,15 +56,19 @@ impl ImageViewerApp {
                     cancellation,
                 } => {
                     let page_len = items.len() as u32;
-                    // Only apply if the query still matches (user may have typed more)
-                    if !cancellation.is_cancelled() && query == self.global_search.query {
+                    if let Some(page) = ServicePage::for_response(
+                        &self.global_search,
+                        &query,
+                        &cancellation,
+                        offset,
+                    ) {
                         if source == SearchSource::Everything
                             && self.global_search.search_mode == SearchMode::Regex
                         {
                             self.global_search.cancel_tagged_results_request();
                             self.global_search.truncate_tagged_results();
                         }
-                        if offset == 0 {
+                        if page == ServicePage::FirstPage {
                             if self.global_search.refreshing_everything_results() {
                                 self.global_search.scroll_offset_y = 0.0;
                                 self.global_search.last_scroll_offset_y = 0.0;
@@ -77,36 +81,14 @@ impl ImageViewerApp {
                             }
                             self.global_search.first_page_to_render = trace;
                             self.global_search.cancel_tagged_results_request();
-                            self.global_search.service_results_loaded = items.len() as u32;
-                            merge_service_results(
-                                &mut self.global_search,
-                                items,
-                                ServicePage::FirstPage,
-                            );
-                            self.global_search.clear_result_selection();
-                            self.global_search.results_generation += 1;
+                            merge_service_results(&mut self.global_search, items, page);
                             self.global_search.reset_sort_metadata_for_current_results();
-                            self.global_search.total_matches = total_matches.map(u64::from);
-                        } else if offset == self.global_search.service_results_loaded {
-                            let raw_items_len = items.len() as u32;
-                            if !items.is_empty() {
-                                self.global_search.tagged_results_cache_key = None;
-                                merge_service_results(
-                                    &mut self.global_search,
-                                    items,
-                                    ServicePage::NextPage,
-                                );
-                            }
-                            self.global_search.service_results_loaded =
-                                offset.saturating_add(raw_items_len);
-                            self.global_search.results_generation += 1;
-                            if let Some(total_matches) = total_matches {
-                                self.global_search.total_matches = Some(u64::from(total_matches));
-                            }
-                        } else {
-                            // Stale page response (offset mismatch), ignore.
-                            continue;
+                            self.global_search.total_matches = None;
+                        } else if !items.is_empty() {
+                            merge_service_results(&mut self.global_search, items, page);
                         }
+                        self.global_search.service_results_loaded = offset.saturating_add(page_len);
+                        self.global_search.results_generation += 1;
 
                         // While the worker loads the next page the search stays
                         // in flight; each page counts as progress for the
@@ -119,8 +101,16 @@ impl ImageViewerApp {
                         }
                         // Where the next page starts: once a page of this query
                         // arrived, its rows are current, not a refreshing list.
-                        self.global_search.requested_offset = offset.saturating_add(page_len);
+                        self.global_search.requested_offset =
+                            self.global_search.service_results_loaded;
                         self.global_search.requested_limit = limit;
+                        if next_page.is_none() {
+                            self.global_search.service_paths = Default::default();
+                            self.global_search.total_matches =
+                                Some(self.global_search.service_results_prefix_len as u64);
+                        } else if let Some(total_matches) = total_matches {
+                            self.global_search.total_matches = Some(u64::from(total_matches));
+                        }
                         self.global_search.next_page = next_page;
                         self.global_search.result_source = Some(source);
                     }
@@ -130,15 +120,15 @@ impl ImageViewerApp {
                     total_matches,
                     cancellation,
                 } => {
-                    if !cancellation.is_cancelled() && query == self.global_search.query {
-                        self.global_search.total_matches = Some(u64::from(total_matches));
+                    if current_search(&self.global_search, &query, &cancellation) {
+                        service_pages::apply_count(&mut self.global_search, total_matches);
                     }
                 }
-                GlobalSearchResponse::EverythingProgress {
+                GlobalSearchResponse::Progress {
                     query,
                     cancellation,
                 } => {
-                    if !cancellation.is_cancelled() && query == self.global_search.query {
+                    if current_search(&self.global_search, &query, &cancellation) {
                         self.global_search.last_search_progress_at = Some(Instant::now());
                     }
                 }
@@ -147,7 +137,7 @@ impl ImageViewerApp {
                     reason,
                     cancellation,
                 } => {
-                    if !cancellation.is_cancelled() && query == self.global_search.query {
+                    if current_search(&self.global_search, &query, &cancellation) {
                         if self.global_search.result_source == Some(SearchSource::Everything) {
                             self.global_search.clear_transient_results();
                         }
@@ -188,36 +178,35 @@ impl ImageViewerApp {
                     message,
                     cancellation,
                 } => {
-                    if cancellation.is_cancelled() {
+                    if !current_search(&self.global_search, &query, &cancellation) {
                         continue;
                     }
-                    if query == self.global_search.query {
-                        if self.global_search.refreshing_everything_results() {
-                            self.global_search.clear_transient_results();
-                        }
-                        self.global_search.result_source = Some(source);
-                        self.global_search.loading = false;
-                        self.global_search.in_flight_query = None;
-                        self.global_search.in_flight_started_at = None;
-                        self.global_search.next_page = None;
-                        self.global_search.total_matches = None;
-                        if self.global_search.search_mode == SearchMode::Regex {
-                            let regex_error = match message.as_str() {
-                                INVALID_REGEX => Some(RegexSearchError::InvalidPattern),
-                                REGEX_MATCH_FAILED => Some(RegexSearchError::MatchFailed),
-                                REGEX_UNSUPPORTED => Some(RegexSearchError::UnsupportedService),
-                                _ if message.starts_with("Search service timeout ") => {
-                                    Some(RegexSearchError::TimedOut)
-                                }
-                                _ => None,
-                            };
-                            match regex_error {
-                                Some(RegexSearchError::TimedOut) => {
-                                    self.global_search.time_out_search();
-                                }
-                                Some(error) => self.global_search.fail_regex_search(error),
-                                None => {}
+                    if self.global_search.refreshing_everything_results() {
+                        self.global_search.clear_transient_results();
+                    }
+                    self.global_search.result_source = Some(source);
+                    self.global_search.loading = false;
+                    self.global_search.in_flight_query = None;
+                    self.global_search.in_flight_started_at = None;
+                    self.global_search.next_page = None;
+                    self.global_search.service_paths = Default::default();
+                    self.global_search.total_matches = None;
+                    if self.global_search.search_mode == SearchMode::Regex {
+                        let regex_error = match message.as_str() {
+                            INVALID_REGEX => Some(RegexSearchError::InvalidPattern),
+                            REGEX_MATCH_FAILED => Some(RegexSearchError::MatchFailed),
+                            REGEX_UNSUPPORTED => Some(RegexSearchError::UnsupportedService),
+                            _ if message.starts_with("Search service timeout ") => {
+                                Some(RegexSearchError::TimedOut)
                             }
+                            _ => None,
+                        };
+                        match regex_error {
+                            Some(RegexSearchError::TimedOut) => {
+                                self.global_search.time_out_search();
+                            }
+                            Some(error) => self.global_search.fail_regex_search(error),
+                            None => {}
                         }
                     }
                     if !matches!(message.as_str(), INVALID_REGEX | REGEX_MATCH_FAILED) {
@@ -372,11 +361,11 @@ fn apply_tagged_results_response(app: &mut ImageViewerApp, response: TaggedResul
         return;
     }
 
-    let removed = app.global_search.truncate_tagged_results();
-    let previous_len = app.global_search.results.len();
+    let prefix = app.global_search.service_results_prefix_len;
+    let removed = app.global_search.results.len() > prefix;
     let response_len = response.items.len();
-    service_pages::append_unique_results(&mut app.global_search.results, response.items);
-    let added_len = app.global_search.results.len() - previous_len;
+    service_pages::replace_tagged_results(&mut app.global_search, response.items);
+    let added_len = app.global_search.results.len() - prefix;
     app.global_search.tagged_results_cache_key =
         if tagged_response_needs_retry(response.limit_reached, response_len, added_len) {
             None
@@ -384,7 +373,6 @@ fn apply_tagged_results_response(app: &mut ImageViewerApp, response: TaggedResul
             Some(response.cache_key)
         };
     if removed || added_len > 0 {
-        app.global_search.reset_sort_metadata_for_current_results();
         app.global_search.cached_filtered_indices.clear();
         app.global_search.cached_sorted_indices.clear();
         app.global_search.results_generation = app.global_search.results_generation.wrapping_add(1);

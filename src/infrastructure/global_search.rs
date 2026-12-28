@@ -145,6 +145,7 @@ const DISK_ANALYSIS_HEADER_TIMEOUT_MS: u64 = 90_000;
 const DISK_ANALYSIS_PAYLOAD_TIMEOUT_MS: u64 = 45_000;
 /// Default response payload cap for all other request types.
 const DEFAULT_MAX_RESPONSE_PAYLOAD: usize = 1024 * 1024;
+pub(crate) const RESPONSE_TOO_LARGE: &str = "Search response exceeds the payload limit";
 
 /// Ask the search service which of the given directory paths have been
 /// modified (via USN journal) within the last `threshold_secs` seconds.
@@ -806,6 +807,9 @@ where
     }
     let payload_len = u32::from_le_bytes(len_buf) as usize;
     if payload_len == 0 || payload_len > max_payload_bytes {
+        if payload_len != 0 && max_payload_bytes == DEFAULT_MAX_RESPONSE_PAYLOAD {
+            return Err(RESPONSE_TOO_LARGE.into());
+        }
         return Err(format!(
             "Invalid payload length: {} (max {})",
             payload_len, max_payload_bytes

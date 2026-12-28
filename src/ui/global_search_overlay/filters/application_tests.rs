@@ -59,7 +59,7 @@ fn applications_filter_preserves_size_and_tag_filters() {
     let filtered = build_filtered_indices(
         &results,
         GlobalSearchCategory::Applications,
-        Some('C'),
+        'C'.into(),
         Some(512),
         Some(2048),
         None,

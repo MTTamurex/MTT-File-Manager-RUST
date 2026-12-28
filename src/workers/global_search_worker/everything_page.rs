@@ -81,7 +81,7 @@ pub(super) fn dispatch(
                 }
                 if items.is_empty() && !done {
                     // A scan slice without matches still counts as progress.
-                    let _ = sender.send(GlobalSearchResponse::EverythingProgress {
+                    let _ = sender.send(GlobalSearchResponse::Progress {
                         query: job.query.clone(),
                         cancellation: job.cancellation.clone(),
                     });

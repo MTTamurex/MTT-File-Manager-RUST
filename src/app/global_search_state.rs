@@ -106,7 +106,7 @@ pub struct GlobalSearchRenameState {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GlobalSearchFilters {
     pub category: GlobalSearchCategory,
-    pub drive_filter: Option<char>,
+    pub drive_filter: DriveFilter,
     pub min_size_mb: Option<u64>,
     pub max_size_mb: Option<u64>,
     pub created_after: Option<u64>,
@@ -146,7 +146,7 @@ pub struct GlobalSearchState {
     /// Bounded cache for tooltip timestamps, keyed by path.
     metadata_cache: LruCache<String, TooltipTimestamps>,
     pub category: GlobalSearchCategory,
-    pub drive_filter: Option<char>,
+    pub drive_filter: DriveFilter,
     pub sort_mode: GlobalSearchSortMode,
     pub sort_descending: bool,
 
@@ -211,7 +211,7 @@ pub struct GlobalSearchState {
     pub results_generation: u64,
     /// Cached `build_filtered_indices` output.
     pub cached_filtered_indices: Vec<usize>,
-    /// Drives offered before the engine narrowed the search to one drive.
+    /// Extra drives seen in results, including tagged items outside the index.
     pub cached_available_drives: Vec<char>,
     /// Generation + filter params when the cache was last built.
     filter_cache_key: (u64, GlobalSearchFilters, u64, u64),
@@ -231,16 +231,16 @@ pub struct GlobalSearchState {
     sort_metadata_epoch: u64,
     /// Modified timestamps used only for date sorting, aligned with `results` indices.
     sort_modified_cache: Vec<Option<u64>>,
-    /// Metadata requests currently queued for date sorting.
-    sort_metadata_inflight: HashSet<String>,
+    /// Path and source row when metadata was queued for date sorting.
+    sort_metadata_inflight: HashMap<String, usize>,
 
     // --- Created-date filter metadata cache ---
     /// Creation timestamps for date-range filtering, aligned with `results` indices.
     created_ts_cache: Vec<CreatedMetadataState>,
     /// Incremented whenever created-date metadata is updated; forces filter cache rebuild.
     created_metadata_epoch: u64,
-    /// Metadata requests currently queued for created-date filtering.
-    created_metadata_inflight: HashSet<String>,
+    /// Path and source row when metadata was queued for date filtering.
+    created_metadata_inflight: HashMap<String, usize>,
 
     /// Service-result count loaded for the active query. This intentionally
     /// excludes client-side tagged result injections used by the tag filter.
@@ -248,6 +248,9 @@ pub struct GlobalSearchState {
     /// Number of service items stored at the beginning of `results`. Unlike
     /// `service_results_loaded`, this excludes protocol items removed as duplicates.
     pub service_results_prefix_len: usize,
+    /// Normalized paths for merging continuation pages without revisiting
+    /// every previous row. Discarded when paging ends or the query changes.
+    pub(crate) service_paths: HashSet<String>,
     /// Last query/tag-assignment combination used to inject tagged matches.
     pub tagged_results_cache_key:
         Option<crate::workers::tagged_results_worker::TaggedResultsCacheKey>,
@@ -278,6 +281,8 @@ pub struct GlobalSearchState {
 }
 
 pub(crate) mod advanced_filters;
+mod drives;
+pub use drives::DriveFilter;
 pub(crate) mod everything_view;
 pub(crate) mod row_order;
 pub(crate) use row_order::RowOrder;
@@ -287,12 +292,15 @@ pub(crate) mod saved;
 pub(crate) mod service_filter;
 #[cfg(test)]
 mod tag_cache_tests;
+mod tagged_rows;
 pub(crate) mod view_preferences;
 
 impl GlobalSearchState {
     pub(crate) fn invalidate_search(&mut self) {
         self.search_cancellation.cancel();
         self.search_cancellation = Default::default();
+        self.next_page = None;
+        self.service_paths = HashSet::new();
         self.first_page_to_render = None;
         self.last_search_progress_at = None;
     }
@@ -345,7 +353,7 @@ impl GlobalSearchState {
                 NonZeroUsize::new(500).expect("metadata_cache size must be non-zero"),
             ),
             category: GlobalSearchCategory::All,
-            drive_filter: None,
+            drive_filter: DriveFilter::default(),
             sort_mode: GlobalSearchSortMode::Relevance,
             sort_descending: false,
             min_size_mb: None,
@@ -396,7 +404,7 @@ impl GlobalSearchState {
                 u64::MAX,
                 GlobalSearchFilters {
                     category: GlobalSearchCategory::All,
-                    drive_filter: None,
+                    drive_filter: DriveFilter::default(),
                     min_size_mb: None,
                     max_size_mb: None,
                     created_after: None,
@@ -411,7 +419,7 @@ impl GlobalSearchState {
                 u64::MAX,
                 GlobalSearchFilters {
                     category: GlobalSearchCategory::All,
-                    drive_filter: None,
+                    drive_filter: DriveFilter::default(),
                     min_size_mb: None,
                     max_size_mb: None,
                     created_after: None,
@@ -426,12 +434,13 @@ impl GlobalSearchState {
             ),
             sort_metadata_epoch: 0,
             sort_modified_cache: Vec::new(),
-            sort_metadata_inflight: HashSet::new(),
+            sort_metadata_inflight: HashMap::new(),
             created_ts_cache: Vec::new(),
             created_metadata_epoch: 0,
-            created_metadata_inflight: HashSet::new(),
+            created_metadata_inflight: HashMap::new(),
             service_results_loaded: 0,
             service_results_prefix_len: 0,
+            service_paths: HashSet::new(),
             tagged_results_cache_key: None,
             tagged_results_inflight: None,
             tagged_results_sender,
@@ -473,18 +482,6 @@ impl GlobalSearchState {
         self.next_tagged_results_request_id();
         self.tagged_results_inflight = None;
         self.tagged_results_cache_key = None;
-    }
-
-    pub fn truncate_tagged_results(&mut self) -> bool {
-        let service_len = self.service_results_prefix_len.min(self.results.len());
-        if self.results.len() <= service_len {
-            return false;
-        }
-
-        self.results.truncate(service_len);
-        self.reset_sort_metadata_for_current_results();
-        self.retain_valid_result_selection();
-        true
     }
 
     /// Spawns the tooltip background worker thread and reconnects the channels.
@@ -601,7 +598,7 @@ impl GlobalSearchState {
         self.empty_results_loading_since = None;
         self.results.clear();
         self.cached_filtered_indices.clear();
-        if !self.active || self.drive_filter.is_none() {
+        if !self.active || self.drive_filter.is_all() {
             self.cached_available_drives.clear();
         }
         self.cached_sorted_indices.clear();
@@ -615,6 +612,7 @@ impl GlobalSearchState {
         self.total_matches = None;
         self.service_results_loaded = 0;
         self.service_results_prefix_len = 0;
+        self.service_paths = HashSet::new();
         self.results_generation = self.results_generation.wrapping_add(1);
     }
 
@@ -730,17 +728,6 @@ impl GlobalSearchState {
         }
     }
 
-    pub fn retain_valid_result_selection(&mut self) {
-        let result_count = self.result_count();
-        self.selected_indices.retain(|idx| *idx < result_count);
-        if self.selected_index.is_some_and(|idx| idx >= result_count) {
-            self.selected_index = self.selected_indices.iter().copied().next();
-        }
-        if self.selection_anchor.is_some_and(|idx| idx >= result_count) {
-            self.selection_anchor = self.selected_index;
-        }
-    }
-
     pub fn release_transient_results(&mut self) {
         self.clear_transient_results();
         self.results.shrink_to_fit();
@@ -809,27 +796,24 @@ impl GlobalSearchState {
     }
 
     pub fn apply_sort_metadata(&mut self, path: &str, modified_ts: u64) -> bool {
-        let was_sort_request = self.sort_metadata_inflight.remove(path);
-        if !was_sort_request && self.sort_mode != GlobalSearchSortMode::ModifiedDate {
+        let requested = self.sort_metadata_inflight.remove(path);
+        if requested.is_none() && self.sort_mode != GlobalSearchSortMode::ModifiedDate {
             return false;
         }
-
-        self.sync_sort_metadata_len();
-        let mut updated = false;
-        for idx in 0..self.results.len() {
-            if self.results[idx].full_path == path
-                && self.sort_modified_cache[idx] != Some(modified_ts)
-            {
-                self.sort_modified_cache[idx] = Some(modified_ts);
-                updated = true;
+        let Some(index) = self.metadata_row(path, requested) else {
+            // The row left the list. Refill the newly available request slot.
+            if requested.is_some() {
+                self.sort_cache_key.0 = u64::MAX;
             }
+            return false;
+        };
+        self.sync_sort_metadata_len();
+        if self.sort_modified_cache[index] == Some(modified_ts) {
+            return false;
         }
-
-        if updated {
-            self.sort_metadata_epoch = self.sort_metadata_epoch.wrapping_add(1);
-        }
-
-        updated
+        self.sort_modified_cache[index] = Some(modified_ts);
+        self.sort_metadata_epoch = self.sort_metadata_epoch.wrapping_add(1);
+        true
     }
 
     pub fn sync_created_metadata_len(&mut self) {
@@ -843,25 +827,26 @@ impl GlobalSearchState {
     }
 
     pub fn apply_created_metadata(&mut self, path: &str, created_ts: Option<u64>) -> bool {
-        self.created_metadata_inflight.remove(path);
-
+        let requested = self
+            .created_metadata_inflight
+            .remove(path)
+            .or_else(|| self.sort_metadata_inflight.get(path).copied());
+        let Some(index) = self.metadata_row(path, requested) else {
+            if requested.is_some() {
+                self.filter_cache_key.0 = u64::MAX;
+            }
+            return false;
+        };
         self.sync_created_metadata_len();
         let next_state = created_ts
             .map(CreatedMetadataState::Available)
             .unwrap_or(CreatedMetadataState::Unavailable);
-        let mut updated = false;
-        for idx in 0..self.results.len() {
-            if self.results[idx].full_path == path && self.created_ts_cache[idx] != next_state {
-                self.created_ts_cache[idx] = next_state;
-                updated = true;
-            }
+        if self.created_ts_cache[index] == next_state {
+            return false;
         }
-
-        if updated {
-            self.created_metadata_epoch = self.created_metadata_epoch.wrapping_add(1);
-        }
-
-        updated
+        self.created_ts_cache[index] = next_state;
+        self.created_metadata_epoch = self.created_metadata_epoch.wrapping_add(1);
+        true
     }
 
     fn queue_missing_created_metadata(&mut self, filtered: &[usize]) {
@@ -886,12 +871,14 @@ impl GlobalSearchState {
             let Some(path) = self.results.get(idx).map(|result| result.full_path.clone()) else {
                 continue;
             };
-            if self.created_metadata_inflight.contains(&path) {
+            if self.created_metadata_inflight.contains_key(&path) {
                 continue;
             }
 
-            self.created_metadata_inflight.insert(path.clone());
-            if self.tooltip_metadata_inflight.contains(&path) {
+            self.created_metadata_inflight.insert(path.clone(), idx);
+            if self.tooltip_metadata_inflight.contains(&path)
+                || self.sort_metadata_inflight.contains_key(&path)
+            {
                 remaining -= 1;
                 continue;
             }
@@ -926,22 +913,27 @@ impl GlobalSearchState {
             tag_assignments_epoch
         };
         let filters = self.filters_with_tags(tag_filter);
+        let (created_after, created_before) = if self.result_source
+            == Some(crate::workers::global_search_worker::SearchSource::Everything)
+        {
+            (None, None)
+        } else {
+            (self.created_after, self.created_before)
+        };
+        let filter_dates = created_after.is_some() || created_before.is_some();
         let key = (
             self.results_generation,
             filters,
-            self.created_metadata_epoch,
+            if filter_dates {
+                self.created_metadata_epoch
+            } else {
+                0
+            },
             tag_assignments_epoch,
         );
         if self.filter_cache_key != key {
             let min_size_bytes = self.min_size_mb.map(|mb| mb * 1024 * 1024);
             let max_size_bytes = self.max_size_mb.map(|mb| mb * 1024 * 1024);
-            let (created_after, created_before) = if self.result_source
-                == Some(crate::workers::global_search_worker::SearchSource::Everything)
-            {
-                (None, None)
-            } else {
-                (self.created_after, self.created_before)
-            };
             self.cached_filtered_indices =
                 crate::ui::global_search_overlay::filters::build_filtered_indices(
                     &self.results,
@@ -955,21 +947,23 @@ impl GlobalSearchState {
                     tag_filter,
                     tag_assignments,
                 );
-            // A single-drive page can add choices (e.g. tagged results), but
-            // only an all-drives search can tell us which drives disappeared.
-            let previous = if self.drive_filter.is_some() {
+            self.retain_valid_result_selection();
+            // Both indexes report their own drives independently of paging.
+            // Only the tagged suffix can introduce additional choices.
+            let prefix = self.service_results_prefix_len.min(self.results.len());
+            let previous = if !self.drive_filter.is_all() {
                 self.cached_available_drives.as_slice()
             } else {
                 &[]
             };
             self.cached_available_drives =
                 crate::ui::global_search_overlay::filters::available_drives(
-                    &self.results,
+                    &self.results[prefix..],
                     previous,
                 );
 
             // Queue metadata for created-date filtering when active.
-            if created_after.is_some() || created_before.is_some() {
+            if filter_dates {
                 let filtered = self.cached_filtered_indices.clone();
                 self.queue_missing_created_metadata(&filtered);
             }
@@ -987,21 +981,15 @@ impl GlobalSearchState {
         tag_assignments_epoch: u64,
         tag_filter: &GlobalSearchTagFilter,
     ) -> &[usize] {
-        let tag_assignments_epoch = if matches!(tag_filter, GlobalSearchTagFilter::All) {
-            0
-        } else {
-            tag_assignments_epoch
-        };
         self.ensure_filter_cache(tag_assignments, tag_assignments_epoch, tag_filter);
-        let filters = self.filters_with_tags(tag_filter);
         let key = (
             self.results_generation,
-            filters,
+            self.filter_cache_key.1.clone(),
             self.sort_mode,
             self.sort_descending,
             self.sort_metadata_epoch,
-            self.created_metadata_epoch,
-            tag_assignments_epoch,
+            self.filter_cache_key.2,
+            self.filter_cache_key.3,
         );
         if self.sort_cache_key != key {
             let mut sorted = self.cached_filtered_indices.clone();
@@ -1020,17 +1008,14 @@ impl GlobalSearchState {
                     order.then_with(|| a.cmp(&b))
                 });
             } else if self.sort_mode == GlobalSearchSortMode::Name {
-                let results = &self.results;
-                let descending = self.sort_descending;
-                sorted.sort_by(|&a, &b| {
-                    let name_a = results.get(a).map(|r| r.name.as_str()).unwrap_or("");
-                    let name_b = results.get(b).map(|r| r.name.as_str()).unwrap_or("");
-                    let mut order = name_a.to_lowercase().cmp(&name_b.to_lowercase());
-                    if descending {
-                        order = order.reverse();
-                    }
-                    order.then_with(|| a.cmp(&b))
-                });
+                // Lowercase each name once per page. The stable sort keeps
+                // equal names in source order in both directions.
+                let name = |&index: &usize| self.results[index].name.to_lowercase();
+                if self.sort_descending {
+                    sorted.sort_by_cached_key(|index| std::cmp::Reverse(name(index)));
+                } else {
+                    sorted.sort_by_cached_key(name);
+                }
             }
             self.cached_sorted_indices = sorted;
             self.sort_cache_key = key;
@@ -1063,12 +1048,14 @@ impl GlobalSearchState {
             let Some(path) = self.results.get(idx).map(|result| result.full_path.clone()) else {
                 continue;
             };
-            if self.sort_metadata_inflight.contains(&path) {
+            if self.sort_metadata_inflight.contains_key(&path) {
                 continue;
             }
 
-            self.sort_metadata_inflight.insert(path.clone());
-            if self.tooltip_metadata_inflight.contains(&path) {
+            self.sort_metadata_inflight.insert(path.clone(), idx);
+            if self.tooltip_metadata_inflight.contains(&path)
+                || self.created_metadata_inflight.contains_key(&path)
+            {
                 remaining -= 1;
                 continue;
             }

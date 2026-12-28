@@ -36,7 +36,7 @@ fn parts(saved: &SavedSearch, tags: &Tags, query: &str) -> Vec<String> {
     if saved.regex {
         parts.push(t!("search.saved_regex").into_owned());
     }
-    if let Some(drive) = f.drive_filter {
+    for drive in f.drive_filter.letters() {
         parts.push(t!("search.chip_drive", value = format!("{drive}:")).into_owned());
     }
     match &f.tag_filter {

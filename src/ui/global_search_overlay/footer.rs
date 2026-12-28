@@ -4,6 +4,7 @@
 use super::engine_picker::engine_name;
 use super::index_status::{self, ServiceState};
 use super::layout::{FOOTER_HEIGHT, PADDING_X};
+use crate::app::global_search_state::GlobalSearchState;
 use crate::app::shortcuts::ShortcutAction;
 use crate::app::state::ImageViewerApp;
 use crate::ui::theme;
@@ -18,10 +19,10 @@ pub(super) fn loading_more(app: &ImageViewerApp) -> bool {
     app.global_search.loading && app.global_search.requested_offset > 0
 }
 
-pub(super) fn max_reached(app: &ImageViewerApp) -> bool {
-    let search = &app.global_search;
-    search.service_results_loaded >= MAX_SEARCH_RESULTS
-        && (search.next_page.is_some() || search.result_source == Some(SearchSource::Everything))
+fn max_reached(search: &GlobalSearchState) -> bool {
+    search.result_source == Some(SearchSource::Everything)
+        && search.next_page.is_some()
+        && search.service_results_loaded >= MAX_SEARCH_RESULTS
 }
 
 pub(super) fn render(ui: &mut egui::Ui, app: &ImageViewerApp) {
@@ -60,11 +61,11 @@ pub(super) fn render(ui: &mut egui::Ui, app: &ImageViewerApp) {
         (
             Some(t!(
                 "search.results_loaded",
-                count = search.service_results_loaded
+                count = search.service_results_prefix_len
             )),
             false,
         )
-    } else if max_reached(app) {
+    } else if max_reached(search) {
         (
             Some(t!("search.max_reached", count = MAX_SEARCH_RESULTS)),
             true,
@@ -137,4 +138,27 @@ fn hints_job(
         job.append(action, 5.0, format(font, label));
     }
     job
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::infrastructure::everything_search::Cursor;
+    use crate::workers::global_search_worker::PageCursor;
+
+    #[test]
+    fn only_an_unfinished_bounded_everything_list_has_hit_the_limit() {
+        let (sender, _) = std::sync::mpsc::channel();
+        let (_, receiver) = std::sync::mpsc::channel();
+        let mut search = GlobalSearchState::new(sender, receiver);
+        search.service_results_loaded = MAX_SEARCH_RESULTS;
+        search.result_source = Some(SearchSource::Mtt);
+        search.next_page = Some(PageCursor::Session(0));
+        assert!(!max_reached(&search));
+        search.result_source = Some(SearchSource::Everything);
+        search.next_page = None;
+        assert!(!max_reached(&search));
+        search.next_page = Some(PageCursor::Everything(Cursor::test_boundary()));
+        assert!(max_reached(&search));
+    }
 }

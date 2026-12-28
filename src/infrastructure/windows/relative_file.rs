@@ -17,7 +17,7 @@ use windows::Wdk::Storage::FileSystem::{
 };
 use windows::Win32::Foundation::{
     RtlNtStatusToDosError, ERROR_ACCESS_DENIED, HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE,
-    OBJ_DONT_REPARSE, STATUS_SUCCESS, UNICODE_STRING,
+    OBJ_DONT_REPARSE, STATUS_DELETE_PENDING, STATUS_SUCCESS, UNICODE_STRING,
 };
 use windows::Win32::Storage::FileSystem::{
     DELETE, FILE_ACCESS_RIGHTS, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
@@ -27,14 +27,16 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::IO::IO_STATUS_BLOCK;
 
-fn check(status: NTSTATUS) -> io::Result<()> {
+fn check(status: NTSTATUS) -> Result<(), NTSTATUS> {
     if status == STATUS_SUCCESS {
         Ok(())
     } else {
-        Err(io::Error::from_raw_os_error(
-            unsafe { RtlNtStatusToDosError(status) } as i32,
-        ))
+        Err(status)
     }
+}
+
+fn io_error(status: NTSTATUS) -> io::Error {
+    io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) } as i32)
 }
 
 fn component(name: &OsStr) -> io::Result<Vec<u16>> {
@@ -75,10 +77,25 @@ pub(super) fn inspect_entry(parent: &File, name: &OsStr) -> io::Result<File> {
     Directory::open_component(parent, name, Operation::InspectEntry)
 }
 
+/// Win32 maps both pending deletion and ordinary access denial to error 5.
+/// Only the native status of the entry itself confirms a pending deletion.
+pub(super) fn is_delete_pending(path: &Path) -> bool {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return false;
+    };
+    let (Ok(dir), Ok(mut name)) = (Directory::open_root(parent), component(name)) else {
+        return false;
+    };
+    matches!(
+        Directory::open_relative(dir.file(), &mut name, Operation::InspectEntry),
+        Err(STATUS_DELETE_PENDING)
+    )
+}
+
 /// Always resolve the stream on the open file, including after a name collision.
 fn zone_stream(file: &File, operation: Operation) -> io::Result<File> {
     let mut name = b":Zone.Identifier:$DATA".map(u16::from);
-    Directory::open_relative(file, &mut name, operation)
+    Directory::open_relative(file, &mut name, operation).map_err(io_error)
 }
 
 pub(crate) fn open_zone(file: &File) -> io::Result<File> {
@@ -164,10 +181,14 @@ impl Directory {
 
     fn open_component(parent: &File, name: &OsStr, operation: Operation) -> io::Result<File> {
         let mut wide = component(name)?;
-        Self::open_relative(parent, &mut wide, operation)
+        Self::open_relative(parent, &mut wide, operation).map_err(io_error)
     }
 
-    fn open_relative(parent: &File, wide: &mut [u16], operation: Operation) -> io::Result<File> {
+    fn open_relative(
+        parent: &File,
+        wide: &mut [u16],
+        operation: Operation,
+    ) -> Result<File, NTSTATUS> {
         let bytes = size_of_val(wide) as u16;
         let name = UNICODE_STRING {
             Length: bytes,
@@ -294,6 +315,7 @@ impl Directory {
                 size as u32,
                 FileRenameInformation,
             ))
+            .map_err(io_error)
         }
     }
 }

@@ -1,15 +1,16 @@
-//! Keep loading an MTT search page after page, so sorting and app-side
-//! filters see every result up to the cap instead of only the first pages.
+//! Prefetch the first set of MTT results for local sorting and filtering.
+//! The UI requests further pages as the visible list approaches its end.
 use mtt_search_protocol::search_pattern::SearchMode;
 
-use super::{PageCursor, SearchCancellation, SearchJob, SearchSource, MAX_SEARCH_RESULTS};
+use super::{PageCursor, SearchCancellation, SearchJob, SearchSource};
 use crate::app::global_search_state::service_filter::ServiceFilterSpec;
 
 /// Items per follow-up page. One response must stay under the client's
 /// response size cap (1 MiB): a single page of every remaining result
 /// exceeds it when paths are long, and the search then stops after its
 /// first page.
-const PREFETCH_PAGE_LIMIT: u32 = 1_000;
+pub(crate) const MTT_PAGE_LIMIT: u32 = 1_000;
+const INITIAL_PREFETCH: u32 = 10_000;
 
 /// The search a delivered page left off at.
 pub(super) struct Delivered<'a> {
@@ -23,15 +24,15 @@ pub(super) struct Delivered<'a> {
     pub next_page: Option<&'a PageCursor>,
 }
 
-/// The next page to fetch, unless the search ended or reached the cap. A
-/// newer UI search replaces it before it runs.
+/// Stop scheduling automatic work once the initial set is ready. The last
+/// response carries its cursor even when there is no pending prefetch.
 pub(super) fn next_job(page: Delivered<'_>) -> Option<SearchJob> {
     let loaded = page.offset.saturating_add(page.delivered);
     let next = page.next_page.filter(|_| page.delivered > 0)?;
-    let limit = MAX_SEARCH_RESULTS
+    let limit = INITIAL_PREFETCH
         .checked_sub(loaded)
         .filter(|&left| left > 0)?
-        .min(PREFETCH_PAGE_LIMIT);
+        .min(MTT_PAGE_LIMIT);
     Some(SearchJob {
         query: page.query.to_owned(),
         mode: page.mode,
@@ -69,14 +70,14 @@ mod tests {
     }
 
     #[test]
-    fn continues_after_any_page_until_the_cap() {
+    fn prefetch_hands_control_to_the_ui_at_ten_thousand() {
         let cancellation = SearchCancellation::default();
         let cursor = PageCursor::Session(7);
         let job = next_job(delivered(&cancellation, Some(&cursor), 100, 400)).unwrap();
         assert_eq!(job.offset, 500);
-        assert_eq!(job.limit, PREFETCH_PAGE_LIMIT);
+        assert_eq!(job.limit, MTT_PAGE_LIMIT);
         let last = next_job(delivered(&cancellation, Some(&cursor), 9_000, 500)).unwrap();
-        assert_eq!(last.limit, MAX_SEARCH_RESULTS - 9_500);
+        assert_eq!(last.limit, INITIAL_PREFETCH - 9_500);
         assert_eq!(job.page, Some(cursor.clone()));
 
         assert!(next_job(delivered(&cancellation, Some(&cursor), 9_000, 1_000)).is_none());

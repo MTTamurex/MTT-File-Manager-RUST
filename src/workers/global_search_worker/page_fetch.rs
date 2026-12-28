@@ -1,10 +1,11 @@
 //! One page of global search results: service matches first, then matches
 //! from the session index (volumes the service does not index).
 
-use mtt_search_protocol::search_pattern::{NameMatcher, SearchPattern};
-use mtt_search_protocol::{SearchCursor, SearchFilter, SearchResultItem};
+use mtt_search_protocol::search_pattern::NameMatcher;
+use mtt_search_protocol::{SearchCursor, SearchResultItem};
 
 use super::{append_unique_items, is_transient_ipc_error, SearchCancellation};
+use crate::app::global_search_state::service_filter::SearchFilter;
 use crate::infrastructure::global_search::{self, SearchPage};
 use crate::infrastructure::user_session_search::UserSessionSearchIndex;
 
@@ -13,8 +14,12 @@ const SEARCH_RETRY_COUNT: usize = 2;
 /// Where the next page of a search starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PageCursor {
-    /// Resume the service index scan.
-    Service(SearchCursor),
+    /// The service cursor describes scan progress, which can be on a volume
+    /// skipped by the filter. Keep the request position separately.
+    Service {
+        request: usize,
+        cursor: Option<SearchCursor>,
+    },
     /// The service is exhausted: continue with this many session matches
     /// already consumed.
     Session(usize),
@@ -67,21 +72,26 @@ pub(super) fn with_retry<T>(
 
 /// A service page with at least one item, or the end of the index. Empty
 /// pages only mean the scan paused at its time budget, so they are resumed
-/// right away; the service fails instead of returning a page without progress.
+/// right away. Long paths may exceed the byte limit even with just 1,000
+/// rows. Retry a smaller page at the same cursor without raising that limit.
 fn service_page(
-    pattern: SearchPattern<'_>,
-    filter: &SearchFilter,
     mut cursor: Option<SearchCursor>,
-    limit: u32,
-    cancellation: &SearchCancellation,
+    mut limit: u32,
+    mut fetch: impl FnMut(Option<SearchCursor>, u32) -> Result<Option<SearchPage>, String>,
 ) -> Result<Option<SearchPage>, String> {
     loop {
-        let Some(page) = with_retry(cancellation, |is_cancelled| {
-            global_search::search(pattern, filter, cursor, limit, is_cancelled)
-        })?
-        else {
-            return Ok(None);
+        let page = match fetch(cursor, limit) {
+            Err(error) if error == global_search::RESPONSE_TOO_LARGE && limit > 1 => {
+                limit /= 2;
+                continue;
+            }
+            Err(error) => return Err(error),
+            Ok(None) => return Ok(None),
+            Ok(Some(page)) => page,
         };
+        if cursor.is_some() && cursor == page.next_cursor {
+            return Err("Search cursor did not advance".into());
+        }
         if !page.items.is_empty() || page.next_cursor.is_none() {
             return Ok(Some(page));
         }
@@ -89,30 +99,74 @@ fn service_page(
     }
 }
 
+/// Each selected letter has its own service scan. Skip empty scans without
+/// publishing an empty first page or losing the remaining drives.
+fn service_pages(
+    filter: &SearchFilter,
+    page: Option<PageCursor>,
+    mut fetch: impl FnMut(
+        &mtt_search_protocol::SearchFilter,
+        Option<SearchCursor>,
+    ) -> Result<Option<SearchPage>, String>,
+) -> Result<Option<FetchedPage>, String> {
+    let (start, mut cursor) = match page {
+        Some(PageCursor::Service { request, cursor }) => (request, cursor),
+        _ => (0, None),
+    };
+    let mut requests = filter.requests().enumerate().skip(start).peekable();
+    while let Some((request, scope)) = requests.next() {
+        let Some(page) = fetch(&scope, cursor.take())? else {
+            return Ok(None);
+        };
+        if page.items.is_empty() {
+            continue;
+        }
+        let next_page = if let Some(cursor) = page.next_cursor {
+            Some(PageCursor::Service {
+                request,
+                cursor: Some(cursor),
+            })
+        } else {
+            requests.peek().map(|(request, _)| PageCursor::Service {
+                request: *request,
+                cursor: None,
+            })
+        };
+        return Ok(Some(FetchedPage {
+            items: page.items,
+            next_page,
+        }));
+    }
+    Ok(Some(FetchedPage {
+        items: Vec::new(),
+        next_page: None,
+    }))
+}
+
 pub(super) fn fetch_page(
     session_index: &UserSessionSearchIndex,
-    pattern: SearchPattern<'_>,
     matcher: &mut NameMatcher,
     filter: &SearchFilter,
     page: Option<PageCursor>,
     limit: u32,
     cancellation: &SearchCancellation,
+    mut fetch: impl FnMut(
+        &mtt_search_protocol::SearchFilter,
+        Option<SearchCursor>,
+        u32,
+    ) -> Result<Option<SearchPage>, String>,
 ) -> Result<Option<FetchedPage>, String> {
     let (items, session_offset) = match page {
         Some(PageCursor::Session(offset)) => (Vec::new(), offset),
         page => {
-            let cursor = match page {
-                Some(PageCursor::Service(cursor)) => Some(cursor),
-                _ => None,
-            };
-            let Some(service) = service_page(pattern, filter, cursor, limit, cancellation)? else {
+            let Some(service) = service_pages(filter, page, |scope, cursor| {
+                service_page(cursor, limit, |cursor, size| fetch(scope, cursor, size))
+            })?
+            else {
                 return Ok(None);
             };
-            if let Some(next) = service.next_cursor {
-                return Ok(Some(FetchedPage {
-                    items: service.items,
-                    next_page: Some(PageCursor::Service(next)),
-                }));
+            if service.next_page.is_some() {
+                return Ok(Some(service));
             }
             (service.items, 0)
         }
@@ -175,6 +229,108 @@ mod tests {
 
     fn names(page: &FetchedPage) -> Vec<&str> {
         page.items.iter().map(|item| item.name.as_str()).collect()
+    }
+
+    #[test]
+    fn oversized_page_resumes_at_the_last_scan_position_with_a_smaller_limit() {
+        let cursor = SearchCursor {
+            drive: 'D',
+            after_frn: 12,
+        };
+        let mut calls = Vec::new();
+        let result = service_page(None, 1_000, |position, limit| {
+            calls.push((position, limit));
+            match calls.len() {
+                1 => Ok(Some(SearchPage {
+                    items: vec![],
+                    next_cursor: Some(cursor),
+                })),
+                2 => Err(global_search::RESPONSE_TOO_LARGE.into()),
+                3 => Ok(Some(SearchPage {
+                    items: vec![item("file.ts")],
+                    next_cursor: None,
+                })),
+                _ => panic!("unexpected retry"),
+            }
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(result.items[0].name, "file.ts");
+        assert_eq!(
+            calls,
+            [(None, 1_000), (Some(cursor), 1_000), (Some(cursor), 500)]
+        );
+    }
+
+    #[test]
+    fn scan_stops_on_cancellation_stalled_cursor_or_oversized_single_row() {
+        let cursor = Some(SearchCursor {
+            drive: 'C',
+            after_frn: 7,
+        });
+        assert!(service_page(cursor, 1, |_, _| Ok(None)).unwrap().is_none());
+        let too_large = global_search::RESPONSE_TOO_LARGE;
+        assert!(service_page(cursor, 1, |_, _| Err(too_large.into())).is_err());
+        assert!(service_page(cursor, 1, |position, _| {
+            Ok(Some(SearchPage {
+                items: vec![],
+                next_cursor: position,
+            }))
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn selected_drives_resume_independently_across_empty_and_large_volumes() {
+        let mut filter = SearchFilter::default();
+        for drive in ['D', 'E', 'F'] {
+            filter.drives.set(drive, true);
+        }
+        let mut next = None;
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            let page = service_pages(&filter, next, |scope, cursor| {
+                let drive = scope.drive.unwrap();
+                let count = match drive {
+                    'D' => 12_000,
+                    'E' => 0,
+                    'F' => 33_551,
+                    _ => panic!("unselected drive"),
+                };
+                let start = cursor.map_or(0, |cursor| {
+                    assert_eq!(cursor.drive, drive);
+                    cursor.after_frn + 1
+                });
+                let end = (start + 1_000).min(count);
+                let items = (start..end)
+                    .map(|i| SearchResultItem {
+                        name: format!("file_{i}.ts"),
+                        full_path: format!(r"{drive}:\file_{i}.ts"),
+                        is_dir: false,
+                        size: 1,
+                    })
+                    .collect();
+                Ok(Some(SearchPage {
+                    items,
+                    next_cursor: (end < count).then(|| SearchCursor {
+                        drive,
+                        after_frn: end - 1,
+                    }),
+                }))
+            })
+            .unwrap()
+            .unwrap();
+            assert!(!page.items.is_empty());
+            for item in page.items {
+                assert!(seen.insert(item.full_path));
+            }
+            next = page.next_page;
+            if next.is_none() {
+                break;
+            }
+        }
+        assert_eq!(seen.len(), 45_551);
+        assert!(seen.contains(r"F:\file_33550.ts"));
     }
 
     #[test]
