@@ -58,6 +58,11 @@ fn lookup_icon_with_size_guard(
         return Some(icon);
     }
 
+    let path = if is_dir {
+        path
+    } else {
+        crate::ui::preview_panel::ts_preview::shell_icon_path(ctx, path)
+    };
     let small_key = cache_key_for_icon(path, IconSize::Small);
     app.item_icon_loader.icon_cache.get(&small_key).cloned()
 }
@@ -115,6 +120,11 @@ fn request_icon(
     let texture = if has_priority || may_spend_budget {
         lookup_icon_with_size_guard(app, ctx, path, is_dir)
     } else {
+        let path = if is_dir {
+            path
+        } else {
+            crate::ui::preview_panel::ts_preview::shell_icon_path(ctx, path)
+        };
         lookup_cached_icon_only(app, path, is_dir)
     };
     if texture.is_none()
@@ -256,6 +266,14 @@ pub(super) fn render_result_row(
     }
 
     let path = std::path::Path::new(&full_path);
+    if !is_dir && ui.is_rect_visible(row_rect) {
+        crate::ui::preview_panel::ts_preview::observe_search_result(
+            ctx,
+            path,
+            &app.global_search.search_cancellation,
+            size,
+        );
+    }
     let icon_tex = request_icon(
         app,
         ctx,
@@ -344,7 +362,12 @@ pub(super) fn render_result_row(
     let text_width = (text_right - text_left).max(40.0);
     let name_font = egui::FontId::proportional(if compact { 13.0 } else { 13.5 });
     let meta_font = egui::FontId::proportional(11.5);
-    let file_type = actions::file_type_label(&full_path, is_dir);
+    let file_type = crate::ui::preview_panel::ts_preview::row_label(ctx, path)
+        .filter(|_| !is_dir)
+        .map_or_else(
+            || actions::file_type_label(&full_path, is_dir),
+            String::from,
+        );
     let folder = path
         .parent()
         .map(|parent| parent.to_string_lossy().into_owned())

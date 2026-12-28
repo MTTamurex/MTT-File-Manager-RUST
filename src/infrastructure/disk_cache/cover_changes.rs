@@ -9,6 +9,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 mod extractions;
+mod ts;
 use extractions::FileExtractions;
 pub(crate) use extractions::ThumbnailExtraction;
 
@@ -29,6 +30,10 @@ pub(super) struct CoverChanges {
     // A texture can precede its first successful write, or outlive a late
     // disk invalidation. Retain just the most recent dependencies in memory.
     tracked: LruCache<PathBuf, TrackedCover>,
+    // A watched .ts can change type without changing any source timestamp.
+    // Hide its saved pixels until the cache worker retires them or a fresh
+    // extraction commits, whichever happens first.
+    stale_ts: LruCache<PathBuf, ()>,
     files: FileExtractions,
     covers: FolderPreviewRequests,
 }
@@ -38,6 +43,7 @@ impl Default for CoverChanges {
         Self {
             changed: HashMap::new(),
             tracked: LruCache::new(NonZeroUsize::new(2048).unwrap()),
+            stale_ts: LruCache::new(NonZeroUsize::new(2048).unwrap()),
             files: FileExtractions::default(),
             covers: FolderPreviewRequests::default(),
         }
@@ -99,7 +105,16 @@ impl CoverChanges {
         cover: &Path,
         hash: Option<[u8; 32]>,
         extraction: Option<&ThumbnailExtraction>,
-    ) {
+    ) -> bool {
+        if !self.stale_ts.is_empty() {
+            // The watcher can retire a job between its last check and COMMIT.
+            // Do not publish its hash or cancel a newer cover extraction.
+            if self.stale_ts.contains(cover) && extraction.is_some_and(|job| !job.is_current()) {
+                return false;
+            }
+            // An untracked rename can commit without computing a cover hash.
+            self.stale_ts.pop(cover);
+        }
         self.covers.invalidate(cover);
         self.files.record(cover, extraction);
         self.notify_dependents(folders, cover, hash);
@@ -117,6 +132,7 @@ impl CoverChanges {
                 }
             }
         }
+        true
     }
 
     pub(super) fn notify_dependents(
@@ -296,7 +312,7 @@ impl ThumbnailDiskCache {
     pub(crate) fn folder_cover_version(&self, folder: &Path, cover: &Path) -> Option<[u8; 32]> {
         // The preview and its version become unavailable together, even if
         // the next writer still has to apply the removal to SQLite.
-        if self.folder_preview_removal_pending(folder) {
+        if self.folder_preview_removal_pending(folder) || self.ts_thumbnail_is_stale(cover) {
             return None;
         }
         self.reader

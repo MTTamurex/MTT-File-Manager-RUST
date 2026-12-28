@@ -2,10 +2,12 @@
 
 use super::IconId;
 use crate::app::disk_analysis_model::FileCategory;
+use crate::ui::preview_panel::ts_preview::{self, Status};
+use eframe::egui;
 use std::path::Path;
 
 /// Pack icon for a file; folders are handled by `places::location_icon`.
-pub(crate) fn file_icon(path: &Path) -> IconId {
+pub(crate) fn file_icon(ctx: &egui::Context, path: &Path) -> IconId {
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy())
@@ -15,6 +17,11 @@ pub(crate) fn file_icon(path: &Path) -> IconId {
         .map(|(_, ext)| ext.to_ascii_lowercase())
         .unwrap_or_default();
     match ext.as_str() {
+        "ts" => match ts_preview::for_path(ctx, path) {
+            Some(Status::Video) => IconId::FileVideo,
+            Some(Status::Text) => IconId::FileCode,
+            _ => IconId::File,
+        },
         "pdf" => IconId::FilePdf,
         "xls" | "xlsx" | "xlsm" | "csv" | "ods" => IconId::FileSpreadsheet,
         "ppt" | "pptx" | "odp" => IconId::FilePresentation,
@@ -41,7 +48,24 @@ mod tests {
     use super::*;
 
     fn icon(name: &str) -> IconId {
-        file_icon(Path::new(name))
+        file_icon(&egui::Context::default(), Path::new(name))
+    }
+
+    #[test]
+    fn ts_icons_use_individual_signatures_instead_of_the_extension() {
+        let ctx = egui::Context::default();
+        let file = |name: &str| crate::domain::file_entry::FileEntry::from_path(name.into(), false);
+        let text = file("source.TS");
+        let video = file("clip.TS");
+        assert_eq!(file_icon(&ctx, &text.path), IconId::File);
+        ts_preview::set_status(&ctx, &video, Status::Video);
+        ts_preview::set_status(&ctx, &text, Status::Text);
+        assert_eq!(file_icon(&ctx, &text.path), IconId::FileCode);
+        assert_eq!(file_icon(&ctx, &video.path), IconId::FileVideo);
+        assert_ne!(
+            ts_preview::shell_icon_path(&ctx, &text.path).extension(),
+            ts_preview::shell_icon_path(&ctx, &video.path).extension()
+        );
     }
 
     #[test]

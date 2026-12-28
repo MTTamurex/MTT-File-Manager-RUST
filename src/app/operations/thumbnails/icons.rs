@@ -44,6 +44,12 @@ pub(in crate::app::operations) fn remove_loading_extension(
 
 impl ImageViewerApp {
     pub fn request_icon_load(&mut self, path: PathBuf, size: IconSize) -> IconRequestOutcome {
+        let icon_path = crate::ui::preview_panel::ts_preview::shell_icon_path(&self.ui_ctx, &path);
+        let path = if icon_path == path {
+            path
+        } else {
+            icon_path.to_owned()
+        };
         if self.loading_icons.contains(&path, size) {
             return IconRequestOutcome::Skipped;
         }

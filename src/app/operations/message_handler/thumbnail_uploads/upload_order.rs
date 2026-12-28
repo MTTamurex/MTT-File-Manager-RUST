@@ -6,6 +6,20 @@ use std::path::{Path, PathBuf};
 
 const MAX_UPLOAD_BYTES: usize = MAX_THUMBNAIL_SIDE as usize * MAX_THUMBNAIL_SIDE as usize * 4;
 
+/// The next frame can make progress by uploading a queued item or admitting
+/// another worker reply. A blocked queue otherwise waits for the scroll timer.
+pub(super) fn needs_repaint(
+    waiting_for_scroll: bool,
+    has_more_incoming: bool,
+    pending: usize,
+    bytes: usize,
+    max_items: usize,
+    max_bytes: usize,
+) -> bool {
+    let can_receive = has_more_incoming && pending < max_items && bytes < max_bytes;
+    can_receive || (pending > 0 && !waiting_for_scroll)
+}
+
 /// Reserve room for one full-size result only when no queued upload can run.
 /// Normal trimming still protects the selection and visible paths in both panels.
 pub(super) fn pending_limits<'a>(
@@ -94,6 +108,20 @@ mod tests {
     use crate::application::grouping::{GroupKey, GroupSection};
 
     #[test]
+    fn deferred_uploads_wake_only_when_another_result_can_enter() {
+        let bytes = 2 * MAX_UPLOAD_BYTES;
+        let wake = |incoming, pending, size| needs_repaint(true, incoming, pending, size, 4, bytes);
+        assert!(!wake(false, 1, MAX_UPLOAD_BYTES));
+        assert!(!wake(true, 4, MAX_UPLOAD_BYTES));
+        assert!(!wake(true, 2, bytes));
+        assert!(wake(true, 3, MAX_UPLOAD_BYTES));
+        // An exhausted frame budget must not park eligible uploads.
+        assert!(needs_repaint(false, false, 4, bytes, 4, bytes));
+        assert!(needs_repaint(false, true, 0, 0, 4, bytes));
+        assert!(!needs_repaint(false, false, 0, 0, 4, bytes));
+    }
+
+    #[test]
     fn blocked_queue_leaves_room_for_a_visible_result_by_count_and_bytes() {
         let paths = ["a.png", "b.png"].map(Path::new);
         let visible = FxHashSet::from_iter([PathBuf::from("c.png")]);
@@ -103,6 +131,8 @@ mod tests {
         };
         assert_eq!(limits(8, 2, Some(&visible)), (1, MAX_UPLOAD_BYTES));
         assert_eq!(limits(bytes, 4, Some(&visible)), (3, MAX_UPLOAD_BYTES));
+        let (items, retained) = limits(bytes, 2, Some(&visible));
+        assert!(needs_repaint(true, true, items, retained, 2, bytes));
         assert_eq!(
             limits(MAX_UPLOAD_BYTES + 4, 4, Some(&visible)),
             (3, MAX_UPLOAD_BYTES)

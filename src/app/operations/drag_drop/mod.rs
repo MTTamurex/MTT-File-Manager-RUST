@@ -108,7 +108,9 @@ impl ImageViewerApp {
                     self.item_icon_loader
                         .get_or_load_icon(&ui_ctx, &primary.path, true, true);
                 from_loader.or_else(|| self.cache_manager.folder_icon_texture.clone())
-            } else if primary.is_media() && self.show_thumbnails {
+            } else if self.show_thumbnails
+                && crate::ui::preview_panel::ts_preview::known_media(&ui_ctx, primary)
+            {
                 // Textures loaded before thumbnails were switched off stay
                 // cached; the drag image follows the switch like the grid.
                 let from_cache = self.cache_manager.texture_cache.get(&primary.path).cloned();

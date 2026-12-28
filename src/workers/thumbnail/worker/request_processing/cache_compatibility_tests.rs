@@ -1,6 +1,67 @@
 use super::*;
 
 #[test]
+fn watched_ts_replacement_skips_a_stale_thumbnail_even_with_identical_timestamps() {
+    use crate::infrastructure::windows::file_flags::{
+        clear_write_activity_for_path, mark_recent_write_activity_at, recent_write_delay,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file.TS");
+    let cache = ThumbnailDiskCache::new_in_memory().unwrap();
+    let old = SystemTime::UNIX_EPOCH + Duration::from_millis(42_100);
+    let text = b"export const value = 1;";
+    let write_with_same_time = |bytes: &[u8]| {
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let metadata = path.metadata().unwrap();
+        ThumbnailSource::from_metadata(&metadata, metadata.modified().unwrap())
+    };
+    let mut video = [0xff; 188 * 4];
+    for packet in video.as_chunks_mut::<188>().0 {
+        packet[..4].copy_from_slice(&[0x47, 0x1f, 0xff, 0x10]);
+    }
+    let source = write_with_same_time(&video);
+    cache
+        .put_versioned(&path, source, 512, &[255; 16], [2, 2], None)
+        .unwrap();
+    let mut replacement = [b' '; 188 * 4];
+    replacement[..text.len()].copy_from_slice(text);
+    assert!(source == write_with_same_time(&replacement));
+    assert!(cache.get_thumbnail_for_source(&path, source).is_some());
+    mark_recent_write_activity_at(&path, Instant::now() - Duration::from_secs(6));
+    cache.invalidate_ts_thumbnail(&path);
+    assert_eq!(recent_write_delay(&path), None);
+    assert!(cache.get(&path, old).is_none());
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let (writes, pending) = crossbeam_channel::unbounded();
+    process_thumbnail_request(
+        &path,
+        1,
+        256,
+        1,
+        IOPriority::Interactive,
+        42,
+        &mut ThumbnailReply::new(&tx, None),
+        &egui::Context::default(),
+        &cache,
+        &Semaphore::new(1),
+        &dashmap::DashMap::new(),
+        &mut Instant::now(),
+        &writes,
+        &|| false,
+    );
+    assert!(rx.try_recv().unwrap().data.image_data.is_empty());
+    assert!(pending.is_empty());
+    clear_write_activity_for_path(&path);
+    crate::workers::thumbnail::clear_failure_cache(&path);
+}
+
+#[test]
 fn folder_preview_reuses_file_thumbnail_from_whole_second_listing() {
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("image.png");

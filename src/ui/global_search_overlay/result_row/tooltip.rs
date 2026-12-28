@@ -1,4 +1,3 @@
-use crate::app::global_search_state::TooltipRequest;
 use crate::app::state::ImageViewerApp;
 use crate::ui::components::settings_ui::SettingsIcon;
 use crate::ui::views::file_tooltip::{self, MetaIcon, MetaRow};
@@ -104,32 +103,27 @@ fn resolve_thumbnail(
         return None;
     }
     let path = std::path::PathBuf::from(full_path);
-    let is_media = path.extension().is_some_and(|ext| {
-        crate::infrastructure::windows::is_media_extension(&ext.to_string_lossy())
-    });
+    use crate::ui::preview_panel::ts_preview::{self, Status};
+    let is_media = if crate::infrastructure::windows::mpeg_ts::has_ts_extension(&path) {
+        ts_preview::for_path(&app.ui_ctx, &path) == Some(Status::Video)
+    } else {
+        path.extension().is_some_and(|ext| {
+            crate::infrastructure::windows::is_media_extension(&ext.to_string_lossy())
+        })
+    };
     if !is_media {
         return None;
     }
     if let Some(texture) = app.cache_manager.get_thumbnail(&path) {
         return Some(texture.clone());
     }
+    // The tooltip worker reads the latest row without a source version.
+    if app.disk_cache.ts_thumbnail_is_stale(&path) {
+        return None;
+    }
     if let Some(texture) = app.global_search.tooltip_texture_cache.get(full_path) {
         return Some(texture.clone());
     }
-    if app
-        .global_search
-        .tooltip_thumbnail_inflight
-        .contains(full_path)
-    {
-        return None;
-    }
-
-    app.global_search
-        .tooltip_thumbnail_inflight
-        .insert(full_path.to_string());
-    let _ = app
-        .global_search
-        .tooltip_sender
-        .send(TooltipRequest::Thumbnail(full_path.to_string()));
+    app.global_search.request_tooltip_thumbnail(full_path);
     None
 }

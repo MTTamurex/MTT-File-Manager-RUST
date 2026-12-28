@@ -24,6 +24,25 @@ pub struct RecycleBinMeta {
     pub original_path: PathBuf,
 }
 
+/// A listing timestamp has only second precision. A replacement can keep it
+/// while changing the file's size or creation time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FileVersion {
+    pub size: u64,
+    pub modified: u64,
+    pub created: Option<u64>,
+}
+
+impl From<&FileEntry> for FileVersion {
+    fn from(file: &FileEntry) -> Self {
+        Self {
+            size: file.size,
+            modified: file.modified,
+            created: file.created,
+        }
+    }
+}
+
 /// File/folder entry with cached metadata for sorting
 #[derive(Clone, Debug)]
 pub struct FileEntry {

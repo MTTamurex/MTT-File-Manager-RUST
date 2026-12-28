@@ -416,7 +416,11 @@ fn drain_tooltip_responses(app: &mut ImageViewerApp) {
                 width,
                 height,
             }) => {
-                app.global_search.tooltip_thumbnail_inflight.remove(&path);
+                // A watcher invalidation can retire this read while the
+                // tooltip worker is still decoding the old cached thumbnail.
+                if !app.global_search.finish_tooltip_thumbnail(&path) {
+                    continue;
+                }
                 // Validate the buffer before it reaches ColorImage::from_rgba_*.
                 if !crate::domain::thumbnail::is_valid_rgba_buffer(
                     width,
@@ -444,7 +448,7 @@ fn drain_tooltip_responses(app: &mut ImageViewerApp) {
                 app.global_search.tooltip_texture_cache.put(path, tex);
             }
             Ok(crate::app::global_search_state::TooltipResponse::ThumbnailFailed { path }) => {
-                app.global_search.tooltip_thumbnail_inflight.remove(&path);
+                app.global_search.fail_tooltip_thumbnail(path);
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => break,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => break,

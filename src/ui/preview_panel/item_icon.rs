@@ -78,7 +78,9 @@ pub(super) fn resolve(
     let texture = loader
         .get_or_load_icon_sized(ctx, &file.path, IconSize::Jumbo, false, false)
         .or_else(|| {
-            if !has_preview {
+            // Alternate extensions are shared shell icons. A per-file Jumbo
+            // extraction would fill a different key with the original icon.
+            if !has_preview && super::ts_preview::shell_icon_path(ctx, &file.path) == file.path {
                 loader.enqueue_jumbo_icon(&file.path, is_path_inside_archive(&file.path));
             }
             loader.get_or_load_icon_sized(ctx, &file.path, IconSize::Large, false, false)

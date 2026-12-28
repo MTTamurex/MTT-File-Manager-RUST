@@ -1,4 +1,6 @@
 use super::{GridViewContext, GridViewOperations};
+use crate::ui::preview_panel::ts_preview::known_media;
+use eframe::egui;
 
 const SCROLL_LOD_IDLE_PREFETCH_MAX_PER_FRAME: usize = 4;
 const MAX_THUMBNAIL_REQUESTS_PER_FRAME: usize = 96;
@@ -36,6 +38,7 @@ pub(super) fn flush_pending_operations(
 }
 
 pub(super) fn process_visible_range_prefetch(
+    ui: &egui::Context,
     ctx: &mut GridViewContext,
     cols: usize,
     visible_rows_range: Option<(usize, usize)>,
@@ -53,6 +56,7 @@ pub(super) fn process_visible_range_prefetch(
 
             if thumbnails_enabled {
                 warm_scroll_lod_adjacent_rows_when_idle(
+                    ui,
                     ctx,
                     cols,
                     vis_min,
@@ -66,6 +70,7 @@ pub(super) fn process_visible_range_prefetch(
 }
 
 pub(super) fn process_grouped_prefetch(
+    ui: &egui::Context,
     ctx: &mut GridViewContext,
     candidates: &mut [GroupedPrefetchCandidate],
     is_scrolling: bool,
@@ -91,7 +96,7 @@ pub(super) fn process_grouped_prefetch(
             continue;
         };
         if item.is_dir
-            || !item.is_media()
+            || !known_media(ui, item)
             || ctx.texture_cache.peek(&item.path).is_some()
             || ctx.loading_set.contains(&item.path)
             || ctx.pending_upload_set.contains(&item.path)
@@ -121,6 +126,7 @@ fn sort_grouped_prefetch_candidates(candidates: &mut [GroupedPrefetchCandidate])
 }
 
 fn warm_scroll_lod_adjacent_rows_when_idle(
+    ui: &egui::Context,
     ctx: &mut GridViewContext,
     cols: usize,
     vis_min: usize,
@@ -169,7 +175,7 @@ fn warm_scroll_lod_adjacent_rows_when_idle(
                 }
 
                 let item = &ctx.items[idx];
-                if item.is_dir || !item.is_media() {
+                if item.is_dir || !known_media(ui, item) {
                     continue;
                 }
                 if ctx.texture_cache.peek(&item.path).is_some()

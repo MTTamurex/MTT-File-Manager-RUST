@@ -83,6 +83,7 @@ pub(crate) fn render_item_tooltip(
     let size = (item.drive_info.is_none() && (!item.is_dir || item.is_archive()))
         .then(|| resolve_tooltip_live_size(ui, item, ctx));
     let card = crate::ui::views::file_tooltip::entry_card(
+        ui.ctx(),
         crate::ui::views::file_tooltip::EntryCardInput {
             item,
             is_recycle_bin,

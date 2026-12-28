@@ -174,8 +174,11 @@ impl ImageViewerApp {
         let t_thumbs = Instant::now();
         diagnostic_stage.lap("stream_metadata");
 
-        // Under frame pressure, preserve smoothness by deferring lower-priority
-        // metadata/folder-size processing to subsequent frames.
+        // This bounded drain serves only the selection. A busy thumbnail queue
+        // must not postpone a ready signature or metadata on every frame.
+        self.process_metadata_worker_results(ctx);
+
+        // Defer lower-priority file statistics and folder sizes under pressure.
         let pressure_budget = if self.frame_time_peak_ms > 33.33 {
             Duration::from_millis(10)
         } else if self.frame_time_peak_ms > 25.0 {
@@ -185,14 +188,9 @@ impl ImageViewerApp {
         };
         let should_defer_low_priority = stream_start.elapsed() >= pressure_budget;
 
-        // 5. Metadata worker results (lower priority than visible media uploads)
         if !should_defer_low_priority {
-            self.process_metadata_worker_results(ctx);
             self.process_live_file_size_worker_results(ctx);
             self.process_file_hash_worker_results(ctx);
-        } else if self.metadata_loading.current().is_some() {
-            // A deferred frame may consume the worker's only repaint notification.
-            ctx.request_repaint_after(Duration::from_millis(16));
         }
         let t_meta = Instant::now();
         diagnostic_stage.lap("stream_folder_sizes");

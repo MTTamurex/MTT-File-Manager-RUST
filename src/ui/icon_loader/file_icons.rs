@@ -102,6 +102,11 @@ impl IconLoader {
         if let Some(texture) = crate::ui::icon_pack::file_texture(ctx, path, is_folder, size) {
             return Some(texture);
         }
+        let path = if is_folder {
+            path
+        } else {
+            crate::ui::preview_panel::ts_preview::shell_icon_path(ctx, path)
+        };
         self.get_or_load_shell_icon_sized(ctx, path, size, is_folder, allow_blocking)
     }
 

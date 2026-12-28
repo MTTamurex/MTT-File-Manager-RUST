@@ -40,7 +40,9 @@ pub(super) fn text(
         ColumnId::Name => {
             crate::ui::components::item_slot::display_name_for_item(item).into_owned()
         }
-        ColumnId::Type => super::helpers::get_file_type_string(item),
+        ColumnId::Type => crate::ui::preview_panel::ts_preview::row_label(ui.ctx(), &item.path)
+            .filter(|_| !item.is_dir)
+            .map_or_else(|| super::helpers::get_file_type_string(item), String::from),
         ColumnId::Date if ctx.is_recycle_bin_view => {
             if item.modified > 0 {
                 format_date(item.modified)

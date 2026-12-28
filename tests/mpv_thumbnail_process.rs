@@ -124,6 +124,20 @@ fn ts_metadata_rejects_text_and_recovers_with_an_unchanged_video() {
     assert_eq!(info.audio_codec.as_deref(), Some("AAC"));
     assert_eq!(info.audio_sample_rate, Some(48000));
     assert!((39_000_000..=41_000_000).contains(&info.duration_100ns.unwrap()));
+    // The thumbnail helper must make the same decision even when Windows
+    // associates the extension with a text editor.
+    let mut thumbnails = extractor();
+    assert_eq!(
+        thumbnails.extract(&script, 256, &|| false).unwrap_err(),
+        Error::Helper(Failure::Decode)
+    );
+    let frame = thumbnails.extract(&video, 256, &|| false).unwrap();
+    assert!(is_valid_rgba_buffer(
+        frame.width,
+        frame.height,
+        256,
+        frame.rgba.len()
+    ));
     std::fs::OpenOptions::new()
         .read(true)
         .share_mode(0)

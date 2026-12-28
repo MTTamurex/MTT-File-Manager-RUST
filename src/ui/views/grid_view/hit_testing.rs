@@ -41,7 +41,9 @@ fn grid_file_content_contains(
         egui::vec2(thumb_size, thumb_size),
     );
 
-    let visual_rect = if item.is_media() && !ctx.is_recycle_bin_view && !ctx.skip_folder_media_reads
+    let visual_rect = if !ctx.is_recycle_bin_view
+        && !ctx.skip_folder_media_reads
+        && crate::ui::preview_panel::ts_preview::known_media(ui.ctx(), item)
     {
         ctx.texture_cache
             .peek(&item.path)

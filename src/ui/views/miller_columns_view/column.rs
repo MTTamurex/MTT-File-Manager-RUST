@@ -160,6 +160,7 @@ pub(super) fn render_row(
     let icon = if item.is_dir {
         ctx.folder_icon.cloned()
     } else {
+        crate::ui::preview_panel::ts_preview::observe(ui.ctx(), item);
         ctx.icon_loader
             .get_or_load_icon(ui.ctx(), &item.path, false, false)
     };

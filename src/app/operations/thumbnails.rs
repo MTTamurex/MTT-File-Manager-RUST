@@ -105,6 +105,30 @@ impl ImageViewerApp {
         );
     }
 
+    /// The UI cooldown starts at dispatch. A slow worker can report a
+    /// temporary failure after it expires, with a later deadline of its own.
+    pub(super) fn defer_thumbnail_request(
+        &self,
+        path: &Path,
+        bucket: u32,
+        priority: ThumbnailPriority,
+    ) -> bool {
+        let cooldown = self
+            .cache_manager
+            .thumbnail_retry_after(path, bucket)
+            .unwrap_or_default();
+        match crate::workers::thumbnail::retry_wakeup(path, cooldown) {
+            None => true, // The active-write retry worker owns this request.
+            Some(wait) if wait.is_zero() => false,
+            Some(wait) => {
+                if matches!(priority, ThumbnailPriority::Interactive) {
+                    crate::ui::app_impl::request_after_delay(&self.ui_ctx, wait);
+                }
+                true
+            }
+        }
+    }
+
     fn request_thumbnail_load_internal(
         &mut self,
         path: PathBuf,
@@ -187,10 +211,7 @@ impl ImageViewerApp {
         // EXCEPTION: allow bucket upgrades to bypass the throttle. A detail-panel
         // request for 512 px should not be blocked just because a 64 px list
         // request was dispatched moments ago.
-        if self
-            .cache_manager
-            .thumbnail_bucket_throttled(&path, desired_bucket)
-        {
+        if self.defer_thumbnail_request(&path, desired_bucket, priority) {
             // Caller (file_slot/list_view) inserted into loading_set BEFORE
             // queueing the deferred action. Remove it so the next frame's
             // slot guard does not see is_loading=true forever.
@@ -251,13 +272,16 @@ impl ImageViewerApp {
         // cap is smaller than the directory's folder set. Without this, an
         // evicted preview is re-requested every frame and each upload leaks
         // GPU staging memory.
-        if self
+        if let Some(wait) = self
             .cache_manager
-            .should_throttle_folder_preview_request(&path, desired_bucket)
+            .folder_preview_wait(&path, desired_bucket)
         {
             self.cache_manager
                 .folder_preview_trace
                 .record_debounce_skip();
+            if let crate::ui::cache::FolderPreviewWait::Cooldown(delay) = wait {
+                crate::ui::app_impl::request_after_delay(&self.ui_ctx, delay);
+            }
             return;
         }
 

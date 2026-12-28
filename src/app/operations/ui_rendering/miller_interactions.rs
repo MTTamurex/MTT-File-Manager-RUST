@@ -153,7 +153,7 @@ impl ImageViewerApp {
             self.item_icon_loader
                 .get_or_load_icon(&ui_ctx, &entry.path, true, true)
                 .or_else(|| self.cache_manager.folder_icon_texture.clone())
-        } else if entry.is_media() {
+        } else if crate::ui::preview_panel::ts_preview::known_media(&ui_ctx, &entry) {
             self.cache_manager
                 .texture_cache
                 .get(&entry.path)

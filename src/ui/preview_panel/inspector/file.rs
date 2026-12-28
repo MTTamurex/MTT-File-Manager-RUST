@@ -76,10 +76,16 @@ fn resolve_live_file_size(
 }
 
 /// "Type" value of a file or archive.
-pub(crate) fn type_text(file: &FileEntry) -> String {
+fn type_text(ctx: &egui::Context, file: &FileEntry) -> String {
     if file.is_dir {
         return crate::domain::file_entry::archive_type_label(&file.name)
             .unwrap_or_else(|| t!("file_info.folder").to_string());
+    }
+    if crate::infrastructure::windows::mpeg_ts::has_ts_extension(&file.path) {
+        use crate::ui::preview_panel::ts_preview::{self, Status};
+        if let Some(label) = ts_preview::status(ctx, file).and_then(Status::label) {
+            return label.into();
+        }
     }
     let ext = file
         .path
@@ -163,7 +169,7 @@ pub(crate) fn render_summary(
 /// General, then the media sections.
 pub(crate) fn render_sections(ui: &mut egui::Ui, blocks: &mut Blocks, details: &FileDetails<'_>) {
     let file = details.file;
-    let mut general = vec![(field(t!("file_info.type")), type_text(file))];
+    let mut general = vec![(field(t!("file_info.type")), type_text(ui.ctx(), file))];
     if details.is_metadata_loading {
         general.extend(date_rows(file));
         general.push((
@@ -200,7 +206,21 @@ mod tests {
     #[test]
     fn type_names_files_by_extension() {
         let file = FileEntry::from_path(PathBuf::from("tool.exe"), false);
-        assert_eq!(type_text(&file), t!("file_info.file_generic", ext = "EXE"));
+        assert_eq!(
+            type_text(&egui::Context::default(), &file),
+            t!("file_info.file_generic", ext = "EXE")
+        );
+    }
+
+    #[test]
+    fn ts_type_follows_the_signature_in_the_panel() {
+        use crate::ui::preview_panel::ts_preview::{self, Status};
+        let ctx = egui::Context::default();
+        let file = FileEntry::from_path("file.TS".into(), false);
+        ts_preview::set_status(&ctx, &file, Status::Text);
+        assert_eq!(type_text(&ctx, &file), "TypeScript");
+        ts_preview::set_status(&ctx, &file, Status::Video);
+        assert_eq!(type_text(&ctx, &file), "MPEG-TS");
     }
 
     #[test]

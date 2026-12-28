@@ -59,6 +59,21 @@ fn saved_thumbnail_is_ready_while_the_signature_is_still_pending() {
 }
 
 #[test]
+fn watched_ts_does_not_paint_saved_pixels_from_before_a_rewrite() {
+    let (ctx, file, cache) = fixture();
+    classify(&ctx, &file);
+    assert!(poll_cached_thumbnail(&ctx, &file, &cache, 1, 0).is_pending());
+    wait_for_cache(&ctx);
+    cache.invalidate_ts_thumbnail(&file.path);
+    invalidate(&ctx, &file.path);
+    classify(&ctx, &file);
+    assert!(matches!(
+        poll_cached_thumbnail(&ctx, &file, &cache, 1, 1),
+        Poll::Ready(None)
+    ));
+}
+
+#[test]
 fn early_video_classification_reuses_the_lookup_but_never_a_stale_result() {
     let (ctx, file, cache) = fixture();
     classify(&ctx, &file);

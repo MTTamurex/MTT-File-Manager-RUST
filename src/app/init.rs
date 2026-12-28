@@ -484,6 +484,7 @@ impl ImageViewerApp {
             thumbnail_pipeline_shutdown,
             image_receiver: img_rx,
             pending_thumbnails: std::collections::VecDeque::new(),
+            thumbnail_uploads_waiting_for_scroll: false,
             folder_cover_rows: Default::default(),
             dual_panel_upload_limits: None,
             thumbnail_request_epochs: std::collections::HashMap::new(),
@@ -826,7 +827,7 @@ impl ImageViewerApp {
             last_file_hash_selection: None,
             file_hash_loading: FxHashSet::default(),
             last_metadata_refresh: Instant::now(),
-            last_metadata_path: None,
+            last_metadata_request: None,
 
             // SVG ICON MANAGER - using embedded resources
             svg_icon_manager: SvgIconManager::new(),

@@ -77,15 +77,19 @@ pub fn render_preview_panel(
 
     // 1. What the preview area shows.
     let ts_status = ts_preview::classify(ui.ctx(), file);
+    let is_ts = crate::infrastructure::windows::mpeg_ts::has_ts_extension(&file.path);
+    let confirmed_media = !is_ts || ts_status == Some(ts_preview::Status::Video);
     let is_playable = ts_status.map_or_else(
         || {
-            file.path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|extension| {
-                    crate::infrastructure::windows::is_video_extension(extension)
-                        || crate::infrastructure::windows::is_audio_extension(extension)
-                })
+            !is_ts
+                && file
+                    .path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|extension| {
+                        crate::infrastructure::windows::is_video_extension(extension)
+                            || crate::infrastructure::windows::is_audio_extension(extension)
+                    })
         },
         |status| status == ts_preview::Status::Video,
     );
@@ -116,10 +120,8 @@ pub fn render_preview_panel(
     );
 
     // A cached TS image alone must never enable source extraction.
-    let can_regenerate = !file.is_dir
-        && file.drive_info.is_none()
-        && matches!(ts_status, None | Some(ts_preview::Status::Video))
-        && file.is_media();
+    let can_regenerate =
+        !file.is_dir && file.drive_info.is_none() && confirmed_media && (is_ts || file.is_media());
 
     // 2. Header.
     let icon = item_icon::resolve(
@@ -183,8 +185,8 @@ pub fn render_preview_panel(
     };
     let body = details::Body {
         file,
-        metadata,
-        is_metadata_loading,
+        metadata: metadata.filter(|_| confirmed_media),
+        is_metadata_loading: is_metadata_loading && ts_status != Some(ts_preview::Status::Text),
         folder_size: FolderSize {
             summary: folder_summary,
             is_loading: is_folder_size_loading,

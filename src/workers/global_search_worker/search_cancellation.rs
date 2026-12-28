@@ -7,6 +7,10 @@ use std::sync::Arc;
 pub struct SearchCancellation(Arc<AtomicBool>);
 
 impl SearchCancellation {
+    pub(crate) fn same_search(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Release);
     }
@@ -25,6 +29,8 @@ mod tests {
         let original = SearchCancellation::default();
         let pending_page = original.clone();
         let replacement = SearchCancellation::default();
+        assert!(original.same_search(&pending_page));
+        assert!(!original.same_search(&replacement));
 
         original.cancel();
 

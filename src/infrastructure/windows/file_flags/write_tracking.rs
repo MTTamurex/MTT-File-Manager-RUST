@@ -290,7 +290,8 @@ fn is_media_file(path: &Path) -> bool {
     };
 
     let lower = ext.to_ascii_lowercase();
-    crate::infrastructure::windows::file_type::is_video_extension(&lower)
+    lower == "ts"
+        || crate::infrastructure::windows::file_type::is_video_extension(&lower)
         || crate::infrastructure::windows::file_type::is_image_extension(&lower)
 }
 

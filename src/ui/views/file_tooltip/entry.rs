@@ -24,7 +24,7 @@ pub(crate) struct EntryCardInput<'a> {
     pub tag_definitions: &'a FxHashMap<i64, FileTag>,
 }
 
-pub(crate) fn entry_card<'a>(input: EntryCardInput<'a>) -> HoverCard<'a> {
+pub(crate) fn entry_card<'a>(ctx: &egui::Context, input: EntryCardInput<'a>) -> HoverCard<'a> {
     let item = input.item;
     let name = crate::ui::components::item_slot::display_name_for_item(item);
     if let Some(drive) = &item.drive_info {
@@ -75,7 +75,12 @@ pub(crate) fn entry_card<'a>(input: EntryCardInput<'a>) -> HoverCard<'a> {
         } else {
             SettingsIcon::File
         },
-        kind: crate::domain::file_entry::get_file_type_string(item),
+        kind: crate::ui::preview_panel::ts_preview::row_label(ctx, &item.path)
+            .filter(|_| !item.is_dir)
+            .map_or_else(
+                || crate::domain::file_entry::get_file_type_string(item),
+                String::from,
+            ),
         size: input.size.map(format_size),
         thumbnail: input.thumbnail,
         location,
@@ -91,7 +96,10 @@ pub(crate) fn cached_media_thumbnail(
     item: &FileEntry,
     texture_cache: &mut lru::LruCache<std::path::PathBuf, egui::TextureHandle>,
 ) -> Option<egui::TextureHandle> {
-    if item.is_dir || !item.is_media() || !crate::ui::media_previews::thumbnails_enabled(ctx) {
+    if item.is_dir
+        || !crate::ui::preview_panel::ts_preview::known_media(ctx, item)
+        || !crate::ui::media_previews::thumbnails_enabled(ctx)
+    {
         return None;
     }
     texture_cache.get(&item.path).cloned()

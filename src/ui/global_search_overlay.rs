@@ -9,6 +9,7 @@ use eframe::egui;
 use std::time::Duration;
 
 pub(crate) mod actions;
+pub(crate) use actions::ts::invalidate as invalidate_ts_preview;
 mod active_filters;
 mod category_bar;
 pub(crate) mod date_filter;
@@ -56,6 +57,7 @@ pub fn render_global_search_overlay(
     operations_over_search: bool,
 ) {
     saved_searches::receive(ctx, app);
+    actions::ts::receive(ctx, app);
     if !app.global_search.active {
         return;
     }

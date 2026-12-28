@@ -2,6 +2,8 @@ use crate::app::state::ImageViewerApp;
 use rust_i18n::t;
 use std::path::PathBuf;
 
+pub(super) mod ts;
+
 /// What the user wants to do with a search result.
 pub(super) enum ResultAction {
     /// Open the file with its default program (or navigate into if directory).
@@ -78,6 +80,10 @@ pub(super) fn preview_search_result(app: &mut ImageViewerApp, full_path: &str) {
     app.close_global_search();
 
     let path = std::path::PathBuf::from(full_path);
+    if crate::infrastructure::windows::mpeg_ts::has_ts_extension(&path) {
+        ts::request(&app.ui_ctx, path);
+        return;
+    }
     let ext = path
         .extension()
         .and_then(|e| e.to_str())

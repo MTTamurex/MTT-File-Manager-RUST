@@ -111,10 +111,6 @@ impl ImageViewerApp {
                 }
                 self.cache_manager.loading_set.insert(path.clone());
                 self.request_thumbnail_load_with_index_and_modified(path, size, 0, modified);
-                // A quick tab round-trip can hit the request cooldown. Retry
-                // after it expires even if the user stops moving the pointer.
-                self.ui_ctx
-                    .request_repaint_after(crate::ui::cache::THUMBNAIL_REQUEST_COOLDOWN);
             }
         }
     }
@@ -128,12 +124,7 @@ impl ImageViewerApp {
         {
             return true;
         }
-        if self
-            .cache_manager
-            .thumbnail_bucket_throttled(&file.path, bucket)
-        {
-            self.ui_ctx
-                .request_repaint_after(crate::ui::cache::THUMBNAIL_REQUEST_COOLDOWN);
+        if self.defer_thumbnail_request(&file.path, bucket, ThumbnailPriority::Interactive) {
             return true;
         }
         let data = if let Some(ram) =

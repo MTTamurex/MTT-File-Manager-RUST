@@ -348,11 +348,16 @@ fn other_panel_uses_thumbnails(
 }
 
 fn detail_panel_thumbnail_active(
+    ctx: &eframe::egui::Context,
     show_preview_panel: bool,
     selection_count: usize,
     selected_file: Option<&FileEntry>,
 ) -> bool {
-    show_preview_panel && selection_count <= 1 && selected_file.is_some_and(FileEntry::is_media)
+    use crate::ui::preview_panel::ts_preview;
+    show_preview_panel
+        && selection_count <= 1
+        && selected_file
+            .is_some_and(|file| ts_preview::allows_thumbnail(file, ts_preview::status(ctx, file)))
 }
 
 fn visible_count_from_range(
@@ -533,12 +538,14 @@ impl ImageViewerApp {
 
         let scrolling = self.thumbnail_scroll_is_settling();
         let pending_uploads = self.cache_manager.pending_upload_set.len();
-        let ui_active = scrolling || !self.pending_thumbnails.is_empty() || pending_uploads > 0;
+        let repaint_requested = self.ui_ctx.requested_repaint_last_pass();
+        // Deferred uploads can remain queued throughout a deliberate idle wait.
+        let ui_active = repaint_requested
+            && (scrolling || !self.pending_thumbnails.is_empty() || pending_uploads > 0);
         let viewport_active = self.ui_ctx.input(|input| {
             let viewport = input.viewport();
             viewport.visible().unwrap_or(true) && viewport.focused.unwrap_or(true)
         });
-        let repaint_requested = self.ui_ctx.requested_repaint_last_pass();
         let is_hitch = frame_interval_is_hitch(
             interval_ms,
             ui_active,
@@ -1205,13 +1212,19 @@ impl ImageViewerApp {
         self.run_memory_maintenance_impl(true);
     }
 
-    pub(crate) fn thumbnail_scroll_is_settling(&self) -> bool {
-        let inactive = self
-            .dual_panel_inactive_state
+    pub(crate) fn inactive_panel_scroll_time(&self) -> Option<Instant> {
+        self.dual_panel_inactive_state
             .as_ref()
             .filter(|_| self.dual_panel_enabled)
-            .map(|panel| panel.last_scroll_time);
-        thumbnail_scroll_is_settling_at(self.last_scroll_time, inactive, Instant::now())
+            .map(|panel| panel.last_scroll_time)
+    }
+
+    pub(crate) fn thumbnail_scroll_is_settling(&self) -> bool {
+        thumbnail_scroll_is_settling_at(
+            self.last_scroll_time,
+            self.inactive_panel_scroll_time(),
+            Instant::now(),
+        )
     }
 
     fn working_set_trim_blocker_reason(&self) -> Option<&'static str> {
@@ -2323,6 +2336,7 @@ impl ImageViewerApp {
         }
 
         if detail_panel_thumbnail_active(
+            &self.ui_ctx,
             self.preview_panel_visible(),
             self.multi_selection.len(),
             self.selected_file.as_ref(),
@@ -2981,14 +2995,23 @@ mod inactive_panel_paths_tests {
 
     #[test]
     fn selected_media_keeps_thumbnail_cache_active_for_empty_view() {
+        use crate::ui::preview_panel::ts_preview::{self, Status};
+        let ctx = eframe::egui::Context::default();
+        let active =
+            |visible, count, file| detail_panel_thumbnail_active(&ctx, visible, count, file);
         let video = entry(r"C:\a\video.mp4", None);
         let document = entry(r"C:\a\document.txt", None);
+        let ts = entry("file.TS", None);
 
-        assert!(detail_panel_thumbnail_active(true, 1, Some(&video)));
-        assert!(!detail_panel_thumbnail_active(false, 1, Some(&video)));
-        assert!(!detail_panel_thumbnail_active(true, 2, Some(&video)));
-        assert!(!detail_panel_thumbnail_active(true, 1, Some(&document)));
-        assert!(!detail_panel_thumbnail_active(true, 0, None));
+        assert!(active(true, 1, Some(&video)));
+        assert!(!active(false, 1, Some(&video)));
+        assert!(!active(true, 2, Some(&video)));
+        assert!(!active(true, 1, Some(&document)));
+        assert!(!active(true, 0, None));
+        for status in [Status::Loading, Status::Video, Status::Text] {
+            ts_preview::set_status(&ctx, &ts, status);
+            assert_eq!(active(true, 1, Some(&ts)), status != Status::Text);
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use eframe::egui;
 use lru::LruCache;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
@@ -265,7 +265,10 @@ pub struct GlobalSearchState {
     pub tooltip_sender: Sender<TooltipRequest>,
     pub tooltip_receiver: Receiver<TooltipResponse>,
     pub tooltip_metadata_inflight: HashSet<String>,
-    pub tooltip_thumbnail_inflight: HashSet<String>,
+    /// A false value retires the pixels but reserves the path until the
+    /// worker replies. A second read can then start without racing the first.
+    tooltip_thumbnail_inflight: HashMap<String, bool>,
+    last_tooltip_thumbnail_miss: Option<(String, Instant)>,
 
     /// Saved layout choices; changing them never runs a search.
     pub(crate) view: view_preferences::ViewPreferences,
@@ -438,7 +441,8 @@ impl GlobalSearchState {
             tooltip_sender,
             tooltip_receiver,
             tooltip_metadata_inflight: HashSet::new(),
-            tooltip_thumbnail_inflight: HashSet::new(),
+            tooltip_thumbnail_inflight: HashMap::new(),
+            last_tooltip_thumbnail_miss: None,
             view: Default::default(),
             highlighter: Default::default(),
             everything_view: Default::default(),
@@ -748,6 +752,7 @@ impl GlobalSearchState {
     pub fn clear_transient_caches(&mut self) {
         self.size_cache.clear();
         self.tooltip_texture_cache.clear();
+        self.last_tooltip_thumbnail_miss = None;
         self.metadata_cache.clear();
         self.sort_modified_cache.clear();
         self.sort_metadata_inflight.clear();

@@ -138,6 +138,14 @@ fn classify_source(file: &str) -> &'static str {
         .unwrap_or(normalized.as_str());
     match source {
         "ui/app_impl.rs" => "ui_app",
+        "ui/app_impl/thumbnail_wakeup.rs" => "thumbnail_wakeup",
+        "app/operations/thumbnails.rs" | "app/operations/selection/detail_thumbnail.rs" => {
+            "thumbnail_cooldown"
+        }
+        "ui/views/grid_view/scroll.rs" | "ui/views/list_view/scroll.rs" => "scroll_animation",
+        "ui/views/column_list_view/scroll.rs"
+        | "ui/views/list_view/horizontal.rs"
+        | "ui/floating_scrollbar.rs" => "scrollbar",
         "ui/clipboard_feedback.rs" | "ui/clipboard_feedback/listener.rs" => "clipboard_feedback",
         "app/state/helpers.rs" => "app_state",
         "app/operations/drive_refresh.rs" => "drive_refresh",
@@ -146,9 +154,14 @@ fn classify_source(file: &str) -> &'static str {
         "app/operations/external_open.rs" => "external_open",
         "ui/icon_loader/async_ops.rs" => "icon_loader",
         "app/operations/selection.rs" => "selection",
+        "ui/preview_panel/ts_preview.rs"
+        | "ui/preview_panel/ts_preview/signatures.rs"
+        | "ui/global_search_overlay/actions/ts.rs" => "ts_signature",
+        "app/init_workers/metadata_worker.rs" | "app/operations/metadata.rs" => "metadata_worker",
         "ui/app/input.rs" => "ui_input",
         "ui/video_overlay.rs" => "video_overlay",
-        "app/operations/message_handler/thumbnail_uploads.rs" => "thumbnail_uploads",
+        "app/operations/message_handler/thumbnail_uploads.rs"
+        | "app/operations/thumbnails/cached_upload.rs" => "thumbnail_uploads",
         "infrastructure/onedrive/google_drive_status.rs"
         | "infrastructure/onedrive/status_cache.rs" => "cloud_status",
         "infrastructure/organizer/watcher/supervisor.rs" => "organizer_watcher",
@@ -213,6 +226,16 @@ mod tests {
         );
         assert_eq!(classify_source("src/ui/video_overlay.rs"), "video_overlay");
         for (file, expected) in [
+            ("src/ui/app_impl.rs", "ui_app"),
+            ("src/ui/app_impl/thumbnail_wakeup.rs", "thumbnail_wakeup"),
+            ("src/app/operations/thumbnails.rs", "thumbnail_cooldown"),
+            ("src/ui/views/grid_view/scroll.rs", "scroll_animation"),
+            (r"src\ui\views\list_view\scroll.rs", "scroll_animation"),
+            ("src/ui/views/column_list_view/scroll.rs", "scrollbar"),
+            (
+                "src/app/operations/thumbnails/cached_upload.rs",
+                "thumbnail_uploads",
+            ),
             ("src/app/operations/view_setup.rs", "drive_list_scan"),
             ("src/app/operations/external_open.rs", "external_open"),
             ("src/ui/icon_loader/async_ops.rs", "icon_loader"),

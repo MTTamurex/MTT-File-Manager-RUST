@@ -14,6 +14,8 @@ use std::{
 
 #[cfg(feature = "notify-watcher")]
 mod deferred;
+#[cfg(feature = "notify-watcher")]
+mod ts;
 
 #[cfg(feature = "notify-watcher")]
 fn may_change_folder_totals(kind: notify::EventKind) -> bool {
@@ -207,15 +209,17 @@ impl ImageViewerApp {
                             .paths
                             .iter()
                             .filter(|path| {
-                                !self.should_ignore_watcher_path(
-                                    path,
-                                    internal_cache_root_norm,
-                                    internal_cache_root_prefix,
-                                )
+                                !ts::read_only_event(evt.kind, path)
+                                    && !self.should_ignore_watcher_path(
+                                        path,
+                                        internal_cache_root_norm,
+                                        internal_cache_root_prefix,
+                                    )
                             })
                             .cloned()
                             .collect();
                         if !paths.is_empty() {
+                            ts::invalidate_signatures(self, &paths);
                             let targets = timestamp_targets
                                 .get_or_insert_with(|| self.folder_timestamp_targets());
                             self.queue_folder_timestamp_changes(&paths, targets);
@@ -341,10 +345,7 @@ impl ImageViewerApp {
 
                             meaningful_change = true;
                             let cleaned = Self::clean_path(path);
-                            crate::infrastructure::windows::file_flags::mark_recent_write_activity_at(
-                                &cleaned,
-                                received_at,
-                            );
+                            self.record_watched_write(&cleaned, received_at);
                             self.register_changed_folder_for_path(
                                 &cleaned,
                                 &mut folders_with_changed_contents,
@@ -394,10 +395,7 @@ impl ImageViewerApp {
 
                             let cleaned_old = Self::clean_path(old_path);
                             let cleaned_new = Self::clean_path(new_path);
-                            crate::infrastructure::windows::file_flags::mark_recent_write_activity_at(
-                                &cleaned_new,
-                                received_at,
-                            );
+                            self.record_watched_write(&cleaned_new, received_at);
                             for path in [&cleaned_old, &cleaned_new] {
                                 self.register_changed_folder_for_path(
                                     path,
@@ -467,6 +465,15 @@ impl ImageViewerApp {
                             }
                             meaningful_change = true;
                             let cleaned = Self::clean_path(path);
+                            if !matches!(
+                                evt.kind,
+                                notify::EventKind::Modify(ModifyKind::Name(RenameMode::From))
+                            ) && crate::infrastructure::windows::mpeg_ts::has_ts_extension(
+                                &cleaned,
+                            ) {
+                                self.record_watched_write(&cleaned, received_at);
+                                pending_disk_cache_invalidations.push(cleaned.clone());
+                            }
                             if let Some(parent) =
                                 renames.record_parent(&cleaned, &mut folders_with_changed_contents)
                             {
@@ -492,6 +499,9 @@ impl ImageViewerApp {
                     }
 
                     for path in &evt.paths {
+                        if ts::read_only_event(evt.kind, path) {
+                            continue;
+                        }
                         if self.should_ignore_watcher_path(
                             path,
                             internal_cache_root_norm,
@@ -580,10 +590,13 @@ impl ImageViewerApp {
                         }
 
                         self.refresh_cached_sync_status_for_path(&cleaned);
-                        crate::infrastructure::windows::file_flags::mark_recent_write_activity_at(
-                            &cleaned,
-                            received_at,
-                        );
+                        if matches!(evt.kind, notify::EventKind::Access(_))
+                            && crate::infrastructure::windows::mpeg_ts::has_ts_extension(&cleaned)
+                        {
+                            // Close-after-write bypassed the non-access batch above.
+                            self.invalidate_metadata_for_path(&cleaned);
+                        }
+                        self.record_watched_write(&cleaned, received_at);
                         self.register_changed_folder_for_path(
                             &cleaned,
                             if may_change_folder_totals(evt.kind) {
@@ -592,6 +605,20 @@ impl ImageViewerApp {
                                 &mut metadata_only
                             },
                         );
+                        if crate::infrastructure::windows::mpeg_ts::has_ts_extension(&cleaned)
+                            && !self.is_known_directory_path(&cleaned)
+                        {
+                            // The TS handler retired both panels' old pixels. The
+                            // cache worker checks the same invalidation before
+                            // touching a row, preserving completed copy echoes.
+                            crate::app::live_file_size::invalidate_live_file_size(
+                                &cleaned,
+                                &mut self.live_file_size_cache,
+                                &mut self.live_file_size_loading,
+                            );
+                            pending_disk_cache_invalidations.push(cleaned);
+                            continue;
+                        }
                         let preserve_media_thumb =
                             should_preserve_onedrive_media_thumbnail(&cleaned);
                         // FIX: Don't pop texture cache for files still being written

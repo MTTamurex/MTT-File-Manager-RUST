@@ -144,10 +144,9 @@ pub(crate) fn record_frame(
         return;
     }
     let now = Instant::now();
-    let scrolling = app.thumbnail_scroll_is_settling();
-    // Count only intervals the app asked to be back-to-back; an idle wait for
-    // input is not a slow frame.
-    let busy = scrolling || ctx.requested_repaint_last_pass();
+    // One panel can still be settling when the other panel's timer wakes us.
+    // Only sample intervals following an immediate repaint request.
+    let busy = ctx.requested_repaint_last_pass();
     TRACKER.with(|tracker| {
         let mut tracker = tracker.borrow_mut();
         let previous = tracker.last_logic.replace(now);
@@ -168,7 +167,7 @@ pub(crate) fn record_frame(
             || {
                 format!(
                     "scrolling={} pending_uploads={} textures={} backend={} gpu={:?} cross_adapter={}",
-                    scrolling,
+                    app.thumbnail_scroll_is_settling(),
                     app.cache_manager.pending_upload_set.len(),
                     app.cache_manager.texture_cache.len(),
                     app.active_gpu_backend,

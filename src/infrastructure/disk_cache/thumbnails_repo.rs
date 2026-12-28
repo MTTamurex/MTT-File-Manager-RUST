@@ -20,7 +20,7 @@ impl ThumbnailDiskCache {
     /// Tries to retrieve a thumbnail from SQLite with dimensions and request metadata.
     /// [READER] concurrency friendly
     pub fn get(&self, path: &Path, modified: SystemTime) -> Option<ThumbnailCacheEntry> {
-        if self.thumbnail_removal_pending(path) {
+        if self.thumbnail_invalidated(path) {
             return None;
         }
         let id = Self::hash_path(path);
@@ -54,7 +54,7 @@ impl ThumbnailDiskCache {
     /// Useful for virtual filesystems where reported mtime can be unstable.
     /// [READER] concurrency friendly
     pub fn get_latest(&self, path: &Path) -> Option<ThumbnailCacheEntry> {
-        if self.thumbnail_removal_pending(path) {
+        if self.thumbnail_invalidated(path) {
             return None;
         }
         let id = Self::hash_path(path);
@@ -138,7 +138,7 @@ impl ThumbnailDiskCache {
             .map(|(id, path)| {
                 entries_by_id
                     .get(id)
-                    .filter(|_| !self.thumbnail_removal_pending(path))
+                    .filter(|_| !self.thumbnail_invalidated(path))
                     .cloned()
             })
             .collect()

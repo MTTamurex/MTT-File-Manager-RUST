@@ -30,6 +30,10 @@ pub(crate) fn poll_cached_thumbnail(
     generation: usize,
     epoch: u64,
 ) -> Poll<Option<ThumbnailData>> {
+    if cache.ts_thumbnail_is_stale(&file.path) {
+        // A watched replacement needs a new extraction after classification.
+        return Poll::Ready(None);
+    }
     ctx.data_mut(|data| {
         let Some(mut state) = data
             .get_temp::<State>(state_id())

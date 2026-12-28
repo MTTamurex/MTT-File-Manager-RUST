@@ -87,7 +87,15 @@ pub(super) fn render(
                         None
                     }
                 },
-                |ui| preview_frame::status(ui, &text, loading),
+                |ui| {
+                    // Waiting for a writer has its own deadline. An animated
+                    // spinner would repaint throughout the entire guard.
+                    if loading && super::ts_preview::waiting_for_write(ui.ctx(), &file.path) {
+                        ui.weak(text.as_ref());
+                    } else {
+                        preview_frame::status(ui, &text, loading);
+                    }
+                },
             );
             return action;
         }

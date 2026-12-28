@@ -17,9 +17,14 @@ pub(super) fn render_file_slot<O: ItemSlotOperations>(
         crate::ui::clipboard_feedback::icon_opacity(ui.ctx(), &item.path),
     );
 
-    // PERFORMANCE: Use is_media() method to avoid registry lookups per frame.
-    // With thumbnails switched off, media files draw their type icon.
-    let is_media_file = item.is_media() && crate::ui::media_previews::thumbnails_enabled(ui.ctx());
+    // A visible TS row needs its signature for the icon even with thumbnails off.
+    let media =
+        if !ctx.is_recycle_bin_view && !ctx.skip_folder_media_reads && ui.is_rect_visible(rect) {
+            crate::ui::preview_panel::ts_preview::row_is_media(ui.ctx(), item)
+        } else {
+            crate::ui::preview_panel::ts_preview::known_media(ui.ctx(), item)
+        };
+    let is_media_file = media && crate::ui::media_previews::thumbnails_enabled(ui.ctx());
     let thumbnail = if !is_media_file {
         None
     } else if ctx.allow_thumbnail_requests {

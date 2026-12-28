@@ -7,6 +7,10 @@ fn folder_preview_failed_upgrade_does_not_retry_on_every_frame() {
     cache.note_folder_preview_request_sent(&path, 256);
     assert!(!cache.should_throttle_folder_preview_request(&path, 512));
     cache.note_folder_preview_request_sent(&path, 512);
+    assert!(matches!(
+        cache.folder_preview_wait(&path, 512),
+        Some(FolderPreviewWait::Cooldown(_))
+    ));
     assert!(cache.should_throttle_folder_preview_request(&path, 512));
     assert!(cache.should_throttle_folder_preview_request(&path, 256));
     cache.invalidate_folder_preview(&path);
@@ -25,6 +29,10 @@ fn folder_preview_unavailable_cover_waits_for_retry_or_change_after_scrolling() 
     );
     cache.put_folder_preview(path.clone(), texture);
     cache.mark_folder_preview_unavailable(&path);
+    assert_eq!(
+        cache.folder_preview_wait(&path, 512),
+        Some(FolderPreviewWait::Source)
+    );
     cache.forget_folder_preview_request_cooldown(&path);
     assert!(cache.should_throttle_folder_preview_request(&path, 512));
     cache.invalidate_folder_preview_preserving_texture(&path);

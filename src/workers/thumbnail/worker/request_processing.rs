@@ -590,15 +590,12 @@ fn throttle_repaint_with_priority(
         _ => BACKGROUND_INTERVAL_MS,
     };
 
-    let elapsed = last_repaint.elapsed().as_millis() as u64;
-
-    if elapsed >= interval_ms {
+    let remaining = Duration::from_millis(interval_ms).saturating_sub(last_repaint.elapsed());
+    if remaining.is_zero() {
         ctx.request_repaint();
         *last_repaint = Instant::now();
     } else {
-        // Schedule repaint for when throttle expires.
-        let remaining = interval_ms.saturating_sub(elapsed);
-        ctx.request_repaint_after(std::time::Duration::from_millis(remaining));
+        crate::ui::app_impl::request_after_delay(ctx, remaining);
     }
 }
 

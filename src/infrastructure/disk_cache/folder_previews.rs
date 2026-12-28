@@ -170,6 +170,12 @@ impl ThumbnailDiskCache {
         // A changed thumbnail or cover path returns NULL before copying the
         // blob. Legacy artwork without cover identity can only serve unhinted reads.
         let webp_data = webp_data?;
+        if expected_cover
+            .or(stored_cover.as_deref())
+            .is_some_and(|cover| self.ts_thumbnail_is_stale(cover))
+        {
+            return None;
+        }
         if source.is_some_and(|source| {
             fingerprint.as_deref() != Some(source.fingerprint())
                 || (source.cover_hash.is_some() && source.cover_hash != cover_hash)

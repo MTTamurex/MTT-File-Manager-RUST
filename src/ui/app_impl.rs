@@ -1,4 +1,6 @@
 mod system_appearance;
+mod thumbnail_wakeup;
+pub(crate) use thumbnail_wakeup::request_after_delay;
 
 use crate::app::operations::preferences::PREFERENCES_FLUSH_INTERVAL;
 use crate::app::ImageViewerApp;
@@ -209,10 +211,9 @@ impl ImageViewerApp {
         let t5 = std::time::Instant::now();
         diagnostic_stage.lap("background_repaint");
 
-        // Keep logic polling alive while idle or while eframe suppresses UI for
-        // an occluded viewport, without forcing a fixed repaint cadence.
-        // Keep an immediate repaint alive while visual scroll interpolation settles.
-        if self.is_in_restore_burst() || self.thumbnail_scroll_is_settling() {
+        // The views request frames while animating. Only restore needs a burst
+        // independent of visible motion and the work left in the upload queue.
+        if self.is_in_restore_burst() {
             if self.uses_opengl_specific_performance_policy() {
                 ctx.request_repaint_after(Duration::from_millis(16));
             } else {
@@ -721,6 +722,7 @@ impl eframe::App for ImageViewerApp {
         // Keep full rendering even during move/resize so content/video stays visible and synchronized.
         let t_panels = std::time::Instant::now();
         app::panels::render_panels(self, ui, frame);
+        thumbnail_wakeup::after_panels(self, ctx, t_frame_start);
         diagnostic_frame.checkpoint("frame_panels");
         let panels_ms = t_panels.elapsed().as_secs_f32() * 1000.0;
         if panels_ms > 50.0 {

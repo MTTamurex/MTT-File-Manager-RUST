@@ -149,6 +149,12 @@ pub(in crate::app) fn spawn_disk_cache_invalidation_worker(
                 let mut skipped_existing_files = 0usize;
 
                 for entry in entries {
+                    // Run before a rename can migrate obsolete pixels.
+                    match disk_cache_for_invalidation.retire_stale_ts_thumbnail(&entry.path) {
+                        Ok(true) => ctx.request_repaint(),
+                        Ok(false) => {}
+                        Err(error) => log::debug!("[Cache] TS thumbnail invalidation failed: {error}"),
+                    }
                     if let Some(new_path) = entry.rename_to {
                         // Rename: migrate the disk-cache row to the new path
                         // so thumbnails survive rename without re-extraction.

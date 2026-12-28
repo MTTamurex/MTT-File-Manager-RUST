@@ -253,7 +253,7 @@ impl ImageViewerApp {
         let had_focus = self.selected_file.is_some();
         if reconcile_panel!(self, &nav.current_path) && !self.in_inactive_panel_context {
             self.scroll_request = crate::app::state::ScrollRequest::None;
-            self.last_metadata_path = None;
+            self.last_metadata_request = None;
             self.defer_preview_work_after_selection = false;
             if had_focus {
                 // The GIF cache is shared with the other pane.

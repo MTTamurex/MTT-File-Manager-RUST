@@ -84,7 +84,7 @@ mod generation_gate_tests {
 use lru::LruCache;
 use parking_lot::Mutex;
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::infrastructure::io_priority::IOPriority;
@@ -144,6 +144,25 @@ pub fn is_known_failure(path: &PathBuf) -> bool {
     let map = get_failure_backoff().lock();
     map.peek(path)
         .is_some_and(|state| Instant::now() < state.retry_after)
+}
+
+/// Zero means ready to dispatch. `None` leaves active writes to the retry
+/// worker, which will notify the UI when the file becomes safe.
+pub(crate) fn retry_wakeup(path: &Path, cooldown: Duration) -> Option<Duration> {
+    let failure = get_failure_backoff().lock().peek(path).copied();
+    let Some(failure) = failure else {
+        return Some(cooldown);
+    };
+    if failure.attempts == 0 && get_unsafe_registry().lock().contains(path) {
+        return None;
+    }
+    Some(
+        cooldown.max(
+            failure
+                .retry_after
+                .saturating_duration_since(Instant::now()),
+        ),
+    )
 }
 
 /// Check if a path is permanently failed.
@@ -312,6 +331,37 @@ pub fn unsafe_registry_len() -> usize {
 /// Expiry helper: is this entry older than `UNSAFE_REGISTRY_MAX_AGE`?
 pub fn deferred_entry_expired(entry: &DeferredThumbnailEntry) -> bool {
     entry.inserted_at.elapsed() >= UNSAFE_REGISTRY_MAX_AGE
+}
+
+#[test]
+fn thumbnail_wakeup_observes_worker_backoff_and_leaves_active_writes_to_the_retry_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("image.png");
+    let delay = Duration::from_millis(5);
+    assert_eq!(retry_wakeup(&path, Duration::ZERO), Some(Duration::ZERO));
+    assert_eq!(retry_wakeup(&path, delay), Some(delay));
+    mark_as_transient_failure(path.clone());
+    assert!(retry_wakeup(&path, Duration::ZERO).unwrap() > delay);
+    assert!(retry_wakeup(&path, delay).unwrap() > delay);
+    let longer = Duration::from_secs(5);
+    assert_eq!(retry_wakeup(&path, longer), Some(longer));
+    mark_as_temporarily_blocked(path.clone());
+    defer_unsafe_thumbnail(
+        path.clone(),
+        DeferredThumbnailEntry {
+            req_size: 128,
+            req_priority: IOPriority::Interactive,
+            req_modified: 42,
+            req_generation: 1,
+            req_epoch: 1,
+            inserted_at: Instant::now(),
+        },
+    );
+    assert_eq!(retry_wakeup(&path, delay), None);
+    assert_eq!(retry_wakeup(&path, Duration::ZERO), None);
+    remove_from_unsafe_registry(&path);
+    clear_failure_cache(&path);
+    assert_eq!(retry_wakeup(&path, delay), Some(delay));
 }
 
 #[test]

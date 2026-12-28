@@ -8,6 +8,7 @@ pub(crate) fn prepare_list_item_resources(
     ui: &Ui,
     index: usize,
     item: &FileEntry,
+    visible: bool,
     ctx: &mut ListViewContext,
     ops: &mut dyn ListViewOperations,
 ) {
@@ -24,11 +25,15 @@ pub(crate) fn prepare_list_item_resources(
         ctx.scanned_folders.put(item.path.clone(), ());
         ops.request_folder_scan(item.path.clone());
     }
-    if item.is_dir
-        || ctx.is_recycle_bin_view
-        || !item.is_media()
-        || !crate::ui::media_previews::thumbnails_enabled(ui.ctx())
-    {
+    if item.is_dir || ctx.is_recycle_bin_view {
+        return;
+    }
+    let media = if visible {
+        crate::ui::preview_panel::ts_preview::row_is_media(ui.ctx(), item)
+    } else {
+        crate::ui::preview_panel::ts_preview::known_media(ui.ctx(), item)
+    };
+    if !media || !crate::ui::media_previews::thumbnails_enabled(ui.ctx()) {
         return;
     }
     let selected = ctx
@@ -91,7 +96,7 @@ pub(super) fn render_list_item(
     // upload slots during motion, then warm the surrounding rows at rest.
     let prepare = visible || ctx.last_scroll_time.elapsed() >= THUMBNAIL_SCROLL_SETTLING_DURATION;
     if prepare {
-        prepare_list_item_resources(ui, i, item, ctx, ops);
+        prepare_list_item_resources(ui, i, item, visible, ctx, ops);
     }
     ui.push_id(i, |ui| {
         let opacity = if item.is_hidden { 0.5 } else { 1.0 };

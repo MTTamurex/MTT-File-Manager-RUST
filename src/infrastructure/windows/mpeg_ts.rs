@@ -28,6 +28,18 @@ pub fn is_mpeg_ts_file(path: &Path) -> bool {
 }
 
 fn has_transport_packets(prefix: &[u8]) -> bool {
+    // Repeated lines of source can put 'G' (0x47) and plausible header
+    // bits at exactly the packet stride. A text-only prefix is not a stream.
+    // The last UTF-8 character may straddle the probe boundary.
+    if !prefix
+        .iter()
+        .any(|&b| b.is_ascii_control() && !b.is_ascii_whitespace())
+        && std::str::from_utf8(prefix)
+            .err()
+            .is_none_or(|error| error.error_len().is_none())
+    {
+        return false;
+    }
     // Standard, timestamp-prefixed (M2TS), and error-corrected TS packets.
     for (offset, &byte) in prefix.iter().enumerate() {
         if byte != SYNC_BYTE {
@@ -72,5 +84,16 @@ mod tests {
             packet[0] = SYNC_BYTE;
         }
         assert!(!has_transport_packets(&bytes));
+    }
+
+    #[test]
+    fn repeated_typescript_lines_can_match_all_three_sync_headers() {
+        for stride in [188, 192, 204] {
+            let line = format!("{:width$}\n", "Graph.draw(); // café", width = stride - 2);
+            assert_eq!(line.len(), stride);
+            let mut source = line.repeat(4).into_bytes();
+            source.push(0xc3);
+            assert!(!has_transport_packets(&source));
+        }
     }
 }

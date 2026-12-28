@@ -11,7 +11,7 @@ use std::fs::File;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::Path;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
 use windows::Win32::Storage::FileSystem::{
@@ -221,9 +221,19 @@ pub fn is_file_locked_for_write(path: &Path) -> bool {
     }
 }
 
-fn has_recent_write_activity(path: &Path, max_age: Duration) -> bool {
-    recent_write_activity_baseline(path)
-        .is_some_and(|baseline| Instant::now().duration_since(baseline) < max_age)
+/// Remaining watcher guard, without opening the file on the UI thread.
+pub(crate) fn recent_write_delay(path: &Path) -> Option<Duration> {
+    let baseline = recent_write_activity_baseline(path)?;
+    Duration::from_secs(FAST_RECENT_GUARD_SECS)
+        .checked_sub(baseline.elapsed())
+        .filter(|delay| !delay.is_zero())
+}
+
+/// Delayed watcher events can outlive the short read guard. A completed
+/// copy, on the other hand, has already retired its write activity.
+#[cfg(feature = "notify-watcher")]
+pub(crate) fn has_watched_ts_write(path: &Path) -> bool {
+    super::mpeg_ts::has_ts_extension(path) && recent_write_activity_baseline(path).is_some()
 }
 
 fn read_stability_snapshot(path: &Path) -> Option<FileStabilitySnapshot> {
@@ -361,11 +371,7 @@ pub fn is_file_unsafe_to_read_fast(path: &Path) -> bool {
         return true;
     }
 
-    if has_recent_write_activity(path, Duration::from_secs(FAST_RECENT_GUARD_SECS)) {
-        return true;
-    }
-
-    false
+    recent_write_delay(path).is_some()
 }
 
 #[cfg(test)]

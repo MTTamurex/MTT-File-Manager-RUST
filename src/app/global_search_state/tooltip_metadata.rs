@@ -1,4 +1,5 @@
 use super::{CreatedMetadataState, GlobalSearchState, TooltipRequest};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy)]
 pub(crate) struct TooltipTimestamps {
@@ -7,6 +8,46 @@ pub(crate) struct TooltipTimestamps {
 }
 
 impl GlobalSearchState {
+    pub(crate) fn request_tooltip_thumbnail(&mut self, path: &str) {
+        // A cache miss also wakes the UI. A stationary pointer must not
+        // turn that repaint into another disk read and another repaint.
+        if self
+            .last_tooltip_thumbnail_miss
+            .as_ref()
+            .is_some_and(|(last, at)| last == path && at.elapsed() < Duration::from_secs(1))
+        {
+            return;
+        }
+        if !self.tooltip_thumbnail_inflight.contains_key(path)
+            && self
+                .tooltip_sender
+                .send(TooltipRequest::Thumbnail(path.to_owned()))
+                .is_ok()
+        {
+            self.tooltip_thumbnail_inflight
+                .insert(path.to_owned(), true);
+        }
+    }
+
+    pub(crate) fn invalidate_tooltip_thumbnail(&mut self, path: &str) {
+        self.tooltip_texture_cache.pop(path);
+        self.last_tooltip_thumbnail_miss
+            .take_if(|(last, _)| last == path);
+        if let Some(current) = self.tooltip_thumbnail_inflight.get_mut(path) {
+            *current = false;
+        }
+    }
+
+    pub(crate) fn finish_tooltip_thumbnail(&mut self, path: &str) -> bool {
+        self.tooltip_thumbnail_inflight.remove(path) == Some(true)
+    }
+
+    pub(crate) fn fail_tooltip_thumbnail(&mut self, path: String) {
+        if self.finish_tooltip_thumbnail(&path) {
+            self.last_tooltip_thumbnail_miss = Some((path, Instant::now()));
+        }
+    }
+
     pub(crate) fn tooltip_timestamps(&mut self, index: usize, path: &str) -> TooltipTimestamps {
         let cached = self.metadata_cache.get(path).copied();
         let (modified, created, creation_missing) = if self.everything_view.is_active() {
@@ -71,6 +112,29 @@ impl GlobalSearchState {
 mod tests {
     use super::*;
     use crate::app::global_search_state::everything_view::test_view;
+
+    #[test]
+    fn a_late_ts_thumbnail_cannot_replace_pixels_after_a_rewrite() {
+        let (sender, _) = std::sync::mpsc::channel();
+        let (_, receiver) = std::sync::mpsc::channel();
+        let (tooltip_sender, requests) = std::sync::mpsc::channel();
+        let mut search = GlobalSearchState::new(sender, receiver);
+        search.tooltip_sender = tooltip_sender;
+        let path = "clip.TS";
+        search.request_tooltip_thumbnail(path);
+        search.invalidate_tooltip_thumbnail(path);
+        search.request_tooltip_thumbnail(path);
+        assert_eq!(requests.try_iter().count(), 1);
+        assert!(!search.finish_tooltip_thumbnail(path));
+        search.request_tooltip_thumbnail(path);
+        search.fail_tooltip_thumbnail(path.to_owned());
+        search.request_tooltip_thumbnail(path);
+        assert_eq!(requests.try_iter().count(), 1);
+        search.invalidate_tooltip_thumbnail(path);
+        search.request_tooltip_thumbnail(path);
+        assert!(search.finish_tooltip_thumbnail(path));
+        assert!(!search.finish_tooltip_thumbnail(path));
+    }
 
     #[test]
     fn a_virtual_tooltip_loads_the_missing_creation_date_once() {

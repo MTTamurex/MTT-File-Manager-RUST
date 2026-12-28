@@ -1,5 +1,6 @@
+use crate::domain::file_entry::FileVersion;
 use crate::infrastructure::{
-    io_priority::{set_thread_priority, IOPriority},
+    io_priority::{IOPriority, ThreadPriorityGuard},
     windows::{extract_media_metadata_cancellable, MediaMetadata},
 };
 use eframe::egui;
@@ -13,7 +14,7 @@ use std::{
 pub struct MetadataRead {
     pub id: u64,
     pub path: PathBuf,
-    pub modified: u64,
+    pub version: FileVersion,
     pub classify_only: bool,
 }
 
@@ -40,7 +41,7 @@ impl MetadataLoading {
         self.current().is_some_and(|read| read.path == path)
     }
 
-    pub fn start(&mut self, path: PathBuf, modified: u64, classify_only: bool) -> bool {
+    pub fn start(&mut self, path: PathBuf, version: FileVersion, classify_only: bool) -> bool {
         let Some(wake) = &self.wake else {
             return false;
         };
@@ -48,7 +49,7 @@ impl MetadataLoading {
         let read = MetadataRead {
             id: self.next_id,
             path,
-            modified,
+            version,
             classify_only,
         };
         // One replaceable slot and at most one wake-up, even if a native read
@@ -93,10 +94,8 @@ pub(in crate::app) fn spawn_metadata_worker(ctx: &egui::Context) -> MetadataChan
     )
 }
 
-/// `priority` is the worker thread's scheduling class. The app runs it in
-/// background mode so metadata reads never compete with the UI; tests pass a
-/// normal class, because a background-mode thread on a machine saturated by
-/// normal-priority work can wait seconds for its first time slice.
+/// `priority` controls ordinary metadata reads. A TS request also determines
+/// whether Space opens the text viewer or the player.
 fn spawn_worker(
     ctx: &egui::Context,
     priority: IOPriority,
@@ -116,11 +115,15 @@ fn spawn_worker(
     let _ = std::thread::Builder::new()
         .name("metadata-worker".to_owned())
         .spawn(move || {
-            set_thread_priority(priority);
             while ready.recv().is_ok() {
                 let Some(read) = pending.lock().clone() else {
                     continue;
                 };
+                // Keep the supervisor responsive while it starts the helper,
+                // observes cancellation and delivers the selected file's type.
+                let _priority =
+                    (!crate::infrastructure::windows::mpeg_ts::has_ts_extension(&read.path))
+                        .then(|| ThreadPriorityGuard::new(priority));
                 let cancelled = || pending.lock().as_ref().is_none_or(|r| r.id != read.id);
                 let classified = |video| {
                     if !cancelled() {
@@ -162,6 +165,13 @@ mod tests {
     /// full suite kept every core busy with normal-priority test threads.
     const TEST_PRIORITY: IOPriority = IOPriority::Prefetch;
 
+    fn version(modified: u64) -> FileVersion {
+        FileVersion {
+            modified,
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn next_selection_interrupts_ts_even_when_it_needs_no_read() {
         let wait = Duration::from_secs(3);
@@ -184,12 +194,12 @@ mod tests {
             },
         );
         for classify_only in [true, false] {
-            assert!(active.start("clip.ts".into(), 1, classify_only));
+            assert!(active.start("clip.ts".into(), version(1), classify_only));
             assert_eq!(observed.recv_timeout(wait).unwrap(), "started");
             if classify_only {
                 active.cancel();
             } else {
-                assert!(active.start("next.mp4".into(), 2, false));
+                assert!(active.start("next.mp4".into(), version(2), false));
             }
             assert_eq!(observed.recv_timeout(wait).unwrap(), "cancelled");
         }
@@ -198,7 +208,7 @@ mod tests {
         };
         let read = active.finish(id).unwrap();
         assert_eq!(read.path, Path::new("next.mp4"));
-        assert_eq!(read.modified, 2);
+        assert_eq!(read.version, version(2));
     }
 
     #[test]
@@ -207,11 +217,11 @@ mod tests {
             spawn_worker(&egui::Context::default(), TEST_PRIORITY, |_, _, _, _| {
                 MediaMetadata::default()
             });
-        assert!(active.start("clip.ts".into(), 1, false));
+        assert!(active.start("clip.ts".into(), version(1), false));
         let first = active.current().unwrap().id;
         let old = replies.recv_timeout(Duration::from_secs(3)).unwrap();
         active.cancel();
-        assert!(active.start("clip.ts".into(), 1, false));
+        assert!(active.start("clip.ts".into(), version(1), false));
         let second = active.current().unwrap().id;
         assert!(matches!(old, MetadataResponse::Finished(id, _) if id == first));
         assert!(active.finish(first).is_none());
@@ -236,7 +246,7 @@ mod tests {
                 }
             },
         );
-        assert!(active.start("clip.ts".into(), 1, false));
+        assert!(active.start("clip.ts".into(), version(1), false));
         ready.recv_timeout(wait).unwrap();
         active.cancel_path(Path::new("cloud.mp4"));
         let current = active.current().unwrap().id;

@@ -135,7 +135,6 @@ impl ImageViewerApp {
         self.process_changed_cover_thumbnails();
         let mut received_any = false;
         let mut incoming_count = 0usize;
-        let mut has_more_incoming = false;
         let is_burst = self.is_in_restore_burst();
         let is_opengl = self.is_opengl_backend();
         let use_opengl_performance_policy = self.uses_opengl_specific_performance_policy();
@@ -243,12 +242,8 @@ impl ImageViewerApp {
         while incoming_count < effective_incoming_cap {
             if self.pending_thumbnails.len() >= dynamic_pending_limit
                 || pending_thumbnail_bytes >= dynamic_pending_byte_limit
+                || incoming_start.elapsed() >= incoming_budget
             {
-                has_more_incoming = !self.image_receiver.is_empty();
-                break;
-            }
-            if incoming_start.elapsed() >= incoming_budget {
-                has_more_incoming = true;
                 break;
             }
             let result = match self.image_receiver.try_recv() {
@@ -359,8 +354,9 @@ impl ImageViewerApp {
             }
             pending_thumbnail_bytes =
                 pending_thumbnail_bytes.saturating_add(thumbnail_data.image_data.len());
+            // Queue admission alone must not trigger the caller's repaint for
+            // a visual change. Schedule the next drain after checking eligibility.
             self.pending_thumbnails.push_back(thumbnail_data);
-            received_any = true;
         }
 
         // With no offscreen uploads allowed, a full queue of deferred items
@@ -372,16 +368,12 @@ impl ImageViewerApp {
             dynamic_pending_byte_limit,
             visible_paths.filter(|_| is_performance_critical),
         );
-        self.trim_pending_thumbnail_uploads(
+        pending_thumbnail_bytes = self.trim_pending_thumbnail_uploads(
             pending_thumbnail_bytes,
             eviction_visible.as_ref(),
             max_items,
             max_bytes,
         );
-
-        if incoming_count >= effective_incoming_cap {
-            has_more_incoming = true;
-        }
 
         if self.handle_missing_cover_sources(not_found_failures) {
             received_any = true;
@@ -709,6 +701,7 @@ impl ImageViewerApp {
             (use_opengl_performance_policy || use_conservative_upload_policy) && is_scrolling;
         let max_offscreen_discards = max_uploads_per_frame.saturating_mul(8).max(8);
         let mut offscreen_discards = 0usize;
+        let mut waiting_for_scroll = false;
 
         // Cover changes between intake and upload can change the referenced paths.
         let mut inactive_panel_paths = InactivePaths::new(
@@ -741,6 +734,8 @@ impl ImageViewerApp {
                 let Some(thumbnail_data) = thumbnail_data else {
                     break;
                 };
+                pending_thumbnail_bytes =
+                    pending_thumbnail_bytes.saturating_sub(thumbnail_data.image_data.len());
 
                 if thumbnail_data.generation != self.generation
                     && !inactive_panel_paths.contains(&thumbnail_data.path)
@@ -948,11 +943,26 @@ impl ImageViewerApp {
                 uploads_this_frame += 1;
                 received_any = true;
             } else {
+                // A spent per-frame allowance renews next frame. Only a zero
+                // allowance keeps all remaining offscreen work blocked.
+                waiting_for_scroll =
+                    offscreen_upload_budget == 0 && !self.pending_thumbnails.is_empty();
                 break;
             }
         }
 
-        if !self.pending_thumbnails.is_empty() || has_more_incoming {
+        // A time or message limit can coincide with the last worker reply.
+        // Check the channel after the drain, using the space actually freed.
+        let has_more_incoming = !self.image_receiver.is_empty();
+        self.thumbnail_uploads_waiting_for_scroll = waiting_for_scroll;
+        if upload_order::needs_repaint(
+            waiting_for_scroll,
+            has_more_incoming,
+            self.pending_thumbnails.len(),
+            pending_thumbnail_bytes,
+            dynamic_pending_limit,
+            dynamic_pending_byte_limit,
+        ) {
             ctx.request_repaint();
         }
 

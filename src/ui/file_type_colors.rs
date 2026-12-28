@@ -223,7 +223,24 @@ pub(crate) fn name_color(ctx: &egui::Context, item: &FileEntry, default: Color32
     if !resolved.preferences.enabled {
         return default;
     }
-    resolved.category(item).map_or(default, |category| {
+    let mut category = resolved.category(item);
+    // Explicit extension overrides keep their configured precedence.
+    if category == Some(FileCategory::Video)
+        && crate::infrastructure::windows::mpeg_ts::has_ts_extension(&item.path)
+        && resolved
+            .preferences
+            .category(FileCategory::Video)
+            .extensions
+            .is_none()
+    {
+        use crate::ui::preview_panel::ts_preview::{self, Status};
+        category = match ts_preview::for_path(ctx, &item.path) {
+            Some(Status::Video) => Some(FileCategory::Video),
+            Some(Status::Text) => Some(FileCategory::Code),
+            _ => None,
+        };
+    }
+    category.map_or(default, |category| {
         resolved
             .preferences
             .color(category, ctx.global_style().visuals.dark_mode)
@@ -237,6 +254,26 @@ mod tests {
 
     fn entry(name: &str, is_dir: bool) -> FileEntry {
         FileEntry::from_path(PathBuf::from(format!("C:\\Folder\\{name}")), is_dir)
+    }
+
+    #[test]
+    fn ts_name_color_uses_content_and_preserves_extension_overrides() {
+        use crate::ui::preview_panel::ts_preview::{self, Status};
+        let ctx = egui::Context::default();
+        let file = entry("file.TS", false);
+        let mut prefs = FileTypeColors::load(Some("true"), None);
+        prefs.set_color(FileCategory::Code, [0, 255, 0]);
+        prefs.set_color(FileCategory::Video, [255, 0, 0]);
+        remember(&ctx, &prefs);
+        let color = || name_color(&ctx, &file, Color32::WHITE);
+        assert_eq!(color(), Color32::WHITE);
+        ts_preview::set_status(&ctx, &file, Status::Video);
+        assert_eq!(color(), Color32::RED);
+        ts_preview::set_status(&ctx, &file, Status::Text);
+        assert_eq!(color(), Color32::GREEN);
+        prefs.set_extensions(FileCategory::Video, vec!["ts".to_owned()]);
+        remember(&ctx, &prefs);
+        assert_eq!(color(), Color32::RED);
     }
 
     #[test]

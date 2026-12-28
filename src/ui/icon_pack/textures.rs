@@ -178,7 +178,7 @@ pub(crate) fn file_icon(
         let id = places::location_icon(&path.to_string_lossy());
         id_icon(ctx, IconArea::Folders, id, size)
     } else {
-        id_icon(ctx, IconArea::Files, file_kind::file_icon(path), size)
+        id_icon(ctx, IconArea::Files, file_kind::file_icon(ctx, path), size)
     }
 }
 

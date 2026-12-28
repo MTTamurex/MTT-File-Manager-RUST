@@ -2,6 +2,7 @@ use super::inspector::link::link;
 use super::inspector::preview_frame;
 use super::inspector::section::title_row_with;
 use super::text_syntax::{build_highlight_job, plain_text_job, preview_extension};
+use crate::domain::file_entry::{FileEntry, FileVersion};
 use crate::text_viewer::encoding::decode_text;
 use crate::ui::components::settings_ui::SettingsIcon;
 use crossbeam_channel::{bounded, Receiver, Sender};
@@ -50,8 +51,7 @@ enum LoadState {
 #[derive(Clone)]
 struct PanelState {
     path: PathBuf,
-    modified: u64,
-    size: u64,
+    version: FileVersion,
     dark_mode: bool,
     highlight: bool,
     load: LoadState,
@@ -100,33 +100,47 @@ fn request_text(
     Ok(result)
 }
 
-pub(super) fn load_preview(
+fn state_id() -> egui::Id {
+    egui::Id::new("detail_text_preview_state")
+}
+
+/// A watcher can observe a same-size rewrite within one listing timestamp.
+/// Detach the old receiver too, so its late result cannot restore stale text.
+pub(super) fn invalidate(ctx: &egui::Context, path: &Path) {
+    ctx.data_mut(|data| {
+        if data
+            .get_temp::<PanelState>(state_id())
+            .is_some_and(|state| state.path == path)
+        {
+            data.remove::<PanelState>(state_id());
+        }
+    });
+}
+
+fn load_preview(
     ctx: &egui::Context,
-    path: &Path,
-    modified: u64,
-    size: u64,
+    file: &FileEntry,
     dark_mode: bool,
     highlight: bool,
 ) -> PreviewContentStatus {
-    let id = egui::Id::new("detail_text_preview_state");
+    let id = state_id();
+    let version = FileVersion::from(file);
     let status = ctx.data_mut(|data| {
         let mut state = data
             .get_temp::<PanelState>(id)
             .filter(|state| {
-                state.path == path
-                    && state.modified == modified
-                    && state.size == size
+                state.path == file.path
+                    && state.version == version
                     && state.dark_mode == dark_mode
                     && state.highlight == highlight
             })
             .unwrap_or_else(|| {
-                let load = request_text(path, dark_mode, highlight)
+                let load = request_text(&file.path, dark_mode, highlight)
                     .map(LoadState::Loading)
                     .unwrap_or(LoadState::Failed);
                 PanelState {
-                    path: path.to_path_buf(),
-                    modified,
-                    size,
+                    path: file.path.clone(),
+                    version,
                     dark_mode,
                     highlight,
                     load,
@@ -267,7 +281,7 @@ pub(super) fn load_markdown(
     file: &crate::domain::file_entry::FileEntry,
     dark_mode: bool,
 ) -> PreviewContentStatus {
-    load_preview(ctx, &file.path, file.modified, file.size, dark_mode, false)
+    load_preview(ctx, file, dark_mode, false)
 }
 
 fn render(ui: &mut egui::Ui, file: &crate::domain::file_entry::FileEntry, highlight: bool) {
@@ -279,14 +293,7 @@ fn render(ui: &mut egui::Ui, file: &crate::domain::file_entry::FileEntry, highli
         &rust_i18n::t!("preview.text_content"),
     );
 
-    match load_preview(
-        ui.ctx(),
-        &file.path,
-        file.modified,
-        file.size,
-        dark_mode,
-        highlight,
-    ) {
+    match load_preview(ui.ctx(), file, dark_mode, highlight) {
         PreviewContentStatus::Loading => render_status(ui, true),
         PreviewContentStatus::Failed => render_status(ui, false),
         PreviewContentStatus::Ready(content) => {
@@ -363,14 +370,14 @@ mod tests {
     #[test]
     fn pending_text_load_does_not_reenter_the_context_lock() {
         let ctx = egui::Context::default();
+        let file = FileEntry::from_path("file.txt".into(), false);
         let (_reply, receiver) = bounded(1);
         ctx.data_mut(|data| {
             data.insert_temp(
-                egui::Id::new("detail_text_preview_state"),
+                state_id(),
                 PanelState {
-                    path: PathBuf::from("file.txt"),
-                    modified: 0,
-                    size: 0,
+                    path: file.path.clone(),
+                    version: (&file).into(),
                     dark_mode: false,
                     highlight: true,
                     load: LoadState::Loading(receiver),
@@ -378,8 +385,35 @@ mod tests {
             )
         });
         assert!(matches!(
-            load_preview(&ctx, Path::new("file.txt"), 0, 0, false, true),
+            load_preview(&ctx, &file, false, true),
             PreviewContentStatus::Loading
         ));
+    }
+
+    #[test]
+    fn ts_rewrite_discards_only_the_affected_text_preview() {
+        let ctx = egui::Context::default();
+        let file = FileEntry::from_path("source.ts".into(), false);
+        let (reply, receiver) = bounded(1);
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                state_id(),
+                PanelState {
+                    path: file.path.clone(),
+                    version: (&file).into(),
+                    dark_mode: false,
+                    highlight: true,
+                    load: LoadState::Loading(receiver),
+                },
+            )
+        });
+        super::super::ts_preview::invalidate(&ctx, Path::new("other.ts"));
+        assert!(matches!(
+            load_preview(&ctx, &file, false, true),
+            PreviewContentStatus::Loading
+        ));
+        super::super::ts_preview::invalidate(&ctx, &file.path);
+        assert!(reply.send(Err("late reply".into())).is_err());
+        assert!(ctx.data(|data| data.get_temp::<PanelState>(state_id()).is_none()));
     }
 }

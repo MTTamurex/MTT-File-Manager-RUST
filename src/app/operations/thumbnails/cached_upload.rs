@@ -43,7 +43,8 @@ impl ImageViewerApp {
                 self.current_pending_thumbnail_upload_byte_limit(),
             )
         });
-        let full = self.pending_thumbnails.len() >= max_items;
+        let queued = self.pending_thumbnails.len();
+        let full = queued >= max_items;
         if full && !self.cache_manager.is_pending_upload(&data.path) {
             self.ui_ctx.request_repaint();
             return;
@@ -67,6 +68,12 @@ impl ImageViewerApp {
         );
         self.cache_manager
             .commit_thumbnail_request(&data.path, data.requested_bucket);
+        // RAM hits have no worker notification. The first one after a paused
+        // drain may be visible, including when it upgrades an existing entry.
+        if queued == 0 || self.thumbnail_uploads_waiting_for_scroll {
+            self.thumbnail_uploads_waiting_for_scroll = false;
+            self.ui_ctx.request_repaint();
+        }
         if let Some(existing) = existing {
             pending::merge(
                 existing,
@@ -75,11 +82,6 @@ impl ImageViewerApp {
                 self.thumbnail_generation_gate.visible_generations(),
             );
             return;
-        }
-        // A cache hit can arrive after this frame's uploads. No worker will
-        // wake the UI, so request the next pass when starting a new batch.
-        if self.pending_thumbnails.is_empty() {
-            self.ui_ctx.request_repaint();
         }
         self.cache_manager.start_pending_upload(data.path.clone());
         self.pending_thumbnails.push_back(data);

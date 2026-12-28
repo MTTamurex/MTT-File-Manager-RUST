@@ -3,6 +3,7 @@ use crate::domain::thumbnail::ThumbnailData;
 use crate::workers::thumbnail::processing::get_bucket_size;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub(crate) fn thumbnail_needs_load(
     texture: Option<&eframe::egui::TextureHandle>,
@@ -33,11 +34,15 @@ impl CacheManager {
     /// Only a larger request may bypass the cooldown. A cancelled upgrade
     /// lowers the displayed quality history while its last dispatch stays put.
     pub(crate) fn thumbnail_bucket_throttled(&self, path: &Path, bucket: u32) -> bool {
+        self.thumbnail_retry_after(path, bucket).is_some()
+    }
+
+    pub(crate) fn thumbnail_retry_after(&self, path: &Path, bucket: u32) -> Option<Duration> {
         self.thumbnail_request_debounce
             .peek(path)
-            .is_some_and(|(sent, previous)| {
-                bucket <= *previous && sent.elapsed() < THUMBNAIL_REQUEST_COOLDOWN
-            })
+            .filter(|(_, previous)| bucket <= *previous)
+            .and_then(|(sent, _)| THUMBNAIL_REQUEST_COOLDOWN.checked_sub(sent.elapsed()))
+            .filter(|remaining| !remaining.is_zero())
     }
 
     pub(crate) fn commit_thumbnail_request(&mut self, path: &PathBuf, bucket: u32) {
@@ -216,6 +221,10 @@ fn dropped_upgrade_observes_its_own_cooldown_but_a_larger_request_can_run() {
     cache.start_loading(path.clone());
     cache.cancel_thumbnail_load(&path);
     assert!(cache.thumbnail_bucket_throttled(&path, 512));
+    cache.thumbnail_request_debounce.peek_mut(&path).unwrap().0 -= Duration::from_millis(100);
+    let remaining = cache.thumbnail_retry_after(&path, 512).unwrap();
+    assert!(remaining <= THUMBNAIL_REQUEST_COOLDOWN - Duration::from_millis(100));
+    assert_eq!(cache.thumbnail_retry_after(&path, 1024), None);
     cache.thumbnail_request_debounce.peek_mut(&path).unwrap().0 -= THUMBNAIL_REQUEST_COOLDOWN;
     assert!(!cache.thumbnail_bucket_throttled(&path, 512));
 }

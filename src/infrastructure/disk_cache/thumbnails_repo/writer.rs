@@ -141,10 +141,10 @@ impl ThumbnailDiskCache {
             )?;
             let changed = Self::update_cover_version(&tx, path, Some(&hash))?;
             tx.commit()?;
-            self.cover_changes
+            Ok(self
+                .cover_changes
                 .lock()
-                .record(changed, path, Some(hash), extraction);
-            Ok(true)
+                .record(changed, path, Some(hash), extraction))
         };
 
         // The grid has already received these file pixels. Give dependent

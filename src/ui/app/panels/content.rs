@@ -50,16 +50,7 @@ pub(super) fn render_preview_panel_layout(
             ctx.request_repaint();
         }
 
-        // M-2: Only call refresh_selected_metadata when the selection actually changed.
-        // The function has its own early-return for same-path, but this skips the call
-        // entirely (avoiding closure + field reads) on the common no-change frame.
-        let needs_metadata_refresh = match (&app.selected_file, &app.last_metadata_path) {
-            (Some(f), _) if f.is_dir => false,
-            (Some(f), Some(p)) => f.path != *p,
-            (Some(_), None) => true, // watcher cleared last_metadata_path to force re-fetch
-            (None, _) => false,
-        };
-        if !defer_preview_work && needs_metadata_refresh {
+        if !defer_preview_work && app.needs_metadata_refresh() {
             app.refresh_selected_metadata();
         }
 

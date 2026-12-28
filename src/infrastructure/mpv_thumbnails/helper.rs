@@ -39,7 +39,6 @@ fn serve(input: &mut impl io::Read, output: &mut impl io::Write) -> io::Result<(
     // Classify in the supervised child before loading any native media code.
     // A toolbar-only query, a text file or a failed read ends here.
     if request.operation == Operation::TsClassify {
-        let _priority = ThreadPriorityGuard::new(IOPriority::Background);
         let path = Path::new(&request.path);
         let response = classify_ts(path);
         protocol::write_response(output, request.id, &response)?;
@@ -69,10 +68,10 @@ fn serve(input: &mut impl io::Read, output: &mut impl io::Write) -> io::Result<(
         protocol::write_response(output, request.id, &Err(Failure::Unavailable))?;
         return Ok(());
     };
-    // The helper process already runs below normal priority. Applying Windows
-    // background I/O mode while paging in the deferred DLL can exhaust the
-    // request deadline under disk load. Keep it for media reads and decoding.
-    let _priority = ThreadPriorityGuard::new(IOPriority::Background);
+    // Only frame captures are background jobs. The selected TS file shares a
+    // single deadline for classification, DLL startup and metadata extraction.
+    let _priority = matches!(request.operation, Operation::Thumbnail(_))
+        .then(|| ThreadPriorityGuard::new(IOPriority::Background));
     loop {
         let response = extract(&mut session, &request, request_start);
         let failed = response.is_err();
@@ -130,14 +129,21 @@ fn extract(session: &mut Session<'_>, request: &Request, start: Instant) -> Resp
     let Operation::Thumbnail(max_side) = request.operation else {
         return Err(Failure::Decode);
     };
-    if !path
+    // A Windows association with an editor must not reject a confirmed TS
+    // video. Check the bytes again at the boundary to the native decoder.
+    if mpeg_ts::has_ts_extension(path) {
+        if !matches!(classify_ts(path)?, Output::Classification(true)) {
+            return Err(Failure::Decode);
+        }
+    } else if path
         .extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(is_video_extension)
     {
+        check_read_safety(path)?;
+    } else {
         return Err(Failure::Decode);
     }
-    check_read_safety(path)?;
     // Account for initialization/safety probes as well as the parent's queue
     // wait. Optional quality retries may only spend the remaining request budget.
     let budget = Duration::from_millis(request.budget_ms as u64);

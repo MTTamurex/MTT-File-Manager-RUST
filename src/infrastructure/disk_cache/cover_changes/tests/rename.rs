@@ -1,6 +1,111 @@
 use super::*;
 
 #[test]
+fn watched_ts_rewrite_retires_old_encoders_but_preserves_the_cover_dependency() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path();
+    let cover = folder.join("clip.TS");
+    std::fs::write(&cover, b"video").unwrap();
+    let cache = ThumbnailDiskCache::new_in_memory().unwrap();
+    let mut source = FolderPreviewSource::capture(folder, Some(&cover)).unwrap();
+    source.cover_hash = Some(write_thumbnail(&cache, &cover, 10));
+    assert!(write_preview(
+        &cache,
+        folder,
+        &source,
+        Default::default(),
+        32
+    ));
+    assert!(cache.get_folder_preview_cache(folder, 32).is_some());
+    let file_job = cache.begin_thumbnail_extraction(&cover);
+    let cover_job = cache.begin_cover_extraction(&cover, Default::default());
+    cache.invalidate_ts_thumbnail(&cover);
+    assert!(!file_job.is_current() && !cover_job.is_current());
+    assert!(cache.get_latest(&cover).is_none());
+    assert!(cache.get_latest_batch(std::slice::from_ref(&cover))[0].is_none());
+    assert!(cache.get_folder_preview_cache(folder, 32).is_none());
+    assert!(cache.folder_cover_version(folder, &cover).is_none());
+    // A writer that passed its pre-commit check just before the event
+    // cannot publish the old dependency or cancel the new composer.
+    let new_cover_job = cache.begin_cover_extraction(&cover, Default::default());
+    assert!(!cache.cover_changes.lock().record(
+        vec![folder.to_owned()],
+        &cover,
+        source.cover_hash,
+        Some(&file_job)
+    ));
+    assert!(new_cover_job.is_current());
+    assert!(!cache.has_changed_covers());
+    let fresh = cache.begin_thumbnail_extraction(&cover);
+    let modified = cover.metadata().unwrap().modified().unwrap();
+    let update = |job| {
+        cache
+            .put_versioned(&cover, modified, 512, &[255; 16], [2, 2], Some(job))
+            .unwrap()
+    };
+    assert!(update(&file_job).is_none());
+    assert!(cache.get_latest(&cover).is_none());
+    let hash = update(&fresh).unwrap();
+    // An invalidation queued before the new encoder finished must not win.
+    assert!(!cache.retire_stale_ts_thumbnail(&cover).unwrap());
+    assert!(cache.get_latest(&cover).is_some());
+    assert_eq!(cache.folder_cover_version(folder, &cover), Some(hash));
+    assert!(cache
+        .take_changed_covers()
+        .contains(&(folder.to_owned(), cover)));
+}
+
+#[test]
+fn watched_ts_destination_keeps_a_newly_remapped_thumbnail_without_a_cover() {
+    let cache = ThumbnailDiskCache::new_in_memory().unwrap();
+    let old = Path::new("folder/clip.TS");
+    let new = Path::new("folder/replacement.TS");
+    cache
+        .put(old, std::time::UNIX_EPOCH, 128, &[255; 16], 2, 2)
+        .unwrap();
+    cache.invalidate_ts_thumbnail(new);
+    cache.rename_cache_entry(old, new);
+    assert!(!cache.retire_stale_ts_thumbnail(new).unwrap());
+    assert!(cache.get_latest(new).is_some());
+}
+
+#[test]
+fn watched_ts_invalidation_survives_reopening_without_losing_the_cover_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache_dir = dir.path().join("cache");
+    let folder = dir.path().join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    let cover = folder.join("clip.TS");
+    let sibling = folder.join("other.TS");
+    std::fs::write(&cover, b"video").unwrap();
+    std::fs::write(&sibling, b"video").unwrap();
+    let cache = ThumbnailDiskCache::new(cache_dir.clone()).unwrap();
+    write_thumbnail(&cache, &sibling, 60);
+    let mut source = FolderPreviewSource::capture(&folder, Some(&cover)).unwrap();
+    source.cover_hash = Some(write_thumbnail(&cache, &cover, 10));
+    assert!(write_preview(
+        &cache,
+        &folder,
+        &source,
+        Default::default(),
+        32
+    ));
+    cache.invalidate_ts_thumbnail(&cover);
+    let fresh = cache.begin_thumbnail_extraction(&cover);
+    assert!(cache.retire_stale_ts_thumbnail(&cover).unwrap());
+    assert!(fresh.is_current());
+    assert!(!cache.ts_thumbnail_is_stale(&cover));
+    drop(cache);
+
+    let cache = ThumbnailDiskCache::new(cache_dir).unwrap();
+    assert!(cache.get_latest(&sibling).is_some());
+    assert!(cache.get_latest(&cover).is_none());
+    assert!(cache.get_folder_preview_cache(&folder, 32).is_none());
+    let hash = write_thumbnail(&cache, &cover, 200);
+    assert_eq!(cache.folder_cover_version(&folder, &cover), Some(hash));
+}
+
+#[test]
 fn folder_preview_rename_before_first_write_rejects_both_old_destination_jobs() {
     let cache = ThumbnailDiskCache::new_in_memory().unwrap();
     let cover = Path::new("folder/image.jpg");

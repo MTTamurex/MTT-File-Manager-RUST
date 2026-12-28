@@ -27,6 +27,7 @@ fn inverted_visible_selection<'a>(
 
 enum SelectedPreviewOverlayAction {
     None,
+    WaitForSignature,
     BlockedInArchive,
     PlayMedia(std::path::PathBuf),
     OpenPdf(std::path::PathBuf),
@@ -546,7 +547,8 @@ impl ImageViewerApp {
             return match status {
                 TsStatus::Video => SelectedPreviewOverlayAction::PlayMedia(selected.path.clone()),
                 TsStatus::Text => SelectedPreviewOverlayAction::OpenText(selected.path.clone()),
-                TsStatus::Loading | TsStatus::Unavailable => SelectedPreviewOverlayAction::None,
+                TsStatus::Loading => SelectedPreviewOverlayAction::WaitForSignature,
+                TsStatus::Unavailable => SelectedPreviewOverlayAction::None,
             };
         }
 
@@ -607,6 +609,12 @@ impl ImageViewerApp {
     /// Returns true when an action was triggered.
     pub fn trigger_selected_preview_overlay_action(&mut self) -> bool {
         match self.selected_preview_overlay_action() {
+            SelectedPreviewOverlayAction::WaitForSignature => {
+                if let Some(file) = &self.selected_file {
+                    ts_preview::defer_open(&self.ui_ctx, file);
+                }
+                true
+            }
             SelectedPreviewOverlayAction::PlayMedia(path) => {
                 self.queue_standalone_video_player(path, 0.0, None)
             }

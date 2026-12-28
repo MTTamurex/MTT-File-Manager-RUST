@@ -83,6 +83,8 @@ fn overall_bitrate(file: &FileEntry, meta: &MediaMetadata) -> Option<u32> {
 fn is_video(file: &FileEntry, meta: &MediaMetadata) -> bool {
     meta.video_codec.is_some()
         || meta.frame_rate.is_some()
+        // The panel only passes TS metadata after confirming the signature.
+        || crate::infrastructure::windows::mpeg_ts::has_ts_extension(&file.path)
         || file
             .path
             .extension()

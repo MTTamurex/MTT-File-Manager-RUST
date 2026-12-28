@@ -55,6 +55,13 @@ const MAX_PENDING_UPLOAD_SET_ITEMS: usize = 2048;
 /// each `ctx.load_texture` call accumulates GPU staging that is not freed
 /// at the same rate, producing a steady working-set leak.
 const FOLDER_PREVIEW_REQUEST_COOLDOWN: Duration = Duration::from_millis(1000);
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum FolderPreviewWait {
+    Source,
+    Cooldown(Duration),
+}
+
 const FOLDER_PREVIEW_LOADING_STALE_AFTER: Duration = Duration::from_secs(15);
 /// Bounded LRU for the cooldown map; ~96B/entry → ~400KB ceiling.
 const FOLDER_PREVIEW_DEBOUNCE_CAPACITY: usize = 4096;
@@ -807,21 +814,30 @@ impl CacheManager {
     /// rejection, etc.). Callers MUST invoke [`note_folder_preview_request_sent`]
     /// after a request actually reaches the worker.
     pub fn should_throttle_folder_preview_request(&self, path: &Path, bucket: u32) -> bool {
+        self.folder_preview_wait(path, bucket).is_some()
+    }
+
+    pub(crate) fn folder_preview_wait(
+        &self,
+        path: &Path,
+        bucket: u32,
+    ) -> Option<FolderPreviewWait> {
         if self.waiting_for_folder_preview_source(path) {
-            return true;
+            return Some(FolderPreviewWait::Source);
         }
         if matches!(
             self.folder_preview_validation.peek(path),
             Some(folder_preview_jobs::Validation::Unavailable)
         ) && self.folder_preview_cache.contains(path)
         {
-            return true;
+            return Some(FolderPreviewWait::Source);
         }
         self.folder_preview_request_debounce
             .peek(path)
-            .is_some_and(|(last, attempted)| {
-                bucket <= *attempted && last.elapsed() < FOLDER_PREVIEW_REQUEST_COOLDOWN
-            })
+            .filter(|(_, attempted)| bucket <= *attempted)
+            .and_then(|(last, _)| FOLDER_PREVIEW_REQUEST_COOLDOWN.checked_sub(last.elapsed()))
+            .filter(|remaining| !remaining.is_zero())
+            .map(FolderPreviewWait::Cooldown)
     }
 
     /// Records the timestamp of a successfully-enqueued folder preview request.

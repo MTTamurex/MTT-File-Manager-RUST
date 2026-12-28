@@ -162,7 +162,7 @@ fn render_column_item(
     let prepare = visible
         || ctx.last_scroll_time.elapsed() >= crate::app::state::THUMBNAIL_SCROLL_SETTLING_DURATION;
     if prepare {
-        prepare_list_item_resources(ui, index, item, ctx, ops);
+        prepare_list_item_resources(ui, index, item, visible, ctx, ops);
     }
 
     ui.push_id(("column_item", index), |ui| {

@@ -88,7 +88,7 @@ impl ImageViewerApp {
         if !self.in_inactive_panel_context {
             self.pending_select_path = None;
             self.defer_preview_work_after_selection = false;
-            self.last_metadata_path = None;
+            self.last_metadata_request = None;
         }
     }
 

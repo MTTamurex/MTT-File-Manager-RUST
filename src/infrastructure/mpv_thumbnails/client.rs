@@ -37,7 +37,7 @@ impl Extractor {
         }
     }
 
-    fn command(&self) -> Result<Command, Error> {
+    fn command(&self, operation: Operation) -> Result<Command, Error> {
         if !self.executable.is_absolute() {
             return Err(Error::Unavailable);
         }
@@ -46,9 +46,11 @@ impl Extractor {
             return Ok(command());
         }
         let mut command = Command::new(&self.executable);
-        command
-            .arg(HELPER_FLAG)
-            .creation_flags(CREATE_NO_WINDOW.0 | BELOW_NORMAL_PRIORITY_CLASS.0);
+        let mut flags = CREATE_NO_WINDOW.0;
+        if matches!(operation, Operation::Thumbnail(_)) {
+            flags |= BELOW_NORMAL_PRIORITY_CLASS.0;
+        }
+        command.arg(HELPER_FLAG).creation_flags(flags);
         Ok(command)
     }
 
@@ -132,7 +134,7 @@ impl Extractor {
             .ok_or(Error::Decode)?;
         if self.process.is_none() {
             self.process = Some(
-                Process::spawn(self.command()?, self.control.clone())
+                Process::spawn(self.command(operation)?, self.control.clone())
                     .map_err(|_| Error::Unavailable)?,
             );
         }
@@ -154,7 +156,10 @@ impl Extractor {
             .map_err(|_| Error::Transport)?;
         loop {
             self.check(cancelled, deadline)?;
-            match response.recv_timeout(Duration::from_millis(20)) {
+            let wait = deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(20));
+            match response.recv_timeout(wait) {
                 Ok(Ok(result)) => {
                     self.check(cancelled, deadline)?;
                     return result.map_err(Error::Helper);
@@ -163,13 +168,17 @@ impl Extractor {
                     self.check(cancelled, deadline)?;
                     return Err(Error::Transport);
                 }
+                // A one-shot TS helper exits immediately after writing its
+                // final reply. The IPC thread may still be draining that pipe.
+                // Await its reply or EOF within the original deadline.
                 Err(RecvTimeoutError::Timeout) => {
-                    if self
-                        .process
-                        .as_mut()
-                        .unwrap()
-                        .exited()
-                        .map_err(|_| Error::Transport)?
+                    if matches!(operation, Operation::Thumbnail(_))
+                        && self
+                            .process
+                            .as_mut()
+                            .unwrap()
+                            .exited()
+                            .map_err(|_| Error::Transport)?
                     {
                         return Err(Error::Transport);
                     }

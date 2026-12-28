@@ -44,6 +44,10 @@ impl From<SystemTime> for ThumbnailSource {
 }
 
 impl ThumbnailDiskCache {
+    pub(super) fn thumbnail_invalidated(&self, path: &Path) -> bool {
+        self.thumbnail_removal_pending(path) || self.ts_thumbnail_is_stale(path)
+    }
+
     /// Folder covers must not reuse an image edited within the same timestamp second.
     pub fn get_folder_cover_thumbnail(
         &self,
@@ -58,7 +62,7 @@ impl ThumbnailDiskCache {
         path: &Path,
         source: ThumbnailSource,
     ) -> Option<ThumbnailCacheEntry> {
-        if self.thumbnail_removal_pending(path) {
+        if self.thumbnail_invalidated(path) {
             return None;
         }
         let seconds = source

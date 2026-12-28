@@ -147,15 +147,18 @@ fn panel_and_tooltip_follow_tag_name_and_color_changes_on_the_same_item() {
             let label = visible_label(&panel, name).expect("tag must remain visible");
             assert!(label.top() > rect.bottom(), "tag overlaps media summary");
         }
-        let card = entry_card(EntryCardInput {
-            item: &item,
-            is_recycle_bin: false,
-            icon: None,
-            size: None,
-            thumbnail: None,
-            tag_assignments: &assignments,
-            tag_definitions: &definitions,
-        });
+        let card = entry_card(
+            &ctx,
+            EntryCardInput {
+                item: &item,
+                is_recycle_bin: false,
+                icon: None,
+                size: None,
+                thumbnail: None,
+                tag_assignments: &assignments,
+                tag_definitions: &definitions,
+            },
+        );
         let hover = || {
             let input = egui::RawInput {
                 events: vec![egui::Event::PointerMoved(egui::pos2(10.0, 10.0))],
@@ -176,6 +179,53 @@ fn panel_and_tooltip_follow_tag_name_and_color_changes_on_the_same_item() {
             assert!(tinted, "{view} must use the current color of {name}");
         }
     }
+}
+
+#[test]
+fn ts_panel_only_displays_video_metadata_after_confirmation() {
+    let ctx = crate::ui::components::settings_ui::context_with_icon_font();
+    let file = FileEntry::from_path("file.ts".into(), false);
+    let metadata = MediaMetadata {
+        width: Some(320),
+        height: Some(180),
+        duration_100ns: Some(40_000_000),
+        ..Default::default()
+    };
+    for status in [
+        ts_preview::Status::Loading,
+        ts_preview::Status::Video,
+        ts_preview::Status::Text,
+    ] {
+        ts_preview::set_status(&ctx, &file, status);
+        let panel = panel_output(&ctx, &file, &[], 1, None, None, Some(&metadata));
+        assert_eq!(
+            visible_label(&panel, "320 × 180").is_some(),
+            status == ts_preview::Status::Video
+        );
+    }
+}
+
+#[test]
+fn ts_panel_waits_for_the_writer_without_animating_an_idle_window() {
+    use crate::infrastructure::windows::file_flags::{
+        clear_write_activity_for_path, mark_recent_write_activity,
+    };
+    let ctx = crate::ui::components::settings_ui::context_with_icon_font();
+    let dir = tempfile::tempdir().unwrap();
+    let file = FileEntry::from_path(dir.path().join("file.TS"), false);
+    mark_recent_write_activity(&file.path);
+    ts_preview::set_status(&ctx, &file, ts_preview::Status::Loading);
+    let render = || panel_output(&ctx, &file, &[], 1, None, None, None);
+    for _ in 0..4 {
+        render();
+    }
+    let output = render();
+    clear_write_activity_for_path(&file.path);
+    let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    assert!(
+        delay > std::time::Duration::ZERO && delay <= std::time::Duration::from_secs(5),
+        "{delay:?}"
+    );
 }
 
 #[test]

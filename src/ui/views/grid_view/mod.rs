@@ -526,6 +526,7 @@ pub fn render_grid_view(
     let thumbnails_enabled = crate::ui::media_previews::thumbnails_enabled(ui.ctx());
     if grouped && thumbnails_enabled {
         prefetch::process_grouped_prefetch(
+            ui.ctx(),
             ctx,
             &mut grouped_prefetch_candidates,
             thumbnail_work_scrolling,
@@ -533,6 +534,7 @@ pub fn render_grid_view(
         );
     } else if !grouped {
         prefetch::process_visible_range_prefetch(
+            ui.ctx(),
             ctx,
             cols,
             visible_rows_range,

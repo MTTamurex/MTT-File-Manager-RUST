@@ -280,6 +280,8 @@ pub struct ImageViewerApp {
     pub image_receiver:
         crossbeam_channel::Receiver<crate::workers::thumbnail::ThumbnailWorkerResult>,
     pub pending_thumbnails: VecDeque<ThumbnailData>, // PERFORMANCE: Buffer for throttled uploads
+    /// A RAM hit or a changed viewport during paint can make deferred work eligible.
+    pub(crate) thumbnail_uploads_waiting_for_scroll: bool,
     pub(in crate::app) folder_cover_rows: folder_rows::FolderRows,
     /// Shared (item, byte) limits for RAM hits while rendering the two panes.
     pub(crate) dual_panel_upload_limits: Option<(usize, usize)>,
@@ -439,7 +441,13 @@ pub struct ImageViewerApp {
     pub pending_video_player_action: Option<PendingVideoPlayerAction>,
     pub selected_metadata: Option<(PathBuf, windows_infra::MediaMetadata)>,
     pub(in crate::app) metadata_res_receiver: Receiver<crate::app::init_workers::MetadataResponse>,
-    pub metadata_cache: LruCache<PathBuf, (u64, windows_infra::MediaMetadata)>,
+    pub metadata_cache: LruCache<
+        PathBuf,
+        (
+            crate::domain::file_entry::FileVersion,
+            windows_infra::MediaMetadata,
+        ),
+    >,
     pub(crate) metadata_loading: crate::app::init_workers::MetadataLoading,
     pub cloud_sync_status_refresh_sender: Sender<PathBuf>,
     pub cloud_sync_status_refresh_receiver: Receiver<PathBuf>,
@@ -455,7 +463,7 @@ pub struct ImageViewerApp {
     pub last_file_hash_selection: Option<PathBuf>,
     pub file_hash_loading: FxHashSet<PathBuf>,
     pub last_metadata_refresh: Instant,
-    pub last_metadata_path: Option<PathBuf>,
+    pub(crate) last_metadata_request: Option<crate::app::operations::metadata::MetadataRequest>,
     pub show_preview_panel: bool,
     /// Whether each auto-hidden sidebar is currently open over the content.
     pub(crate) sidebar_reveal: crate::app::sidebar_autohide::SidebarReveal,
