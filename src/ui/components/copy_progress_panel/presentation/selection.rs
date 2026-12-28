@@ -2,7 +2,9 @@
 use super::super::{display_paths, result};
 use super::{icon, Icon};
 use crate::app::copy_panel_state::selection::{Item, Items, Snapshot};
+use crate::app::folder_size_state::FolderSizeState;
 use crate::domain::file_entry::{FileEntry, IconSize};
+use crate::infrastructure::windows::format_size;
 use crate::ui::{icon_pack, theme};
 use eframe::egui::{self, Ui};
 use std::path::{Path, PathBuf};
@@ -31,29 +33,84 @@ pub(in crate::ui::components) fn visible_entries<'a>(
 pub(in crate::ui::components) struct Selection<'a> {
     items: Option<&'a Items>,
     visible: &'a [&'a FileEntry],
+    folder_sizes: Option<&'a FolderSizeState>,
+    delete_confirmation: bool,
 }
 
 impl<'a> Selection<'a> {
-    pub fn new(snapshot: Option<&'a Snapshot>, visible: &'a [&'a FileEntry]) -> Self {
+    pub fn from_listing(visible: &'a [&'a FileEntry], folder_sizes: &'a FolderSizeState) -> Self {
+        Self {
+            visible,
+            folder_sizes: Some(folder_sizes),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_snapshot(mut self, snapshot: Option<&'a Snapshot>) -> Self {
         // Read the snapshot once per frame. A large selection becomes ready as
         // a unit, even if the background lookup finishes while painting a row.
-        Self {
-            items: snapshot.and_then(Snapshot::items),
-            visible,
+        self.items = snapshot.and_then(Snapshot::items);
+        self
+    }
+
+    pub fn for_delete_confirmation(mut self) -> Self {
+        self.delete_confirmation = true;
+        self
+    }
+
+    fn size_label(self, path: &Path, item: Item) -> Option<String> {
+        if !self.delete_confirmation {
+            return item.size.map(result::amount);
         }
+        // Resolve only rendered folders, including totals completed while
+        // the prompt is open. File and archive sizes belong to the snapshot.
+        let size = if item.is_dir {
+            self.folder_sizes?.completed_folder_size(path)
+        } else {
+            item.size
+        };
+        size.map(format_size)
+    }
+
+    pub(super) fn row(self, ui: &mut Ui, path: &Path, full: bool) {
+        let item = self.items.and_then(|items| items.get(path)).copied();
+        let item = match item {
+            None if self.delete_confirmation => self.visible_item(path),
+            _ => item,
+        };
+        item_icon(ui, path, item.map(|item| item.is_dir));
+        let value = display_paths::text(&path.to_string_lossy());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let size = item.and_then(|item| self.size_label(path, item));
+            ui.weak(size.unwrap_or_else(|| "—".into()));
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if full {
+                    ui.add(egui::Label::new(value).truncate());
+                } else {
+                    let name = path
+                        .file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy();
+                    ui.add(super::filename_label(name)).on_hover_text(value);
+                }
+            });
+        });
+    }
+
+    fn visible_item(self, path: &Path) -> Option<Item> {
+        self.visible
+            .iter()
+            .find(|entry| entry.path == path)
+            .map(|entry| Item::from(*entry))
     }
 
     pub fn known_type(self, path: &Path) -> Option<bool> {
         // A conflict or a currently processed child can be outside the selection.
         self.items
             .and_then(|items| items.get(path))
+            .copied()
+            .or_else(|| self.visible_item(path))
             .map(|item| item.is_dir)
-            .or_else(|| {
-                self.visible
-                    .iter()
-                    .find(|entry| entry.path == path)
-                    .map(|entry| Item::from(*entry).is_dir)
-            })
     }
 }
 
@@ -84,24 +141,7 @@ pub(super) fn items(ui: &mut Ui, paths: &[PathBuf], full: bool, selection: Selec
             for path in &paths[range] {
                 ui.horizontal(|ui| {
                     ui.set_height(row);
-                    let item = selection.items.and_then(|items| items.get(path));
-                    item_icon(ui, path, item.map(|item| item.is_dir));
-                    let value = display_paths::text(&path.to_string_lossy());
-                    let name = path
-                        .file_name()
-                        .unwrap_or(path.as_os_str())
-                        .to_string_lossy();
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let size = item.and_then(|item| item.size);
-                        ui.weak(size.map(result::amount).unwrap_or_else(|| "—".into()));
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            if full {
-                                ui.add(egui::Label::new(value).truncate());
-                            } else {
-                                ui.add(super::filename_label(name)).on_hover_text(value);
-                            }
-                        });
-                    });
+                    selection.row(ui, path, full);
                 });
             }
         });

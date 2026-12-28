@@ -183,7 +183,7 @@ fn holding_a_decision_key_does_not_reach_restored_search_or_its_editor() {
                     &runtime.jobs(),
                     &mut panel,
                     true,
-                    |ui, job, m, reveal| card(ui, job, m, &[], reveal),
+                    |ui, job, m, reveal| card(ui, job, m, Default::default(), reveal),
                 );
                 if !output.over_search {
                     if step < 14 {
@@ -265,7 +265,7 @@ fn leaving_search_while_a_decision_is_pending_returns_focus_to_cancel() {
                 &runtime.jobs(),
                 &mut panel,
                 step < 8,
-                |ui, job, m, reveal| card(ui, job, m, &[], reveal),
+                |ui, job, m, reveal| card(ui, job, m, Default::default(), reveal),
             );
         });
     }

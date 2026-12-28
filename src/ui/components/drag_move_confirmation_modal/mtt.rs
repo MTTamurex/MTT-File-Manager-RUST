@@ -66,7 +66,7 @@ pub(super) fn show(
                         &pending.paths,
                         pending.preview_parent.as_deref(),
                         &pending.dest_folder,
-                        presentation::Selection::new(pending.preview.get(), &[]),
+                        presentation::Selection::default().with_snapshot(pending.preview.get()),
                     )
                 })
                 .inner

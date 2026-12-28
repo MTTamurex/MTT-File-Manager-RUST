@@ -43,7 +43,7 @@ fn fallback_keeps_the_item_warning_and_scope_visible_alongside_another_job() {
                         &runtime.jobs(),
                         &mut panel,
                         search,
-                        |ui, job, m, reveal| card(ui, job, m, &[], reveal),
+                        |ui, job, m, reveal| card(ui, job, m, Default::default(), reveal),
                     );
                 },
             )
@@ -141,7 +141,9 @@ fn shrinking_an_open_decision_keeps_keyboard_cancellation_in_view() {
                         &runtime.jobs(),
                         &mut panel,
                         search,
-                        |ui, job, metrics, reveal| card(ui, job, metrics, &[], reveal),
+                        |ui, job, metrics, reveal| {
+                            card(ui, job, metrics, Default::default(), reveal)
+                        },
                     );
                 });
                 if step == 16 {

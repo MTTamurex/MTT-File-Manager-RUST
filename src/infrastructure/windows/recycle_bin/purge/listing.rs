@@ -8,16 +8,18 @@ use std::os::windows::io::AsRawHandle;
 use windows::Win32::Foundation::{ERROR_NO_MORE_FILES, HANDLE};
 use windows::Win32::Storage::FileSystem::{
     FileIdBothDirectoryInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
-    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ID_BOTH_DIR_INFO,
+    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_ID_BOTH_DIR_INFO,
 };
 
-use crate::infrastructure::windows::{relative_file, shell_operations::delete_checked_entry};
+use super::FileRemoval;
+use crate::infrastructure::windows::relative_file;
 
 pub(super) struct Entry {
     file: File,
     attributes: u32,
     id: u64,
+    file_removal: FileRemoval,
 }
 
 pub(super) struct Child {
@@ -27,8 +29,27 @@ pub(super) struct Child {
 }
 
 impl Entry {
-    pub(super) fn open(parent: &File, name: &OsStr, list: bool) -> io::Result<Self> {
+    pub(super) fn open_root(
+        bin: &File,
+        name: &OsStr,
+        file_removal: FileRemoval,
+    ) -> io::Result<Option<Self>> {
+        relative_file::open_removal_root(bin, name)?
+            .map(|file| Self::from_file(file, file_removal))
+            .transpose()
+    }
+
+    pub(super) fn open(
+        parent: &File,
+        name: &OsStr,
+        list: bool,
+        file_removal: FileRemoval,
+    ) -> io::Result<Self> {
         let file = relative_file::open_for_removal(parent, name, list)?;
+        Self::from_file(file, file_removal)
+    }
+
+    fn from_file(file: File, file_removal: FileRemoval) -> io::Result<Self> {
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
         // SAFETY: file is still open and the structure is correctly sized.
         unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }?;
@@ -37,11 +58,17 @@ impl Entry {
             file,
             id,
             attributes: info.dwFileAttributes,
+            file_removal,
         })
     }
 
     pub(super) fn child(&self, listed: &Child) -> io::Result<Self> {
-        let child = Self::open(&self.file, &listed.name, listed.directory)?;
+        let child = Self::open(
+            &self.file,
+            &listed.name,
+            listed.directory,
+            self.file_removal,
+        )?;
         if child.id == 0 || child.id != listed.id || child.plain_directory() != listed.directory {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
@@ -57,7 +84,7 @@ impl Entry {
     }
 
     pub(super) fn remove(self) -> io::Result<()> {
-        delete_checked_entry(&self.file, self.attributes & FILE_ATTRIBUTE_READONLY.0 != 0)
+        self.file_removal.remove(&self.file, self.attributes)
     }
 
     pub(super) fn list(

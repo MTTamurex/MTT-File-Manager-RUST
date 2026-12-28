@@ -43,7 +43,7 @@ fn fallback_requires_a_fresh_press_on_the_already_focused_confirmation() {
                             &runtime.jobs(),
                             &mut panel,
                             search,
-                            |ui, job, m, reveal| card(ui, job, m, &[], reveal),
+                            |ui, job, m, reveal| card(ui, job, m, Default::default(), reveal),
                         );
                     },
                 );

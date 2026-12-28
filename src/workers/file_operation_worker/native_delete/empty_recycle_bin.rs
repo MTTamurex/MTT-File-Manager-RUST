@@ -153,7 +153,7 @@ fn handle(hwnd: SendHwnd, runtime: &Arc<CopyRuntime>) {
     let tracking = Arc::new(tracking::Tracking::new(operation.clone(), total));
     let result = removal::remove(&items, &snapshot, &tracking, hwnd);
     snapshot.reconcile(&tracking);
-    recycle_bin::index_cleanup::settle(snapshot.data_files());
+    snapshot.settle_indexes(&tracking);
     job.finish(tracking.outcome(result));
 }
 

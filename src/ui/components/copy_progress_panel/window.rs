@@ -76,7 +76,7 @@ pub(crate) fn show(
     panel: &mut CopyPanelState,
 ) -> Vec<u64> {
     show_with(ctx, jobs, panel, false, |ui, job, metrics, reveal| {
-        super::card(ui, job, metrics, &[], reveal)
+        super::card(ui, job, metrics, Default::default(), reveal)
     })
     .dismissed
 }

@@ -1,9 +1,12 @@
 //! Removes confirmed bin entries. This account's physical entries are removed
 //! directly, several at a time: Shell spends milliseconds per entry on its own
-//! bookkeeping. Every other entry, every entry of a bin directory that is not
-//! a plain directory, and every entry a direct removal could not finish goes
-//! through Shell, which can ask for elevation.
-use super::{reconciliation::Snapshot, sink, tracking::Tracking};
+//! bookkeeping. Shell handles other entries and rejected direct removals.
+//! A deletion already accepted by Windows is never submitted a second time.
+use super::{
+    reconciliation::{exists, Snapshot},
+    sink,
+    tracking::Tracking,
+};
 use crate::infrastructure::windows::recycle_bin::{self, purge, RecycleBinShellItem};
 use crate::workers::file_operation_worker::SendHwnd;
 use std::collections::HashMap;
@@ -132,15 +135,13 @@ fn display_name(item: &IShellItem) -> Option<String> {
     }
 }
 
-/// Removes entries with `WORKERS` threads until cancelled; returns the
-/// indexes whose data entry is still there afterwards. Only the data entry
-/// decides: a removal that reports an error once the data is gone is done,
-/// one that reports success while the data remains is not.
+/// Only rejected removals whose data remains need Shell. After an accepted
+/// deletion, the same name can already refer to a different file.
 fn remove_directly(
     entries: &[Direct],
     tracking: &Tracking,
     cancelled: &(dyn Fn() -> bool + Sync),
-    remove: impl Fn(&Path) -> std::io::Result<()> + Sync,
+    remove: impl Fn(&Path) -> std::io::Result<purge::Removal> + Sync,
 ) -> Vec<usize> {
     let progress = tracking.operation.deletion.as_ref().unwrap();
     let next = AtomicUsize::new(0);
@@ -157,15 +158,18 @@ fn remove_directly(
                 }
                 progress.set_current(entry.name.as_deref());
                 tracking.started(entry.index);
-                let _ = remove(entry.data);
-                let gone = std::fs::symlink_metadata(entry.data)
-                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-                if gone {
-                    tracking.confirm_gone(entry.index);
-                } else {
-                    left.lock()
+                match remove(entry.data) {
+                    Ok(purge::Removal::Gone { index_handled }) => {
+                        tracking.confirm_purge(entry.index, index_handled);
+                    }
+                    Ok(purge::Removal::Unconfirmed) => {}
+                    Err(_) if exists(entry.data) == Some(false) => {
+                        tracking.confirm_gone(entry.index)
+                    }
+                    Err(_) => left
+                        .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .push(entry.index);
+                        .push(entry.index),
                 }
             });
         }
@@ -223,7 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn the_data_entry_alone_decides_what_is_left_for_shell() {
+    fn only_rejected_removals_with_remaining_data_go_to_shell() {
         let bin = tempfile::tempdir().unwrap();
         let paths: Vec<PathBuf> = (0..12)
             .map(|index| bin.path().join(format!("$R{index:02}")))
@@ -234,7 +238,7 @@ mod tests {
         let runtime = CopyRuntime::default();
         let job = runtime.start_delete(Vec::new(), true);
         let tracking = Tracking::new(job.operation.clone(), paths.len());
-        // Multiples of three fail; 7 reports success but keeps its data;
+        // Multiples of three fail; 7 has a pending deletion;
         // 10 removes its data and then reports an error.
         let mut left = remove_directly(&entries(&paths), &tracking, &|| false, |data| {
             let name = data.file_name().unwrap().to_string_lossy();
@@ -242,19 +246,45 @@ mod tests {
             if number.is_multiple_of(3) {
                 Err(std::io::ErrorKind::PermissionDenied.into())
             } else if number == 7 {
-                Ok(())
+                Ok(purge::Removal::Unconfirmed)
             } else if number == 10 {
                 std::fs::remove_file(data)?;
                 Err(std::io::ErrorKind::PermissionDenied.into())
             } else {
-                std::fs::remove_file(data)
+                std::fs::remove_file(data).map(|_| purge::Removal::Gone {
+                    index_handled: true,
+                })
             }
         });
         left.sort_unstable();
-        assert_eq!(left, [0, 3, 6, 7, 9]);
+        assert_eq!(left, [0, 3, 6, 9]);
         let progress = job.operation.deletion.as_ref().unwrap();
         assert_eq!(progress.removed.load(Ordering::Relaxed), 7);
         assert_eq!(progress.failures.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_new_file_at_a_removed_name_is_never_queued_for_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = [dir.path().join("$RSHARED.tmp")];
+        std::fs::write(&paths[0], b"original").unwrap();
+        let runtime = CopyRuntime::default();
+        let job = runtime.start_delete(Vec::new(), true);
+        let tracking = Tracking::new(job.operation.clone(), paths.len());
+        let progress = job.operation.deletion.as_ref().unwrap();
+        let left = remove_directly(&entries(&paths), &tracking, &|| false, |data| {
+            let result = purge::remove_entry(data, &|| false, &progress.child_removed);
+            // The progress observer may see the absence before the worker reports it.
+            tracking.confirm_gone(0);
+            std::fs::File::create_new(data).unwrap();
+            result
+        });
+        assert!(left.is_empty());
+        // A late observation of the replacement cannot undo the original removal.
+        tracking.reconcile_item(0, true);
+        assert!(tracking.index_handled(0));
+        assert_eq!(progress.removed.load(Ordering::Relaxed), 1);
+        assert_eq!(std::fs::read(&paths[0]).unwrap(), b"");
     }
 
     #[test]

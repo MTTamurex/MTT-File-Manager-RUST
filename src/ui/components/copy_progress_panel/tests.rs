@@ -155,7 +155,7 @@ fn cards_render_in_application_themes_without_changing_operation_state() {
     ] {
         theme::apply_theme_visuals(&ctx, mode);
         let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            card(ui, &job.operation, &mut metrics, &[], false);
+            card(ui, &job.operation, &mut metrics, Default::default(), false);
         });
         assert!(!output.shapes.is_empty());
         assert!(!job.operation.progress.is_cancelled());
@@ -165,7 +165,7 @@ fn cards_render_in_application_themes_without_changing_operation_state() {
         message: Some(OperationText::TransferError("Copy error".into())),
     });
     let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
-        card(ui, &job.operation, &mut metrics, &[], false);
+        card(ui, &job.operation, &mut metrics, Default::default(), false);
     });
     assert_eq!(job.operation.outcome().unwrap().kind, OutcomeKind::Failed);
 }
@@ -223,7 +223,9 @@ fn selection_matches_offscreen_files_by_path_and_never_guesses_types_from_suffix
         vec![entries.clone()],
         Default::default(),
     );
-    let selection = presentation::Selection::new(Some(&snapshot), &visible);
+    let sizes = crate::app::folder_size_state::FolderSizeState::for_test();
+    let selection =
+        presentation::Selection::from_listing(&visible, &sizes).with_snapshot(Some(&snapshot));
     let output = ctx.run_ui(egui::RawInput::default(), |ui| {
         presentation::confirmation(ui, "Selection", None, &paths, None, None, selection);
     });
@@ -346,7 +348,7 @@ fn confirmation_and_result_use_the_application_icon_packs_and_themes() {
                         ui,
                         &job.operation,
                         &mut TransferMetrics::default(),
-                        &[],
+                        Default::default(),
                         false
                     ));
                 });

@@ -1,4 +1,6 @@
 use super::*;
+use crate::app::copy_panel_state::selection::{Item, Snapshot, Sources};
+use crate::app::folder_size_state::FolderSizeState;
 use crate::infrastructure::copy_engine::CopyJob;
 use crate::infrastructure::delete_engine::confirmation::{
     ask, tests::wait_for_request, Kind, Request,
@@ -33,11 +35,20 @@ struct Fixture {
     job: CopyJob,
     request: std::sync::Arc<Request>,
     worker: Option<std::thread::JoinHandle<bool>>,
+    folder_sizes: FolderSizeState,
+    screen: egui::Vec2,
     frame: u64,
 }
 
 impl Fixture {
     fn new(scale: f32, count: usize) -> Self {
+        let paths = (0..count)
+            .map(|index| PathBuf::from(format!("source/nested/file-{index:04}.txt")))
+            .collect();
+        Self::with_paths(scale, Kind::Recycle, paths)
+    }
+
+    fn with_paths(scale: f32, kind: Kind, paths: Vec<PathBuf>) -> Self {
         let ctx = context_with_icon_font();
         crate::ui::interface_scale::apply(&ctx, scale);
         ctx.global_style_mut(|style| {
@@ -45,12 +56,9 @@ impl Fixture {
             style.interaction.show_tooltips_only_when_still = false;
         });
         let runtime = CopyRuntime::default();
-        let paths = (0..count)
-            .map(|index| PathBuf::from(format!("source/nested/file-{index:04}.txt")))
-            .collect();
-        let job = runtime.start_delete(paths, false);
+        let job = runtime.start_delete(paths, kind == Kind::Permanent);
         let operation = job.operation.clone();
-        let worker = std::thread::spawn(move || ask(&operation, Kind::Recycle, &operation.sources));
+        let worker = std::thread::spawn(move || ask(&operation, kind, &operation.sources));
         let request = wait_for_request(&job.operation);
         Self {
             ctx,
@@ -59,26 +67,45 @@ impl Fixture {
             job,
             request,
             worker: Some(worker),
+            folder_sizes: FolderSizeState::for_test(),
+            screen: egui::vec2(1200.0, 1000.0),
             frame: 0,
         }
+    }
+
+    fn set_selection(&mut self, items: impl IntoIterator<Item = Item>) {
+        let (id, operation) = self.runtime.jobs().pop().unwrap();
+        let metadata = operation.sources.iter().cloned().zip(items).collect();
+        self.panel.metrics.entry(id).or_default().selection = Some(Snapshot::from_listings(
+            &self.ctx,
+            Sources::Job(operation),
+            vec![],
+            metadata,
+        ));
     }
 
     fn draw(&mut self, events: Vec<egui::Event>) -> Vec<Text> {
         self.frame += 1;
         let jobs = self.runtime.jobs();
         let panel = &mut self.panel;
+        let listing = Selection::from_listing(&[], &self.folder_sizes);
         let output = self.ctx.run_ui(
             egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1200.0, 1000.0),
-                )),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.screen)),
                 time: Some(self.frame as f64 / 60.0),
                 events,
                 ..Default::default()
             },
             |ui| {
-                super::super::super::window::show(ui.ctx(), &jobs, panel);
+                super::super::super::window::show_with(
+                    ui.ctx(),
+                    &jobs,
+                    panel,
+                    false,
+                    |ui, job, metrics, reveal| {
+                        super::super::super::card(ui, job, metrics, listing, reveal)
+                    },
+                );
             },
         );
         let mut texts = Vec::new();
@@ -199,35 +226,85 @@ fn confirmation_has_one_question_and_no_progress_or_redundant_summaries() {
 }
 
 #[test]
-fn large_selection_keeps_five_rows_and_can_scroll_to_the_last_item() {
-    use crate::app::copy_panel_state::selection::{Item, Snapshot, Sources};
+fn recycle_and_permanent_confirmations_show_completed_folder_sizes_by_path() {
+    for kind in [Kind::Recycle, Kind::Permanent] {
+        let paths = ["a/folder", "b/folder", "a/pending", "a/file.txt"].map(PathBuf::from);
+        let mut fixture = Fixture::with_paths(1., kind, paths.to_vec());
+        let folder = Item {
+            is_dir: true,
+            size: None,
+        };
+        let file = Item {
+            is_dir: false,
+            size: Some(2048),
+        };
+        fixture.set_selection([folder, folder, folder, file]);
+        fixture
+            .folder_sizes
+            .cache_completed_folder_size(paths[0].clone(), 1 << 20);
+        fixture
+            .folder_sizes
+            .cache_completed_folder_size(paths[1].clone(), 0);
+        fixture.folder_sizes.loading.insert(paths[2].clone());
+        fixture.folder_sizes.batch_cache.put(paths[2].clone(), 42);
+        // A cached folder at an old path must never override a file's own size.
+        fixture
+            .folder_sizes
+            .cache_completed_folder_size(paths[3].clone(), 100);
+        let texts = fixture.settle();
+        for (path, size) in paths.iter().zip(["1.00 MB", "0 bytes", "—", "2.00 KB"]) {
+            let name = texts
+                .iter()
+                .find(|text| text.value == path.to_string_lossy())
+                .unwrap();
+            assert!(texts.iter().any(|text| text.value == size
+                && (text.rect.center().y - name.rect.center().y).abs() < 1.
+                && text.clip.contains_rect(text.rect)));
+        }
+        fixture.folder_sizes.loading.remove(&paths[2]);
+        fixture
+            .folder_sizes
+            .cache_completed_folder_size(paths[2].clone(), 123);
+        let texts = fixture.draw(vec![]);
+        assert!(texts.iter().any(|text| text.value == "123 bytes"));
+        assert!(!texts.iter().any(|text| text.value == "—"));
+    }
+}
 
+#[test]
+fn compact_fallback_keeps_the_folder_size_and_permanent_warning_visible() {
+    let path = PathBuf::from("source/folder");
+    let mut fixture = Fixture::with_paths(1., Kind::RecycleUnavailable, vec![path.clone()]);
+    fixture.screen = egui::vec2(400., 260.);
+    fixture.set_selection([Item {
+        is_dir: true,
+        size: None,
+    }]);
+    fixture
+        .folder_sizes
+        .cache_completed_folder_size(path, 1 << 30);
+    let texts = fixture.settle();
+    let visible = |label: &str| {
+        texts
+            .iter()
+            .any(|text| text.value == label && text.clip.contains_rect(text.rect))
+    };
+    assert!(visible("folder") && visible("1.00 GB"));
+    assert!(visible(&t!("operation_ui.irreversible")) || visible(&t!("operation_ui.bypass")));
+    assert!(visible(&t!("delete_engine.confirm_permanent")));
+}
+
+#[test]
+fn large_selection_keeps_five_rows_and_can_scroll_to_the_last_item() {
     for scale in [1.0, 2.0] {
         let mut small = Fixture::new(scale, 5);
         small.settle();
         let small_size = small.size();
         let mut large = Fixture::new(scale, 1000);
-        let (id, operation) = large.runtime.jobs().pop().unwrap();
-        let metadata = operation
-            .sources
-            .iter()
-            .enumerate()
-            .map(|(i, path)| {
-                (
-                    path.clone(),
-                    Item {
-                        is_dir: false,
-                        size: Some(i as u64),
-                    },
-                )
-            })
-            .collect();
-        large.panel.metrics.entry(id).or_default().selection = Some(Snapshot::from_listings(
-            &large.ctx,
-            Sources::Job(operation),
-            vec![],
-            metadata,
-        ));
+        large.set_selection((0..1000).map(|size| Item {
+            is_dir: false,
+            size: Some(size),
+        }));
         let texts = large.settle();
         let size = large.size();
         assert!(
@@ -251,8 +328,8 @@ fn large_selection_keeps_five_rows_and_can_scroll_to_the_last_item() {
         assert!(!texts.iter().any(|text| text.value == "file-0999.txt"));
         assert!(texts
             .iter()
-            .any(|text| text.value == "0 B" && text.clip.contains_rect(text.rect)));
-        assert!(!texts.iter().any(|text| text.value == "999 B"));
+            .any(|text| text.value == "0 bytes" && text.clip.contains_rect(text.rect)));
+        assert!(!texts.iter().any(|text| text.value == "999 bytes"));
         let pointer = rows[2].rect.center();
         large.draw(vec![
             egui::Event::PointerMoved(pointer),
@@ -269,7 +346,7 @@ fn large_selection_keeps_five_rows_and_can_scroll_to_the_last_item() {
             .any(|text| text.value == "file-0999.txt" && text.clip.contains_rect(text.rect)));
         assert!(texts
             .iter()
-            .any(|text| text.value == "999 B" && text.clip.contains_rect(text.rect)));
+            .any(|text| text.value == "999 bytes" && text.clip.contains_rect(text.rect)));
         assert!((large.size().y - size.y).abs() <= 1.0);
     }
 }

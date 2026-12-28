@@ -103,7 +103,7 @@ pub(super) fn remove(
     let result = removal::remove(selected, &snapshot, &tracking, hwnd);
     drop(observer);
     snapshot.reconcile(&tracking);
-    recycle_bin::index_cleanup::settle(snapshot.data_files());
+    snapshot.settle_indexes(&tracking);
     tracking.outcome(result)
 }
 

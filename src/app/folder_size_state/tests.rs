@@ -1,6 +1,12 @@
 use super::*;
 use std::num::NonZeroUsize;
 
+impl FolderSizeState {
+    pub(crate) fn for_test() -> Self {
+        test_state()
+    }
+}
+
 pub(super) fn test_state() -> FolderSizeState {
     let (req_sender, _req_receiver) = std::sync::mpsc::channel();
     let (_res_sender, res_receiver) = std::sync::mpsc::channel();

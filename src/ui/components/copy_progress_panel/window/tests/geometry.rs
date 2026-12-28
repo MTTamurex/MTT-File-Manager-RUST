@@ -41,7 +41,14 @@ fn transfer_details_fit_the_active_rows_and_keep_the_window_width_stable() {
                             &mut panel,
                             false,
                             |ui, operation, metrics, reveal| {
-                                card_with_paths(ui, operation, metrics, paths, &[], reveal)
+                                card_with_paths(
+                                    ui,
+                                    operation,
+                                    metrics,
+                                    paths,
+                                    Default::default(),
+                                    reveal,
+                                )
                             },
                         );
                     },

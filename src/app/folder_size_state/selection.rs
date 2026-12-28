@@ -60,6 +60,34 @@ impl SelectionSizeState {
 }
 
 impl FolderSizeState {
+    /// Read a completed total for one confirmation row without requesting work.
+    /// The display cache survives invalidation, and preview progress shares
+    /// the batch cache, so neither is sufficient on its own.
+    pub(crate) fn completed_folder_size(&self, path: &Path) -> Option<u64> {
+        if !crate::infrastructure::folder_size_policy::sizes_available(path)
+            || self.pending_revalidation.contains_key(path)
+            || self.loading.contains(path)
+            || self.batch_loading.contains(path)
+            || self
+                .failed_until
+                .get(path)
+                .is_some_and(|until| *until > Instant::now())
+        {
+            return None;
+        }
+        if let Some(size) = self.batch_cache.peek(path) {
+            return Some(*size);
+        }
+        // Sorting and selection retain completed values after LRU eviction.
+        if let Some(size) = self.size_sorting.sizes.get(path) {
+            return self.size_sorting.has_current_size(path).then_some(*size);
+        }
+        match self.selection_size.folders.get(path) {
+            Some(FolderSize::Complete(size)) => Some(*size),
+            _ => None,
+        }
+    }
+
     pub fn selection_size(
         &mut self,
         items: &[FileEntry],

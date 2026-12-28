@@ -13,11 +13,12 @@ use windows::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows::Wdk::Storage::FileSystem::{
     FileRenameInformation, NtCreateFile, NtSetInformationFile, FILE_CREATE, FILE_DIRECTORY_FILE,
     FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF, FILE_OPEN_REPARSE_POINT,
-    FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT,
+    FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT, NTCREATEFILE_CREATE_OPTIONS,
 };
 use windows::Win32::Foundation::{
     RtlNtStatusToDosError, ERROR_ACCESS_DENIED, HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE,
-    OBJ_DONT_REPARSE, STATUS_DELETE_PENDING, STATUS_SUCCESS, UNICODE_STRING,
+    OBJ_DONT_REPARSE, STATUS_DELETE_PENDING, STATUS_FILE_IS_A_DIRECTORY, STATUS_NOT_A_DIRECTORY,
+    STATUS_SUCCESS, UNICODE_STRING,
 };
 use windows::Win32::Storage::FileSystem::{
     DELETE, FILE_ACCESS_RIGHTS, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
@@ -64,12 +65,34 @@ enum Operation {
     InspectEntry,
     ReadZone,
     CreateZone,
-    OpenForRemoval { list: bool },
+    OpenForRemoval(NTCREATEFILE_CREATE_OPTIONS),
 }
 
-/// Open only an existing object, including a junction itself, for removal.
-pub(crate) fn open_for_removal(parent: &File, name: &OsStr, list: bool) -> io::Result<File> {
-    Directory::open_component(parent, name, Operation::OpenForRemoval { list })
+/// FILE_LIST_DIRECTORY would request FILE_READ_DATA on a regular file.
+/// Ask for listing only if the name designates a directory. Never retry
+/// a pending deletion or a name that changed type between the two opens.
+pub(super) fn open_removal_root(parent: &File, name: &OsStr) -> io::Result<Option<File>> {
+    let mut wide = component(name)?;
+    let mut open =
+        |kind| Directory::open_relative(parent, &mut wide, Operation::OpenForRemoval(kind));
+    let result = match open(FILE_NON_DIRECTORY_FILE) {
+        Err(STATUS_FILE_IS_A_DIRECTORY) => open(FILE_DIRECTORY_FILE),
+        result => result,
+    };
+    match result {
+        Err(STATUS_DELETE_PENDING | STATUS_NOT_A_DIRECTORY) => Ok(None),
+        result => result.map(Some).map_err(io_error),
+    }
+}
+
+/// A listed directory must still be a directory. A leaf can be a junction.
+pub(super) fn open_for_removal(parent: &File, name: &OsStr, list: bool) -> io::Result<File> {
+    let kind = if list {
+        FILE_DIRECTORY_FILE
+    } else {
+        Default::default()
+    };
+    Directory::open_component(parent, name, Operation::OpenForRemoval(kind))
 }
 
 /// Metadata only, with full sharing, including deletion. Never follow a link.
@@ -243,17 +266,12 @@ impl Directory {
                 FILE_CREATE,
                 FILE_NON_DIRECTORY_FILE,
             ),
-            Operation::OpenForRemoval { list } => {
+            Operation::OpenForRemoval(kind) => {
                 let mut rights = DELETE | FILE_READ_ATTRIBUTES;
-                if list {
+                if kind == FILE_DIRECTORY_FILE {
                     rights |= FILE_LIST_DIRECTORY;
                 }
-                (
-                    rights,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE,
-                    FILE_OPEN,
-                    Default::default(),
-                )
+                (rights, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN, kind)
             }
         };
         let mut handle = HANDLE::default();

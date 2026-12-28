@@ -1,31 +1,58 @@
-//! Permanent removal of one bin entry without Shell: its data entry first,
-//! its index record only once the data is gone, so a failure never leaves
-//! data the bin no longer lists. Links are removed as links, never followed.
+//! Permanent removal of one bin entry without Shell. Remove its index only
+//! after the data name is confirmed absent in the pinned directory.
+//! Links are removed as links, never followed.
 //!
 //! A data entry that could not be removed returns its error unchanged:
 //! callers hand the entry to Shell, which can ask for elevation and finishes
 //! what this left. The index record is removed on a best-effort basis; once
 //! the data is gone, a later cleanup retries it.
-use super::entries;
-use crate::infrastructure::delete_engine::permanent::{pin_ancestors, FolderPins};
-use std::io;
-
+mod disposition;
 mod listing;
 mod tree;
+
+use super::entries;
+use crate::infrastructure::delete_engine::permanent::{pin_ancestors, FolderPins};
+use crate::infrastructure::windows::relative_file;
+use disposition::FileRemoval;
+use std::io;
 use std::os::windows::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Removal {
+    /// The data name is absent. Only a record we could not remove may
+    /// need the same cleanup as a Shell deletion.
+    Gone { index_handled: bool },
+    /// The name may be pending deletion or already reused. Recheck it
+    /// during final verification, but never request another deletion.
+    Unconfirmed,
+}
+
 /// Shared by all the direct removal workers for one account directory.
 /// Keep the ancestor pins from dispatch through the last removal.
-pub(crate) struct PinnedBin(FolderPins);
+pub(crate) struct PinnedBin {
+    _ancestors: FolderPins,
+    path: PathBuf,
+    directory: std::fs::File,
+    file_removal: FileRemoval,
+}
 
 impl PinnedBin {
     pub(crate) fn open(bin: &Path) -> io::Result<Self> {
         let mut pins = FolderPins::new();
         pin_ancestors(bin, &mut pins)?;
-        Ok(Self(pins))
+        let Some((path, Ok(directory))) = pins.remove_entry(bin) else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let file_removal = FileRemoval::for_volume(&directory);
+        Ok(Self {
+            _ancestors: pins,
+            path,
+            directory,
+            file_removal,
+        })
     }
 
     pub(crate) fn remove_entry(
@@ -33,35 +60,44 @@ impl PinnedBin {
         data: &Path,
         cancelled: &(dyn Fn() -> bool + Sync),
         child_removed: &AtomicBool,
-    ) -> io::Result<()> {
+    ) -> io::Result<Removal> {
         if cancelled() {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        let bin = data
-            .parent()
-            .and_then(|parent| self.0.get(parent))
-            .and_then(|pin| pin.as_ref().ok())
-            .ok_or(io::ErrorKind::InvalidInput)?;
+        // Ancestors are pinned for stability; only the bin itself is a target.
+        if data.parent() != Some(&self.path) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let bin = &self.directory;
         let index = entries::index_file(data).ok_or(io::ErrorKind::InvalidInput)?;
-        let root = listing::Entry::open(
+        let name = data.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        let Some(root) = listing::Entry::open_root(bin, name, self.file_removal)? else {
+            return Ok(Removal::Unconfirmed);
+        };
+        // Reserve the record before releasing the data name.
+        let record = listing::Entry::open(
             bin,
-            data.file_name().ok_or(io::ErrorKind::InvalidInput)?,
-            true,
-        )?;
-        // Reserve the corresponding record before starting. If it is absent or
-        // busy, never retry its name: another record could take its place.
-        let record = index
-            .file_name()
-            .and_then(|name| listing::Entry::open(bin, name, false).ok());
+            index.file_name().ok_or(io::ErrorKind::InvalidInput)?,
+            false,
+            FileRemoval::OnClose,
+        );
         if root.plain_directory() {
             tree::remove_tree(root, cancelled, child_removed)?;
         } else {
             root.remove()?;
         }
-        if let Some(record) = record.filter(|entry| !entry.is_directory()) {
-            let _ = record.remove();
+        // The disposition can succeed while another reader keeps the name
+        // alive. An access error is not evidence of disappearance either.
+        let gone = relative_file::inspect_entry(bin, name)
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+        if !gone {
+            return Ok(Removal::Unconfirmed);
         }
-        Ok(())
+        let index_handled = match record {
+            Ok(record) => record.is_directory() || record.remove().is_ok(),
+            Err(error) => error.kind() == io::ErrorKind::NotFound,
+        };
+        Ok(Removal::Gone { index_handled })
     }
 }
 
@@ -70,7 +106,7 @@ pub(crate) fn remove_entry(
     data: &Path,
     cancelled: &(dyn Fn() -> bool + Sync),
     child_removed: &AtomicBool,
-) -> io::Result<()> {
+) -> io::Result<Removal> {
     PinnedBin::open(data.parent().unwrap())?.remove_entry(data, cancelled, child_removed)
 }
 
@@ -88,7 +124,141 @@ pub(crate) fn bin_is_plain(bin: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{remove_entry, AtomicBool};
+    use super::{remove_entry, AtomicBool, FileRemoval, PinnedBin, Removal};
+    use crate::infrastructure::windows::relative_file::is_delete_pending;
+    use std::fs::{self, File};
+    use std::io::{Read, Write};
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
+
+    #[test]
+    fn a_pinned_parent_is_not_another_bin() {
+        let dir = tempfile::tempdir().unwrap();
+        let child = dir.path().join("bin");
+        fs::create_dir(&child).unwrap();
+        let bin = PinnedBin::open(&child).unwrap();
+        let outside = dir.path().join("$ROTHER.tmp");
+        fs::write(&outside, b"keep").unwrap();
+        let error = bin
+            .remove_entry(&outside, &|| false, &AtomicBool::default())
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(fs::read(outside).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn a_directory_link_at_the_root_is_removed_without_entering_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        fs::create_dir(&target).unwrap();
+        let kept = target.join("file.tmp");
+        fs::write(&kept, b"keep").unwrap();
+        let link = dir.path().join("$RLINK");
+        crate::infrastructure::windows::relative_file::test_junction(&link, &target).unwrap();
+        remove_entry(&link, &|| false, &AtomicBool::default()).unwrap();
+        assert!(!link.try_exists().unwrap());
+        assert_eq!(fs::read(kept).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn deleting_a_file_does_not_require_sharing_read_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("$RSHARED.tmp");
+        fs::write(&file, b"original").unwrap();
+        let mut reader = File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_DELETE.0)
+            .open(&file)
+            .unwrap();
+        remove_entry(&file, &|| false, &AtomicBool::default()).unwrap();
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"original");
+        drop(reader);
+        assert!(!file.try_exists().unwrap());
+    }
+
+    #[test]
+    fn shared_reader_keeps_the_data_but_the_bin_can_reuse_the_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("$RSHARED.tmp");
+        let index = dir.path().join("$ISHARED.tmp");
+        fs::write(&file, b"original").unwrap();
+        fs::write(&index, b"index").unwrap();
+        let mut reader = File::open(&file).unwrap();
+        let bin = PinnedBin::open(dir.path()).unwrap();
+        assert_eq!(bin.file_removal, FileRemoval::for_volume(&reader));
+        if bin.file_removal == FileRemoval::OnClose {
+            return;
+        }
+
+        let result = bin
+            .remove_entry(&file, &|| false, &AtomicBool::default())
+            .unwrap();
+        assert_eq!(
+            result,
+            Removal::Gone {
+                index_handled: true
+            }
+        );
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        File::create_new(&file).unwrap().write_all(b"new").unwrap();
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"original");
+        drop(reader);
+        assert_eq!(fs::read(file).unwrap(), b"new");
+    }
+
+    #[test]
+    fn shared_read_only_file_in_a_tree_keeps_its_other_hard_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = PinnedBin::open(dir.path()).unwrap();
+        if bin.file_removal == FileRemoval::OnClose {
+            return;
+        }
+        let folder = dir.path().join("$RFOLDER");
+        fs::create_dir(&folder).unwrap();
+        let file = folder.join("child.tmp");
+        let other = dir.path().join("other.tmp");
+        fs::write(&file, b"original").unwrap();
+        fs::hard_link(&file, &other).unwrap();
+        let writable = fs::metadata(&file).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(&file, read_only).unwrap();
+        let _reader = File::open(&file).unwrap();
+        let removed = AtomicBool::default();
+        bin.remove_entry(&folder, &|| false, &removed).unwrap();
+        assert!(removed.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(!folder.try_exists().unwrap());
+        assert!(fs::metadata(&other).unwrap().permissions().readonly());
+        fs::set_permissions(&other, writable).unwrap();
+        assert_eq!(fs::read(other).unwrap(), b"original");
+    }
+
+    #[test]
+    fn on_close_fallback_keeps_the_index_while_the_data_is_pending() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("$RSHARED.tmp");
+        let index = dir.path().join("$ISHARED.tmp");
+        fs::write(&file, b"data").unwrap();
+        fs::write(&index, b"index").unwrap();
+        let reader = File::open(&file).unwrap();
+        let mut bin = PinnedBin::open(dir.path()).unwrap();
+        bin.file_removal = FileRemoval::OnClose;
+        // Both the first request and a later operation must leave a pending entry alone.
+        for _ in 0..2 {
+            let result = bin
+                .remove_entry(&file, &|| false, &AtomicBool::default())
+                .unwrap();
+            assert_eq!(result, Removal::Unconfirmed);
+            assert!(is_delete_pending(&file));
+            assert_eq!(fs::read(&index).unwrap(), b"index");
+        }
+        drop(reader);
+        assert!(!file.try_exists().unwrap());
+    }
 
     #[test]
     fn files_and_folders_go_before_their_index_records() {
@@ -165,7 +335,6 @@ mod tests {
         std::fs::write(&file, b"data").unwrap();
         std::fs::write(&index, b"index").unwrap();
         // An open handle without delete sharing makes the removal fail.
-        use std::os::windows::fs::OpenOptionsExt;
         let _busy = std::fs::OpenOptions::new()
             .read(true)
             .share_mode(1) // FILE_SHARE_READ only

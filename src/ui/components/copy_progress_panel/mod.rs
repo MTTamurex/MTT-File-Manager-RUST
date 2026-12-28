@@ -96,8 +96,9 @@ pub fn render(app: &mut ImageViewerApp, ctx: &egui::Context) -> bool {
             .is_grouped()
             .then_some(&app.visible_group_paths),
     );
+    let listing = presentation::Selection::from_listing(&visible, &app.folder_size_state);
     let window = window::show_with(ctx, &jobs, panel, search, |ui, job, metrics, reveal| {
-        card(ui, job, metrics, &visible, reveal)
+        card(ui, job, metrics, listing, reveal)
     });
     for id in window.dismissed {
         app.file_operation_state.copy_runtime.dismiss(id);
@@ -154,7 +155,7 @@ fn card(
     ui: &mut egui::Ui,
     operation: &CopyOperation,
     metrics: &mut TransferMetrics,
-    visible: &[&crate::domain::file_entry::FileEntry],
+    listing: presentation::Selection<'_>,
     reveal: bool,
 ) -> bool {
     let now = std::time::Instant::now();
@@ -163,7 +164,7 @@ fn card(
     } else {
         active_files::snapshot(ui, metrics, operation.progress.active_files(), now)
     };
-    card_with_paths(ui, operation, metrics, &paths, visible, reveal)
+    card_with_paths(ui, operation, metrics, &paths, listing, reveal)
 }
 
 fn card_with_paths(
@@ -171,10 +172,10 @@ fn card_with_paths(
     operation: &CopyOperation,
     metrics: &TransferMetrics,
     paths: &[std::path::PathBuf],
-    visible: &[&crate::domain::file_entry::FileEntry],
+    listing: presentation::Selection<'_>,
     reveal: bool,
 ) -> bool {
-    let selection = presentation::Selection::new(metrics.selection.as_ref(), visible);
+    let selection = listing.with_snapshot(metrics.selection.as_ref());
     if operation.deletion.is_some() {
         return deletion::card(ui, operation, paths, selection, reveal);
     }

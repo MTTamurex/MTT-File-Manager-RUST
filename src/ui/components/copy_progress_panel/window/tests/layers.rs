@@ -40,7 +40,7 @@ fn search_indicator_opens_only_failures_and_close_preserves_other_jobs() {
                     &runtime.jobs(),
                     panel,
                     true,
-                    |ui, op, metrics, reveal| card(ui, op, metrics, &[], reveal),
+                    |ui, op, metrics, reveal| card(ui, op, metrics, Default::default(), reveal),
                 );
                 for id in window.dismissed {
                     runtime.dismiss(id);
@@ -142,7 +142,7 @@ fn releasing_search_error_close_after_a_decision_appears_does_not_cancel_jobs() 
                     &runtime.jobs(),
                     &mut panel,
                     true,
-                    |ui, op, metrics, reveal| card(ui, op, metrics, &[], reveal),
+                    |ui, op, metrics, reveal| card(ui, op, metrics, Default::default(), reveal),
                 )
                 .dismissed
                 {
@@ -213,7 +213,7 @@ fn enter_minimizing_errors_returns_keyboard_to_search_on_the_next_frame() {
                     &runtime.jobs(),
                     panel,
                     true,
-                    |ui, op, m, reveal| card(ui, op, m, &[], reveal),
+                    |ui, op, m, reveal| card(ui, op, m, Default::default(), reveal),
                 );
                 covered = window.over_search;
                 if !covered {
@@ -311,7 +311,7 @@ fn permanent_consent_requires_a_visible_button_above_the_search_backdrop() {
                         &runtime.jobs(),
                         &mut panel,
                         !covered,
-                        |ui, op, metrics, reveal| card(ui, op, metrics, &[], reveal),
+                        |ui, op, metrics, reveal| card(ui, op, metrics, Default::default(), reveal),
                     );
                     // Reproduce the old occlusion as well as the normal search
                     // handoff where only the middle-layer backdrop remains.

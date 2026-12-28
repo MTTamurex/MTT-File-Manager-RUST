@@ -126,7 +126,8 @@ mod tests {
 
     fn open_folder(path: &Path) -> Entry {
         let parent = Directory::open_root(path.parent().unwrap()).unwrap();
-        Entry::open(parent.file(), path.file_name().unwrap(), true).unwrap()
+        let files = super::super::FileRemoval::for_volume(parent.file());
+        Entry::open(parent.file(), path.file_name().unwrap(), true, files).unwrap()
     }
 
     fn remove_tree(

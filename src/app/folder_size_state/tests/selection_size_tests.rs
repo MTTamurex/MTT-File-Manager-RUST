@@ -32,6 +32,57 @@ fn state_with_worker() -> (FolderSizeState, std::sync::mpsc::Receiver<BatchSizeR
 }
 
 #[test]
+fn confirmation_reads_only_completed_sizes_and_never_starts_a_scan() {
+    let (mut state, requests) = state_with_worker();
+    let path = PathBuf::from("folder");
+    assert_eq!(state.completed_folder_size(&path), None);
+
+    state.batch_loading.insert(path.clone());
+    state.batch_progress.insert(path.clone(), 10);
+    assert_eq!(state.completed_folder_size(&path), None);
+    state.batch_loading.remove(&path);
+    state.loading.insert(path.clone());
+    state.batch_cache.put(path.clone(), 20);
+    assert_eq!(state.completed_folder_size(&path), None);
+    state.loading.remove(&path);
+    state.record_failure(path.clone(), Instant::now());
+    assert_eq!(state.completed_folder_size(&path), None);
+
+    state.clear_failure(&path);
+    state.cache_completed_folder_size(path.clone(), 0);
+    assert_eq!(state.completed_folder_size(&path), Some(0));
+    state.cache_completed_folder_size(path.clone(), 100);
+    assert_eq!(state.completed_folder_size(&path), Some(100));
+    state.schedule_revalidation(path.clone(), Instant::now());
+    assert_eq!(state.completed_folder_size(&path), None);
+    state.cancel_revalidation(&path);
+    state.invalidate_calculated_folder_size(&path);
+    assert!(state.display_size_cache.contains(&path));
+    assert_eq!(state.completed_folder_size(&path), None);
+    assert_eq!(requests.try_iter().count(), 0);
+}
+
+#[test]
+fn confirmation_reuses_current_sort_and_selection_totals_after_eviction() {
+    let (mut state, requests) = state_with_worker();
+    let items = [entry("folder", true, 0), entry("file.txt", false, 5)];
+    let path = &items[0].path;
+    state.cache_completed_folder_size(path.clone(), 80);
+    state.selection_size(&items, &selected(&items), Instant::now());
+    state.batch_cache.pop(path);
+    state.display_size_cache.pop(path);
+    assert_eq!(state.completed_folder_size(path), Some(80));
+    state.invalidate_calculated_folder_size(path);
+    assert_eq!(state.completed_folder_size(path), None);
+
+    state.size_sorting.sizes.insert(path.clone(), 90);
+    assert_eq!(state.completed_folder_size(path), Some(90));
+    state.size_sorting.invalidate(path);
+    assert_eq!(state.completed_folder_size(path), None);
+    assert_eq!(requests.try_iter().count(), 0);
+}
+
+#[test]
 fn selection_size_sums_folders_in_background_without_size_sorting() {
     let (mut state, requests) = state_with_worker();
     let items = vec![entry("folder-a", true, 0), entry("folder-b", true, 0)];

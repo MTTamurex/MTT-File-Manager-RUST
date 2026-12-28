@@ -227,6 +227,18 @@ fn snapshot_uses_bin_files_only_when_every_name_is_a_physical_entry() {
 }
 
 #[test]
+fn shell_absence_cannot_complete_a_pending_physical_entry_in_a_mixed_selection() {
+    let (job, tracking, mut snapshot) = batch(2);
+    snapshot.names[0] = Some(r"Z:\$Recycle.Bin\account\$RFILE.tmp".into());
+    tracking.started(0);
+    // Exercise only the Shell comparison; no disk access for this identity.
+    snapshot.reconcile_with(&tracking, || Ok(Snapshot { names: Vec::new() }));
+    assert_counts(&job, 1, 0);
+    assert!(!tracking.is_removed(0));
+    assert!(tracking.is_removed(1));
+}
+
+#[test]
 fn data_files_decide_presence_whatever_index_files_remain() {
     let directory = tempfile::tempdir().unwrap();
     let data: Vec<_> = ["$RFILE.txt", "$RFOLDER", "$RGONE.txt"]

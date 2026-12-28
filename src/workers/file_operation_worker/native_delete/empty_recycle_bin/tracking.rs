@@ -15,6 +15,11 @@ enum ItemState {
     NotStarted,
     Pending,
     Removed,
+    /// The checked handle was closed and the name was absent in the pinned bin.
+    /// A later occupant of that name is a different entry.
+    Purged {
+        index_handled: bool,
+    },
     Failed,
 }
 
@@ -100,7 +105,7 @@ impl Tracking {
             return;
         }
         let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
-        if items[index] == ItemState::Failed {
+        if matches!(items[index], ItemState::Failed | ItemState::Purged { .. }) {
             return;
         }
         let progress = self.operation.deletion.as_ref().unwrap();
@@ -151,30 +156,46 @@ impl Tracking {
         }
     }
 
-    /// The entry's data entry is gone, checked on disk: everything it held
-    /// was removed. An error Shell reported first does not stand — it reports
-    /// an access denial before its elevation prompt and then removes the
-    /// same entry elevated. A partly removed folder keeps its data entry.
     /// Whether the entry at `index` is already confirmed as removed.
     pub(super) fn is_removed(&self, index: usize) -> bool {
-        self.items.lock().unwrap_or_else(|e| e.into_inner())[index] == ItemState::Removed
+        matches!(
+            self.items.lock().unwrap_or_else(|e| e.into_inner())[index],
+            ItemState::Removed | ItemState::Purged { .. }
+        )
     }
 
+    pub(super) fn index_handled(&self, index: usize) -> bool {
+        matches!(
+            self.items.lock().unwrap_or_else(|e| e.into_inner())[index],
+            ItemState::Purged {
+                index_handled: true
+            }
+        )
+    }
+
+    pub(super) fn confirm_purge(&self, index: usize, index_handled: bool) {
+        self.confirm_removal(index, ItemState::Purged { index_handled });
+    }
+
+    /// Shell can report a denial before removing the same entry elevated.
+    /// A partly removed folder keeps its data entry.
     pub(super) fn confirm_gone(&self, index: usize) {
+        self.confirm_removal(index, ItemState::Removed);
+    }
+
+    fn confirm_removal(&self, index: usize, confirmed: ItemState) {
         let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
         let progress = self.operation.deletion.as_ref().unwrap();
         match items[index] {
+            ItemState::Purged { .. } => return,
             ItemState::Removed => {}
             ItemState::Failed => {
-                items[index] = ItemState::Removed;
                 progress.failures.fetch_sub(1, Ordering::Relaxed);
                 progress.removed();
             }
-            ItemState::NotStarted | ItemState::Pending => {
-                items[index] = ItemState::Removed;
-                progress.removed();
-            }
+            ItemState::NotStarted | ItemState::Pending => progress.removed(),
         }
+        items[index] = confirmed;
     }
 
     pub(super) fn outcome(&self, result: Result<bool>) -> Outcome {

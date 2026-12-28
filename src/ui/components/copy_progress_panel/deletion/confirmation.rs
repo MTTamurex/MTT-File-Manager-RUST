@@ -13,6 +13,7 @@ fn prompt(
     selection: presentation::Selection<'_>,
     compact: bool,
 ) {
+    let selection = selection.for_delete_confirmation();
     let message = match request.kind {
         Kind::Permanent | Kind::SelectedRecycleBinItems if request.total == 1 => {
             t!("operation_ui.delete_one")

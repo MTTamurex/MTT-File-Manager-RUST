@@ -62,6 +62,16 @@ impl Snapshot {
         if let Some(data) = self.entry_data() {
             return reconcile_data(tracking, &data, stopped, skip_removed);
         }
+        // For a mixed selection, verify the physical entries even if the
+        // subsequent Shell enumeration is interrupted or unavailable.
+        for index in 0..self.names.len() {
+            if stopped() {
+                return;
+            }
+            if let Some(data) = self.data_entry(index) {
+                reconcile_file(tracking, index, data, skip_removed);
+            }
+        }
         self.reconcile_with(tracking, enumerate);
     }
 
@@ -70,11 +80,12 @@ impl Snapshot {
         entries::data_entry(self.names.get(index)?.as_deref()?)
     }
 
-    /// The data files of the selected entries that are physical bin entries.
-    pub(super) fn data_files(&self) -> impl Iterator<Item = &Path> {
-        self.names
-            .iter()
-            .filter_map(|name| entries::data_entry(name.as_deref()?))
+    pub(super) fn settle_indexes(&self, tracking: &Tracking) {
+        let data = self.names.iter().enumerate().filter_map(|(index, name)| {
+            let data = entries::data_entry(name.as_deref()?)?;
+            Some((data, tracking.index_handled(index)))
+        });
+        recycle_bin::index_cleanup::settle_tracked(data);
     }
 
     /// Present only when every selected name is a physical bin entry.
@@ -104,6 +115,10 @@ impl Snapshot {
         let remaining_names: HashSet<_> =
             remaining.names.iter().filter_map(Option::as_ref).collect();
         for (index, name) in self.names.iter().enumerate() {
+            // Shell may omit a data file that is still pending deletion.
+            if self.data_entry(index).is_some() {
+                continue;
+            }
             let present = name.as_ref().map(|name| remaining_names.contains(name));
             if present == Some(true) {
                 tracking.reconcile_item(index, true);
@@ -132,18 +147,22 @@ fn reconcile_data(
         if stopped() {
             return;
         }
-        if skip_removed && tracking.is_removed(index) {
-            continue;
-        }
-        match exists(data) {
-            Some(true) => tracking.reconcile_item(index, true),
-            Some(false) => tracking.confirm_gone(index),
-            None => {}
-        }
+        reconcile_file(tracking, index, data, skip_removed);
     }
 }
 
-fn exists(path: &Path) -> Option<bool> {
+fn reconcile_file(tracking: &Tracking, index: usize, data: &Path, skip_removed: bool) {
+    if skip_removed && tracking.is_removed(index) {
+        return;
+    }
+    match exists(data) {
+        Some(true) => tracking.reconcile_item(index, true),
+        Some(false) => tracking.confirm_gone(index),
+        None => {}
+    }
+}
+
+pub(super) fn exists(path: &Path) -> Option<bool> {
     match std::fs::symlink_metadata(path) {
         Ok(_) => Some(true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(false),

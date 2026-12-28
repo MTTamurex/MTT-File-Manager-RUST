@@ -250,13 +250,7 @@ pub(super) fn item_row(ui: &mut Ui, label: &str, path: &Path, is_dir: Option<boo
 
 pub(super) fn item_name(ui: &mut Ui, path: &Path, selection: Selection<'_>) {
     ui.horizontal(|ui| {
-        selection::item_icon(ui, path, selection.known_type(path));
-        let name = path
-            .file_name()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy();
-        ui.add(filename_label(name))
-            .on_hover_text(display_paths::text(&path.to_string_lossy()));
+        selection.row(ui, path, false);
     });
 }
 
