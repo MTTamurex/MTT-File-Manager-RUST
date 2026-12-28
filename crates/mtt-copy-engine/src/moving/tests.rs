@@ -172,6 +172,8 @@ fn moves_a_directory_tree_atomically_without_scanning_its_files() {
         progress.telemetry.move_strategy(),
         crate::MoveStrategy::FastDirectoryRename
     );
+    assert_eq!(progress.telemetry.move_ancestor_pinning().count, 0);
+    assert_eq!(progress.telemetry.file_ancestor_pinning().count, 0);
     assert_eq!(
         progress.telemetry.inventory_snapshot(),
         crate::telemetry::InventorySnapshot::default()
@@ -330,6 +332,7 @@ fn forced_cross_volume_path_copies_verifies_and_removes_source() {
     let file = source.join("file.txt");
     fs::write(&file, b"contents").unwrap();
     let progress = Progress::default();
+    progress.telemetry.enable_detailed_timings();
     let plan = one_file_plan(&file, &target, &progress);
     let result = transfer_with(
         &plan.files[0],
@@ -341,6 +344,15 @@ fn forced_cross_volume_path_copies_verifies_and_removes_source() {
     )
     .unwrap();
     assert!(result.is_none(), "{result:?}");
+    let timings = progress.telemetry.timing_snapshot();
+    let move_pins = progress.telemetry.move_ancestor_pinning();
+    let file_pins = progress.telemetry.file_ancestor_pinning();
+    assert_eq!(timings.move_setup.count, 1);
+    assert_eq!(timings.file_setup.count, 1);
+    assert_eq!(move_pins.count, 1);
+    assert_eq!(file_pins.count, 1);
+    assert!(move_pins.total <= timings.move_setup.total);
+    assert!(file_pins.total <= timings.file_setup.total);
     assert!(!file.exists());
     assert_eq!(fs::read(target.join("file.txt")).unwrap(), b"contents");
     assert_eq!(fs::read_dir(&target).unwrap().count(), 1);
@@ -386,6 +398,7 @@ fn changed_source_or_preflight_cancellation_never_removes_source() {
         let file = source.join("file.txt");
         fs::write(&file, b"contents").unwrap();
         let progress = Progress::default();
+        progress.telemetry.enable_detailed_timings();
         let plan = one_file_plan(&file, &target, &progress);
         if cancel {
             progress.cancel();
@@ -393,6 +406,9 @@ fn changed_source_or_preflight_cancellation_never_removes_source() {
             fs::write(&file, b"changed").unwrap();
         }
         assert!(transfer(&plan.files[0], &progress, None, CacheMode::Buffered).is_err());
+        assert_eq!(progress.telemetry.timing_snapshot().move_setup.count, 1);
+        let pins = progress.telemetry.move_ancestor_pinning();
+        assert_eq!(pins.count, u64::from(!cancel));
         assert!(file.exists());
         assert!(!target.join("file.txt").exists());
         root.close().unwrap();

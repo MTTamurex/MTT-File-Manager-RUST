@@ -78,7 +78,13 @@ impl ImageViewerApp {
         // at the pool size instead of accumulating one thread per navigation.
         diagnostic_stage.lap("folder_job_submit");
         self.listing_dirty_version = job.observation.version();
-        self.folder_load_pool.submit(job);
+        let lane = job.lane;
+        let accepted_at = self
+            .folder_load_pool
+            .submit(job, self.startup_listings.is_some());
+        if let Some(listings) = &mut self.startup_listings {
+            listings.record(lane, my_gen, &self.folder_load_generation, accepted_at);
+        }
     }
 }
 

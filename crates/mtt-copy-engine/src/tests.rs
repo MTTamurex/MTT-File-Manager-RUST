@@ -43,8 +43,10 @@ fn diagnostics_count_inventory_and_measure_preparation() {
 
     let progress = Progress::default();
     progress.telemetry.enable_detailed_timings();
-    copy(std::slice::from_ref(&source), &target, &progress).unwrap();
+    let summary = copy(std::slice::from_ref(&source), &target, &progress).unwrap();
 
+    assert_eq!(summary.failures, 0, "{:?}", summary.first_error);
+    assert_eq!(summary.files_copied, 2);
     assert_eq!(
         progress.telemetry.inventory_snapshot(),
         telemetry::InventorySnapshot {
@@ -53,9 +55,15 @@ fn diagnostics_count_inventory_and_measure_preparation() {
             file_bytes: 9,
         }
     );
-    let preparation = progress.telemetry.timing_snapshot().preparation;
+    let timings = progress.telemetry.timing_snapshot();
+    let preparation = timings.preparation;
     assert_eq!(preparation.count, 1);
     assert!(preparation.total >= preparation.max);
+    let pins = progress.telemetry.file_ancestor_pinning();
+    assert_eq!(pins.count, 2);
+    assert_eq!(pins.count, timings.file_setup.count);
+    assert!(pins.total <= timings.file_setup.total);
+    assert_eq!(progress.telemetry.move_ancestor_pinning().count, 0);
 }
 
 #[test]
@@ -232,7 +240,10 @@ fn changed_source_is_not_published() {
     let plan = plan::build(std::slice::from_ref(&file), &target, &Progress::default()).unwrap();
     fs::write(&file, b"changed source").unwrap();
     let progress = Progress::default();
+    progress.telemetry.enable_detailed_timings();
     assert!(platform::copy_file(&plan.files[0], &progress).is_err());
+    assert_eq!(progress.telemetry.timing_snapshot().file_setup.count, 1);
+    assert_eq!(progress.telemetry.file_ancestor_pinning().count, 0);
     assert_eq!(progress.bytes_copied.load(Ordering::Relaxed), 0);
     assert_eq!(fs::read_dir(target).unwrap().count(), 0);
 }

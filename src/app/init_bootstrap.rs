@@ -1,13 +1,12 @@
 use crate::domain::file_entry::FileEntry;
 use crate::infrastructure::app_state_db::AppStateDb;
 use crate::infrastructure::directory_cache::DirectoryCache;
-use crate::infrastructure::directory_index::DirectoryIndex;
 use crate::infrastructure::disk_cache::ThumbnailDiskCache;
 use crate::infrastructure::onedrive;
 use crate::infrastructure::windows as windows_infra;
 use crate::workers::thumbnail::{
-    new_shared_bulk_thumbnail_progress, spawn_thumbnail_workers, PriorityThumbnailQueue,
-    SharedBulkThumbnailProgress,
+    new_shared_bulk_thumbnail_progress, PriorityThumbnailQueue, SharedBulkThumbnailProgress,
+    ThumbnailWorkerResult,
 };
 use eframe::egui;
 use rusqlite::Connection;
@@ -20,12 +19,11 @@ use super::folder_size_state::FolderSizeMessage;
 use super::init_preferences::StartupPreferences;
 use super::init_workers::{
     spawn_consistency_probe_worker, spawn_cover_worker, spawn_disk_cache_invalidation_worker,
-    spawn_file_hash_worker, spawn_file_icon_cache_gc_worker, spawn_file_operation_worker,
-    spawn_folder_preview_workers, spawn_folder_size_batch_worker, spawn_folder_size_worker,
-    spawn_global_search_worker, spawn_icon_worker, spawn_live_file_size_worker,
+    spawn_file_hash_worker, spawn_file_operation_worker, spawn_folder_size_batch_worker,
+    spawn_folder_size_worker, spawn_global_search_worker, spawn_live_file_size_worker,
     spawn_metadata_worker, spawn_prefetching_workers, PrefetchWorkerHandles,
 };
-use super::startup_resources::{describe_panic, StartupResources, Stores};
+use super::startup_resources::{PendingResources, StartupResources, Stores};
 use super::state::{FolderLoadError, InactiveItemsRebuildResult, ItemsRebuildResult};
 
 pub(in crate::app) struct AppBootstrap {
@@ -43,7 +41,7 @@ pub(in crate::app) struct AppBootstrap {
 
     pub(in crate::app) disk_cache: Arc<ThumbnailDiskCache>,
     pub(in crate::app) app_state_db: Arc<AppStateDb>,
-    pub(in crate::app) directory_index: Option<Arc<DirectoryIndex>>,
+    pub(in crate::app) pending: PendingResources,
     pub(in crate::app) directory_cache: Arc<DirectoryCache>,
     pub(in crate::app) startup_preferences: StartupPreferences,
 
@@ -60,8 +58,8 @@ pub(in crate::app) struct AppBootstrap {
     pub(in crate::app) shared_gen: Arc<AtomicUsize>,
     pub(in crate::app) thumbnail_generation_gate:
         Arc<crate::workers::thumbnail::ThumbnailGenerationGate>,
-    pub(in crate::app) img_rx:
-        crossbeam_channel::Receiver<crate::workers::thumbnail::ThumbnailWorkerResult>,
+    pub(in crate::app) img_tx: crossbeam_channel::Sender<ThumbnailWorkerResult>,
+    pub(in crate::app) img_rx: crossbeam_channel::Receiver<ThumbnailWorkerResult>,
     /// EST-05: shutdown flag observed by the thumbnail deferred-retry loop so
     /// the worker fleet can terminate cooperatively (defense in depth on top
     /// of the existing `process::exit` shutdown path).
@@ -74,9 +72,6 @@ pub(in crate::app) struct AppBootstrap {
     pub(in crate::app) bulk_thumbnail_session: Arc<AtomicU64>,
     pub(in crate::app) font_rx: mpsc::Receiver<crate::ui::fonts::selection::LoadedFonts>,
 
-    pub(in crate::app) icon_req_tx:
-        crossbeam_channel::Sender<crate::app::init_workers::IconRequest>,
-    pub(in crate::app) icon_res_rx: mpsc::Receiver<crate::app::init_workers::IconResponse>,
     pub(in crate::app) metadata_loading: super::init_workers::MetadataLoading,
     pub(in crate::app) meta_res_rx: mpsc::Receiver<super::init_workers::MetadataResponse>,
     pub(in crate::app) live_size_req_tx: mpsc::Sender<super::live_file_size::LiveFileSizeRequest>,
@@ -84,12 +79,6 @@ pub(in crate::app) struct AppBootstrap {
         mpsc::Receiver<super::live_file_size::LiveFileSizeResponse>,
     pub(in crate::app) file_hash_req_tx: mpsc::Sender<super::file_hash::FileHashRequest>,
     pub(in crate::app) file_hash_res_rx: mpsc::Receiver<super::file_hash::FileHashResponse>,
-    pub(in crate::app) folder_preview_tx:
-        crossbeam_channel::Sender<crate::workers::folder_preview_worker::FolderPreviewRequest>,
-    pub(in crate::app) folder_preview_res_rx:
-        mpsc::Receiver<crate::workers::folder_preview_worker::FolderPreviewData>,
-    pub(in crate::app) folder_preview_trace:
-        Arc<crate::workers::folder_preview_worker::FolderPreviewTraceCounters>,
     pub(in crate::app) folder_size_req_tx:
         mpsc::Sender<crate::app::folder_size_state::FolderSizeRequest>,
     pub(in crate::app) folder_size_res_rx: mpsc::Receiver<FolderSizeMessage>,
@@ -142,10 +131,6 @@ pub(in crate::app) struct AppBootstrap {
     pub(in crate::app) drive_info_tx: mpsc::Sender<crate::app::drive_state::DriveInfoRefreshResult>,
     pub(in crate::app) drive_info_rx:
         mpsc::Receiver<crate::app::drive_state::DriveInfoRefreshResult>,
-
-    /// Custom composed empty folder icon (back+front+paper_sheet).
-    /// Used as the default folder icon instead of the Windows yellow folder.
-    pub(in crate::app) custom_folder_icon: (Vec<u8>, u32, u32),
 }
 
 pub(in crate::app) fn bootstrap_app(
@@ -185,14 +170,12 @@ pub(in crate::app) fn bootstrap_app(
         mpsc::channel::<InactiveItemsRebuildResult>();
 
     let wait_start = Instant::now();
-    let (stores, folder_composer_handle) = resources.finish();
     let Stores {
         state_dir,
         disk_cache,
         app_state_db,
-        directory_index,
-        icon_disk_cache,
-    } = stores;
+        pending,
+    } = resources.finish_stores();
 
     // Legacy migration runs only after the active stores are finalized, and only
     // when BOTH mandatory stores are on their primary path. Migrating while a
@@ -257,60 +240,9 @@ pub(in crate::app) fn bootstrap_app(
     log_bootstrap_step!("onedrive_preferences_fonts");
 
     let pending_deletions: Arc<dashmap::DashMap<PathBuf, ()>> = Arc::new(dashmap::DashMap::new());
-    spawn_thumbnail_workers(
-        thumbnail_queue.clone(),
-        img_tx,
-        ctx.clone(),
-        thumbnail_generation_gate.clone(),
-        disk_cache.clone(),
-        pending_deletions.clone(),
-        bulk_thumbnail_progress.clone(),
-        bulk_thumbnail_completed.clone(),
-        bulk_thumbnail_session.clone(),
-        thumbnail_pipeline_shutdown.clone(),
-    );
-    log_bootstrap_step!("thumbnail_workers");
-
-    spawn_file_icon_cache_gc_worker(icon_disk_cache.clone());
-    let (icon_req_tx, icon_res_rx) =
-        spawn_icon_worker(ctx, thumbnail_generation_gate.clone(), icon_disk_cache);
-
     let (metadata_loading, meta_res_rx) = spawn_metadata_worker(ctx);
     let (live_size_req_tx, live_size_res_rx) = spawn_live_file_size_worker(ctx);
     let (file_hash_req_tx, file_hash_res_rx) = spawn_file_hash_worker(ctx);
-    // Folder preview is a degradable component: if the composer fails to decode
-    // its embedded layers (or its thread panics), disable preview and fall back
-    // to a valid placeholder folder icon instead of aborting startup.
-    let (folder_composer, custom_folder_icon) = match folder_composer_handle.join() {
-        Ok(Some((composer, icon))) => (Some(Arc::new(composer)), icon),
-        Ok(None) => {
-            log::error!(
-                "[STARTUP] FolderComposer init failed — folder preview disabled, using placeholder icon"
-            );
-            (
-                None,
-                crate::infrastructure::folder_compose::placeholder_folder_icon(),
-            )
-        }
-        Err(panic) => {
-            log::error!(
-                "[STARTUP] FolderComposer thread panicked: {} — folder preview disabled",
-                describe_panic(panic.as_ref())
-            );
-            (
-                None,
-                crate::infrastructure::folder_compose::placeholder_folder_icon(),
-            )
-        }
-    };
-    let folder_preview_trace =
-        Arc::new(crate::workers::folder_preview_worker::FolderPreviewTraceCounters::default());
-    let (folder_preview_tx, folder_preview_res_rx) = spawn_folder_preview_workers(
-        ctx,
-        disk_cache.clone(),
-        folder_composer,
-        folder_preview_trace.clone(),
-    );
     let PrefetchWorkerHandles {
         prefetch_sender: prefetch_tx,
         idle_warmup_sender: idle_warmup_tx,
@@ -335,7 +267,7 @@ pub(in crate::app) fn bootstrap_app(
         spawn_folder_size_worker(ctx, copy_runtime.delete_activity.clone());
     let (batch_size_tx, batch_size_rx, batch_size_generation) =
         spawn_folder_size_batch_worker(ctx, copy_runtime.delete_activity.clone());
-    log_bootstrap_step!("visual_and_size_workers");
+    log_bootstrap_step!("metadata_and_size_workers");
     let (global_search_tx, global_search_res_rx) = spawn_global_search_worker(ctx);
     let disk_cache_invalidation_tx =
         spawn_disk_cache_invalidation_worker(disk_cache.clone(), app_state_db.clone(), ctx.clone());
@@ -373,7 +305,7 @@ pub(in crate::app) fn bootstrap_app(
         inactive_items_rebuild_receiver,
         disk_cache,
         app_state_db,
-        directory_index,
+        pending,
         directory_cache,
         startup_preferences,
         cover_req_tx,
@@ -387,6 +319,7 @@ pub(in crate::app) fn bootstrap_app(
         thumbnail_pipeline_shutdown,
         shared_gen,
         thumbnail_generation_gate,
+        img_tx,
         img_rx,
         pending_deletions,
         bulk_thumbnail_progress,
@@ -395,17 +328,12 @@ pub(in crate::app) fn bootstrap_app(
         bulk_thumbnail_completed,
         bulk_thumbnail_session,
         font_rx,
-        icon_req_tx,
-        icon_res_rx,
         metadata_loading,
         meta_res_rx,
         live_size_req_tx,
         live_size_res_rx,
         file_hash_req_tx,
         file_hash_res_rx,
-        folder_preview_tx,
-        folder_preview_res_rx,
-        folder_preview_trace,
         folder_size_req_tx,
         folder_size_res_rx,
         folder_size_cancel,
@@ -436,7 +364,6 @@ pub(in crate::app) fn bootstrap_app(
         drive_scan_rx,
         drive_info_tx,
         drive_info_rx,
-        custom_folder_icon,
     }
 }
 

@@ -4,7 +4,7 @@ use crate::infrastructure::diagnostic_logger::{
     self, diag_info, diag_warn, field_bool, field_duration_ms, field_label, field_u64,
     DiagnosticField,
 };
-use mtt_copy_engine::{MoveStrategy, PauseState, Phase, StageTimingSnapshot, TimingSnapshot};
+use mtt_copy_engine::{MoveStrategy, PauseState, Phase, StageTimingSnapshot, Telemetry};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -155,7 +155,7 @@ impl Monitor {
                         field_bool("running", sample.running),
                     ];
                     append_operation_fields(&mut fields, &operation);
-                    append_timing_fields(&mut fields, telemetry.timing_snapshot());
+                    append_timing_fields(&mut fields, telemetry);
                     if stagnant >= Duration::from_secs(4) {
                         diag_warn("copy_engine", "progress_sample", &fields);
                     } else {
@@ -194,7 +194,7 @@ impl Monitor {
                     ]);
                 }
                 append_operation_fields(&mut fields, &operation);
-                append_timing_fields(&mut fields, telemetry.timing_snapshot());
+                append_timing_fields(&mut fields, telemetry);
                 diag_info("copy_engine", "finished", &fields);
             });
         let thread = match thread {
@@ -239,7 +239,8 @@ fn append_stage_timing(
     fields.push(field_duration_ms(max_name, timing.max));
 }
 
-fn append_timing_fields(fields: &mut Vec<DiagnosticField>, timings: TimingSnapshot) {
+fn append_timing_fields(fields: &mut Vec<DiagnosticField>, telemetry: &Telemetry) {
+    let timings = telemetry.timing_snapshot();
     append_stage_timing(
         fields,
         "preparation_count",
@@ -316,6 +317,20 @@ fn append_timing_fields(fields: &mut Vec<DiagnosticField>, timings: TimingSnapsh
         "source_remove_total_ms",
         "source_remove_max_ms",
         timings.source_remove,
+    );
+    append_stage_timing(
+        fields,
+        "file_ancestor_pinning_count",
+        "file_ancestor_pinning_total_ms",
+        "file_ancestor_pinning_max_ms",
+        telemetry.file_ancestor_pinning(),
+    );
+    append_stage_timing(
+        fields,
+        "move_ancestor_pinning_count",
+        "move_ancestor_pinning_total_ms",
+        "move_ancestor_pinning_max_ms",
+        telemetry.move_ancestor_pinning(),
     );
 }
 

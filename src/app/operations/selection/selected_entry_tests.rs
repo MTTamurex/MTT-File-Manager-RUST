@@ -1,5 +1,10 @@
 use super::{selected_entry_index, visible_selected_entry_index};
-use crate::domain::file_entry::{FileEntry, SyncStatus};
+use crate::application::{grouping, sorting};
+use crate::domain::file_entry::{
+    FileEntry, FileVersion, FoldersPosition::Mixed, GroupMode, SortMode::Size, SyncStatus,
+};
+use crate::domain::file_tag::normalize_tag_path_key;
+use crate::ui::cache::ThumbnailLoads;
 use std::path::Path;
 
 fn entry(name: &str, size: u64) -> FileEntry {
@@ -30,6 +35,50 @@ fn metadata_and_visible_focus_follow_the_exact_path_after_reordering() {
         assert_eq!(focused, 1 - index);
         assert_eq!(visible[focused].size, selected.size);
     }
+}
+
+#[test]
+fn filtered_size_sort_keeps_focus_and_thumbnail_on_the_exact_grouped_row() {
+    let mut image = entry("Image.jpg", 30);
+    image.modified = 42;
+    image.created = Some(12);
+    let mut folder = entry("images", 0);
+    folder.is_dir = true;
+    folder.folder_cover = Some(folder.path.join("cover.jpg"));
+    let all = [
+        image.clone(),
+        entry("image.jpg", 10),
+        folder.clone(),
+        entry("other.jpg", 5),
+        entry("image.png", 15),
+    ];
+    let mut loads = ThumbnailLoads::default();
+    let load = loads.dispatch(image.path());
+
+    let tags = all[..4]
+        .iter()
+        .map(|item| (normalize_tag_path_key(item.path()), vec![7]))
+        .collect();
+    let mut items = sorting::filter_items_opt_with_tags(&all, "image", Some(&[7]), &tags).unwrap();
+    let sizes = [(folder.path.clone(), 20)].into();
+    sorting::sort_items_with_folder_sizes(&mut items, Size, false, Mixed, &sizes);
+
+    // The folder sorts between the images but appears in a separate size group.
+    let groups = grouping::build_group_projection(&items, GroupMode::Size, false);
+    let rows = grouping::visible_item_indices(&groups, None, items.len());
+    assert_eq!(rows, [0, 2, 1]);
+    let focused = visible_selected_entry_index(&items, &all, image.path()).unwrap();
+    assert_eq!(focused, rows[1]);
+    let row = &items[focused];
+    assert_eq!(row.path, image.path);
+    assert_eq!(FileVersion::from(row), FileVersion::from(&image));
+    assert_eq!(loads.id(row.path()), Some(load));
+    assert_eq!(loads.id(items[rows[0]].path()), None);
+
+    let folder_row = &items[rows[2]];
+    assert_eq!(folder_row.path, folder.path);
+    assert_eq!(folder_row.folder_cover, folder.folder_cover);
+    assert_eq!(folder_row.size, 0);
 }
 
 #[test]

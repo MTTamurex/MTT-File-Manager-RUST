@@ -23,6 +23,7 @@ use crate::infrastructure::directory_index::DirectoryIndex;
 use eframe::egui;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{mpsc, Arc};
+use std::time::Instant;
 
 /// Pool size: covers both dual-panel lanes plus headroom for workers blocked
 /// inside kernel I/O on unresponsive volumes.
@@ -113,10 +114,11 @@ impl FolderLoadPool {
 
     /// Submit without blocking the UI, retaining only the latest queued request
     /// for each panel lane. Running requests still rely on generation checks.
-    pub fn submit(&self, job: FolderLoadJob) {
+    /// Return a timestamp only for an accepted job when measurement is enabled.
+    pub fn submit(&self, job: FolderLoadJob, measure: bool) -> Option<Instant> {
         if self.live_workers.load(std::sync::atomic::Ordering::Acquire) == 0 {
-            report_load_failure(job, "Folder load workers are unavailable");
-            return;
+            report_load_failure(job);
+            return None;
         }
 
         let mut diagnostic_stage =
@@ -133,26 +135,30 @@ impl FolderLoadPool {
         }
 
         for queued in retained {
-            if let Err(error) = self.tx.try_send(queued) {
-                let queued = match error {
-                    crossbeam_channel::TrySendError::Full(queued)
-                    | crossbeam_channel::TrySendError::Disconnected(queued) => queued,
-                };
-                report_load_failure(queued, "Folder load workers are unavailable");
-            }
+            send_job(&self.tx, queued, false, report_load_failure);
         }
 
-        if let Err(error) = self.tx.try_send(job) {
-            let job = match error {
-                crossbeam_channel::TrySendError::Full(job)
-                | crossbeam_channel::TrySendError::Disconnected(job) => job,
-            };
-            report_load_failure(job, "Folder load workers are unavailable");
-        }
+        send_job(&self.tx, job, measure, report_load_failure)
     }
 }
 
-fn report_load_failure(job: FolderLoadJob, message: &str) {
+fn send_job<T>(
+    tx: &crossbeam_channel::Sender<T>,
+    job: T,
+    measure: bool,
+    report_failure: impl FnOnce(T),
+) -> Option<Instant> {
+    // Sample immediately before handing off to a worker, after queue maintenance.
+    let attempted_at = measure.then(Instant::now);
+    if let Err(error) = tx.try_send(job) {
+        report_failure(error.into_inner());
+        return None;
+    }
+    attempted_at
+}
+
+fn report_load_failure(job: FolderLoadJob) {
+    let message = "Folder load workers are unavailable";
     log::error!("[FOLDER-LOAD-POOL] {message}; reporting load failure");
     let _ = job.folder_load_failure_sender.send((
         job.my_gen,
@@ -167,5 +173,31 @@ fn report_load_failure(job: FolderLoadJob, message: &str) {
 impl Default for FolderLoadPool {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::send_job;
+
+    #[test]
+    fn only_measured_sends_get_a_timestamp() {
+        let (tx, rx) = crossbeam_channel::bounded(2);
+        assert!(send_job(&tx, 1, true, |_| panic!("send failed")).is_some());
+        assert_eq!(send_job(&tx, 2, false, |_| panic!("send failed")), None);
+        assert_eq!(rx.try_recv().unwrap(), 1);
+        assert_eq!(rx.try_recv().unwrap(), 2);
+    }
+
+    #[test]
+    fn full_and_disconnected_sends_report_the_job_without_a_timestamp() {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        tx.try_send(1).unwrap();
+        let mut failed = Vec::new();
+        assert_eq!(send_job(&tx, 2, true, |job| failed.push(job)), None);
+        assert_eq!(rx.try_recv().unwrap(), 1);
+        drop(rx);
+        assert_eq!(send_job(&tx, 3, true, |job| failed.push(job)), None);
+        assert_eq!(failed, [2, 3]);
     }
 }

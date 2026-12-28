@@ -2,7 +2,7 @@ use super::*;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-fn entry(name: &str, is_dir: bool, size: u64) -> FileEntry {
+pub(super) fn entry(name: &str, is_dir: bool, size: u64) -> FileEntry {
     FileEntry {
         path: PathBuf::from(name),
         name: name.into(),

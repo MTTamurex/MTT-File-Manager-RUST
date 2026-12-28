@@ -1,3 +1,4 @@
+use crate::app::dual_panel::PanelSnapshot;
 use crate::app::state::ImageViewerApp;
 use crate::domain::folder_lock::{FolderLock, FolderLockScope};
 use crate::domain::special_paths::{is_tag_view_path, is_virtual_path, COMPUTER_VIEW_ID};
@@ -8,6 +9,11 @@ use std::path::Path;
 pub(crate) fn is_lockable_view_path(path: &str) -> bool {
     !path.is_empty()
         && (path == COMPUTER_VIEW_ID || is_tag_view_path(path) || !is_virtual_path(path))
+}
+
+// Folders and same-tag reloads use the tab's settings. This PC has its own sort mode.
+pub(in crate::app) fn uses_tab_settings_on_startup(path: &str) -> bool {
+    path != COMPUTER_VIEW_ID && is_lockable_view_path(path)
 }
 
 #[derive(Debug, Clone)]
@@ -37,6 +43,30 @@ fn resolve_folder_lock<'a>(
         let (source_path, lock) = folder_locks.get_key_value(ancestor)?;
         (lock.scope == FolderLockScope::Descendants).then_some((source_path.as_str(), lock))
     })
+}
+
+impl PanelSnapshot {
+    /// Resolve the inactive folder before the first watch or listing, without
+    /// swapping panes or sorting an empty snapshot.
+    pub(in crate::app) fn apply_startup_folder_lock(
+        &mut self,
+        locks: &HashMap<String, FolderLock>,
+    ) {
+        if !uses_tab_settings_on_startup(&self.path) {
+            return;
+        }
+        let Some((_, lock)) = resolve_folder_lock(locks, &self.path) else {
+            self.current_folder_locked = false;
+            return;
+        };
+        self.view_mode = lock.view_mode;
+        self.sort_mode = lock.sort_mode;
+        self.sort_descending = lock.sort_descending;
+        self.folders_position = lock.folders_position;
+        self.group_mode = lock.group_mode;
+        self.group_descending = lock.group_descending;
+        self.current_folder_locked = true;
+    }
 }
 
 fn restored_group_view_mode(

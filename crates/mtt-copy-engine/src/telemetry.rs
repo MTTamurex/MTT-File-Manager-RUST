@@ -91,12 +91,14 @@ pub struct TimingSnapshot {
 struct Timings {
     preparation: StageTiming,
     file_setup: StageTiming,
+    file_ancestor_pinning: StageTiming,
     staging_create: StageTiming,
     copy_api: StageTiming,
     first_progress: StageTiming,
     copy_verify: StageTiming,
     copy_publish: StageTiming,
     move_setup: StageTiming,
+    move_ancestor_pinning: StageTiming,
     move_rename: StageTiming,
     move_finalize: StageTiming,
     source_remove: StageTiming,
@@ -120,12 +122,14 @@ struct StageTiming {
 pub(crate) enum TimingStage {
     Preparation,
     FileSetup,
+    FileAncestorPinning,
     StagingCreate,
     CopyApi,
     FirstProgress,
     CopyVerify,
     CopyPublish,
     MoveSetup,
+    MoveAncestorPinning,
     MoveRename,
     MoveFinalize,
     SourceRemove,
@@ -178,6 +182,14 @@ impl Telemetry {
             move_finalize: self.timings.move_finalize.snapshot(),
             source_remove: self.timings.source_remove.snapshot(),
         }
+    }
+    /// One pinning attempt per file reaching this part of file_setup, including staged moves.
+    pub fn file_ancestor_pinning(&self) -> StageTimingSnapshot {
+        self.timings.file_ancestor_pinning.snapshot()
+    }
+    /// Source and target pinning and identity checks within each per-file move_setup.
+    pub fn move_ancestor_pinning(&self) -> StageTimingSnapshot {
+        self.timings.move_ancestor_pinning.snapshot()
     }
     pub fn inventory_snapshot(&self) -> InventorySnapshot {
         InventorySnapshot {
@@ -308,12 +320,14 @@ impl Timings {
         match stage {
             TimingStage::Preparation => &self.preparation,
             TimingStage::FileSetup => &self.file_setup,
+            TimingStage::FileAncestorPinning => &self.file_ancestor_pinning,
             TimingStage::StagingCreate => &self.staging_create,
             TimingStage::CopyApi => &self.copy_api,
             TimingStage::FirstProgress => &self.first_progress,
             TimingStage::CopyVerify => &self.copy_verify,
             TimingStage::CopyPublish => &self.copy_publish,
             TimingStage::MoveSetup => &self.move_setup,
+            TimingStage::MoveAncestorPinning => &self.move_ancestor_pinning,
             TimingStage::MoveRename => &self.move_rename,
             TimingStage::MoveFinalize => &self.move_finalize,
             TimingStage::SourceRemove => &self.source_remove,
@@ -343,75 +357,4 @@ impl Drop for Run<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn detailed_timing_collection_is_opt_in() {
-        let progress = crate::Progress::default();
-        let telemetry = Telemetry::default();
-
-        assert!(telemetry
-            .measure(&progress, TimingStage::FileSetup)
-            .is_none());
-        assert_eq!(telemetry.timing_snapshot().file_setup.count, 0);
-
-        telemetry.enable_detailed_timings();
-        drop(telemetry.measure(&progress, TimingStage::FileSetup));
-
-        let setup = telemetry.timing_snapshot().file_setup;
-        assert_eq!(setup.count, 1);
-        assert!(setup.total >= setup.max);
-    }
-
-    #[test]
-    fn inventory_and_fallback_metrics_are_opt_in_and_aggregated() {
-        let telemetry = Telemetry::default();
-        telemetry.record_examined_directory();
-        telemetry.record_examined_file(5);
-        telemetry.record_cross_volume_file_fallback();
-        telemetry.record_first_copy_progress(Duration::from_millis(10));
-        assert_eq!(telemetry.inventory_snapshot(), InventorySnapshot::default());
-        assert_eq!(telemetry.cross_volume_file_fallbacks(), 0);
-        assert_eq!(telemetry.first_copy_progress_time(), None);
-
-        telemetry.enable_detailed_timings();
-        telemetry.record_examined_directory();
-        telemetry.record_examined_file(5);
-        telemetry.record_examined_file(7);
-        telemetry.record_cross_volume_file_fallback();
-        telemetry.record_cross_volume_file_fallback();
-        telemetry.record_first_copy_progress(Duration::from_millis(10));
-        telemetry.record_first_copy_progress(Duration::from_millis(20));
-
-        assert_eq!(
-            telemetry.inventory_snapshot(),
-            InventorySnapshot {
-                directories: 1,
-                files: 2,
-                file_bytes: 12,
-            }
-        );
-        assert_eq!(telemetry.cross_volume_file_fallbacks(), 2);
-        assert_eq!(
-            telemetry.first_copy_progress_time(),
-            Some(Duration::from_millis(10))
-        );
-    }
-
-    #[test]
-    fn timing_metrics_accumulate_totals_and_maxima() {
-        let timing = StageTiming::default();
-        timing.record(Duration::from_millis(12));
-        timing.record(Duration::from_millis(5));
-
-        assert_eq!(
-            timing.snapshot(),
-            StageTimingSnapshot {
-                count: 2,
-                total: Duration::from_millis(17),
-                max: Duration::from_millis(12),
-            }
-        );
-    }
-}
+mod tests;

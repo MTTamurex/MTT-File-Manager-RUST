@@ -1,11 +1,24 @@
-use crate::domain::file_entry::{is_archive_extension, FileEntry, FoldersPosition, SortMode};
+use crate::domain::file_entry::{FileEntry, FoldersPosition, SortMode};
 use rayon::prelude::*;
 use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+#[cfg(test)]
+#[path = "equivalence_tests.rs"]
+mod equivalence_tests;
+#[path = "mixed_dates.rs"]
+mod mixed_dates;
+#[cfg(test)]
+#[path = "work_tests.rs"]
+mod work_tests;
+
+type ParsedDate = (u32, u32, u32, u32, u32, u32);
 
 /// Parse canonical ISO or legacy DMY recycle bin dates (optionally with seconds) into
 /// sortable tuple `(year, month, day, hour, minute, second)`.
 #[inline]
-fn parse_recycle_date_sort_key(date: &str) -> Option<(u32, u32, u32, u32, u32, u32)> {
+fn parse_recycle_date_sort_key(date: &str) -> Option<ParsedDate> {
     let trimmed = date.trim();
     if trimmed.is_empty() {
         return None;
@@ -50,93 +63,120 @@ fn parse_recycle_date_sort_key(date: &str) -> Option<(u32, u32, u32, u32, u32, u
     Some((year, month, day, hour, minute, second))
 }
 
-/// Helper function to get the appropriate date for sorting.
-/// For recycle bin items with deletion_date, uses the deletion date string for comparison.
-/// For all other items, uses the modified timestamp.
-///
-/// Recycle bin items prefer numeric timestamps, then parse canonical/legacy source
-/// strings. Neither sorting path depends on the current display preference.
-fn get_sort_date_for_comparison(a: &FileEntry, b: &FileEntry) -> Ordering {
-    match (a.deletion_date(), b.deletion_date()) {
-        (Some(a_date), Some(b_date)) => {
-            let has_recycle_metadata = a.is_recycle_item() && b.is_recycle_item();
-            if has_recycle_metadata && a.modified > 0 && b.modified > 0 {
-                return a.modified.cmp(&b.modified);
-            }
-            match (
-                parse_recycle_date_sort_key(a_date),
-                parse_recycle_date_sort_key(b_date),
-            ) {
-                (Some(a_key), Some(b_key)) => a_key.cmp(&b_key),
-                _ => a_date.cmp(b_date),
-            }
+fn numeric_date_order(a: &FileEntry, b: &FileEntry) -> Ordering {
+    (!a.is_recycle_item(), a.modified).cmp(&(!b.is_recycle_item(), b.modified))
+}
+
+struct Properties {
+    folder: bool,
+    size: Option<u64>,
+}
+
+impl Properties {
+    fn metadata(item: &FileEntry) -> Self {
+        Self {
+            folder: item.is_dir,
+            size: Some(item.size),
         }
-        (Some(_), None) => Ordering::Less,
-        (None, Some(_)) => Ordering::Greater,
-        (None, None) => a.modified.cmp(&b.modified),
     }
 }
 
-/// Sorts a slice of FileEntry in place based on the given criteria.
-/// Uses Rayon for parallel sorting if the list is large (>5000 items).
-///
-/// PERFORMANCE: Uses zero-allocation case-insensitive comparisons.
+fn stable_sort<T: Send>(items: &mut [T], compare: impl Fn(&T, &T) -> Ordering + Sync) {
+    const PARALLEL_THRESHOLD: usize = 5000;
+    if items.len() > PARALLEL_THRESHOLD {
+        items.par_sort_by(compare);
+    } else {
+        items.sort_by(compare);
+    }
+}
+
 pub(super) fn sort_items(
     items: &mut [FileEntry],
     mode: SortMode,
     descending: bool,
     folders_position: FoldersPosition,
+    folder_sizes: Option<&HashMap<PathBuf, u64>>,
 ) {
-    sort_items_with_folder_sizes(items, mode, descending, folders_position, |item| {
-        Some(item.size)
-    });
+    sort(
+        items,
+        mode,
+        descending,
+        folders_position,
+        folder_sizes,
+        #[cfg(test)]
+        &work_tests::Work::default(),
+    );
 }
 
-pub(super) fn sort_items_with_folder_sizes(
+fn sort(
     items: &mut [FileEntry],
     mode: SortMode,
     descending: bool,
     folders_position: FoldersPosition,
-    folder_size: impl Fn(&FileEntry) -> Option<u64> + Sync,
+    folder_sizes: Option<&HashMap<PathBuf, u64>>,
+    #[cfg(test)] work: &work_tests::Work,
 ) {
-    // Helper to check if an item is a "true" directory (not an archive file).
-    let is_true_dir =
-        |item: &FileEntry| -> bool { item.is_dir && !is_archive_extension(&item.name) };
+    if items.len() < 2 {
+        return;
+    }
+    let group_folders = folders_position != FoldersPosition::Mixed;
+    let folder_sizes = folder_sizes.filter(|_| mode == SortMode::Size);
 
-    let compare = |a: &FileEntry, b: &FileEntry| -> Ordering {
-        // 1. Folders position logic (ZIP files should be treated as files, not folders).
-        let a_is_dir = is_true_dir(a);
-        let b_is_dir = is_true_dir(b);
-        if folders_position != FoldersPosition::Mixed && a_is_dir != b_is_dir {
-            let folders_come_first = folders_position == FoldersPosition::First;
-            return if a_is_dir {
-                if folders_come_first {
-                    Ordering::Less
-                } else {
-                    Ordering::Greater
-                }
-            } else if folders_come_first {
-                Ordering::Greater
-            } else {
-                Ordering::Less
+    let is_archive = |item: &FileEntry| {
+        #[cfg(test)]
+        work.archive_check();
+        item.is_archive()
+    };
+
+    if mode == SortMode::Date
+        && items
+            .iter()
+            .any(|item| item.modified == 0 && item.is_recycle_item())
+    {
+        mixed_dates::sort(
+            items,
+            descending,
+            folders_position,
+            is_archive,
+            #[cfg(test)]
+            work,
+        );
+        return;
+    }
+
+    enum Keys<'a> {
+        Metadata,
+        Folders(bool, bool),
+        WithSizes(&'a Properties, &'a Properties),
+    }
+    let compare = |a: &FileEntry, b: &FileEntry, keys: Keys<'_>| {
+        #[cfg(test)]
+        work.comparison();
+        if group_folders {
+            let (left, right) = match keys {
+                Keys::Metadata => (a.is_dir, b.is_dir),
+                Keys::Folders(left, right) => (left, right),
+                Keys::WithSizes(a, b) => (a.folder, b.folder),
             };
+            if left != right {
+                return if folders_position == FoldersPosition::First {
+                    right.cmp(&left)
+                } else {
+                    left.cmp(&right)
+                };
+            }
         }
 
-        // 2. Primary sort criteria.
         let ordering = match mode {
-            SortMode::Name => natord::compare_ignore_case(&a.name, &b.name),
             // Shell properties are sorted asynchronously by the application worker.
-            SortMode::Column(_) => natord::compare_ignore_case(&a.name, &b.name),
-            SortMode::Date => get_sort_date_for_comparison(a, b),
+            SortMode::Name | SortMode::Column(_) => natord::compare_ignore_case(&a.name, &b.name),
+            SortMode::Date => numeric_date_order(a, b),
             SortMode::Size => {
-                let size = |item: &FileEntry| {
-                    if is_true_dir(item) {
-                        folder_size(item)
-                    } else {
-                        Some(item.size)
-                    }
+                let sizes = match keys {
+                    Keys::WithSizes(a, b) => (a.size, b.size),
+                    _ => (Some(a.size), Some(b.size)),
                 };
-                match (size(a), size(b)) {
+                match sizes {
                     (Some(a_size), Some(b_size)) => a_size
                         .cmp(&b_size)
                         .then_with(|| natord::compare_ignore_case(&a.name, &b.name)),
@@ -185,7 +225,6 @@ pub(super) fn sort_items_with_folder_sizes(
             }
         };
 
-        // 3. Apply descending direction.
         if descending {
             ordering.reverse()
         } else {
@@ -193,12 +232,107 @@ pub(super) fn sort_items_with_folder_sizes(
         }
     };
 
-    const PARALLEL_THRESHOLD: usize = 5000;
-
-    if items.len() > PARALLEL_THRESHOLD {
-        items.par_sort_by(compare);
+    let sorted = if let Some(sizes) = folder_sizes {
+        let properties_override = |item: &FileEntry| {
+            if !item.is_dir {
+                return None;
+            }
+            let lookup = !item.is_recycle_item() && item.drive_info.is_none();
+            if !group_folders && !lookup {
+                return None;
+            }
+            if is_archive(item) {
+                return group_folders.then_some(Properties {
+                    folder: false,
+                    size: Some(item.size),
+                });
+            }
+            lookup.then(|| {
+                #[cfg(test)]
+                work.lookup();
+                Properties {
+                    folder: true,
+                    size: sizes.get(&item.path).copied(),
+                }
+            })
+        };
+        sort_with_overrides(
+            items,
+            properties_override,
+            Properties::metadata,
+            |a, b, left, right| compare(a, b, Keys::WithSizes(left, right)),
+            #[cfg(test)]
+            work,
+        )
     } else {
-        items.sort_by(compare);
+        // A navigable archive only changes grouping. Keep sizes out of both
+        // the index and the stable sort's scratch space in this case.
+        group_folders
+            && sort_with_overrides(
+                items,
+                |item| (item.is_dir && is_archive(item)).then_some(false),
+                |item| item.is_dir,
+                |a, b, &left, &right| compare(a, b, Keys::Folders(left, right)),
+                #[cfg(test)]
+                work,
+            )
+    };
+    if !sorted {
+        stable_sort(items, |a, b| compare(a, b, Keys::Metadata));
+    }
+}
+
+// Return false to use the direct sort if no entry overrides its metadata.
+fn sort_with_overrides<K: Send>(
+    items: &mut [FileEntry],
+    properties_override: impl Fn(&FileEntry) -> Option<K>,
+    metadata: impl Fn(&FileEntry) -> K,
+    compare: impl Fn(&FileEntry, &FileEntry, &K, &K) -> Ordering + Sync,
+    #[cfg(test)] work: &work_tests::Work,
+) -> bool {
+    let mut order = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let properties = properties_override(item);
+        if order.is_empty() {
+            if properties.is_none() {
+                continue;
+            }
+            // Backfill earlier rows without inspecting their extensions again.
+            order.reserve_exact(items.len());
+            order.extend((0..index).map(|i| (i, metadata(&items[i]))));
+        }
+        order.push((index, properties.unwrap_or_else(|| metadata(item))));
+    }
+
+    if order.is_empty() {
+        return false;
+    }
+
+    #[cfg(test)]
+    work.record_order(&order);
+    stable_sort(&mut order, |(i, left), (j, right)| {
+        compare(&items[*i], &items[*j], left, right)
+    });
+    apply_order(items, &mut order);
+    true
+}
+
+// Each destination points to its original source. Follow each cycle once,
+// marking completed destinations as fixed points in the same buffer.
+fn apply_order<K>(items: &mut [FileEntry], order: &mut [(usize, K)]) {
+    for start in 0..order.len() {
+        if order[start].0 == start {
+            continue;
+        }
+        let mut dest = start;
+        loop {
+            let source = std::mem::replace(&mut order[dest].0, dest);
+            if source == start {
+                break;
+            }
+            items.swap(dest, source);
+            dest = source;
+        }
     }
 }
 

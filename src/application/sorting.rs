@@ -16,7 +16,7 @@ pub fn sort_items(
     descending: bool,
     folders_position: FoldersPosition,
 ) {
-    sort_impl::sort_items(items, mode, descending, folders_position)
+    sort_impl::sort_items(items, mode, descending, folders_position, None)
 }
 
 /// Sort using calculated directory sizes without changing filesystem metadata.
@@ -27,13 +27,13 @@ pub fn sort_items_with_folder_sizes(
     folders_position: FoldersPosition,
     folder_sizes: &std::collections::HashMap<std::path::PathBuf, u64>,
 ) {
-    sort_impl::sort_items_with_folder_sizes(items, mode, descending, folders_position, |item| {
-        if item.is_recycle_item() || item.drive_info.is_some() {
-            Some(item.size)
-        } else {
-            folder_sizes.get(&item.path).copied()
-        }
-    });
+    sort_impl::sort_items(
+        items,
+        mode,
+        descending,
+        folders_position,
+        Some(folder_sizes),
+    );
 }
 
 /// Filters items based on a query string.
@@ -162,14 +162,8 @@ mod tests {
 
     #[test]
     fn test_ends_with_ignore_case_unicode_safe() {
-        assert!(ends_with_ignore_case(
-            "06 Os Cavaleiros do Zodíaco Saga Hades Santuário.zip",
-            ".zip"
-        ));
-        assert!(!ends_with_ignore_case(
-            "06 Os Cavaleiros do Zodíaco Saga Hades Santuário",
-            ".zip"
-        ));
+        assert!(ends_with_ignore_case("ação.ZiP", ".zip"));
+        assert!(!ends_with_ignore_case("ação", ".zip"));
     }
 
     #[test]

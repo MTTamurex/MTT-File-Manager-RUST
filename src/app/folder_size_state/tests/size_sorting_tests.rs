@@ -1,5 +1,6 @@
 use super::*;
-use crate::domain::file_entry::{FileEntry, SyncStatus};
+use crate::application::sorting::sort_items_with_folder_sizes;
+use crate::domain::file_entry::{FileEntry, FoldersPosition::Mixed, SortMode::Size, SyncStatus};
 
 fn folder(index: usize) -> FileEntry {
     let name = format!("folder-{index}");
@@ -201,6 +202,44 @@ fn both_visible_panels_keep_their_completed_sizes() {
     // Changing panel focus keeps the union instead of evicting the other pane.
     state.prepare_size_sort_for_listings(&right, &left, now, true);
     assert_eq!(state.size_sorting.sizes.len(), 2);
+}
+
+#[test]
+fn changing_size_after_switching_focus_only_reorders_the_affected_panel() {
+    fn names(panel: &[FileEntry; 2]) -> [&str; 2] {
+        panel.each_ref().map(FileEntry::name)
+    }
+
+    let mut state = test_state();
+    let mut left = [folder(0), folder(1)];
+    let mut right = [folder(1), folder(0)];
+    for item in &mut right {
+        item.path = PathBuf::from("other").join(&item.name);
+    }
+    state.cache_completed_folder_size(left[0].path.clone(), 30);
+    state.cache_completed_folder_size(left[1].path.clone(), 10);
+    state.cache_completed_folder_size(right[0].path.clone(), 20);
+    state.cache_completed_folder_size(right[1].path.clone(), 40);
+
+    let now = Instant::now();
+    assert!(state.prepare_size_sort_for_listings(&left, &right, now, true));
+    let sizes = &state.size_sorting.sizes;
+    sort_items_with_folder_sizes(&mut left, Size, false, Mixed, sizes);
+    sort_items_with_folder_sizes(&mut right, Size, true, Mixed, sizes);
+    assert_eq!(names(&left), ["folder-1", "folder-0"]);
+    assert_eq!(names(&right), ["folder-0", "folder-1"]);
+
+    assert!(!state.prepare_size_sort_for_listings(&right, &left, now, true));
+    state.invalidate_calculated_folder_size(&right[0].path);
+    state.cache_completed_folder_size(right[0].path.clone(), 5);
+    assert!(state.prepare_size_sort_for_listings(&right, &left, now, true));
+    let sizes = &state.size_sorting.sizes;
+    sort_items_with_folder_sizes(&mut right, Size, true, Mixed, sizes);
+    sort_items_with_folder_sizes(&mut left, Size, false, Mixed, sizes);
+    assert_eq!(names(&right), ["folder-1", "folder-0"]);
+    assert_eq!(names(&left), ["folder-1", "folder-0"]);
+    assert_eq!(sizes[&left[1].path], 30);
+    assert_eq!(sizes[&right[1].path], 5);
 }
 
 #[test]

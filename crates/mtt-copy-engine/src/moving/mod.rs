@@ -228,6 +228,9 @@ fn transfer_with<'a>(
         .destination
         .parent()
         .ok_or_else(|| io::Error::other("Invalid target parent"))?;
+    let pinning_timer = progress
+        .telemetry
+        .measure(progress, TimingStage::MoveAncestorPinning);
     let source_pins = source::pin_parents(source_parent)?;
     if let Some(parent) = &item.source_parent {
         parent.check(&source_pins)?;
@@ -237,6 +240,7 @@ fn transfer_with<'a>(
     } else {
         source::pin_parents(target_parent)?
     };
+    drop(pinning_timer);
     let file = source::open(&item.source, false)?;
     let expected = item
         .move_source

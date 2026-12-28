@@ -123,6 +123,9 @@ pub(crate) fn copy_file_impl<'a>(
         .destination
         .parent()
         .ok_or_else(|| io::Error::other("Invalid target"))?;
+    let pinning_timer = progress
+        .telemetry
+        .measure(progress, TimingStage::FileAncestorPinning);
     // Pinning opens every ancestor without following links, rejects links and
     // keeps each one from being renamed or replaced until the copy is published.
     // Staged moves already hold both validated paths through source removal.
@@ -136,6 +139,7 @@ pub(crate) fn copy_file_impl<'a>(
         Some(merges) if item.move_source.is_none() => merges.pin_target(parent)?,
         _ => crate::replacement::pin_parents(parent)?,
     };
+    drop(pinning_timer);
     let existing_guard = match &item.replacement {
         Some(snapshot) => Some(snapshot.hold(&item.destination)?),
         None => {

@@ -3,7 +3,10 @@
 //! This module handles syncing state between the active tab and the main application state.
 
 use super::folder_loading::tab_listing_path;
-use crate::app::state::ImageViewerApp;
+use crate::app::{dual_panel::PanelSnapshot, state::ImageViewerApp};
+use crate::domain::folder_lock::FolderLock;
+use crate::tabs::TabState;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
@@ -14,6 +17,28 @@ pub(crate) use detach::{render_transfer_progress, transfer_pending};
 mod reload;
 mod staleness;
 mod sync_to;
+
+impl TabState {
+    pub(in crate::app) fn restore_inactive_panel(
+        &mut self,
+        startup_locks: Option<&HashMap<String, FolderLock>>,
+    ) -> Option<PanelSnapshot> {
+        let fallback = self.dual_panel_inactive_state.take();
+        let mut snapshot = self
+            .dual_panel_tabs
+            .as_ref()
+            .filter(|_| self.dual_panel_enabled)
+            .and_then(|tabs| tabs.panel(self.dual_panel_active.other()).active())
+            .map(|tab| tab.snapshot.clone())
+            .or(fallback)?;
+        snapshot.restore_from_storage();
+        // Explorer can reuse a split tab that skipped the initial panel setup.
+        if let Some(locks) = startup_locks.filter(|_| self.dual_panel_enabled) {
+            snapshot.apply_startup_folder_lock(locks);
+        }
+        Some(snapshot)
+    }
+}
 
 impl ImageViewerApp {
     /// Syncs the active tab state to the app
@@ -56,7 +81,6 @@ impl ImageViewerApp {
         );
         {
             let active = self.tab_manager.active_mut();
-            let panel_tabs = active.dual_panel_tabs.clone();
             self.navigation_state.current_path = active.path.clone();
             self.current_folder_modified_hint = active.current_folder_modified_hint.clone();
             self.current_folder_created_hint = active.current_folder_created_hint.clone();
@@ -137,7 +161,8 @@ impl ImageViewerApp {
                 previous_dual_panel_enabled,
                 active.dual_panel_enabled,
                 self.items.is_empty(),
-                panel_tabs
+                active
+                    .dual_panel_tabs
                     .as_ref()
                     .and_then(|tabs| tabs.panel(self.dual_panel_active).active())
                     .is_some_and(|tab| tab.snapshot.pending_list_column_autofit),
@@ -147,22 +172,11 @@ impl ImageViewerApp {
                     widths.apply_to_layout(&mut self.layout);
                 }
             }
-            self.dual_panel_inactive_state =
-                active.dual_panel_inactive_state.take().map(|mut snapshot| {
-                    snapshot.restore_from_storage();
-                    snapshot
-                });
-            if active.dual_panel_enabled {
-                if let Some(snapshot) = panel_tabs
-                    .as_ref()
-                    .and_then(|tabs| tabs.panel(self.dual_panel_active.other()).active())
-                    .map(|tab| tab.snapshot.clone())
-                {
-                    let mut snapshot = snapshot;
-                    snapshot.restore_from_storage();
-                    self.dual_panel_inactive_state = Some(snapshot);
-                }
-            }
+            let startup_locks = self
+                .startup_listings
+                .is_some()
+                .then_some(&self.folder_locks);
+            self.dual_panel_inactive_state = active.restore_inactive_panel(startup_locks);
         }
 
         if let Some(folder) = folder_cover_to_validate {

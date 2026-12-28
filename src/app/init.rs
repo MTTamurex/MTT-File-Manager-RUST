@@ -30,9 +30,13 @@ use super::init_preferences::StartupPreferences;
 use super::init_state_builders::{
     build_drive_state, build_file_operation_state, build_folder_size_state, build_layout_state,
 };
-use super::init_workers::font_definitions_with_embedded_icons;
+use super::init_workers::{spawn_folder_preview_workers, spawn_icon_worker};
 use super::navigation_state::NavigationState;
+use super::operations::folder_lock_ops::uses_tab_settings_on_startup;
+use super::startup_resources::ListingResources;
 use super::state::{ImageViewerApp, LastInput};
+
+mod visuals;
 
 /// Determines the initial path based on the last saved folder
 /// Returns (path, is_computer_view) - if the folder is unavailable, returns "This PC"
@@ -104,6 +108,7 @@ impl ImageViewerApp {
         startup_folder: Option<PathBuf>,
         resources: super::StartupResources,
     ) -> Self {
+        let init_started = Instant::now();
         crate::viewer_runtime::backend::register_context(cc);
         let ctx = cc.egui_ctx.clone();
 
@@ -119,7 +124,7 @@ impl ImageViewerApp {
             inactive_items_rebuild_receiver,
             disk_cache,
             app_state_db,
-            directory_index,
+            pending,
             directory_cache,
             startup_preferences,
             cover_req_tx,
@@ -133,6 +138,7 @@ impl ImageViewerApp {
             thumbnail_pipeline_shutdown,
             shared_gen,
             thumbnail_generation_gate,
+            img_tx,
             img_rx,
             pending_deletions,
             bulk_thumbnail_progress,
@@ -141,17 +147,12 @@ impl ImageViewerApp {
             bulk_thumbnail_completed,
             bulk_thumbnail_session,
             font_rx,
-            icon_req_tx,
-            icon_res_rx,
             metadata_loading,
             meta_res_rx,
             live_size_req_tx,
             live_size_res_rx,
             file_hash_req_tx,
             file_hash_res_rx,
-            folder_preview_tx,
-            folder_preview_res_rx,
-            folder_preview_trace,
             folder_size_req_tx,
             folder_size_res_rx,
             folder_size_cancel,
@@ -182,7 +183,6 @@ impl ImageViewerApp {
             drive_scan_rx,
             drive_info_tx,
             drive_info_rx,
-            custom_folder_icon,
         } = bootstrap_app(&ctx, resources);
         Self::trace_startup_memory("bootstrap-ready");
 
@@ -194,12 +194,6 @@ impl ImageViewerApp {
                 .ok()
         });
         let mut startup_preferences = startup_preferences;
-        let mut initial_fonts = font_definitions_with_embedded_icons();
-        crate::ui::fonts::install_startup_chinese_font(
-            &mut initial_fonts,
-            &startup_preferences.language,
-        );
-        ctx.set_fonts(initial_fonts);
         let mut fixed_startup_path =
             startup_preferences.prepare_fixed_startup(startup_folder_path.as_deref());
         if let Some(session) = crate::app::tab_transfer::startup_session()
@@ -351,14 +345,10 @@ impl ImageViewerApp {
         );
         let tag_assignments = Arc::new(tag_assignments);
         let tag_counts = app_state_db.get_tag_counts();
-        let tag_path_index =
-            crate::app::operations::tag_ops::path_index::TagPathIndex::build(&tag_assignments);
         let tag_persistence = crate::app::operations::tag_ops::persistence::TagPersistence::new(
             app_state_db.clone(),
             ctx.clone(),
         );
-        let subtree_tag_counts =
-            crate::domain::tag_tree::compute_subtree_counts(&tag_definitions, &tag_assignments);
         let organizer_rules = app_state_db.get_organizer_rules();
         let organizer_state = crate::app::organizer_state::OrganizerState::new(
             file_op_tx.clone(),
@@ -466,10 +456,45 @@ impl ImageViewerApp {
         let initial_show_preview_panel = initial_tab.show_preview_panel;
         let initial_dual_panel_active = initial_tab.dual_panel_active;
         let initial_active_tag_filter = initial_tab.active_tag_filter;
+        let initial_collapse_tags = initial_tab.collapse_tags;
         let mut initial_navigation_state =
             NavigationState::new(initial_path.clone(), is_computer_view_initial);
         initial_navigation_state.is_recycle_bin_view =
             initial_path == crate::domain::special_paths::RECYCLE_BIN_VIEW_ID;
+
+        let layout = build_layout_state(
+            &app_state_db,
+            saved_window_width,
+            saved_window_height,
+            saved_is_maximized,
+            sidebar_left_width,
+            sidebar_right_width,
+            dual_panel_split_ratio,
+            sidebar_quick_access_height,
+            sidebar_drives_height,
+        );
+
+        // The first listing needs the final index. The app also owns the
+        // channels created by the icon and preview worker factories.
+        let ListingResources {
+            directory_index,
+            icon_disk_cache,
+            folder_composer,
+            custom_folder_icon,
+        } = pending.finish();
+        let (icon_req_tx, icon_res_rx) = spawn_icon_worker(
+            &ctx,
+            thumbnail_generation_gate.clone(),
+            icon_disk_cache.clone(),
+        );
+        let folder_preview_trace =
+            Arc::new(crate::workers::folder_preview_worker::FolderPreviewTraceCounters::default());
+        let (folder_preview_tx, folder_preview_res_rx) = spawn_folder_preview_workers(
+            &ctx,
+            disk_cache.clone(),
+            folder_composer,
+            folder_preview_trace.clone(),
+        );
 
         let initial_restore_time = Instant::now();
         let mut app = Self {
@@ -491,6 +516,7 @@ impl ImageViewerApp {
             stale_items_snapshot: None,
             items: Arc::new(Vec::new()),
             folder_load_pool,
+            startup_listings: Some(Default::default()),
             // Async loading
             file_entry_receiver,
             file_entry_sender,
@@ -546,13 +572,13 @@ impl ImageViewerApp {
             group_mode_normal: group_mode,
             group_descending_normal: group_descending,
             disk_cache: disk_cache.clone(),
-            app_state_db: app_state_db.clone(),
+            app_state_db,
             organizer_state,
             directory_cache: directory_cache.clone(),
             directory_dirty_registry: Arc::new(
                 crate::infrastructure::directory_dirty_registry::DirectoryDirtyRegistry::new(),
             ),
-            directory_index: directory_index.clone(),
+            directory_index,
             // View mode: loaded from SQLite
             view_mode: initial_view_mode,
             // Selection & Preview
@@ -590,7 +616,7 @@ impl ImageViewerApp {
             collapse_network_locations: false,
             drive_state: build_drive_state(
                 disks,
-                cloud_roots.clone(),
+                cloud_roots,
                 cloud_root_rx,
                 drive_scan_tx,
                 drive_scan_rx,
@@ -716,19 +742,7 @@ impl ImageViewerApp {
             context_menu_workers_active: false,
 
             // SESSION ICON LOADER
-            item_icon_loader: {
-                let mut loader = IconLoader::new();
-                // Pre-set custom composed folder icon (back+front+paper_sheet).
-                {
-                    let (ref pixels, width, height) = custom_folder_icon;
-                    loader.set_folder_icon(&ctx, pixels, width, height);
-                }
-                // Pre-extract special folder icons (Documents, Pictures, etc.)
-                // in a single background thread so they're ready on first render.
-                loader.preload_special_folder_icons();
-                loader.set_cloud_root_icon_resources(&cloud_roots);
-                loader
-            },
+            item_icon_loader: IconLoader::new(),
 
             // ASYNC ICON WORKER
             icon_req_sender: icon_req_tx,
@@ -792,17 +806,7 @@ impl ImageViewerApp {
             font_loader_rx: Some(font_rx),
 
             // Window/layout persistence
-            layout: build_layout_state(
-                &app_state_db,
-                saved_window_width,
-                saved_window_height,
-                saved_is_maximized,
-                sidebar_left_width,
-                sidebar_right_width,
-                dual_panel_split_ratio,
-                sidebar_quick_access_height,
-                sidebar_drives_height,
-            ),
+            layout,
 
             // Metadata worker
             metadata_loading,
@@ -976,12 +980,12 @@ impl ImageViewerApp {
             sidebar_tag_ids,
             tag_assignments,
             tag_assignments_normalized,
-            tag_path_index,
+            tag_path_index: Default::default(),
             tag_persistence,
             tag_updates: Default::default(),
             tag_assignments_epoch: 0,
             tag_counts,
-            subtree_tag_counts,
+            subtree_tag_counts: Default::default(),
             tag_assignment_gc_sender,
             tag_assignment_gc_receiver,
             pending_tag_view_hides: rustc_hash::FxHashMap::default(),
@@ -989,7 +993,7 @@ impl ImageViewerApp {
                 crate::app::operations::tag_ops::purge_worker::PurgeWorkerState::new(),
             ),
             active_tag_filter: initial_active_tag_filter,
-            collapse_tags: false,
+            collapse_tags: initial_collapse_tags,
             sidebar_tags_collapsed,
             show_tag_manager: false,
             tag_manager_new_name: String::new(),
@@ -1085,37 +1089,15 @@ impl ImageViewerApp {
             ctx.clone(),
         );
 
-        // Spawn tooltip background worker for async metadata/thumbnail loading (P0-02/P0-03)
-        app.global_search
-            .spawn_tooltip_worker(disk_cache.clone(), &ctx);
-        app.global_search.spawn_tagged_results_worker(&ctx);
-        app.start_initial_indexing_notice();
-
-        // Pre-set custom composed folder icon on cache_manager (used by grid/list bridges)
-        {
-            let (pixels, width, height) = custom_folder_icon;
-            app.cache_manager
-                .set_folder_icon(&ctx, &pixels, width, height);
+        let folder_or_tag = uses_tab_settings_on_startup(&initial_path);
+        if !folder_or_tag {
+            app.apply_folder_lock_if_present();
+        } else if saved_tab_session.is_some() {
+            // As in sync_from_tab, only a current lock overrides the restored tab's settings.
+            app.apply_folder_lock_on_tab_restore();
+        } else {
+            app.apply_folder_settings_for_navigation();
         }
-
-        crate::ui::icon_pack::remember(&ctx, app.icon_style(), icon_areas);
-        if folder_appearance != crate::domain::folder_appearance::FolderAppearance::Original {
-            app.apply_folder_appearance(&ctx);
-        } else if icon_pack.is_custom() {
-            app.push_folder_icon(&ctx);
-        }
-        crate::ui::list_stripes::remember(&ctx, list_stripes_enabled);
-        crate::ui::media_previews::remember(&ctx, show_thumbnails, show_folder_previews);
-        crate::ui::date_age_colors::remember(&ctx, date_age_colors);
-        crate::ui::drive_usage_colors::remember(&ctx, drive_usage_colors);
-        crate::ui::file_type_colors::remember(&ctx, &app.file_type_colors);
-        if always_on_top {
-            crate::ui::always_on_top::apply(&ctx, true);
-        }
-        crate::ui::clipboard_feedback::remember(&ctx, clipboard_highlights);
-
-        // Apply folder lock for the initial folder (if it has one saved)
-        app.apply_folder_lock_if_present();
 
         if let Some(session) = saved_tab_session.as_ref() {
             session.restore_panel_tabs(&mut app);
@@ -1125,9 +1107,11 @@ impl ImageViewerApp {
         // exist. Session panel tabs carry both panes and their active indices;
         // legacy preferences remain a fallback for sessions written by older
         // versions that only saved one inactive path.
-        let has_saved_panel_tabs = app.tab_manager.active().dual_panel_tabs.is_some();
+        let legacy_focus = app.tab_manager.active().legacy_panel_focus();
         if app.tab_manager.active().dual_panel_enabled {
-            app.view_mode = app.tab_manager.active().view_mode;
+            if !folder_or_tag || !app.current_folder_locked {
+                app.view_mode = app.tab_manager.active().view_mode;
+            }
             app.dual_panel_active = app.tab_manager.active().dual_panel_active;
             app.layout.dual_panel_split_ratio = app
                 .tab_manager
@@ -1141,32 +1125,14 @@ impl ImageViewerApp {
             {
                 widths.apply_to_layout(&mut app.layout);
             }
-            app.dual_panel_enable_for_restore();
+            app.enable_startup_panels(startup_folder_path.is_some());
 
-            if !has_saved_panel_tabs {
-                if saved_dual_panel_active == crate::app::dual_panel::ActivePanel::Right {
-                    app.dual_panel_switch_active_for_restore();
-                }
-                if let Some(inactive_path) = saved_dual_panel_inactive_path {
-                    let inactive_path = if is_valid_startup_folder_path(&inactive_path) {
-                        inactive_path
-                    } else {
-                        COMPUTER_VIEW_ID.to_string()
-                    };
-                    app.with_inactive_panel(|app| {
-                        let is_computer =
-                            inactive_path == crate::domain::special_paths::COMPUTER_VIEW_ID;
-                        let inactive_tag_id =
-                            crate::domain::special_paths::tag_id_from_view_path(&inactive_path);
-                        app.navigation_state.current_path = inactive_path.clone();
-                        app.navigation_state.path_input = inactive_path;
-                        app.navigation_state.is_computer_view = is_computer;
-                        app.navigation_state.is_recycle_bin_view = false;
-                        app.active_tag_filter = inactive_tag_id;
-                        app.view_mode = saved_dual_panel_inactive_view_mode;
-                        app.loaded_path.clear();
-                    });
-                }
+            if let Some(focused) = legacy_focus {
+                app.restore_legacy_panels(
+                    focused,
+                    saved_dual_panel_inactive_path,
+                    saved_dual_panel_inactive_view_mode,
+                );
             }
         }
 
@@ -1180,7 +1146,24 @@ impl ImageViewerApp {
         if let Some(path) = startup_folder_path {
             app.open_integrated_folder_in_new_context(&path);
         }
-        app.start_initial_folder();
+        app.start_initial_folder(init_started);
+        if legacy_focus.is_some() {
+            app.start_legacy_inactive_folder();
+        }
+
+        app.finish_startup_visuals(&ctx, &language, img_tx, icon_disk_cache, custom_folder_icon);
+        app.global_search.spawn_tooltip_worker(disk_cache, &ctx);
+        app.global_search.spawn_tagged_results_worker(&ctx);
+        app.start_initial_indexing_notice();
+
+        // Edits and sidebar counts use these derived indexes. Build from the
+        // same normalized snapshot before the first event or batch is consumed.
+        app.tag_path_index =
+            crate::app::operations::tag_ops::path_index::TagPathIndex::build(&app.tag_assignments);
+        app.subtree_tag_counts = crate::domain::tag_tree::compute_subtree_counts(
+            &app.tag_definitions,
+            &app.tag_assignments,
+        );
         app.auto_reveal_active_tab();
 
         // Log GPU adapter info to file for diagnostics (works without console).

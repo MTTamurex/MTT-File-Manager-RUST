@@ -296,6 +296,7 @@ pub struct ImageViewerApp {
     /// EST-02: bounded persistent pool executing folder-load pipelines
     /// (replaces the previous detached thread-per-navigation).
     pub(crate) folder_load_pool: Arc<crate::app::init_workers::folder_load_pool::FolderLoadPool>,
+    pub(super) startup_listings: Option<super::startup_timeline::ListingSubmissions>,
 
     // Async loading (prevents UI freeze when reading metadata)
     pub file_entry_receiver: Receiver<(usize, Vec<FileEntry>)>,

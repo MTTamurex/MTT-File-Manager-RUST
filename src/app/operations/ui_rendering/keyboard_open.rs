@@ -70,20 +70,44 @@ impl ImageViewerApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::application::sorting::sort_items_with_folder_sizes;
+    use crate::domain::file_entry::{FoldersPosition::Mixed, SortMode::Size, SyncStatus};
+
+    fn entry(name: &str, is_dir: bool) -> FileEntry {
+        FileEntry {
+            path: name.into(),
+            name: name.into(),
+            is_dir,
+            size: 0,
+            modified: 0,
+            created: None,
+            folder_cover: None,
+            drive_info: None,
+            sync_status: SyncStatus::None,
+            is_hidden: false,
+            recycle_bin: None,
+        }
+    }
 
     #[test]
     fn enter_opens_every_selected_folder_in_the_same_order_as_the_context_menu() {
-        let listing: Vec<_> = ["Folder A", "Folder B", "Folder C"]
-            .into_iter()
-            .map(|path| FileEntry::from_path(path.into(), true))
-            .collect();
-        let selection: FxHashSet<_> = listing.iter().map(|item| item.path.clone()).collect();
+        let mut listing =
+            ["Folder A", "Folder B", "Folder C", "Other"].map(|name| entry(name, true));
+        let selection: FxHashSet<_> = listing[..3].iter().map(|item| item.path.clone()).collect();
         let primary = Path::new("Folder C");
         let expected: Vec<_> = super::super::ordered_context_menu_paths(primary, &selection)
             .iter()
             .map(|path| path.to_string_lossy().into_owned())
             .collect();
+        let sizes = listing
+            .iter()
+            .zip([30, 10, 20, 25])
+            .map(|(item, size)| (item.path.clone(), size))
+            .collect();
+        sort_items_with_folder_sizes(&mut listing, Size, false, Mixed, &sizes);
+        assert_eq!(listing[1].path, primary);
         let paths = selected_folder_paths(&listing, &selection, Some(primary));
+        assert_eq!(paths[0], "Folder C");
         assert_eq!(paths, expected);
         assert_eq!(paths.len(), 3);
     }
@@ -91,9 +115,9 @@ mod tests {
     #[test]
     fn focused_file_does_not_prevent_opening_selected_folders() {
         let listing = [
-            FileEntry::from_path("Folder A".into(), true),
-            FileEntry::from_path("file.txt".into(), false),
-            FileEntry::from_path("Folder B".into(), true),
+            entry("Folder A", true),
+            entry("file.txt", false),
+            entry("Folder B", true),
         ];
         let selection = listing.iter().map(|item| item.path.clone()).collect();
         let paths = selected_folder_paths(&listing, &selection, Some(Path::new("file.txt")));
@@ -104,10 +128,7 @@ mod tests {
 
     #[test]
     fn unselected_folders_and_file_only_selections_are_not_opened() {
-        let listing = [
-            FileEntry::from_path("Folder".into(), true),
-            FileEntry::from_path("file.txt".into(), false),
-        ];
+        let listing = [entry("Folder", true), entry("file.txt", false)];
         let selection = [PathBuf::from("file.txt"), PathBuf::from("other.txt")]
             .into_iter()
             .collect();
