@@ -59,6 +59,7 @@ pub(crate) fn snapshot(path: &str) -> PanelSnapshot {
         generation: 0,
         current_generation: Arc::new(AtomicUsize::new(0)),
         folder_load_generation: Arc::new(AtomicUsize::new(0)),
+        listing_dirty_version: None,
         pending_all_items_clear: false,
         hold_visible_items_until_load_complete: false,
         pending_items_rebuild: false,

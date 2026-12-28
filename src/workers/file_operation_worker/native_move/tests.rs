@@ -2,6 +2,8 @@ use super::*;
 use crate::infrastructure::copy_engine::OutcomeKind;
 use std::path::PathBuf;
 
+mod completion;
+
 /// The `(from, to)` pairs of the undo entry a finished move recorded.
 fn undone(result: FileOperationResult) -> Vec<(PathBuf, PathBuf)> {
     match result {
@@ -61,11 +63,12 @@ fn manual_move_dispatch_and_clipboard_move_report_actual_pairs_and_success_token
             }
         };
         assert!(try_handle(&request, &sender, &runtime));
-        match receiver.try_recv().unwrap() {
+        let moved_at = match receiver.try_recv().unwrap() {
             FileOperationResult::MoveBatchCompleted {
                 moved_files,
                 known_moved_pairs,
                 clipboard_paste_token,
+                completed_at,
                 ..
             } => {
                 assert_eq!(moved_files.len(), 1);
@@ -73,12 +76,14 @@ fn manual_move_dispatch_and_clipboard_move_report_actual_pairs_and_success_token
                 assert_eq!(known_moved_pairs[0].0, file);
                 assert_eq!(known_moved_pairs[0].1, target.join("file.txt"));
                 assert_eq!(clipboard_paste_token, if single { None } else { Some(7) });
+                completed_at
             }
             _ => panic!("Expected move completion"),
-        }
+        };
         assert!(matches!(
             receiver.try_recv().unwrap(),
-            FileOperationResult::CopyCompleted { .. }
+            FileOperationResult::CopyCompleted { dest_folder, copied_dests, completed_at }
+                if dest_folder == target && copied_dests.is_empty() && completed_at == moved_at
         ));
         assert_eq!(
             undone(receiver.try_recv().unwrap()),
@@ -137,12 +142,13 @@ fn same_volume_folder_move_reports_the_root_and_preserves_all_contents() {
         }
         _ => panic!("Expected move completion"),
     }
-    match receiver.try_recv().unwrap() {
-        FileOperationResult::CopyCompleted { copied_dests, .. } => {
-            assert_eq!(copied_dests, vec![destination.join("tree")]);
-        }
-        _ => panic!("Expected destination refresh"),
-    }
+    // The pair and fast_moved_directory above publish the entire new root.
+    // The follow-up refresh must not clear the tags that followed it.
+    assert!(matches!(
+        receiver.try_recv().unwrap(),
+        FileOperationResult::CopyCompleted { dest_folder, copied_dests, .. }
+            if dest_folder == destination && copied_dests.is_empty()
+    ));
     assert_eq!(
         undone(receiver.try_recv().unwrap()),
         [(source.clone(), destination.join("tree"))],
@@ -240,23 +246,129 @@ fn skipped_or_cancelled_clipboard_move_keeps_source_and_releases_token_without_m
 }
 
 #[test]
-fn only_a_requested_folder_that_kept_some_moved_contents_counts_as_partly_moved() {
-    let root = tempfile::tempdir().unwrap();
-    let kept = root.path().join("tree");
-    let sibling = root.path().join("tree2");
-    let gone = root.path().join("gone");
-    std::fs::create_dir(&kept).unwrap();
-    std::fs::create_dir(&sibling).unwrap();
-    let target = root.path().join("target");
-    let pairs = vec![
-        (kept.join("a.txt"), target.join("tree").join("a.txt")),
-        (sibling.join("b.txt"), target.join("tree2").join("b.txt")),
-        (gone.join("c.txt"), target.join("gone").join("c.txt")),
-    ];
+fn partial_move_counts_changed_roots_once_and_undo_keeps_only_confirmed_pairs() {
+    let source = Path::new(r"C:\source");
+    let target = Path::new(r"D:\target");
+    let kept = source.join("tree");
+    let moved = source.join("tree2");
+    let unreported = source.join("gone");
+    let pair = (moved.clone(), target.join("tree2"));
+    let summary = Summary {
+        moved_pairs: vec![
+            (kept.join("a.txt"), target.join(r"tree\a.txt")),
+            (moved.join("b.txt"), target.join(r"tree2\b.txt")),
+            pair.clone(),
+        ],
+        destinations: vec![
+            target.join("tree"),
+            target.join(r"tree\c.txt"),
+            target.join("empty"),
+        ],
+        cancelled: true,
+        ..Default::default()
+    };
+    let requested = [&kept, &moved, &unreported]
+        .into_iter()
+        .map(|path| (path.clone(), path))
+        .collect();
+    assert_eq!(requested_moves(requested, &summary), [pair]);
+    assert_eq!(partial_roots(target, &summary), 3);
+}
 
-    assert_eq!(partly_moved_folders(&[kept, gone], &pairs), 1);
-    assert_eq!(
-        partly_moved_folders(&[root.path().join("tree")], &pairs[1..]),
-        0
-    );
+#[test]
+fn followup_keeps_retained_copies_without_clearing_moved_descendants() {
+    let target = PathBuf::from(r"D:\target");
+    let new = target.join("new");
+    let merged = target.join("existing");
+    let moved = new.join("nested").join("moved.bin");
+    let retained = new.join("retained.bin");
+    let other = merged.join("retained.bin");
+    let confirmed = merged.join("confirmed.bin");
+    let empty = target.join("empty");
+    let summary = mtt_copy_engine::Summary {
+        moved_pairs: vec![
+            (PathBuf::from(r"C:\source\moved.bin"), moved.clone()),
+            (PathBuf::from(r"C:\source\confirmed.bin"), confirmed.clone()),
+        ],
+        destinations: vec![
+            new,
+            empty.clone(),
+            moved.clone(),
+            retained.clone(),
+            confirmed.clone(),
+            other.clone(),
+        ],
+        merged_directories: vec![merged],
+        sources_retained: 2,
+        ..Default::default()
+    };
+    let copied_dests = retained_copies(summary.destinations, &summary.moved_pairs, false);
+    let mut tags = crate::app::operations::tag_ops::path_index::TagPathIndex::default();
+    for path in [
+        moved,
+        confirmed,
+        retained.clone(),
+        other.clone(),
+        target.join("unrelated.bin"),
+    ] {
+        tags.insert(path);
+    }
+    let cleared: HashSet<_> = tags.under_roots(&copied_dests).into_iter().collect();
+    assert_eq!(cleared, HashSet::from([retained.clone(), other.clone()]));
+    assert_eq!(copied_dests, [empty, retained, other]);
+    assert_eq!(summary.moved_pairs.len(), 2);
+}
+
+#[test]
+fn folder_with_selection_forwards_the_move_and_only_refreshes_the_new_folder() {
+    for directory in [false, true] {
+        let (root, file, _) = fixture();
+        let source = if directory {
+            let folder = root.path().join("tree");
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("item.bin"), b"data").unwrap();
+            folder
+        } else {
+            file
+        };
+        let runtime = Arc::new(CopyRuntime::default());
+        runtime.enabled.store(true, Ordering::Relaxed);
+        let (sender, events) = std::sync::mpsc::channel();
+        let (reply, created) = std::sync::mpsc::channel();
+        let (archive, extraction) = std::sync::mpsc::channel();
+        let target = root.path().join("selection");
+        let result = super::super::folder_with_selection::handle(
+            vec![source.clone()],
+            "selection",
+            super::super::SendHwnd(windows::Win32::Foundation::HWND::default()),
+            reply,
+            &sender,
+            &archive,
+            &runtime,
+        );
+        assert!(matches!(
+            result,
+            super::super::CompletionBehavior::SendFinishedNoRefresh
+        ));
+        created.recv().unwrap().unwrap();
+        assert!(extraction.try_recv().is_err());
+        let pair = (source.clone(), target.join(source.file_name().unwrap()));
+        assert!(matches!(
+            events.try_recv().unwrap(),
+            FileOperationResult::UndoRecorded(crate::domain::undo::UndoEntry::FolderWithSelection {
+                path, items, left_behind: 0, ..
+            }) if path == target && items.len() == 1 && items[0].from == pair.0 && items[0].to == pair.1
+        ));
+        assert!(matches!(
+            events.try_recv().unwrap(),
+            FileOperationResult::MoveBatchCompleted { known_moved_pairs, fast_moved_directory, .. }
+                if known_moved_pairs == [pair.clone()] && fast_moved_directory == directory.then_some(pair)
+        ));
+        assert!(matches!(
+            events.try_recv().unwrap(),
+            FileOperationResult::CopyCompleted { dest_folder, copied_dests, .. }
+                if dest_folder == target && copied_dests.is_empty()
+        ));
+        assert!(events.try_recv().is_err());
+    }
 }

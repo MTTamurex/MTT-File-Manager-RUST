@@ -1,9 +1,25 @@
+use super::folder_loading::tab_listing_path;
 use crate::app::dual_panel::{ActivePanel, PanelSnapshot};
 use crate::app::state::ImageViewerApp;
 use crate::application::navigation::NavigationHistory;
+use crate::infrastructure::directory_dirty_registry::DirectoryDirtyRegistry;
 use crate::tabs::MAX_PANEL_TABS;
-use std::sync::atomic::Ordering as AtomicOrdering;
+use std::path::Path;
 use std::sync::Arc;
+
+pub(super) fn shared_listing_needs_reload(
+    inactive: &PanelSnapshot,
+    restored_folder: &Path,
+    dirty: &DirectoryDirtyRegistry,
+) -> bool {
+    // Each mark gets a unique version across the registry. Only the same
+    // listing key can share it, even when both folders have pending changes.
+    let Some(version) = dirty.version(restored_folder) else {
+        return false;
+    };
+    inactive.live_read_version() != Some(version)
+        && inactive.stale_listing_version(dirty) == Some(version)
+}
 
 impl ImageViewerApp {
     pub(crate) fn new_panel_tab_snapshot(&mut self, path: &str) -> PanelSnapshot {
@@ -28,6 +44,7 @@ impl ImageViewerApp {
         snapshot.items_revision = snapshot.items_revision.wrapping_add(1);
         snapshot.items_snapshot_compact = false;
         snapshot.total_items = 0;
+        snapshot.listing_dirty_version = None;
         snapshot.is_loading_folder = false;
         snapshot.folder_load_error = None;
         snapshot.selected_item = None;
@@ -67,51 +84,57 @@ impl ImageViewerApp {
         snapshot
     }
 
-    pub(super) fn restore_panel_tab_snapshot(&mut self, mut snapshot: PanelSnapshot) {
+    /// Returns whether this restore also restarted the other panel's listing.
+    pub(super) fn restore_panel_tab_snapshot(&mut self, mut snapshot: PanelSnapshot) -> bool {
         self.cancel_sidebar_edits();
         self.context_menu.close();
         let old_path = self.navigation_state.current_path.clone();
+        self.leave_tab_stream();
+        // The incoming tab can have older rows, while the other panel may
+        // already be reading the version that will replace them.
+        if self.is_loading_folder && !crate::domain::special_paths::is_virtual_path(&old_path) {
+            let old_folder = tab_listing_path(&old_path);
+            if !self.directory_dirty_registry.is_dirty(&old_folder) {
+                self.directory_dirty_registry.mark_dirty(&old_folder);
+            }
+        }
+
         let restored_path = snapshot.path.clone();
         let restart_incomplete_load = snapshot.is_loading_folder;
+        let needs_listing = snapshot.needs_listing_on_restore();
         let current_outer_tab_id = self.tab_manager.active().id;
-        let restored_path_buf = std::path::PathBuf::from(&restored_path);
+        let folder = tab_listing_path(&restored_path);
         let snapshot_has_listing = !snapshot.items.is_empty() || !snapshot.all_items.is_empty();
-        let (path_is_dirty, path_is_stale, service_checked) = if snapshot_has_listing
+        let probe_cache = snapshot_has_listing
             && !restart_incomplete_load
-            && !crate::domain::special_paths::is_virtual_path(&restored_path)
-        {
-            self.tab_path_staleness(&restored_path_buf)
-        } else {
-            let dirty = self.directory_dirty_registry.is_dirty(&restored_path_buf);
-            (dirty, dirty, false)
-        };
+            && !crate::domain::special_paths::is_virtual_path(&restored_path);
+        let (path_is_dirty, path_is_stale, service_checked) =
+            self.tab_path_staleness(&folder, snapshot.pending_listing_version(), probe_cache);
         if path_is_stale && !path_is_dirty {
             log::info!(
                 "[PANEL-TAB] Cached directory changed while inactive; reloading (service_checked={})",
                 service_checked
             );
-            self.directory_dirty_registry
-                .mark_dirty(std::path::Path::new(&restored_path));
-            self.directory_cache.invalidate(&restored_path_buf);
+            self.directory_dirty_registry.mark_dirty(&folder);
+            self.directory_cache.invalidate(&folder);
         }
         let restored_path_needs_reload = path_is_dirty || path_is_stale;
+        // Decide before the active scan can publish and clear the shared version.
+        let reload_other = self
+            .dual_panel_inactive_state
+            .as_ref()
+            .is_some_and(|other| {
+                shared_listing_needs_reload(other, &folder, &self.directory_dirty_registry)
+            });
 
         if self.media_preview_owner_tab_id == Some(current_outer_tab_id) {
             self.destroy_media_preview();
         }
 
-        if self.is_loading_folder && !crate::domain::special_paths::is_virtual_path(&old_path) {
-            self.directory_dirty_registry
-                .mark_dirty(std::path::Path::new(&old_path));
-        }
-        self.folder_load_generation
-            .fetch_add(1, AtomicOrdering::Relaxed);
         self.invalidate_active_items_rebuild();
 
         let shared_generation = self.current_generation.clone();
-        snapshot
-            .folder_load_generation
-            .fetch_add(1, AtomicOrdering::Relaxed);
+        snapshot.leave_saved_stream();
         snapshot.generation =
             crate::app::operations::folder_loading::allocate_folder_load_generation();
         snapshot.folder_load_generation =
@@ -120,7 +143,10 @@ impl ImageViewerApp {
         snapshot.restore_from_storage();
         snapshot.is_loading_folder = false;
         snapshot.apply_to(self);
-        self.spawn_folder_meta_resolve_if_needed(&restored_path_buf, &restored_path);
+        self.spawn_folder_meta_resolve_if_needed(
+            std::path::Path::new(&restored_path),
+            &restored_path,
+        );
         self.sync_thumbnail_generation_gate();
         self.visible_group_paths.clear();
 
@@ -136,11 +162,7 @@ impl ImageViewerApp {
         self.apply_folder_lock_on_tab_restore();
         self.watch_current_folder();
 
-        let needs_reload = restart_incomplete_load
-            || restored_path_needs_reload
-            || (self.items.is_empty() && self.all_items.is_empty());
-
-        if needs_reload {
+        if needs_listing || restored_path_needs_reload {
             self.loaded_path.clear();
             if self.navigation_state.is_computer_view {
                 self.setup_computer_view();
@@ -157,9 +179,14 @@ impl ImageViewerApp {
             }
         }
 
+        if reload_other {
+            self.with_inactive_panel(Self::reload_folder_for_inactive);
+        }
+
         if self.show_preview_panel && self.needs_selected_preview_preparation() {
             self.update_selected_thumbnail();
         }
+        reload_other
     }
 
     fn focus_panel_for_tab_action(&mut self, panel: ActivePanel) {

@@ -37,8 +37,6 @@ impl ImageViewerApp {
         // Reconcile once now, then leave further updates to normal watchers.
         // Unlike FinishedNoRefresh, do not suppress watchers or steal focus
         // from the external transfer UI while its job may still be running.
-        let folders = parent_folders.iter().collect::<Vec<_>>();
-        self.reload_inactive_panel_if_matches(&folders);
         self.handle_parent_folder_updates(parent_folders, current_path_norm);
         if dispatch_failed {
             self.notifications

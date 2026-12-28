@@ -474,8 +474,11 @@ impl ImageViewerApp {
     }
 
     pub(crate) fn invalidate_active_items_rebuild(&mut self) {
-        self.items_rebuild_request_id = self.items_rebuild_request_id.wrapping_add(1);
-        self.items_rebuild_in_flight = false;
+        crate::app::dual_panel::listing::retire_focused_request(
+            self.in_inactive_panel_context,
+            &mut self.items_rebuild_request_id,
+            &mut self.items_rebuild_in_flight,
+        );
         self.inactive_final_items_rebuild_pending = false;
         self.clear_pending_items_rebuild_flags();
         self.last_items_rebuild = Instant::now();

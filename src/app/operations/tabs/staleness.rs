@@ -1,17 +1,68 @@
+use super::tab_listing_path;
 use crate::app::state::ImageViewerApp;
 use std::path::Path;
+use std::time::Instant;
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Debug, PartialEq, Eq)]
+enum ListingCheck {
+    Reload,
+    Reuse,
+    Probe,
+}
+
+fn check_listing(
+    current_version: Option<u64>,
+    pending_version: Option<u64>,
+    probe_cache: bool,
+    transfer_cooldown: bool,
+) -> ListingCheck {
+    // The stream ends before SQLite publication acknowledges the dirty marker.
+    // Only the pending projection of that very scan already covers the change.
+    if let Some(version) = current_version {
+        return if pending_version == Some(version) {
+            ListingCheck::Reuse
+        } else {
+            ListingCheck::Reload
+        };
+    }
+    // A recent-change probe would also report the transfer itself. A later
+    // invalidation always wins above, even during the watcher's cooldown.
+    if !probe_cache || (pending_version.is_some() && transfer_cooldown) {
+        ListingCheck::Reuse
+    } else {
+        ListingCheck::Probe
+    }
+}
 
 impl ImageViewerApp {
-    pub(crate) fn tab_path_staleness(&self, path: &Path) -> (bool, bool, bool) {
-        let is_dirty = self.directory_dirty_registry.is_dirty(path);
-        if is_dirty {
-            return (true, true, false);
+    pub(crate) fn tab_path_staleness(
+        &self,
+        path: &Path,
+        pending_version: Option<u64>,
+        probe_cache: bool,
+    ) -> (bool, bool, bool) {
+        // Focus supplies a navigation path; tabs that also invalidate storage
+        // can pass their already resolved listing path, which stays borrowed.
+        let listing = tab_listing_path(path);
+        let path = listing.as_ref();
+        match check_listing(
+            self.directory_dirty_registry.version(path),
+            pending_version,
+            probe_cache,
+            self.watcher_cooldown_until
+                .is_some_and(|until| Instant::now() < until),
+        ) {
+            ListingCheck::Reload => return (true, true, false),
+            ListingCheck::Reuse => return (false, false, false),
+            ListingCheck::Probe => {}
         }
         if crate::infrastructure::onedrive::is_cloud_sync_path(path) {
-            let path_buf = path.to_path_buf();
             let is_stale = self
                 .directory_cache
-                .cached_at_ms(&path_buf)
+                .cached_at_ms(path)
                 .map(|cached_at_ms| {
                     !crate::infrastructure::onedrive::directory_cache_is_recent(cached_at_ms)
                 })

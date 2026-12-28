@@ -4,6 +4,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 mod count;
 mod invalidation_worker;
+mod path_key;
 
 const DIRECTORY_INDEX_FORMAT_VERSION: i64 = 1;
 
@@ -64,6 +65,7 @@ impl DirectoryIndex {
             "CREATE INDEX IF NOT EXISTS idx_file_index_dir ON file_index(dir_path)",
             [],
         )?;
+        path_key::create_index(&conn)?;
 
         // Migration: add created_time column if it doesn't exist (v2 schema).
         let has_created: bool = conn
@@ -105,75 +107,43 @@ impl DirectoryIndex {
     }
 
     pub fn get_directory(&self, dir_path: &Path) -> Option<(DirectoryMeta, Vec<IndexedFile>)> {
-        let conn = self.conn.lock();
-        let dir_str = dir_path.to_string_lossy();
-
-        let (meta, format_version): (DirectoryMeta, i64) = conn
-            .query_row(
-                "SELECT file_count, total_size, last_scan_time, scan_duration_ms, format_version
-                 FROM directory_index WHERE dir_path = ?",
-                [&dir_str],
-                |row| {
-                    Ok((
-                        DirectoryMeta {
-                            file_count: row.get::<_, i64>(0)? as usize,
-                            total_size: row.get::<_, i64>(1)? as u64,
-                            last_scan: row.get::<_, i64>(2)? as u64,
-                            scan_duration_ms: row.get::<_, i64>(3)? as u64,
-                        },
-                        row.get(4)?,
-                    ))
-                },
-            )
-            .ok()?;
-
-        if format_version != DIRECTORY_INDEX_FORMAT_VERSION {
-            log::debug!(
-                "[DirectoryIndex] Ignoring legacy cache format {} for {}",
-                format_version,
-                dir_str
-            );
-            return None;
-        }
-
-        let mut stmt = conn
-            .prepare_cached(
-                "SELECT file_name, file_size, modified_time, is_dir, created_time
-                 FROM file_index WHERE dir_path = ?",
-            )
-            .ok()?;
-
-        let files: Vec<IndexedFile> = stmt
-            .query_map([&dir_str], |row| {
-                Ok(IndexedFile {
-                    name: row.get(0)?,
-                    size: row.get::<_, i64>(1)? as u64,
-                    modified: row.get::<_, i64>(2)? as u64,
-                    is_dir: row.get::<_, i64>(3)? != 0,
-                    created: row.get::<_, i64>(4).unwrap_or(0) as u64,
-                })
-            })
-            .ok()?
-            .filter_map(|r| r.ok())
-            .collect();
-
-        if has_legacy_created_metadata(&files) {
-            log::debug!(
-                "[DirectoryIndex] Ignoring legacy cache without created_time for {}",
-                dir_str
-            );
-            return None;
-        }
-
-        Some((meta, files))
+        self.read_if_current(dir_path, true, Self::read_listing)
     }
 
     /// Non-blocking variant for UI-thread callers.
     /// Returns `None` immediately if the connection lock is held by a writer.
     pub fn try_get_directory(&self, dir_path: &Path) -> Option<(DirectoryMeta, Vec<IndexedFile>)> {
-        let conn = self.conn.try_lock()?;
-        let dir_str = dir_path.to_string_lossy();
+        self.read_if_current(dir_path, false, Self::read_listing)
+    }
 
+    fn read_if_current<T>(
+        &self,
+        path: &Path,
+        wait: bool,
+        read: impl FnOnce(&Connection, &str) -> Option<T>,
+    ) -> Option<T> {
+        let key = path_key::key(path.to_str()?);
+        if self.invalidations.blocks(&key) {
+            return None;
+        }
+        let conn = if wait {
+            self.conn.lock()
+        } else {
+            self.conn.try_lock()?
+        };
+        let stored = path_key::resolve(&conn, &key)?;
+        // A cleanup key can cover both a bare drive and its root. Only
+        // reuse a listing when the path components themselves agree.
+        if Path::new(&stored) != path {
+            return None;
+        }
+        let result = read(&conn, &stored)?;
+        // An event may have arrived during the query. While we hold the
+        // connection its marker cannot have been retired by a writer.
+        (!self.invalidations.blocks(&key)).then_some(result)
+    }
+
+    fn read_listing(conn: &Connection, dir_str: &str) -> Option<(DirectoryMeta, Vec<IndexedFile>)> {
         let (meta, format_version): (DirectoryMeta, i64) = conn
             .query_row(
                 "SELECT file_count, total_size, last_scan_time, scan_duration_ms, format_version
@@ -220,8 +190,12 @@ impl DirectoryIndex {
                 })
             })
             .ok()?
-            .filter_map(|r| r.ok())
-            .collect();
+            .collect::<rusqlite::Result<_>>()
+            .ok()?;
+
+        if files.len() != meta.file_count {
+            return None;
+        }
 
         if has_legacy_created_metadata(&files) {
             log::debug!(
@@ -240,10 +214,17 @@ impl DirectoryIndex {
         files: &[IndexedFile],
         scan_duration_ms: u64,
     ) -> rusqlite::Result<()> {
+        let dir_str = dir_path
+            .to_str()
+            .ok_or_else(|| rusqlite::Error::InvalidPath(dir_path.to_owned()))?;
+        let key = path_key::key(dir_str);
+        let write = self.invalidations.register_write(&key);
         let mut conn = self.conn.lock();
+        let Some(subtrees) = self.invalidations.begin_write(&key, write) else {
+            // A later event or publication superseded this write while waiting.
+            return Ok(());
+        };
 
-        let dir_str_cow = dir_path.to_string_lossy();
-        let dir_str: &str = &dir_str_cow;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -253,7 +234,14 @@ impl DirectoryIndex {
 
         let tx = conn.transaction()?;
 
-        tx.execute("DELETE FROM file_index WHERE dir_path = ?", [&dir_str])?;
+        // Replacing this listing subsumes an exact invalidation. An older
+        // recursive deletion must still retire its other descendants.
+        for root in &subtrees {
+            path_key::delete(&tx, root, true)?;
+        }
+        if subtrees.is_empty() {
+            path_key::delete(&tx, &key, false)?;
+        }
 
         {
             let mut stmt = tx.prepare(
@@ -288,40 +276,7 @@ impl DirectoryIndex {
         )?;
 
         tx.commit()?;
-        Ok(())
-    }
-
-    pub fn invalidate(&self, dir_path: &Path) -> rusqlite::Result<()> {
-        let conn = self.conn.lock();
-
-        let dir_str = dir_path.to_string_lossy();
-
-        conn.execute("DELETE FROM file_index WHERE dir_path = ?", [&dir_str])?;
-        conn.execute("DELETE FROM directory_index WHERE dir_path = ?", [&dir_str])?;
-
-        Ok(())
-    }
-
-    pub fn invalidate_recursive(&self, parent: &Path) -> rusqlite::Result<()> {
-        let mut conn = self.conn.lock();
-
-        let parent_str = parent
-            .to_string_lossy()
-            .trim_end_matches(['\\', '/'])
-            .to_string();
-        let child_prefix = format!(r"{}\%", parent_str);
-        let tx = conn.transaction()?;
-
-        tx.execute(
-            "DELETE FROM file_index WHERE dir_path = ? OR dir_path LIKE ?",
-            [&parent_str, &child_prefix],
-        )?;
-        tx.execute(
-            "DELETE FROM directory_index WHERE dir_path = ? OR dir_path LIKE ?",
-            [&parent_str, &child_prefix],
-        )?;
-        tx.commit()?;
-
+        self.invalidations.finish_write(&key, &subtrees);
         Ok(())
     }
 

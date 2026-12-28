@@ -2,7 +2,7 @@
 //! up, including a name the user chose in a conflict ("keep both") and the
 //! Recycle Bin entry of a deleted item, so the operation can be undone.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use windows::core::{implement, Ref, Result, HRESULT, PCWSTR};
@@ -10,12 +10,15 @@ use windows::Win32::Foundation::S_FALSE;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::*;
 
+mod occupancy;
+use occupancy::Occupancy;
+
 /// What a Shell move, copy or delete reports back: whether it finished
 /// without errors or cancellation, and every requested item it moved, copied
 /// or recycled as `(source, final path)` (for a recycled item, its Recycle Bin
 /// entry). An item deleted for good has no final path and is not listed.
-/// `tracked` is false when the operation ran without reporting its items, so
-/// `transferred` is empty whatever it did.
+/// `tracked` means the progress sink was registered. A tracked operation
+/// can still have no usable item reports, for instance when all were skipped.
 #[derive(Debug, Default)]
 pub struct ShellTransferOutcome {
     pub succeeded: bool,
@@ -67,8 +70,24 @@ pub(super) unsafe fn perform_tracked(
     file_op: &IFileOperation,
     paths: &[PathBuf],
 ) -> ShellTransferOutcome {
+    perform_with_occupancy(file_op, paths, None)
+}
+
+/// The worker keeps exclusions separately from the Shell's completion report:
+/// a merge or replacement still counts as a transfer.
+pub(super) unsafe fn perform_with_occupancy(
+    file_op: &IFileOperation,
+    paths: &[PathBuf],
+    mut occupied: Option<&mut HashSet<String>>,
+) -> ShellTransferOutcome {
     let tracked = Arc::new(Mutex::new(Vec::new()));
-    let sink: IFileOperationProgressSink = TransferSink::new(paths, tracked.clone()).into();
+    // Accumulate in the worker's original set so returning it after the
+    // operation takes constant time even for a large batch.
+    let before = occupied
+        .as_deref_mut()
+        .map(|initial| Arc::new(Occupancy::new(std::mem::take(initial))));
+    let sink: IFileOperationProgressSink =
+        TransferSink::new(paths, tracked.clone(), before.clone()).into();
     let cookie = file_op.Advise(&sink).ok();
     let succeeded = file_op.PerformOperations().is_ok()
         && file_op
@@ -79,10 +98,15 @@ pub(super) unsafe fn perform_tracked(
         let _ = file_op.Unadvise(cookie);
     }
     let transferred = std::mem::take(&mut *tracked.lock().unwrap_or_else(|e| e.into_inner()));
+    if let (Some(before), Some(occupied)) = (before, occupied) {
+        *occupied = before.take_exclusions();
+    }
     ShellTransferOutcome {
         succeeded,
         transferred,
-        tracked: true,
+        // The queued operations have no per-item sink. Without Advise an
+        // empty report says nothing about which items were skipped.
+        tracked: cookie.is_some(),
     }
 }
 
@@ -93,16 +117,22 @@ struct TransferSink {
     /// Looked up for every reported file, so a map keeps large operations linear.
     requested: HashMap<String, PathBuf>,
     tracked: Arc<Mutex<Vec<(PathBuf, PathBuf)>>>,
+    before: Option<Arc<Occupancy>>,
 }
 
 impl TransferSink {
-    fn new(requested: &[PathBuf], tracked: Arc<Mutex<Vec<(PathBuf, PathBuf)>>>) -> Self {
+    fn new(
+        requested: &[PathBuf],
+        tracked: Arc<Mutex<Vec<(PathBuf, PathBuf)>>>,
+        before: Option<Arc<Occupancy>>,
+    ) -> Self {
         Self {
             requested: requested
                 .iter()
                 .map(|path| (comparable_path(path), path.clone()))
                 .collect(),
             tracked,
+            before,
         }
     }
 
@@ -111,14 +141,33 @@ impl TransferSink {
         self.requested.get(&comparable_path(&source)).cloned()
     }
 
+    fn before_transfer(&self, item: Ref<IShellItem>, folder: Ref<IShellItem>, name: &PCWSTR) {
+        let Some(before) = &self.before else {
+            return;
+        };
+        // Shell can report an entire tree. Resolve the destination and touch
+        // the filesystem only for a root in the original request.
+        let Some(source) = self.requested(item) else {
+            return;
+        };
+        // SAFETY: PreCopyItem and PreMoveItem supply a nullable LPCWSTR
+        // whose storage remains valid throughout the synchronous callback.
+        unsafe { before.observe(source, item_path(folder), name) };
+    }
+
     fn record(&self, item: Ref<IShellItem>, result: HRESULT, created: Ref<IShellItem>) {
         if !completed(result) {
             return;
         }
-        let (Some(requested), Some(destination)) = (self.requested(item), item_path(created))
-        else {
+        let Some(requested) = self.requested(item) else {
             return;
         };
+        let Some(destination) = item_path(created) else {
+            return;
+        };
+        if let Some(before) = &self.before {
+            before.check_report(&requested, &destination);
+        }
         self.tracked
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -173,6 +222,7 @@ impl IFileOperationProgressSink_Impl for TransferSink_Impl {
         psidestinationfolder: Ref<IShellItem>,
         psznewname: &PCWSTR,
     ) -> Result<()> {
+        self.before_transfer(psiitem, psidestinationfolder, psznewname);
         Ok(())
     }
     fn PostMoveItem(
@@ -194,6 +244,7 @@ impl IFileOperationProgressSink_Impl for TransferSink_Impl {
         psidestinationfolder: Ref<IShellItem>,
         psznewname: &PCWSTR,
     ) -> Result<()> {
+        self.before_transfer(psiitem, psidestinationfolder, psznewname);
         Ok(())
     }
     fn PostCopyItem(

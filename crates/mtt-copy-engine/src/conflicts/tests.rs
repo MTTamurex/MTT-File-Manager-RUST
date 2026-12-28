@@ -3,17 +3,33 @@ use crate::{copy_with_conflicts, Summary};
 use std::fs;
 use std::sync::Arc;
 use std::time::Instant;
+mod inventory;
+#[cfg(windows)]
+mod late_merge;
+#[cfg(windows)]
+mod merged_roots;
 mod protocol;
+#[cfg(windows)]
+mod replaced_roots;
 mod scope;
 
 fn run(
     sources: Vec<PathBuf>,
     destination: PathBuf,
-    mut decide: impl FnMut(&Conflict) -> (ConflictAction, bool),
+    decide: impl FnMut(&Conflict) -> (ConflictAction, bool),
 ) -> (io::Result<Summary>, Arc<Progress>, Vec<ConflictKind>) {
+    run_with(copy_with_conflicts, sources, destination, decide)
+}
+
+fn run_with<T: Send + 'static>(
+    transfer: fn(&[PathBuf], &std::path::Path, &Progress) -> io::Result<T>,
+    sources: Vec<PathBuf>,
+    destination: PathBuf,
+    mut decide: impl FnMut(&Conflict) -> (ConflictAction, bool),
+) -> (io::Result<T>, Arc<Progress>, Vec<ConflictKind>) {
     let progress = Arc::new(Progress::default());
     let control = progress.clone();
-    let worker = std::thread::spawn(move || copy_with_conflicts(&sources, &destination, &control));
+    let worker = std::thread::spawn(move || transfer(&sources, &destination, &control));
     let deadline = Instant::now() + Duration::from_secs(15);
     let mut answered = Vec::new();
     while !worker.is_finished() && Instant::now() < deadline {
@@ -116,6 +132,17 @@ fn folder_merge_preserves_unrelated_contents_and_file_decisions_have_separate_sc
     let summary = result.unwrap();
     assert_eq!(summary.failures, 0, "{:?}", summary.first_error);
     assert_eq!(requests, vec![ConflictKind::Directory, ConflictKind::File]);
+    let merged = fs::canonicalize(&target).unwrap().join("source");
+    assert_eq!(summary.merged_roots, 1);
+    assert_eq!(
+        summary.merged_directories,
+        [target.join("source"), target.join("source").join("nested")]
+    );
+    assert_eq!(summary.destinations.len(), 2);
+    assert!(summary.destinations.contains(&merged.join("new.txt")));
+    assert!(summary
+        .destinations
+        .contains(&merged.join("nested").join("file.txt")));
     assert_eq!(
         fs::read(target.join("source/nested/file.txt")).unwrap(),
         b"new"

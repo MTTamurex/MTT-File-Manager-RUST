@@ -1,11 +1,38 @@
 //! Preserve item diagnostics before the worker hands off its refresh paths.
 use super::{sanitize_destination_folder, sanitize_operation_path};
 use crate::infrastructure::copy_engine::{CopyOperation, OperationText, Outcome, OutcomeKind};
+use crate::infrastructure::windows::file_flags::WriteCompletion;
 use mtt_copy_engine::{ItemFailure, Summary};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 type Validated = Result<(Vec<PathBuf>, PathBuf), ItemFailure>;
+
+/// UI events use the watcher's drive/UNC prefixes. Preserve case and all UTF-16
+/// units; the engine and Undo keep their own paths for identity checks.
+pub(super) fn watcher_path(path: PathBuf) -> PathBuf {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::path::{Component, Prefix};
+
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return path;
+    };
+    let (start, skip) = match prefix.kind() {
+        Prefix::VerbatimDisk(_) => ("", 4),
+        Prefix::VerbatimUNC(..) => (r"\\", 8),
+        _ => return path,
+    };
+    let wide: Vec<_> = start
+        .encode_utf16()
+        .chain(path.as_os_str().encode_wide().skip(skip))
+        .collect();
+    OsString::from_wide(&wide).into()
+}
+
+pub(super) fn watcher_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    paths.into_iter().map(watcher_path).collect()
+}
 
 /// Selected items stay unresolved, so a link is never swapped for its
 /// target; the destination folder is resolved like any folder items go into.
@@ -22,7 +49,10 @@ pub(super) fn validate(paths: &[PathBuf], destination: &Path) -> Validated {
     Ok((sources, destination))
 }
 
-pub(super) fn run(operation: &CopyOperation, validated: Validated) -> (Option<Summary>, Outcome) {
+pub(super) fn run(
+    operation: &CopyOperation,
+    validated: Validated,
+) -> (Option<Summary>, Outcome, WriteCompletion) {
     let failed = |message| {
         (
             None,
@@ -30,6 +60,7 @@ pub(super) fn run(operation: &CopyOperation, validated: Validated) -> (Option<Su
                 kind: OutcomeKind::Failed,
                 message: Some(message),
             },
+            WriteCompletion::now(),
         )
     };
     let (sources, destination) = match validated {
@@ -44,6 +75,8 @@ pub(super) fn run(operation: &CopyOperation, validated: Validated) -> (Option<Su
     };
     match result {
         Ok(mut summary) => {
+            // Even the failure list can be large on a partially published batch.
+            let completed_at = WriteCompletion::now();
             let kind = if summary.cancelled {
                 OutcomeKind::Cancelled
             } else if summary.failures > 0
@@ -61,7 +94,7 @@ pub(super) fn run(operation: &CopyOperation, validated: Validated) -> (Option<Su
             };
             let message =
                 (!items.is_empty()).then(|| OperationText::TransferFailures(items.into()));
-            (Some(summary), Outcome { kind, message })
+            (Some(summary), Outcome { kind, message }, completed_at)
         }
         Err(error) if error.kind() == ErrorKind::Interrupted => (
             None,
@@ -69,6 +102,7 @@ pub(super) fn run(operation: &CopyOperation, validated: Validated) -> (Option<Su
                 kind: OutcomeKind::Cancelled,
                 message: None,
             },
+            WriteCompletion::now(),
         ),
         Err(error) => {
             if let Some(path) = progress.preflight_failure_path() {
@@ -88,12 +122,30 @@ pub(super) fn run(operation: &CopyOperation, validated: Validated) -> (Option<Su
 
 #[cfg(test)]
 mod tests {
-    use super::super::{native_copy, native_move, FileOperationRequest};
+    use super::super::{native_copy, native_move, FileOperationRequest, FileOperationResult};
     use super::*;
     use crate::infrastructure::copy_engine::CopyRuntime;
     use std::fs;
     use std::os::windows::fs::OpenOptionsExt;
     use std::sync::{atomic::Ordering, mpsc, Arc};
+
+    #[test]
+    fn watcher_paths_preserve_case_and_unpaired_utf16_and_leave_other_prefixes_alone() {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+
+        let name = OsString::from_wide(&[0xd800, b'A' as u16]);
+        for (engine, watcher) in [
+            (r"\\?\d:\Target", r"d:\Target"),
+            (r"\\?\UNC\Server\Share\Target", r"\\Server\Share\Target"),
+            (r"D:\Target", r"D:\Target"),
+            (r"\\Server\Share", r"\\Server\Share"),
+            (r"\\?\Volume{test}\Target", r"\\?\Volume{test}\Target"),
+        ] {
+            let path = watcher_path(Path::new(engine).join(&name));
+            assert_eq!(path.as_os_str(), Path::new(watcher).join(&name).as_os_str());
+        }
+    }
 
     #[test]
     fn partial_batches_report_both_locked_files_but_not_the_successful_item() {
@@ -117,7 +169,7 @@ mod tests {
             let paths = vec![folder, good.clone()];
             let runtime = Arc::new(CopyRuntime::default());
             runtime.enabled.store(true, Ordering::Relaxed);
-            let (sender, _receiver) = mpsc::channel();
+            let (sender, receiver) = mpsc::channel();
             let hwnd = windows::Win32::Foundation::HWND::default();
             if moving {
                 let request = FileOperationRequest::move_batch(paths, target.clone(), hwnd);
@@ -141,6 +193,31 @@ mod tests {
             }
             assert_eq!(fs::read(target.join("other.txt")).unwrap(), b"ok");
             assert_eq!(good.exists(), !moving);
+            let partial = target.join("source");
+            assert!(partial.is_dir());
+            if moving {
+                assert!(matches!(
+                    receiver.try_recv().unwrap(),
+                    FileOperationResult::MoveBatchCompleted { known_moved_pairs, .. }
+                        if known_moved_pairs == [(good.clone(), target.join("other.txt"))]
+                ));
+            }
+            let FileOperationResult::CopyCompleted { copied_dests, .. } =
+                receiver.try_recv().unwrap()
+            else {
+                panic!("Missing destination refresh");
+            };
+            assert!(copied_dests.contains(&partial));
+            assert_eq!(copied_dests.contains(&target.join("other.txt")), !moving);
+            assert_eq!(copied_dests.len(), if moving { 1 } else { 2 });
+            if moving {
+                assert!(matches!(
+                    receiver.try_recv().unwrap(),
+                    FileOperationResult::UndoRecorded(crate::domain::undo::UndoEntry::Move {
+                        items, left_behind: 1,
+                    }) if items.len() == 1 && items[0].from == good
+                ));
+            }
         }
     }
 
@@ -161,7 +238,7 @@ mod tests {
             } else {
                 runtime.start(paths, target.clone())
             };
-            let (summary, outcome) = run(&job.operation, validated);
+            let (summary, outcome, _) = run(&job.operation, validated);
             assert!(summary.is_none());
             assert_eq!(outcome.kind, OutcomeKind::Failed);
             let Some(OperationText::TransferFailures(items)) = outcome.message else {

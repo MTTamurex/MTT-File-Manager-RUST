@@ -1,4 +1,6 @@
 use crate::app::init_workers::consistency_probe_worker::ConsistencyProbeResult;
+use crate::app::operations::folder_loading::tab_listing_path;
+use std::borrow::Cow;
 use std::path::Path;
 use std::sync::mpsc;
 
@@ -9,6 +11,10 @@ pub(super) fn is_filesystem_probe_target(path: &str) -> bool {
         && !crate::domain::special_paths::is_virtual_path(path)
         && crate::domain::network_path::unc_server_name(path).is_none()
         && !crate::domain::file_entry::is_path_inside_archive(Path::new(path))
+}
+
+pub(super) fn listing_probe_path(view: &str) -> Option<Cow<'_, Path>> {
+    is_filesystem_probe_target(view).then(|| tab_listing_path(view))
 }
 
 /// Discard stale virtual-view responses before they can reach filesystem recovery.

@@ -1,42 +1,52 @@
 use crate::app::dual_panel::PanelSnapshot;
+use crate::app::operations::folder_loading::tab_listing_path;
 use crate::app::state::ImageViewerApp;
+use crate::domain::file_tag::normalize_tag_path_key;
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+mod hidden;
+mod listing_changes;
+mod subtrees;
+
+#[cfg(test)]
+mod drive_root_tests;
+
 fn panel_path_matches_folder(panel_path: &str, normalized_folder: &str) -> bool {
-    let panel_path = normalize_panel_path(Path::new(panel_path));
-    let normalized_folder = normalize_panel_path(Path::new(normalized_folder));
-    panel_path == normalized_folder
+    tab_listing_key(panel_path) == Path::new(normalized_folder)
 }
 
-fn normalize_panel_path(path: &Path) -> String {
-    let mut normalized = ImageViewerApp::normalize_for_match(path);
-    if Path::new(&normalized).is_absolute() {
-        normalized = normalized.replace('/', "\\");
-    }
-    if Path::new(&normalized).parent().is_some() {
-        normalized.trim_end_matches(['\\', '/']).to_owned()
-    } else {
-        normalized
+fn tab_listing_key(view: &str) -> PathBuf {
+    match tab_listing_path(view) {
+        Cow::Borrowed(path) => normalize_panel_path(path),
+        // The only owned spelling is an expanded drive root.
+        Cow::Owned(mut root) => {
+            root.as_mut_os_str().make_ascii_lowercase();
+            root
+        }
     }
 }
 
-#[cfg(feature = "notify-watcher")]
-fn is_filesystem_panel_path(path: &str) -> bool {
-    !path.is_empty()
-        && !crate::domain::special_paths::is_virtual_path(path)
-        && !crate::domain::file_entry::is_path_inside_archive(Path::new(path))
+fn normalize_panel_path(path: &Path) -> PathBuf {
+    PathBuf::from(normalize_tag_path_key(path))
+}
+
+pub(super) fn is_filesystem_panel_path(path: &str) -> bool {
+    super::probe_paths::is_filesystem_probe_target(path)
 }
 
 pub(super) fn has_panel_tab_snapshot_for_path(app: &ImageViewerApp, path: &Path) -> bool {
-    let normalized_path = normalize_panel_path(path);
+    let normalized_path = normalize_tag_path_key(path);
+    let matches = |view: &str| panel_path_matches_folder(view, &normalized_path);
     app.tab_manager.tabs.iter().any(|outer_tab| {
-        outer_tab
-            .dual_panel_inactive_state
-            .as_ref()
-            .is_some_and(|snapshot| panel_path_matches_folder(&snapshot.path, &normalized_path))
+        matches(&outer_tab.path)
+            || outer_tab
+                .dual_panel_inactive_state
+                .as_ref()
+                .is_some_and(|snapshot| matches(&snapshot.path))
             || outer_tab
                 .dual_panel_tabs
                 .as_ref()
@@ -46,7 +56,7 @@ pub(super) fn has_panel_tab_snapshot_for_path(app: &ImageViewerApp, path: &Path)
                         .tabs
                         .iter()
                         .chain(panel_tabs.right.tabs.iter())
-                        .any(|tab| panel_path_matches_folder(&tab.snapshot.path, &normalized_path))
+                        .any(|tab| matches(&tab.snapshot.path))
                 })
     })
 }
@@ -83,7 +93,12 @@ fn invalidate_snapshot_listing(snapshot: &mut PanelSnapshot) {
     if snapshot.items.is_empty()
         && snapshot.all_items.is_empty()
         && snapshot.loaded_path.is_empty()
+        && !snapshot.items_snapshot_compact
+        && snapshot.total_items == 0
         && !snapshot.is_loading_folder
+        && !snapshot.pending_items_rebuild
+        && !snapshot.inactive_final_items_rebuild_pending
+        && snapshot.stale_items_snapshot.is_none()
         && snapshot.folder_load_error.is_none()
         && snapshot.renaming_state.is_none()
         && !snapshot.focus_rename
@@ -91,10 +106,19 @@ fn invalidate_snapshot_listing(snapshot: &mut PanelSnapshot) {
         return;
     }
 
-    snapshot
-        .folder_load_generation
-        .fetch_add(1, Ordering::Relaxed);
-    snapshot.generation = crate::app::operations::folder_loading::allocate_folder_load_generation();
+    discard_snapshot_listing(snapshot);
+}
+
+fn discard_snapshot_listing(snapshot: &mut PanelSnapshot) {
+    // A saved copy can still share the token now used for a newer live load.
+    let generation = crate::app::operations::folder_loading::allocate_folder_load_generation();
+    let _ = snapshot.folder_load_generation.compare_exchange(
+        snapshot.generation,
+        generation,
+        Ordering::Relaxed,
+        Ordering::Relaxed,
+    );
+    snapshot.generation = generation;
     snapshot.folder_load_generation =
         Arc::new(std::sync::atomic::AtomicUsize::new(snapshot.generation));
 
@@ -103,6 +127,7 @@ fn invalidate_snapshot_listing(snapshot: &mut PanelSnapshot) {
     snapshot.items_revision = snapshot.items_revision.wrapping_add(1);
     snapshot.items_snapshot_compact = false;
     snapshot.total_items = 0;
+    snapshot.listing_dirty_version = None;
     snapshot.is_loading_folder = false;
     snapshot.folder_load_error = None;
     snapshot.loaded_path.clear();
@@ -135,9 +160,9 @@ pub(super) fn invalidate_cached_panel_tab_listings(
     app: &mut ImageViewerApp,
     normalized_folder: &str,
 ) {
-    let normalized_folder = normalize_panel_path(Path::new(normalized_folder));
+    let folder_key = normalize_tag_path_key(Path::new(normalized_folder));
     invalidate_cached_panel_tab_listings_matching(app, |panel_path| {
-        normalize_panel_path(Path::new(panel_path)) == normalized_folder
+        panel_path_matches_folder(panel_path, &folder_key)
     });
 }
 
@@ -145,7 +170,7 @@ pub(super) fn invalidate_cached_panel_tab_listings_for_paths(
     app: &mut ImageViewerApp,
     paths: &[PathBuf],
 ) {
-    let normalized_paths: HashSet<String> = paths
+    let normalized_paths: HashSet<_> = paths
         .iter()
         .map(|path| normalize_panel_path(path))
         .collect();
@@ -154,85 +179,83 @@ pub(super) fn invalidate_cached_panel_tab_listings_for_paths(
     }
 
     invalidate_cached_panel_tab_listings_matching(app, |panel_path| {
-        normalized_paths.contains(&normalize_panel_path(Path::new(panel_path)))
+        normalized_paths.contains(&tab_listing_key(panel_path))
     });
 }
 
-/// Folders shown by panel snapshots that are not the live panels: every
-/// panel tab and inactive panel of background workspaces, plus the
-/// non-visible panel tabs of the active workspace. Keyed by normalized path.
+/// Overflow has no trustworthy list of affected folders. Retire stored
+/// listings once and leave the two visible panes to the debounced reload.
 #[cfg(feature = "notify-watcher")]
-fn non_live_panel_paths(app: &ImageViewerApp) -> std::collections::HashMap<String, PathBuf> {
-    let active_workspace_id = app.tab_manager.active().id;
-    let dual_panel_enabled = app.dual_panel_enabled;
-    let focused_panel = app.dual_panel_active;
-    let mut paths = std::collections::HashMap::<String, PathBuf>::new();
-
-    for outer_tab in &app.tab_manager.tabs {
-        let is_active_workspace = outer_tab.id == active_workspace_id;
-        if let Some(snapshot) = outer_tab.dual_panel_inactive_state.as_ref() {
-            let is_live_snapshot = is_active_workspace && dual_panel_enabled;
-            if !is_live_snapshot && is_filesystem_panel_path(&snapshot.path) {
-                paths
-                    .entry(normalize_panel_path(Path::new(&snapshot.path)))
-                    .or_insert_with(|| PathBuf::from(&snapshot.path));
-            }
+fn invalidate_stored_listings_after_overflow(
+    tabs: &mut crate::tabs::TabManager,
+    dual_panel_enabled: bool,
+    focused_panel: crate::app::dual_panel::ActivePanel,
+) -> HashSet<PathBuf> {
+    let mut paths = HashSet::new();
+    invalidate_stored_listings(tabs, dual_panel_enabled, focused_panel, |path| {
+        if !is_filesystem_panel_path(path) {
+            return false;
         }
-
-        if let Some(panel_tabs) = outer_tab.dual_panel_tabs.as_ref() {
-            for (physical_panel, panel) in [
-                (crate::app::dual_panel::ActivePanel::Left, &panel_tabs.left),
-                (
-                    crate::app::dual_panel::ActivePanel::Right,
-                    &panel_tabs.right,
-                ),
-            ] {
-                for (index, panel_tab) in panel.tabs.iter().enumerate() {
-                    if !is_live_panel_tab(
-                        is_active_workspace,
-                        dual_panel_enabled,
-                        focused_panel,
-                        physical_panel,
-                        index,
-                        panel.active_tab,
-                    ) && is_filesystem_panel_path(&panel_tab.snapshot.path)
-                    {
-                        paths
-                            .entry(normalize_panel_path(Path::new(&panel_tab.snapshot.path)))
-                            .or_insert_with(|| PathBuf::from(&panel_tab.snapshot.path));
-                    }
-                }
-            }
-        }
-    }
-
+        paths.insert(tab_listing_path(path).into_owned());
+        true
+    });
     paths
 }
 
 #[cfg(feature = "notify-watcher")]
 pub(super) fn invalidate_all_inactive_panel_tab_listings(app: &mut ImageViewerApp) {
-    let paths = non_live_panel_paths(app);
-
-    for path in paths.values() {
-        app.directory_dirty_registry.mark_dirty(path);
-        app.directory_cache.invalidate(path);
-        if let Some(directory_index) = &app.directory_index {
-            let _ = directory_index.invalidate(path);
-        }
+    let paths = invalidate_stored_listings_after_overflow(
+        &mut app.tab_manager,
+        app.dual_panel_enabled,
+        app.dual_panel_active,
+    );
+    for path in &paths {
+        app.invalidate_listing_storage(path, false);
         app.invalidate_folder_size_cache(path);
     }
-
-    invalidate_cached_panel_tab_listings_matching(app, |_| true);
 }
 
 fn invalidate_cached_panel_tab_listings_matching(
     app: &mut ImageViewerApp,
     path_matches: impl FnMut(&str) -> bool,
 ) {
-    visit_cached_panel_tabs(
+    invalidate_stored_listings(
         &mut app.tab_manager,
         app.dual_panel_enabled,
         app.dual_panel_active,
+        path_matches,
+    );
+}
+
+fn discard_outer_listing(tab: &mut crate::tabs::TabState) {
+    tab.items = Arc::default();
+    tab.all_items = Arc::default();
+    tab.items_snapshot_compact = false;
+    tab.items_revision = tab.items_revision.wrapping_add(1);
+    tab.group_projection = Arc::default();
+    tab.total_items = 0;
+    tab.listing_dirty_version = None;
+    tab.pending_items_rebuild = false;
+    tab.pending_items_count = 0;
+    tab.inactive_final_items_rebuild_pending = false;
+}
+
+fn invalidate_stored_listings(
+    tabs: &mut crate::tabs::TabManager,
+    dual_panel_enabled: bool,
+    focused_panel: crate::app::dual_panel::ActivePanel,
+    mut path_matches: impl FnMut(&str) -> bool,
+) {
+    let active = tabs.active().id;
+    for tab in &mut tabs.tabs {
+        if tab.id != active && path_matches(&tab.path) {
+            discard_outer_listing(tab);
+        }
+    }
+    visit_cached_panel_tabs(
+        tabs,
+        dual_panel_enabled,
+        focused_panel,
         path_matches,
         invalidate_snapshot_listing,
     );
@@ -291,6 +314,9 @@ pub(super) fn visit_cached_panel_tabs(
         }
     }
 }
+
+#[cfg(all(test, feature = "notify-watcher"))]
+mod overflow_tests;
 
 #[cfg(test)]
 mod tests {

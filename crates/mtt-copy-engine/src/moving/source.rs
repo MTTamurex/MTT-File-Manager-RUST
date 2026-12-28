@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Directory {
     pub path: PathBuf,
     pub destination: PathBuf,
-    identity: (u64, u64),
+    pub(crate) identity: (u64, u64),
+    pub(crate) parent: Option<std::sync::Arc<crate::directories::Source>>,
+    pub(crate) merges: Option<std::sync::Arc<crate::directories::Merge>>,
 }
 
 impl Directory {
@@ -21,15 +23,25 @@ impl Directory {
             path: path.to_owned(),
             destination: destination.to_owned(),
             identity: crate::replacement::identity(&file, &metadata)?,
+            parent: None,
+            merges: None,
         })
     }
 
     pub(crate) fn remove_empty(&self) -> io::Result<()> {
-        let _pins = pin_parents(
+        let pins = pin_parents(
             self.path
                 .parent()
                 .ok_or_else(|| io::Error::other("Invalid source parent"))?,
         )?;
+        // The directory itself is checked on its DELETE handle below.
+        if let Some(parent) = &self.parent {
+            parent.check(&pins)?;
+        }
+        let _target_pins;
+        if let Some(merges) = &self.merges {
+            _target_pins = merges.pin_target(&self.destination)?;
+        }
         let file = open(&self.path, true)?;
         let metadata = file.metadata()?;
         if !metadata.is_dir()
@@ -102,20 +114,35 @@ fn metadata_directory(path: &Path) -> io::Result<File> {
 }
 
 pub(crate) fn pin_parents(path: &Path) -> io::Result<Vec<File>> {
+    pin_selected(path, usize::MAX)
+}
+
+// Only the selected suffix needs FILE_LIST_DIRECTORY to exclude renames.
+// Check earlier components for reparse points without requiring list access.
+pub(crate) fn pin_selected(path: &Path, selected: usize) -> io::Result<Vec<File>> {
     #[cfg(windows)]
     {
-        let mut ancestors: Vec<_> = path.ancestors().collect();
-        ancestors.reverse();
-        let mut pins = Vec::new();
-        for ancestor in ancestors {
+        let ancestors: Vec<_> = path.ancestors().collect();
+        let mut pins = Vec::with_capacity(ancestors.len());
+        for (depth, ancestor) in ancestors.iter().enumerate().rev() {
             let file = std::fs::OpenOptions::new()
-                .access_mode(FILE_LIST_DIRECTORY.0)
+                .access_mode(if depth < selected {
+                    FILE_LIST_DIRECTORY.0
+                } else {
+                    0
+                })
                 .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
                 .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_BACKUP_SEMANTICS.0)
                 .open(ancestor)?;
             let metadata = file.metadata()?;
-            if !metadata.is_dir() || crate::plan::is_link(&metadata) {
-                return Err(io::Error::other("Move ancestor changed"));
+            if crate::plan::is_link(&metadata) {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "Links and reparse points are not supported",
+                ));
+            }
+            if !metadata.is_dir() {
+                return Err(io::Error::other("Directory ancestor changed"));
             }
             pins.push(file);
         }
@@ -123,7 +150,7 @@ pub(crate) fn pin_parents(path: &Path) -> io::Result<Vec<File>> {
     }
     #[cfg(not(windows))]
     {
-        let _ = path;
+        let _ = (path, selected);
         Err(io::ErrorKind::Unsupported.into())
     }
 }

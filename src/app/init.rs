@@ -630,6 +630,7 @@ impl ImageViewerApp {
             current_generation: shared_gen,
             thumbnail_generation_gate,
             folder_load_generation: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            listing_dirty_version: None,
             ui_ctx: ctx.clone(),
             last_items_rebuild: Instant::now(),
             pending_items_rebuild: false,
@@ -672,7 +673,7 @@ impl ImageViewerApp {
             deferred_fs_events: std::collections::VecDeque::new(),
             device_event_receiver,
             last_auto_reload: Instant::now(),
-            pending_auto_reload: false,
+            pending_auto_reload: [None, None],
             pending_list_column_autofit: true,
             skip_next_auto_reload: false,
             pending_unlock_prompt: None,
@@ -691,8 +692,7 @@ impl ImageViewerApp {
             watcher_fs_probe_cache: std::collections::HashMap::new(),
             consistency_probe_tx,
             consistency_probe_rx,
-            current_folder_liveness_probe_pending: None,
-            current_folder_liveness_reload_if_alive: false,
+            pending_liveness_probes: [None, None],
 
             // CLIPBOARD
             clipboard: ClipboardManager::new(),

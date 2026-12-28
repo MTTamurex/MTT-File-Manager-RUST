@@ -1,12 +1,15 @@
 //! Redirect live panes and every stored tab after a confirmed volume removal.
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use crate::app::drive_state::normalize_drive_root_key;
 use crate::app::dual_panel::PanelSnapshot;
 use crate::app::state::ImageViewerApp;
 use crate::domain::special_paths::COMPUTER_VIEW_ID;
+use crate::infrastructure::directory_cache::DirectoryCache;
+use crate::infrastructure::directory_dirty_registry::DirectoryDirtyRegistry;
+use crate::infrastructure::directory_index::DirectoryIndex;
 use crate::tabs::TabState;
 
 pub(super) fn removed_drive_roots(
@@ -30,6 +33,7 @@ pub(super) fn removed_drive_roots(
 fn is_on_removed_drive(path: &str, removed: &[String]) -> bool {
     let path = path
         .strip_prefix(r"\\?\")
+        .or_else(|| path.strip_prefix(r"\\.\"))
         .or_else(|| path.strip_prefix(r"\??\"))
         .unwrap_or(path);
     normalize_drive_root_key(path).is_some_and(|root| {
@@ -48,10 +52,6 @@ fn redirect_snapshot(snapshot: &mut PanelSnapshot, removed: &[String]) {
         .navigation
         .navigate_to(COMPUTER_VIEW_ID.to_string());
     snapshot.redirect_to_history_current();
-    snapshot.generation = super::folder_loading::allocate_folder_load_generation();
-    snapshot
-        .folder_load_generation
-        .store(snapshot.generation, Ordering::Relaxed);
 }
 
 fn redirect_stored_tab(tab: &mut TabState, removed: &[String]) {
@@ -89,6 +89,28 @@ fn redirect_live_panel(app: &mut ImageViewerApp) {
     app.setup_computer_view();
 }
 
+fn invalidate_removed_drive_listings(
+    removed: &[String],
+    registry: &DirectoryDirtyRegistry,
+    cache: &DirectoryCache,
+    index: Option<&Arc<DirectoryIndex>>,
+) {
+    let mut batch = Vec::with_capacity(removed.len());
+    for drive in removed {
+        let Some(drive) = normalize_drive_root_key(drive) else {
+            continue;
+        };
+        let root = PathBuf::from(drive);
+        // Retire scans from the old volume before dropping their cached rows.
+        registry.mark_dirty_recursive(&root);
+        cache.invalidate_children(&root);
+        batch.push((root, true));
+    }
+    if index.is_some_and(|index| !index.invalidate_later(batch)) {
+        log::warn!("[DirectoryIndex] Could not queue removed-volume cleanup");
+    }
+}
+
 impl ImageViewerApp {
     pub(crate) fn redirect_tabs_from_removed_drives(&mut self, removed: &[String]) {
         if removed.is_empty() {
@@ -106,14 +128,13 @@ impl ImageViewerApp {
         for drive in removed {
             self.drive_state.remove_cached_drive_info(drive);
             self.file_operation_state.mounted_iso_drives.remove(drive);
-            for root in [drive.to_ascii_uppercase(), drive.to_ascii_lowercase()] {
-                self.directory_cache
-                    .invalidate_children(&PathBuf::from(root));
-            }
-            if let Some(index) = &self.directory_index {
-                let _ = index.invalidate_recursive(&PathBuf::from(drive));
-            }
         }
+        invalidate_removed_drive_listings(
+            removed,
+            &self.directory_dirty_registry,
+            &self.directory_cache,
+            self.directory_index.as_ref(),
+        );
         let active_removed = is_on_removed_drive(&self.navigation_state.current_path, removed);
         let inactive_removed = self
             .dual_panel_inactive_state

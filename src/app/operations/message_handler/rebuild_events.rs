@@ -1,10 +1,15 @@
 use crate::app::dual_panel::{ActivePanel, PanelSnapshot};
 use crate::app::state::{ImageViewerApp, InactiveItemsRebuildResult, ItemsRebuildSignature};
 use eframe::egui;
+use selection::finish_rebuild_selection;
 use std::collections::VecDeque;
 use std::sync::mpsc::TryRecvError;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+mod selection;
+#[cfg(test)]
+mod selection_tests;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PhysicalPanelRoute {
@@ -183,6 +188,7 @@ impl ImageViewerApp {
 
         if let Some(result) = latest_valid {
             self.items_rebuild_in_flight = false;
+            let anchor = self.take_rebuild_anchor();
             self.items = Arc::new(result.items);
             self.total_items = result.total_items;
             self.group_projection = Arc::new(result.group_projection);
@@ -196,16 +202,21 @@ impl ImageViewerApp {
             }
             self.hold_visible_items_until_load_complete = false;
 
-            // After rebuild: if a pending selection was requested (e.g., after rename),
-            // find the item and select + scroll to it.
-            // While the folder streams in, the target may be in a later batch.
-            if let Some(target_path) = self.pending_select_path.clone() {
-                if self.select_item_by_path(&target_path) || !self.is_loading_folder {
-                    self.pending_select_path = None;
+            if !self.apply_rebuilt_rename_selection() {
+                let selected = self
+                    .pending_select_path
+                    .clone()
+                    .is_some_and(|target| self.select_item_by_path(&target));
+                if finish_rebuild_selection(
+                    &mut self.pending_select_path,
+                    selected,
+                    self.is_loading_folder,
+                    &result.signature,
+                ) {
+                    self.reconcile_visible_selection_index();
                 }
-            } else {
-                self.reconcile_visible_selection_index();
             }
+            self.restore_rebuild_anchor(anchor);
             // Selecting the focused item replaces the selection; the rest of
             // what was selected before a Recycle Bin refresh is added after it.
             self.restore_pending_recycle_bin_selection();
@@ -226,6 +237,7 @@ impl ImageViewerApp {
     }
 
     fn apply_inactive_items_rebuild_result(&mut self, result: InactiveItemsRebuildResult) {
+        let anchor = self.take_rebuild_anchor();
         self.items = Arc::new(result.items);
         self.total_items = result.total_items;
         self.group_projection = Arc::new(result.group_projection);
@@ -234,6 +246,7 @@ impl ImageViewerApp {
         self.inactive_final_items_rebuild_pending = false;
         self.hold_visible_items_until_load_complete = false;
         self.reconcile_visible_selection_index();
+        self.restore_rebuild_anchor(anchor);
         self.prune_inactive_recycle_bin_selection();
     }
 
@@ -365,6 +378,9 @@ impl ImageViewerApp {
         for result in ready {
             self.process_inactive_items_rebuild_result(result, ctx);
         }
+        // The source may have finished sorting while inactive, including
+        // an inline sort that has no result message of its own.
+        self.finish_single_rename_reveal();
     }
 }
 
@@ -373,7 +389,7 @@ mod tests {
     use super::*;
     use crate::domain::file_entry::{FoldersPosition, GroupMode, SortMode};
 
-    fn signature(items_revision: u64) -> ItemsRebuildSignature {
+    pub(super) fn signature(items_revision: u64) -> ItemsRebuildSignature {
         ItemsRebuildSignature {
             items_revision,
             search_query: String::new(),

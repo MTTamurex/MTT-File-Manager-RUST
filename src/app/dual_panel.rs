@@ -16,6 +16,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::layout_state::LayoutState;
+use super::operations::folder_loading::allocate_folder_load_generation;
+
+pub(in crate::app) mod listing;
 
 /// Which panel is currently active (receives keyboard/sidebar input).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -210,6 +213,7 @@ pub struct PanelSnapshot {
     pub generation: usize,
     pub current_generation: Arc<AtomicUsize>,
     pub folder_load_generation: Arc<AtomicUsize>,
+    pub(crate) listing_dirty_version: Option<u64>,
     pub pending_all_items_clear: bool,
     pub hold_visible_items_until_load_complete: bool,
     pub pending_items_rebuild: bool,
@@ -222,7 +226,16 @@ pub struct PanelSnapshot {
 
 impl PanelSnapshot {
     pub(crate) fn compact_for_storage(&mut self) {
-        self.compact_items_snapshot();
+        // A stored copy already holds the visible order in all_items.
+        if !self.items_snapshot_compact {
+            self.items_snapshot_compact = listing::compact(
+                &mut self.items,
+                &mut self.all_items,
+                &self.search_query,
+                self.is_loading_folder,
+                self.pending_items_rebuild,
+            );
+        }
         self.selected_thumbnail = None;
         self.selected_gif = None;
     }
@@ -235,6 +248,19 @@ impl PanelSnapshot {
     /// previous folder was deleted. Clearing the snapshot forces a fresh load
     /// instead of displaying data from the deleted folder.
     pub(crate) fn redirect_to_history_current(&mut self) {
+        // A stored copy can share its token with a newer visible load.
+        // Cancel only our own generation, then detach before any future load.
+        let generation = allocate_folder_load_generation();
+        let _ = self.folder_load_generation.compare_exchange(
+            self.generation,
+            generation,
+            AtomicOrdering::Relaxed,
+            AtomicOrdering::Relaxed,
+        );
+        self.generation = generation;
+        self.folder_load_generation = Arc::new(AtomicUsize::new(generation));
+        self.listing_dirty_version = None;
+
         if self.navigation.current_path().is_none() {
             self.navigation.navigate_to(COMPUTER_VIEW_ID.to_string());
         }
@@ -281,32 +307,12 @@ impl PanelSnapshot {
         self.visible_range_cached = None;
         self.renaming_state = None;
         self.focus_rename = false;
-        self.generation = self.generation.wrapping_add(1);
-        self.folder_load_generation
-            .store(self.generation, AtomicOrdering::Relaxed);
         self.pending_all_items_clear = false;
         self.hold_visible_items_until_load_complete = false;
         self.pending_items_rebuild = false;
         self.pending_items_count = 0;
         self.inactive_final_items_rebuild_pending = false;
         self.stale_items_snapshot = None;
-    }
-
-    fn can_compact_items_snapshot(&self) -> bool {
-        self.search_query.is_empty()
-            && !self.is_loading_folder
-            && !self.pending_items_rebuild
-            && self.items.len() == self.all_items.len()
-    }
-
-    fn compact_items_snapshot(&mut self) {
-        if self.can_compact_items_snapshot() {
-            self.all_items = self.items.clone();
-            self.items = Arc::new(Vec::new());
-            self.items_snapshot_compact = true;
-        } else {
-            self.items_snapshot_compact = false;
-        }
     }
 
     fn restore_items_snapshot(&mut self) {
@@ -318,6 +324,7 @@ impl PanelSnapshot {
 
     /// Capture the current app state into a snapshot.
     pub fn from_app(app: &crate::app::state::ImageViewerApp) -> Self {
+        let (pending_items_rebuild, pending_items_count) = app.snapshot_items_rebuild();
         Self {
             path: app.navigation_state.current_path.clone(),
             current_folder_modified_hint: app.current_folder_modified_hint.clone(),
@@ -370,10 +377,11 @@ impl PanelSnapshot {
             generation: app.generation,
             current_generation: app.current_generation.clone(),
             folder_load_generation: app.folder_load_generation.clone(),
+            listing_dirty_version: app.listing_dirty_version,
             pending_all_items_clear: app.pending_all_items_clear,
             hold_visible_items_until_load_complete: app.hold_visible_items_until_load_complete,
-            pending_items_rebuild: app.pending_items_rebuild,
-            pending_items_count: app.pending_items_count,
+            pending_items_rebuild,
+            pending_items_count,
             inactive_final_items_rebuild_pending: app.inactive_final_items_rebuild_pending,
             loading_started_at: app.loading_started_at,
             last_items_rebuild: app.last_items_rebuild,
@@ -434,6 +442,7 @@ impl PanelSnapshot {
         app.generation = self.generation;
         app.current_generation = self.current_generation;
         app.folder_load_generation = self.folder_load_generation;
+        app.listing_dirty_version = self.listing_dirty_version;
         app.pending_all_items_clear = self.pending_all_items_clear;
         app.hold_visible_items_until_load_complete = self.hold_visible_items_until_load_complete;
         app.pending_items_rebuild = self.pending_items_rebuild;
@@ -527,6 +536,10 @@ impl PanelSnapshot {
         std::mem::swap(
             &mut self.folder_load_generation,
             &mut app.folder_load_generation,
+        );
+        std::mem::swap(
+            &mut self.listing_dirty_version,
+            &mut app.listing_dirty_version,
         );
         std::mem::swap(
             &mut self.pending_all_items_clear,

@@ -90,8 +90,19 @@ pub struct Summary {
     /// Directory roots moved as atomic namespace operations, without enumeration.
     pub fast_moved_directory: Option<(PathBuf, PathBuf)>,
     pub items_skipped: usize,
-    /// Includes partially populated roots so callers can refresh their views.
+    /// Published files and newly placed roots, including partially populated
+    /// ones. A pre-existing merge root can contain untouched descendants.
     pub destinations: Vec<PathBuf>,
+    /// Top-level file targets approved for Replace during preflight. Use only
+    /// to exclude paths from undo: failed or cancelled transfers can be listed.
+    /// Matches `destinations` spelling for copies and `moved_pairs` targets for moves.
+    pub replaced_roots: Vec<PathBuf>,
+    /// Successfully prepared existing folders, including nested merges. These
+    /// listings can change even when the only new entry is an empty directory.
+    pub merged_directories: Vec<PathBuf>,
+    /// Top-level merges with at least one published file, newly created child
+    /// directory or actual source removal during a move. Each root counts once.
+    pub merged_roots: usize,
     pub files_copied: usize,
     pub failures: usize,
     pub failed_items: Vec<ItemFailure>,
@@ -204,7 +215,7 @@ fn run(
     if moving {
         progress.telemetry.set_move_strategy(MoveStrategy::PerEntry);
     }
-    let plan = if moving {
+    let mut plan = if moving {
         plan::build_move(sources, destination, progress)?
     } else if interactive {
         plan::build_interactive(sources, destination, progress)?
@@ -217,21 +228,15 @@ fn run(
     progress.total_bytes.store(plan.bytes, Ordering::Relaxed);
     let mut summary = Summary {
         items_skipped: progress.items_skipped.load(Ordering::Relaxed),
+        replaced_roots: std::mem::take(&mut plan.replaced_roots),
         ..Summary::default()
     };
     for directory in &plan.directories {
-        if progress.checkpoint().is_err() {
-            summary.cancelled = true;
+        if !directories::prepare(directory, &plan.report, progress, &mut summary) {
+            if moving {
+                moving::report_paths(&plan, &mut summary);
+            }
             return Ok(summary);
-        }
-        if let Err(error) =
-            directories::prepare(directory, plan.merges.contains(directory), progress)
-        {
-            summary.record_failure(plan.report.destination(directory), error);
-            return Ok(summary);
-        }
-        if plan.roots.contains(directory) {
-            summary.destinations.push(directory.clone());
         }
     }
 
@@ -255,7 +260,7 @@ fn run(
     let next_small = AtomicUsize::new(0);
     let next_large = AtomicUsize::new(0);
     let failures = Mutex::new(Vec::new());
-    let published = Mutex::new(Vec::new());
+    let published = Mutex::new((Vec::new(), 0_usize));
     let moved_pairs = Mutex::new(Vec::new());
     let (small, large): (Vec<_>, Vec<_>) = plan
         .files
@@ -329,10 +334,12 @@ fn run(
                                             .push((item.source.clone(), item.destination.clone()));
                                     }
                                 }
-                                published
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .push(item.destination.clone());
+                                let (paths, changed_roots) =
+                                    &mut *published.lock().unwrap_or_else(|e| e.into_inner());
+                                paths.push(item.destination.clone());
+                                if let Some(merges) = &item.merges {
+                                    merges.record_change(changed_roots);
+                                }
                             }
                             Err(_) if progress.cancel.load(Ordering::Relaxed) => return,
                             Err(error) => {
@@ -347,9 +354,9 @@ fn run(
             });
         }
     });
-    summary
-        .destinations
-        .extend(published.into_inner().unwrap_or_else(|e| e.into_inner()));
+    let (paths, changed_roots) = published.into_inner().unwrap_or_else(|e| e.into_inner());
+    summary.destinations.extend(paths);
+    summary.merged_roots += changed_roots;
     summary.files_copied = progress.files_copied.load(Ordering::Relaxed);
     for (source, error) in failures.into_inner().unwrap_or_else(|e| e.into_inner()) {
         summary.record_failure(plan.report.source(source), error);

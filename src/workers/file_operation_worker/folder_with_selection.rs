@@ -141,6 +141,7 @@ fn finish(
             let _ = sender.send(FileOperationResult::CopyCompleted {
                 dest_folder: parent.to_owned(),
                 copied_dests: vec![],
+                completed_at: crate::infrastructure::windows::file_flags::WriteCompletion::now(),
             });
         }
     }

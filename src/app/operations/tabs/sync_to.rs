@@ -1,9 +1,25 @@
-use crate::app::dual_panel::{ActivePanel, PanelListColumnWidths, PanelSnapshot};
+use crate::app::dual_panel::{listing, ActivePanel, PanelListColumnWidths, PanelSnapshot};
 use crate::app::state::ImageViewerApp;
 use crate::domain::special_paths::COMPUTER_VIEW_ID;
-use crate::tabs::DualPanelTabs;
-use std::path::Path;
-use std::sync::Arc;
+use crate::tabs::{DualPanelTabs, TabState};
+use rustc_hash::FxHashSet;
+use std::path::{Path, PathBuf};
+
+#[cfg(test)]
+mod selection_tests;
+
+fn store_selection(
+    tab: &mut TabState,
+    selected_item: Option<usize>,
+    anchor: Option<usize>,
+    multi_selection: &FxHashSet<PathBuf>,
+) {
+    tab.selected_item = selected_item;
+    // Ctrl+click can leave the anchor on a row outside the selection.
+    tab.selection_anchor = anchor.filter(|&index| index < tab.visible_items_len());
+    // Sync also runs without switching tabs, so keep the live selection.
+    tab.multi_selection = multi_selection.clone();
+}
 
 impl ImageViewerApp {
     pub fn sync_to_tab(&mut self) {
@@ -24,6 +40,7 @@ impl ImageViewerApp {
         } else {
             None
         };
+        let rebuild = self.snapshot_items_rebuild();
         let active = self.tab_manager.active_mut();
         active.path = self.navigation_state.current_path.clone();
         active.current_folder_modified_hint = self.current_folder_modified_hint.clone();
@@ -32,38 +49,28 @@ impl ImageViewerApp {
         active.is_computer_view = self.navigation_state.is_computer_view;
         active.is_recycle_bin_view = self.navigation_state.is_recycle_bin_view;
         active.navigation = self.navigation_state.navigation.clone();
-        let compact_items_snapshot = self.search_query.is_empty()
-            && !self.is_loading_folder
-            && !self.pending_items_rebuild
-            && self.items.len() == self.all_items.len();
-        if compact_items_snapshot {
-            active.all_items = self.items.clone();
-            active.items = Arc::new(Vec::new());
-            active.items_snapshot_compact = true;
-        } else {
-            active.all_items = self.all_items.clone();
-            active.items = self.items.clone();
-            active.items_snapshot_compact = false;
-        }
-        active.selected_item = self.selected_item;
         active.generation = self.generation;
+        active.listing_dirty_version = self.listing_dirty_version;
         active.is_loading_folder = self.is_loading_folder;
         active.items_revision = self.items_revision;
-        active.pending_items_rebuild = self.pending_items_rebuild;
-        active.pending_items_count = self.pending_items_count;
+        active.search_query = self.search_query.clone();
+        listing::store_tab_listing(active, &self.items, &self.all_items, rebuild);
+        store_selection(
+            active,
+            self.selected_item,
+            self.selection_anchor,
+            &self.multi_selection,
+        );
         active.inactive_final_items_rebuild_pending = self.inactive_final_items_rebuild_pending;
         active.selected_file = self.selected_file.clone();
         active.selected_thumbnail = None;
         active.selected_gif = None;
         active.selected_metadata = self.selected_metadata.clone();
-        active.search_query = self.search_query.clone();
         active.scroll_to_selected = self.scroll_to_selected;
         active.scroll_offset_y = self.scroll_offset_y;
         active.scroll_offset_x = self.scroll_offset_x;
         active.total_items = self.total_items;
         active.view_mode = self.view_mode;
-        // Sync also runs without switching tabs, so keep the live selection.
-        active.multi_selection = self.multi_selection.clone();
         active.sort_mode = self.sort_mode;
         active.sort_descending = self.sort_descending;
         active.folders_position = self.folders_position;

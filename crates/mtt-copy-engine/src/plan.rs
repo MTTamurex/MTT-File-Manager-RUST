@@ -1,10 +1,21 @@
-use crate::{check_cancel, Progress};
+mod entry;
+
+use crate::{
+    check_cancel,
+    directories::{Merge, Source},
+    target::Target,
+    Progress,
+};
+use entry::Pending;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub(crate) struct File {
+    pub merges: Option<Arc<Merge>>,
+    pub source_parent: Option<Arc<Source>>,
     pub move_source: Option<crate::replacement::Snapshot>,
     pub replacement: Option<crate::replacement::Snapshot>,
     pub source: PathBuf,
@@ -42,13 +53,20 @@ impl ReportPaths {
     }
 }
 
+pub(crate) struct Directory {
+    pub source: Option<Arc<Source>>,
+    pub destination: PathBuf,
+    pub root: bool,
+    pub merge: bool,
+    pub merges: Option<Arc<Merge>>,
+}
+
 pub(crate) struct Plan {
     pub report: ReportPaths,
+    pub replaced_roots: Vec<PathBuf>,
     pub move_directories: Vec<crate::moving::source::Directory>,
-    pub merges: HashSet<PathBuf>,
     pub files: Vec<File>,
-    pub directories: Vec<PathBuf>,
-    pub roots: Vec<PathBuf>,
+    pub directories: Vec<Directory>,
     pub bytes: u64,
 }
 
@@ -89,6 +107,26 @@ pub(crate) fn require_absent(path: &Path) -> io::Result<()> {
             "Copy destination already exists",
         )),
     }
+}
+
+// Count only source_metadata calls. Ancestor checks, identity captures,
+// destination probes and independent worker checks are outside this counter.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SOURCE_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn source_metadata(path: &Path, listed: Option<fs::FileType>) -> io::Result<fs::Metadata> {
+    #[cfg(test)]
+    SOURCE_LOOKUPS.set(SOURCE_LOOKUPS.get() + 1);
+    // An NTFS listing can retain stale size and mtime after a write through
+    // another hard link. Establish the baseline by path before any decision.
+    let metadata = fs::symlink_metadata(path)?;
+    let current = entry::checked_type(&metadata)?;
+    if listed.is_some_and(|kind| kind.is_dir() != current.is_dir()) {
+        return Err(io::Error::other("Source type changed during preflight"));
+    }
+    Ok(metadata)
 }
 
 pub(crate) fn build(
@@ -174,11 +212,10 @@ fn build_impl(
             roots: HashMap::new(),
             destination: (destination.clone(), reported_destination),
         },
+        replaced_roots: Vec::new(),
         move_directories: Vec::new(),
-        merges: HashSet::new(),
         files: Vec::new(),
         directories: Vec::new(),
-        roots: Vec::new(),
         bytes: 0,
     };
     let mut names = HashSet::new();
@@ -224,21 +261,21 @@ fn build_impl(
         if !interactive {
             require_absent(&target).map_err(fail)?;
         }
-        stack.push((source, target, true));
+        stack.push(Pending::Root(source, target));
     }
     stack.reverse();
     let mut reserved = HashSet::new();
-    while let Some((source, destination, root)) = stack.pop() {
+    while let Some(pending) = stack.pop() {
         check_cancel(progress)?;
+        let (source, destination, parent, listed) = pending.paths(&plan.directories);
+        let parent = parent.map(|index| &plan.directories[index]);
+        let root = parent.is_none();
+        let source_parent = parent.and_then(|directory| directory.source.as_ref());
+        let mut merges = parent.and_then(|directory| directory.merges.clone());
         let fail = |error| progress.fail_at(&plan.report.source(&source), error);
-        let metadata = fs::symlink_metadata(&source).map_err(fail)?;
-        if is_link(&metadata) {
-            return Err(fail(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Links and reparse points are not supported",
-            )));
-        }
-        if metadata.is_dir() {
+        let metadata = source_metadata(&source, listed).map_err(fail)?;
+        let directory = metadata.is_dir();
+        if directory {
             progress.telemetry.record_examined_directory();
         } else if metadata.is_file() {
             progress.telemetry.record_examined_file(metadata.len());
@@ -248,53 +285,94 @@ fn build_impl(
         } else {
             None
         };
-        let move_directory = if moving && metadata.is_dir() {
+        let move_directory = if moving && directory {
             Some(crate::moving::source::Directory::capture(&source, &destination).map_err(fail)?)
         } else {
             None
         };
-        let (destination, replacement) = if interactive {
-            match crate::target::choose(
+        // Capture even an uncontested directory before any later decision can
+        // replace it. Moves already need this identity for source removal.
+        let source_id = if let Some(expected) = &move_directory {
+            Some(expected.identity)
+        } else if cfg!(windows) && interactive && directory {
+            Some(crate::target::directory_identity(&source).map_err(fail)?)
+        } else {
+            None
+        };
+        let target = if interactive {
+            crate::target::choose(
                 &source,
                 &destination,
-                metadata.is_dir(),
+                directory,
                 &reserved,
+                &plan.report,
                 progress,
             )
             .map_err(fail)?
-            {
-                crate::target::Target::Skip => continue,
-                crate::target::Target::Absent(path) => (path, None),
-                crate::target::Target::Merge(path) => {
-                    plan.merges.insert(path.clone());
-                    (path, None)
-                }
-                crate::target::Target::Replace(path, snapshot) => (path, Some(snapshot)),
-            }
         } else {
-            (destination, None)
+            Target::Absent
+        };
+        let confirmed = matches!(target, Target::Merge(_) | Target::KeepBoth(_));
+        let (destination, replacement, merge) = match target {
+            Target::Skip => continue,
+            Target::Absent => (destination, None, false),
+            Target::KeepBoth(path) => (path, None, false),
+            Target::Merge(target_id) => {
+                merges = Some(Arc::new(Merge::new(merges, root, &destination, target_id)));
+                (destination, None, true)
+            }
+            Target::Replace(path, snapshot) => {
+                if root {
+                    plan.replaced_roots.push(if moving {
+                        plan.report.destination(&path)
+                    } else {
+                        path.clone()
+                    });
+                }
+                (path, Some(snapshot), false)
+            }
         };
         reserved.insert(crate::target::key(&destination));
-        if root {
-            plan.roots.push(destination.clone());
-        }
-        if metadata.is_dir() {
+        if directory {
+            let guard = interactive.then(|| {
+                Arc::new(Source::new(
+                    source_parent.cloned(),
+                    &source,
+                    source_id,
+                    confirmed,
+                ))
+            });
+            // Hold the confirmed path through enumeration, never across a prompt.
+            let _pins = guard
+                .as_ref()
+                .filter(|_| confirmed)
+                .map(|guard| guard.pin())
+                .transpose()
+                .map_err(fail)?;
             if let Some(mut directory) = move_directory {
                 directory.destination = destination.clone();
+                directory.parent = source_parent.cloned();
+                directory.merges = merges.clone();
                 plan.move_directories.push(directory);
             }
-            plan.directories.push(destination.clone());
-            for entry in fs::read_dir(&source).map_err(fail)? {
-                check_cancel(progress)?;
-                let entry = entry.map_err(fail)?;
-                stack.push((entry.path(), destination.join(entry.file_name()), false));
-            }
+            let index = plan.directories.len();
+            plan.directories.push(Directory {
+                source: guard,
+                destination,
+                root,
+                merge,
+                merges,
+            });
+            entry::enqueue_children(&mut stack, source, index, &plan.report, progress)?;
         } else if metadata.is_file() {
             plan.bytes = plan
                 .bytes
                 .checked_add(metadata.len())
                 .ok_or_else(|| fail(io::Error::other("Copy size overflow")))?;
             plan.files.push(File {
+                merges,
+                // Ordinary copies need the directory check only during preparation.
+                source_parent: source_parent.filter(|p| moving || p.pin_on_copy).cloned(),
                 move_source,
                 replacement,
                 source,

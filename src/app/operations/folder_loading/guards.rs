@@ -18,7 +18,7 @@ fn next_generation() -> usize {
     GLOBAL_GENERATION.fetch_add(1, AtomicOrdering::Relaxed) + 1
 }
 
-pub(in crate::app::operations) fn allocate_folder_load_generation() -> usize {
+pub(in crate::app) fn allocate_folder_load_generation() -> usize {
     next_generation()
 }
 

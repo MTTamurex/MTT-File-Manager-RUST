@@ -3,13 +3,17 @@
 //! This module handles the setup and management of the filesystem watcher
 //! to detect external changes in the current directory.
 
+use super::folder_loading::tab_listing_path;
 use crate::app::state::ImageViewerApp;
 #[cfg(feature = "notify-watcher")]
 use notify::RecursiveMode;
+use std::time::Instant;
 #[cfg(feature = "notify-watcher")]
-use std::collections::HashSet;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 mod fallback;
 
@@ -51,11 +55,11 @@ impl ImageViewerApp {
     /// for non-USN filesystems and cross-process changes missed by RDCW.
     pub fn watch_current_folder(&mut self) {
         let watch_start = Instant::now();
-        let current_path = self.navigation_state.current_path.clone();
+        let current_path = &self.navigation_state.current_path;
 
         // Skip virtual views that aren't real filesystem paths (e.g. "Lixeira", "Computador").
-        if crate::domain::special_paths::is_virtual_path(&current_path)
-            || crate::domain::network_path::unc_server_name(&current_path).is_some()
+        if crate::domain::special_paths::is_virtual_path(current_path)
+            || crate::domain::network_path::unc_server_name(current_path).is_some()
         {
             #[cfg(feature = "notify-watcher")]
             {
@@ -74,13 +78,13 @@ impl ImageViewerApp {
 
         log::debug!("[WATCHER] Setting up for: {}", current_path);
 
-        let path_buf = PathBuf::from(&current_path);
+        let active_path = tab_listing_path(current_path).into_owned();
         let (fs_probe_ms, fs_probe_cache_hit, fs_probe_drive) =
-            self.configure_watcher_fallback_mode(path_buf.as_path());
+            self.configure_watcher_fallback_mode(&active_path);
 
         // Use per-folder notify-watcher
         #[cfg(feature = "notify-watcher")]
-        self.queue_notify_watcher_setup();
+        self.queue_notify_watcher_setup(active_path);
 
         let total_ms = watch_start.elapsed().as_millis();
         if total_ms > 20 {
@@ -90,7 +94,7 @@ impl ImageViewerApp {
                 fs_probe_ms,
                 fs_probe_cache_hit,
                 fs_probe_drive,
-                current_path,
+                self.navigation_state.current_path,
                 self.watcher_fallback_polling,
             );
         }
@@ -98,17 +102,17 @@ impl ImageViewerApp {
 
     /// Setup legacy notify-based watcher (fallback)
     #[cfg(feature = "notify-watcher")]
-    fn queue_notify_watcher_setup(&mut self) {
-        let current_path = self.navigation_state.current_path.clone();
+    fn queue_notify_watcher_setup(&mut self, active_path: PathBuf) {
         let mut paths_to_watch = Vec::new();
         let mut seen_paths = HashSet::new();
         let mut suspended_watch_paths = false;
 
-        let mut push_watch_path = |path: String, label: &str| {
-            if crate::domain::network_path::unc_server_name(&path).is_some() {
+        let mut push_watch_path = |path_to_watch: PathBuf, label: &str| {
+            if crate::domain::network_path::unc_server_name(&path_to_watch.to_string_lossy())
+                .is_some()
+            {
                 return;
             }
-            let path_to_watch = PathBuf::from(&path);
             if crate::infrastructure::windows::extract_drive_letter(&path_to_watch)
                 .is_some_and(crate::infrastructure::removal_aware_watcher::is_suspended)
             {
@@ -123,30 +127,28 @@ impl ImageViewerApp {
             }
         };
 
-        push_watch_path(current_path.clone(), "active");
+        push_watch_path(active_path.clone(), "active");
         if matches!(self.view_mode, crate::domain::file_entry::ViewMode::Miller) {
-            for ancestor in miller_ancestor_watch_paths(Path::new(&current_path)) {
-                push_watch_path(
-                    ancestor.to_string_lossy().into_owned(),
-                    "active Miller ancestor",
-                );
+            for ancestor in miller_ancestor_watch_paths(&active_path) {
+                push_watch_path(ancestor, "active Miller ancestor");
             }
         }
 
         if self.dual_panel_enabled {
             if let Some(snapshot) = self.dual_panel_inactive_state.as_ref() {
                 if !crate::domain::special_paths::is_virtual_path(&snapshot.path) {
-                    push_watch_path(snapshot.path.clone(), "inactive dual-panel");
-                    if matches!(
+                    let inactive_path = tab_listing_path(&snapshot.path).into_owned();
+                    let ancestors = if matches!(
                         snapshot.view_mode,
                         crate::domain::file_entry::ViewMode::Miller
                     ) {
-                        for ancestor in miller_ancestor_watch_paths(Path::new(&snapshot.path)) {
-                            push_watch_path(
-                                ancestor.to_string_lossy().into_owned(),
-                                "inactive Miller ancestor",
-                            );
-                        }
+                        miller_ancestor_watch_paths(&inactive_path)
+                    } else {
+                        Vec::new()
+                    };
+                    push_watch_path(inactive_path, "inactive dual-panel");
+                    for ancestor in ancestors {
+                        push_watch_path(ancestor, "inactive Miller ancestor");
                     }
                 }
             }
@@ -183,7 +185,7 @@ impl ImageViewerApp {
             log::warn!(
                 "[NOTIFY-WATCHER] Setup thread cap ({}) reached; skipping setup for {:?} (retry on next navigation)",
                 MAX_NOTIFY_SETUP_THREADS,
-                current_path
+                active_path
             );
             return;
         }
@@ -198,7 +200,6 @@ impl ImageViewerApp {
         let rx_for_overflow = self.fs_event_receiver.clone();
         let ctx_for_events = self.ui_ctx.clone();
         let ctx_for_setup = self.ui_ctx.clone();
-        let active_path = PathBuf::from(current_path);
 
         let spawn_result = std::thread::Builder::new()
             .name("notify-watcher-setup".to_string())
@@ -299,7 +300,9 @@ impl ImageViewerApp {
             .is_some_and(|watcher| watcher.needs_refresh())
         {
             self.watcher = None;
-            self.queue_notify_watcher_setup();
+            self.queue_notify_watcher_setup(
+                tab_listing_path(&self.navigation_state.current_path).into_owned(),
+            );
         }
         while let Ok(result) = self.notify_watcher_setup_receiver.try_recv() {
             if result.request_id != self.notify_watcher_setup_request_id {
@@ -328,7 +331,9 @@ impl ImageViewerApp {
             && LIVE_NOTIFY_SETUP_THREADS.load(std::sync::atomic::Ordering::Acquire)
                 < MAX_NOTIFY_SETUP_THREADS
         {
-            self.queue_notify_watcher_setup();
+            self.queue_notify_watcher_setup(
+                tab_listing_path(&self.navigation_state.current_path).into_owned(),
+            );
         }
     }
 }
@@ -336,6 +341,24 @@ impl ImageViewerApp {
 #[cfg(all(test, feature = "notify-watcher"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monitor_resolves_drive_navigation_before_collecting_miller_ancestors() {
+        let root = tab_listing_path("D:");
+        assert_eq!(root.as_ref(), Path::new(r"D:\"));
+        assert_eq!(
+            normalize_watch_path(&root),
+            normalize_watch_path(Path::new(r"D:\"))
+        );
+        assert!(miller_ancestor_watch_paths(&root).is_empty());
+
+        let relative = tab_listing_path("D:folder");
+        assert_eq!(relative.as_ref(), Path::new("D:folder"));
+        assert_eq!(
+            miller_ancestor_watch_paths(&relative),
+            [PathBuf::from("D:")]
+        );
+    }
 
     #[test]
     fn miller_watches_each_ancestor_of_the_focused_directory() {

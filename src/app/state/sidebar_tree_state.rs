@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use crate::infrastructure::directory_cache::DirectoryCache;
 
+mod hidden;
 mod rename;
 pub(crate) mod reveal;
 
@@ -143,22 +144,6 @@ impl SidebarTreeState {
         }
     }
 
-    /// Update show_hidden flag. If changed, invalidates all cached children
-    /// so they are re-loaded with the new filter.
-    pub fn set_show_hidden(&mut self, show: bool) {
-        if self.show_hidden != show {
-            self.show_hidden = show;
-            // Re-load all currently expanded directories
-            let expanded: Vec<PathBuf> = self.expanded.iter().cloned().collect();
-            self.children.clear();
-            for path in expanded {
-                if !self.loading.contains(&path) {
-                    self.load_children(&path);
-                }
-            }
-        }
-    }
-
     // ── Mutations ────────────────────────────────────────────────────
 
     /// Toggle expand/collapse. If expanding and no cached children, starts loading.
@@ -235,23 +220,20 @@ impl SidebarTreeState {
 
     /// Try the shared directory cache first (instant); fall back to background thread.
     fn load_children(&mut self, path: &Path) {
-        let path_buf = path.to_path_buf();
-        let show_hidden = self.show_hidden;
         // Fast path: reuse the central panel's directory cache
-        if let Some(entries) = self.dir_cache.get(&path_buf) {
-            let children = entries_to_folder_nodes(&entries, show_hidden);
+        if let Some(children) = self.cached_children(path) {
             // Simulate a completed load — update in place
             let has_children = !children.is_empty();
-            self.children.insert(path_buf.clone(), children);
+            self.children.insert(path.to_path_buf(), children);
             if !has_children {
-                if let Some(grandparent) = path_buf.parent() {
+                if let Some(grandparent) = path.parent() {
                     if let Some(siblings) = self.children.get_mut(grandparent) {
-                        if let Some(node) = siblings.iter_mut().find(|n| n.path == path_buf) {
+                        if let Some(node) = siblings.iter_mut().find(|n| n.path == path) {
                             node.has_subfolders = Some(false);
                         }
                     }
                 }
-                self.expanded.remove(&path_buf);
+                self.expanded.remove(path);
             }
             return;
         }

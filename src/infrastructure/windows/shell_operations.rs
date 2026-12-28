@@ -33,6 +33,10 @@ pub use file_op::{
     copy_item_with_file_op, copy_items_with_file_op, move_item_with_file_op,
     move_items_with_file_op, recycle_items_with_file_op, RecycleConfirmation,
 };
+pub(crate) use file_op::{
+    copy_item_with_occupancy, copy_items_with_occupancy, move_item_with_occupancy,
+    move_items_with_occupancy,
+};
 pub(crate) use organizer_move::{
     final_path_from_file, move_organizer_file_without_replace_journaled,
     remove_organizer_file_if_matches,

@@ -213,6 +213,27 @@ pub struct WatcherFsProbeCacheEntry {
     pub probed_at: Instant,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum LivenessReload {
+    None,
+    OnReply,
+    /// The physical panels already have requests waiting for this reply.
+    Queued,
+}
+
+/// Keep the worker's original path even when the panels switch focus.
+pub(in crate::app) type PendingLivenessProbes = [Option<(PathBuf, LivenessReload)>; 2];
+
+pub(in crate::app) struct PendingWatcherReload {
+    pub tab_id: usize,
+    pub generation: usize,
+    pub path: PathBuf,
+    pub requested_at: Instant,
+}
+
+/// One independent debounce per physical panel, indexed by ActivePanel.
+pub(in crate::app) type PendingWatcherReloads = [Option<PendingWatcherReload>; 2];
+
 #[cfg(feature = "notify-watcher")]
 pub struct TimestampedNotifyEvent {
     pub received_at: Instant,
@@ -455,6 +476,8 @@ pub struct ImageViewerApp {
     pub thumbnail_generation_gate: Arc<crate::workers::thumbnail::ThumbnailGenerationGate>,
     /// Per-physical-panel cancellation token for folder listing jobs.
     pub folder_load_generation: Arc<AtomicUsize>,
+    /// Dirty marker observed at scan submission, before any batches arrived.
+    pub(crate) listing_dirty_version: Option<u64>,
     pub ui_ctx: egui::Context, // Reference to UI context for async repaints
     // PERFORMANCE: Throttle list rebuild during streaming
     pub last_items_rebuild: Instant,
@@ -524,7 +547,7 @@ pub struct ImageViewerApp {
     pub deferred_fs_events: std::collections::VecDeque<TimestampedNotifyEvent>,
     pub device_event_receiver: Receiver<()>,
     pub last_auto_reload: Instant,
-    pub pending_auto_reload: bool,
+    pub(in crate::app) pending_auto_reload: PendingWatcherReloads,
     pub skip_next_auto_reload: bool, // SMART DELETE: Prevent reload after direct UI update
     /// Drive root the user explicitly navigated to; consumed by the first
     /// locked-volume failure so watcher reloads never re-open the unlock dialog.
@@ -582,8 +605,7 @@ pub struct ImageViewerApp {
         Sender<super::init_workers::consistency_probe_worker::ConsistencyProbeRequest>,
     pub consistency_probe_rx:
         Receiver<super::init_workers::consistency_probe_worker::ConsistencyProbeResult>,
-    pub current_folder_liveness_probe_pending: Option<PathBuf>,
-    pub current_folder_liveness_reload_if_alive: bool,
+    pub(in crate::app) pending_liveness_probes: PendingLivenessProbes,
 
     // CLIPBOARD (Copy/Cut/Paste)
     pub clipboard: ClipboardManager,

@@ -3,6 +3,8 @@
 //! This module handles scanning folders, filtering results, sorting, and manual refresh triggers.
 
 use crate::app::state::ImageViewerApp;
+use std::borrow::Cow;
+use std::path::Path;
 
 mod folder_scan;
 mod guards;
@@ -23,8 +25,20 @@ fn preserve_empty_listing_on_reload(
 }
 
 // EST-02: pool workers run the pipeline body directly.
-pub(in crate::app::operations) use guards::allocate_folder_load_generation;
+pub(in crate::app) use guards::allocate_folder_load_generation;
 pub(crate) use load_pipeline::run_folder_load_pipeline;
+
+/// Only a navigation request can stand for a drive root. Event paths and
+/// storage keys retain their own spelling, including drive-relative paths.
+pub(super) fn tab_listing_path<S: AsRef<Path> + ?Sized>(view: &S) -> Cow<'_, Path> {
+    let path = view.as_ref();
+    match path.as_os_str().as_encoded_bytes() {
+        [letter, b':'] if letter.is_ascii_alphabetic() => {
+            Cow::Owned(load_pipeline::directory_path(&path.to_string_lossy()))
+        }
+        _ => Cow::Borrowed(path),
+    }
+}
 
 impl ImageViewerApp {
     pub fn load_folder(&mut self, force_refresh: bool) {

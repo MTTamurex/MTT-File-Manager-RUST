@@ -19,18 +19,17 @@ const TIME_PRECISION: Duration = Duration::from_secs(2);
 /// other items it copied without reporting where. Only items created at a
 /// path that was free can be undone; the entry is recorded even when none
 /// can, so Ctrl+Z never silently undoes an older operation instead.
+/// The worker captures `finished_at` before processing the copy results.
 pub(super) fn record_copies(
     created: Vec<PathBuf>,
     untracked: usize,
     occupied: &HashSet<String>,
+    finished_at: SystemTime,
     sender: &Sender<FileOperationResult>,
 ) {
     if created.is_empty() && untracked == 0 {
         return;
     }
-    // Taken before anything else touches the copies: an entry created or
-    // written later than this was changed after the copy.
-    let finished_at = SystemTime::now();
     let changed = created.len() + untracked;
     let items: Vec<CopiedItem> = created
         .into_iter()
@@ -165,6 +164,7 @@ pub(super) fn handle_undo_copy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::UNIX_EPOCH;
 
     fn events(run: impl FnOnce(&Sender<FileOperationResult>)) -> Vec<FileOperationResult> {
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -193,8 +193,8 @@ mod tests {
         std::fs::write(&new, b"copy").unwrap();
         std::fs::write(&replaced, b"copy").unwrap();
 
-        let events =
-            events(|sender| record_copies(vec![new.clone(), replaced], 0, &occupied, sender));
+        let created = vec![new.clone(), replaced];
+        let events = events(|sender| record_copies(created, 0, &occupied, UNIX_EPOCH, sender));
 
         let (items, left_behind, _) = copy_entry(&events);
         assert_eq!(
@@ -224,16 +224,23 @@ mod tests {
             ..ShellTransferOutcome::default()
         };
         assert_eq!(untracked_copies(&reported, 2, dests), 0);
+    }
 
-        let events = events(|sender| record_copies(Vec::new(), 2, &HashSet::new(), sender));
-        let (items, left_behind, _) = copy_entry(&events);
+    #[test]
+    fn undo_records_the_exact_copy_completion_time_from_the_worker() {
+        let finished_at = UNIX_EPOCH + Duration::from_nanos(123_456_700);
+        let events =
+            events(|sender| record_copies(Vec::new(), 2, &HashSet::new(), finished_at, sender));
+        let (items, left_behind, recorded_at) = copy_entry(&events);
         assert!(items.is_empty());
         assert_eq!(left_behind, 2);
+        assert_eq!(recorded_at, finished_at);
     }
 
     #[test]
     fn a_copy_that_created_nothing_is_not_recorded() {
-        let events = events(|sender| record_copies(Vec::new(), 0, &HashSet::new(), sender));
+        let events =
+            events(|sender| record_copies(Vec::new(), 0, &HashSet::new(), UNIX_EPOCH, sender));
         assert!(events.is_empty());
     }
 
@@ -300,11 +307,13 @@ mod tests {
         let replaced = root.path().join("replaced.txt");
         std::fs::write(&changed, b"copy").unwrap();
         std::fs::write(&replaced, b"copy").unwrap();
+        let completed_at = SystemTime::now();
         let recorded = events(|sender| {
             record_copies(
                 vec![changed.clone(), replaced.clone()],
                 0,
                 &HashSet::new(),
+                completed_at,
                 sender,
             )
         });

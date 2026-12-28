@@ -1,26 +1,41 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use lru::LruCache;
 use parking_lot::Mutex;
 
-use crate::domain::file_entry::FileEntry;
+use crate::domain::file_entry::{FileEntry, SyncStatus};
+
+mod key;
+pub(super) use key::listing_key;
+use key::DirectoryKey;
 
 const CACHE_CAPACITY: usize = 120; // Bounded to avoid high long-session RAM growth
-const MAX_TOTAL_CACHED_ITEMS: usize = 20_000; // Global cap to prevent a few huge folders from dominating RAM
+pub(crate) const MAX_TOTAL_CACHED_ITEMS: usize = 20_000; // Global cap for all cached listings
+
+/// Even an empty listing is only complete for the view that produced it.
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub(crate) struct ListingView {
+    pub show_hidden: bool,
+    pub cloud: bool,
+}
 
 struct CachedFolder {
+    // FileEntry paths retain the spelling used by the reader.
+    source: PathBuf,
     entries: Arc<Vec<FileEntry>>,
     cached_at_ms: u64,
+    view: ListingView,
 }
 
 struct DirectoryCacheInner {
-    entries: LruCache<PathBuf, CachedFolder>,
-    ordered_keys: BTreeSet<PathBuf>,
+    entries: LruCache<DirectoryKey, CachedFolder>,
+    ordered_keys: BTreeSet<DirectoryKey>,
     total_items: usize,
+    publications: HashMap<DirectoryKey, Weak<Mutex<usize>>>,
 }
 
 impl DirectoryCacheInner {
@@ -31,11 +46,15 @@ impl DirectoryCacheInner {
             ),
             ordered_keys: BTreeSet::new(),
             total_items: 0,
+            publications: HashMap::new(),
         }
     }
 
-    fn total_items(&self) -> usize {
-        self.total_items
+    fn remove(&mut self, key: &DirectoryKey) {
+        if let Some(old) = self.entries.pop(key) {
+            self.total_items = self.total_items.saturating_sub(old.entries.len());
+            self.ordered_keys.remove(key);
+        }
     }
 }
 
@@ -57,77 +76,112 @@ impl DirectoryCache {
     /// NOTE: `folder_cover` is stripped at `put()` time — it is resolved
     /// separately via the cover pipeline (SQLite + existence check + cover
     /// worker) to avoid returning stale covers from a previous visit.
-    pub fn get(&self, path: &PathBuf) -> Option<Arc<Vec<FileEntry>>> {
-        let mut cache = self.inner.lock();
-        cache
-            .entries
-            .get_mut(path)
-            .map(|cached| Arc::clone(&cached.entries))
+    pub fn get(&self, path: &Path) -> Option<Arc<Vec<FileEntry>>> {
+        self.get_with_meta(path).map(|(entries, _)| entries)
     }
 
     /// Returns cached entries and the cache timestamp in Unix milliseconds.
-    pub fn get_with_meta(&self, path: &PathBuf) -> Option<(Arc<Vec<FileEntry>>, u64)> {
-        let mut cache = self.inner.lock();
-        cache
+    pub fn get_with_meta(&self, path: &Path) -> Option<(Arc<Vec<FileEntry>>, u64)> {
+        self.listing(path, None)
+    }
+
+    /// A filtered listing cannot tell us whether any hidden items were omitted.
+    pub(crate) fn listing(
+        &self,
+        path: &Path,
+        view: Option<ListingView>,
+    ) -> Option<(Arc<Vec<FileEntry>>, u64)> {
+        let key = DirectoryKey::new(path);
+        self.inner
+            .lock()
             .entries
-            .get_mut(path)
+            .get(&key)
+            .filter(|cached| cached.source.as_os_str() == path.as_os_str())
+            .filter(|cached| view.is_none_or(|view| cached.view == view))
             .map(|cached| (Arc::clone(&cached.entries), cached.cached_at_ms))
     }
 
-    /// Store directory entries in cache.
-    /// `folder_cover` is stripped here (once at write time) instead of on
-    /// every read, since covers are resolved separately via the cover pipeline.
-    /// No fs::metadata() syscall — DriveWatcher handles invalidation.
-    ///
-    /// If this folder alone exceeds the global item budget
-    /// (MAX_TOTAL_CACHED_ITEMS), the entry is NOT cached — it would dominate
-    /// RAM with a single huge listing. Any previously cached copy for this
-    /// path is removed.
-    pub fn put(&self, path: PathBuf, mut entries: Vec<FileEntry>) {
+    pub(crate) fn fits(count: usize) -> bool {
+        count <= MAX_TOTAL_CACHED_ITEMS
+    }
+
+    /// Overlapping loads of the same directory share the last published
+    /// generation. The loader holds this separate lock across index writes;
+    /// cache lookups and watcher invalidations never wait on SQLite.
+    pub(crate) fn publication_order(&self, path: &Path) -> Arc<Mutex<usize>> {
+        let key = DirectoryKey::new(path);
         let mut cache = self.inner.lock();
-        for entry in &mut entries {
-            entry.folder_cover = None;
+        cache.publications.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(order) = cache.publications.get(&key).and_then(Weak::upgrade) {
+            return order;
         }
+        let order = Arc::new(Mutex::new(0));
+        cache.publications.insert(key, Arc::downgrade(&order));
+        order
+    }
+
+    /// An oversized listing removes the previously cached copy for this path.
+    pub fn put(&self, path: PathBuf, entries: Vec<FileEntry>) {
+        self.put_if_current(path, Some(entries), || true);
+    }
+
+    /// `None` is a complete scan over budget. An empty folder is `Some(vec![])`.
+    pub(crate) fn put_if_current(
+        &self,
+        path: PathBuf,
+        entries: Option<Vec<FileEntry>>,
+        current: impl FnOnce() -> bool,
+    ) -> bool {
+        self.put_listing(path, entries, None, current)
+    }
+
+    pub(crate) fn put_listing(
+        &self,
+        path: PathBuf,
+        entries: Option<Vec<FileEntry>>,
+        view: Option<ListingView>,
+        current: impl FnOnce() -> bool,
+    ) -> bool {
+        let mut entries = entries.filter(|entries| Self::fits(entries.len()));
+        let mut cached_view = view.unwrap_or_default();
+        if let Some(entries) = &mut entries {
+            for entry in entries {
+                entry.folder_cover = None;
+                if view.is_none() {
+                    // Native prefetch entries lack the loader's archive conversion.
+                    entry.is_dir = entry.is_dir || entry.is_archive();
+                    cached_view.show_hidden |= entry.is_hidden;
+                    cached_view.cloud |= entry.sync_status != SyncStatus::None;
+                }
+            }
+        }
+        let key = DirectoryKey::new(&path);
+        let mut cache = self.inner.lock();
+        if !current() {
+            return false;
+        }
+        let Some(entries) = entries else {
+            cache.remove(&key);
+            return true;
+        };
+
+        let new_count = entries.len();
         let cached_at_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
-
-        // Reject oversized folders and remove any previously cached copy.
-        if entries.len() > MAX_TOTAL_CACHED_ITEMS {
-            if let Some(old) = cache.entries.pop(&path) {
-                cache.total_items = cache.total_items.saturating_sub(old.entries.len());
-            }
-            cache.ordered_keys.remove(&path);
-            return;
-        }
-
-        // Remove old entry first if replacing an existing key. This avoids
-        // pre-evicting an unrelated LRU entry when the cache is already full.
-        let replaced_existing = if let Some(old) = cache.entries.pop(&path) {
-            cache.total_items = cache.total_items.saturating_sub(old.entries.len());
-            true
-        } else {
-            false
+        let folder = CachedFolder {
+            source: path,
+            entries: Arc::new(entries),
+            cached_at_ms,
+            view: cached_view,
         };
-
-        // Ensure room in the LRU for new keys. Replacements already freed a slot.
-        if !replaced_existing && cache.entries.len() >= CACHE_CAPACITY {
-            if let Some((evicted_path, evicted)) = cache.entries.pop_lru() {
-                cache.total_items = cache.total_items.saturating_sub(evicted.entries.len());
-                cache.ordered_keys.remove(&evicted_path);
-            }
+        // Account once for either a view replacement or a capacity eviction.
+        if let Some((old_key, old)) = cache.entries.push(key.clone(), folder) {
+            cache.total_items = cache.total_items.saturating_sub(old.entries.len());
+            cache.ordered_keys.remove(&old_key);
         }
-
-        let new_count = entries.len();
-        cache.entries.put(
-            path.clone(),
-            CachedFolder {
-                entries: Arc::new(entries),
-                cached_at_ms,
-            },
-        );
-        cache.ordered_keys.insert(path);
+        cache.ordered_keys.insert(key);
         cache.total_items += new_count;
 
         // Evict oldest entries until we're under the global item budget.
@@ -138,30 +192,27 @@ impl DirectoryCache {
             cache.total_items = cache.total_items.saturating_sub(evicted.entries.len());
             cache.ordered_keys.remove(&evicted_path);
         }
+        true
     }
 
-    pub fn invalidate(&self, path: &PathBuf) {
-        let mut cache = self.inner.lock();
-        if let Some(old) = cache.entries.pop(path) {
-            cache.total_items = cache.total_items.saturating_sub(old.entries.len());
-        }
-        cache.ordered_keys.remove(path);
+    pub fn invalidate(&self, path: &Path) {
+        let key = DirectoryKey::new(path);
+        self.inner.lock().remove(&key);
     }
 
-    pub fn invalidate_children(&self, parent: &PathBuf) {
+    pub fn invalidate_children(&self, parent: &Path) {
+        use std::ops::Bound::{Included, Unbounded};
+        let parent = DirectoryKey::new(parent);
         let mut cache = self.inner.lock();
-        let keys_to_remove: Vec<PathBuf> = cache
+        let keys_to_remove: Vec<_> = cache
             .ordered_keys
-            .range(parent.clone()..)
-            .take_while(|path| path.starts_with(parent))
+            .range((Included(&parent), Unbounded))
+            .take_while(|key| parent.contains(key))
             .cloned()
             .collect();
 
         for key in keys_to_remove {
-            if let Some(old) = cache.entries.pop(&key) {
-                cache.total_items = cache.total_items.saturating_sub(old.entries.len());
-            }
-            cache.ordered_keys.remove(&key);
+            cache.remove(&key);
         }
     }
 
@@ -174,14 +225,19 @@ impl DirectoryCache {
 
     /// Returns the cache timestamp (Unix milliseconds) for a path without cloning entries.
     /// Useful for lightweight staleness checks (e.g., tab switch mtime validation).
-    pub fn cached_at_ms(&self, path: &PathBuf) -> Option<u64> {
+    pub fn cached_at_ms(&self, path: &Path) -> Option<u64> {
+        let key = DirectoryKey::new(path);
         let cache = self.inner.lock();
-        cache.entries.peek(path).map(|cached| cached.cached_at_ms)
+        cache
+            .entries
+            .peek(&key)
+            .filter(|cached| cached.source.as_os_str() == path.as_os_str())
+            .map(|cached| cached.cached_at_ms)
     }
 
     pub fn stats(&self) -> (usize, usize) {
         let cache = self.inner.lock();
-        (cache.entries.len(), cache.total_items())
+        (cache.entries.len(), cache.total_items)
     }
 }
 

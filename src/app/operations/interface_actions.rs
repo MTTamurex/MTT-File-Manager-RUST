@@ -61,6 +61,9 @@ impl ImageViewerApp {
 
     /// Reloads listings after `show_hidden_files` changed.
     pub(crate) fn apply_show_hidden_change(&mut self) {
+        if !self.prepare_hidden_listing_change() {
+            return;
+        }
         self.save_preferences();
         self.directory_cache.clear();
         if let Some(tag_id) =
@@ -70,6 +73,7 @@ impl ImageViewerApp {
         } else {
             self.load_folder(true);
         }
+        self.reload_inactive_for_hidden_change();
         self.sidebar_tree.set_show_hidden(self.show_hidden_files);
     }
 }

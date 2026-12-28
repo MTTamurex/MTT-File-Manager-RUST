@@ -243,3 +243,48 @@ fn small_file_overhead() {
     output.close().expect("Remove owned destination");
     data.close().expect("Remove owned source data");
 }
+
+/// Round zero warms up the engine. Check both trees outside the measured
+/// interval, using a fresh, empty destination and the default policy each time.
+#[test]
+#[ignore = "Measures interactive preparation on a synthetic wide directory; run alone in release"]
+fn interactive_tree_preparation() -> io::Result<()> {
+    const FILES: usize = 2048;
+    let root = tempfile::tempdir()?;
+    let source = root.path().join("tree");
+    fs::create_dir(&source)?;
+    let name = |index| format!("{index:04}.bin");
+    let contents = |index: usize| (index as u32).to_le_bytes().repeat(256);
+    for index in 0..FILES {
+        fs::write(source.join(name(index)), contents(index))?;
+    }
+
+    for round in 0..=7 {
+        let output = tempfile::tempdir_in(root.path())?;
+        let progress = Progress::default();
+        progress.telemetry.enable_detailed_timings();
+        let summary =
+            crate::copy_with_conflicts(std::slice::from_ref(&source), output.path(), &progress)?;
+        let elapsed = progress.active_elapsed();
+        let preparation = progress.telemetry.timing_snapshot().preparation.total;
+        let first = progress.telemetry.first_copy_progress_time();
+        assert!(!summary.cancelled);
+        assert_eq!(summary.failures, 0);
+        assert_eq!(summary.files_copied, FILES);
+        assert_eq!(progress.work(), (FILES as u64 * 1024, FILES as u64 * 1024));
+        let copied = output.path().join("tree");
+        for tree in [&source, &copied] {
+            assert_eq!(fs::read_dir(tree)?.count(), FILES);
+            for index in 0..FILES {
+                assert_eq!(fs::read(tree.join(name(index)))?, contents(index));
+            }
+        }
+        println!(
+            "round={round} files={FILES} preparation_us={} first_progress_us={:?} total_us={}",
+            preparation.as_micros(),
+            first.map(|time| time.as_micros()),
+            elapsed.as_micros(),
+        );
+    }
+    Ok(())
+}

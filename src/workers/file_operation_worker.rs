@@ -38,6 +38,7 @@ use crate::infrastructure::security::{
     classify_shell_namespace_path, sanitize_item_path, sanitize_path_with_local_drive_fallback,
     sanitize_unc_path, validate_no_reparse_points, SecurityConfig, SecurityError,
 };
+use crate::infrastructure::windows::file_flags::WriteCompletion;
 use crate::infrastructure::windows::ComScope;
 use crate::workers::archive_extraction_worker::ArchiveExtractionRequest;
 
@@ -77,6 +78,7 @@ pub enum FileOperationResult {
         source_path: PathBuf,
         /// Destination path of the moved item (for write-activity cache clearing).
         moved_dest: Option<PathBuf>,
+        completed_at: WriteCompletion,
     },
     /// Batch move completed - multiple source folders need refresh
     MoveBatchCompleted {
@@ -90,6 +92,7 @@ pub enum FileOperationResult {
         fast_moved_directory: Option<(PathBuf, PathBuf)>,
         /// Present only for a move dispatched by clipboard paste.
         clipboard_paste_token: Option<u64>,
+        completed_at: WriteCompletion,
     },
     /// A background organizer move completed without allowing replacement of an existing file.
     OrganizerMoveStarted {
@@ -107,6 +110,7 @@ pub enum FileOperationResult {
         moved_dest: PathBuf,
         destination_snapshot:
             crate::infrastructure::windows::shell_operations::OrganizerFileSnapshot,
+        completed_at: WriteCompletion,
     },
     OrganizerMoveSkipped {
         operation_id: OrganizerOperationId,
@@ -140,6 +144,13 @@ pub enum FileOperationResult {
         dest_folder: PathBuf,
         /// Known exact destination files/folders (for write-activity cache clearing).
         copied_dests: Vec<PathBuf>,
+        completed_at: WriteCompletion,
+    },
+    /// Keep the prepared listings attached to their own copy or move completion:
+    /// results from different workers can interleave, even for the same target.
+    MergedTransfer {
+        directories: Vec<PathBuf>,
+        completion: Box<FileOperationResult>,
     },
     /// Clipboard text or a picture became this new file.
     ClipboardFileCreated {
@@ -149,11 +160,13 @@ pub enum FileOperationResult {
     CompressionCompleted {
         dest_folder: PathBuf,
         archive_path: PathBuf,
+        completed_at: WriteCompletion,
     },
     /// Image conversion completed - dest folder needs reload if active.
     ImageConversionCompleted {
         dest_folder: PathBuf,
         converted_path: PathBuf,
+        completed_at: WriteCompletion,
     },
     RenameCompleted {
         path: PathBuf,
@@ -220,6 +233,19 @@ pub enum FileOperationResult {
         permanent: bool,
         aborted: bool,
     },
+}
+
+impl FileOperationResult {
+    fn with_merged_directories(self, directories: Vec<PathBuf>) -> Self {
+        if directories.is_empty() {
+            self
+        } else {
+            Self::MergedTransfer {
+                directories: native_transfer::watcher_paths(directories),
+                completion: Box::new(self),
+            }
+        }
+    }
 }
 
 enum CompletionBehavior {

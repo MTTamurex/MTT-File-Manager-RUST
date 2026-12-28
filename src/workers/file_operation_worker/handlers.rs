@@ -12,9 +12,12 @@ use crate::domain::organizer_rule::OrganizerConflictPolicy;
 use crate::infrastructure::app_state_db::AppStateDb;
 use crate::infrastructure::app_state_db::OrganizerConflictRegistration;
 use crate::infrastructure::archive_extract;
+use crate::infrastructure::windows::file_flags::WriteCompletion;
 use crate::infrastructure::windows::recycle_bin;
 use crate::infrastructure::windows::shell_operations::{self, organizer_file_snapshot};
 use crate::workers::archive_extraction_worker::ArchiveExtractionRequest;
+
+mod shell_completion;
 
 fn split_virtual_archive_paths(paths: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<PathBuf>) {
     paths
@@ -132,44 +135,6 @@ fn is_invalid_rename_target(new_name: &str) -> bool {
         || crate::infrastructure::security::is_windows_reserved_name(base_name)
 }
 
-fn known_exact_new_copy_dests(
-    paths: &[PathBuf],
-    dest_folder: &Path,
-    contains_virtual_path: bool,
-) -> Vec<PathBuf> {
-    if contains_virtual_path {
-        return Vec::new();
-    }
-
-    let mut seen = HashSet::new();
-    let mut ambiguous = HashSet::new();
-    let mut exact_dests = Vec::new();
-
-    for path in paths {
-        if !path.is_file() && !path.is_dir() {
-            continue;
-        }
-
-        let Some(name) = path.file_name() else {
-            continue;
-        };
-
-        let dest = dest_folder.join(name);
-        if dest.exists() {
-            continue;
-        }
-
-        if seen.insert(dest.clone()) {
-            exact_dests.push(dest);
-        } else {
-            ambiguous.insert(dest);
-        }
-    }
-
-    exact_dests.retain(|dest| !ambiguous.contains(dest));
-    exact_dests
-}
-
 pub(super) fn handle_rename(
     path: PathBuf,
     new_name: String,
@@ -265,9 +230,6 @@ pub(super) fn handle_copy(
                 native_ok
             );
 
-            let copied_dests =
-                known_exact_new_copy_dests(std::slice::from_ref(&path), &dest_folder, is_virtual);
-
             if is_virtual && native_ok {
                 log::debug!(
                     "[FileOps] Dispatching native archive extraction for: {}",
@@ -276,7 +238,7 @@ pub(super) fn handle_copy(
                 match archive_extract_sender.send(ArchiveExtractionRequest::Copy {
                     paths: vec![path],
                     dest_folder,
-                    copied_dests,
+                    copied_dests: Vec::new(),
                 }) {
                     Ok(()) => return HandlerCompletion::DispatchedAsync,
                     Err(e) => {
@@ -292,33 +254,23 @@ pub(super) fn handle_copy(
             // Prefer IFileOperation for all copy/move paths. It matches modern
             // Explorer behavior better than SHFileOperationW, especially for
             // virtual filesystem providers such as Cryptomator.
-            let occupied =
-                super::undo_moves::occupied_destinations(std::slice::from_ref(&path), &dest_folder);
-            let outcome = shell_operations::copy_item_with_file_op(&path, &dest_folder, hwnd.0);
-            let success = outcome.succeeded;
-            log::debug!("[FileOps] handle_copy result: success={}", success);
-            let untracked = super::undo_copies::untracked_copies(&outcome, 1, &copied_dests);
-            super::undo_copies::record_copies(
-                outcome
-                    .transferred
-                    .into_iter()
-                    .map(|(_, copy)| copy)
-                    .collect(),
-                untracked,
-                &occupied,
-                result_sender,
+            let mut targets = shell_completion::Targets::for_copy(
+                std::slice::from_ref(&path),
+                &dest_folder,
+                is_virtual,
             );
-
-            if success {
-                let _ = result_sender.send(FileOperationResult::CopyCompleted {
-                    dest_folder,
-                    copied_dests,
-                });
-            } else {
-                let _ = result_sender.send(FileOperationResult::OperationFailed {
-                    message: rust_i18n::t!("operations.error_cancelled").to_string(),
-                });
-            }
+            let outcome = shell_operations::copy_item_with_occupancy(
+                &path,
+                &dest_folder,
+                hwnd.0,
+                Some(&mut targets.occupied),
+            );
+            let targets = targets.completed(WriteCompletion::now());
+            log::debug!(
+                "[FileOps] handle_copy result: success={}",
+                outcome.succeeded
+            );
+            targets.finish_copy(1, dest_folder, outcome, result_sender);
             HandlerCompletion::CompletedSynchronously
         }
         (Err(err), _) | (_, Err(err)) => {
@@ -354,8 +306,6 @@ pub(super) fn handle_move(
     let valid_dest = sanitize_destination_folder(&dest_folder);
     match (valid_path, valid_dest) {
         (Ok(path), Ok(dest_folder)) => {
-            // Capture source folder before move
-            let source_folder = path.parent().map(|p| p.to_path_buf());
             // Use IFileOperation for virtual paths (like items inside archives)
             let is_virtual = path_requires_native_extraction(&path);
             let native_ok = archive_extract::has_native_support(std::slice::from_ref(&path));
@@ -371,13 +321,13 @@ pub(super) fn handle_move(
                     "[FileOps] Dispatching native archive extraction (move) for: {}",
                     path.display()
                 );
-                let Some(source_folder) = source_folder.clone() else {
+                let Some(source_folder) = path.parent().map(Path::to_owned) else {
                     let _ = result_sender.send(FileOperationResult::OperationFailed {
                         message: rust_i18n::t!("operations.error_cancelled").to_string(),
                     });
                     return HandlerCompletion::CompletedSynchronously;
                 };
-                let moved_dest = known_exact_move_dest(&path, &dest_folder);
+                let moved_dest = shell_completion::new_destination(&path, &dest_folder);
                 match archive_extract_sender.send(ArchiveExtractionRequest::MoveSingle {
                     paths: vec![path],
                     dest_folder,
@@ -395,40 +345,23 @@ pub(super) fn handle_move(
                 }
             }
 
-            let moved_dest = known_exact_move_dest(&path, &dest_folder);
-            let occupied =
-                super::undo_moves::occupied_destinations(std::slice::from_ref(&path), &dest_folder);
+            let mut targets =
+                shell_completion::Targets::for_move(std::slice::from_ref(&path), &dest_folder);
             // Prefer IFileOperation for all copy/move paths. It matches modern
             // Explorer behavior better than SHFileOperationW, especially for
             // virtual filesystem providers such as Cryptomator.
-            let outcome = shell_operations::move_item_with_file_op(&path, &dest_folder, hwnd.0);
-            let success = outcome.succeeded;
-            log::debug!("[FileOps] handle_move result: success={}", success);
-            let untracked = super::undo_moves::unreported_moves(
-                std::slice::from_ref(&path),
-                &outcome.transferred,
+            let outcome = shell_operations::move_item_with_occupancy(
+                &path,
+                &dest_folder,
+                hwnd.0,
+                Some(&mut targets.occupied),
             );
-            super::undo_moves::record_moves(
-                outcome.transferred,
-                untracked,
-                &occupied,
-                result_sender,
+            let targets = targets.completed(WriteCompletion::now());
+            log::debug!(
+                "[FileOps] handle_move result: success={}",
+                outcome.succeeded
             );
-
-            if success {
-                if let Some(src) = source_folder {
-                    let _ = result_sender.send(FileOperationResult::MoveCompleted {
-                        source_folder: src,
-                        dest_folder,
-                        source_path: path,
-                        moved_dest,
-                    });
-                }
-            } else {
-                let _ = result_sender.send(FileOperationResult::OperationFailed {
-                    message: rust_i18n::t!("operations.error_cancelled").to_string(),
-                });
-            }
+            targets.finish_move(path, dest_folder, outcome, result_sender);
             HandlerCompletion::CompletedSynchronously
         }
         (Err(err), _) | (_, Err(err)) => {
@@ -917,6 +850,7 @@ pub(super) fn handle_organizer_move(
             );
             match move_result {
                 Ok(destination_snapshot) => {
+                    let completed_at = WriteCompletion::now();
                     if is_undo {
                         undo_exemptions.insert(&moved_dest, destination_snapshot);
                         if let Err(error) = app_state_db
@@ -936,6 +870,7 @@ pub(super) fn handle_organizer_move(
                         source_path: path,
                         moved_dest,
                         destination_snapshot,
+                        completed_at,
                     };
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -1087,8 +1022,6 @@ pub(super) fn handle_copy_batch(
                 log::debug!("[FileOps]   batch path: {}", p.display());
             }
 
-            let copied_dests = known_exact_new_copy_dests(&paths, &dest_folder, has_virtual_path);
-
             if has_virtual_path && native_ok {
                 log::debug!(
                     "[FileOps] Dispatching native archive extraction for batch copy ({} files)",
@@ -1097,7 +1030,7 @@ pub(super) fn handle_copy_batch(
                 match archive_extract_sender.send(ArchiveExtractionRequest::Copy {
                     paths,
                     dest_folder,
-                    copied_dests,
+                    copied_dests: Vec::new(),
                 }) {
                     Ok(()) => return HandlerCompletion::DispatchedAsync,
                     Err(e) => {
@@ -1113,34 +1046,21 @@ pub(super) fn handle_copy_batch(
             // Prefer IFileOperation for all copy/move paths. It matches modern
             // Explorer behavior better than SHFileOperationW, especially for
             // virtual filesystem providers such as Cryptomator.
-            let occupied = super::undo_moves::occupied_destinations(&paths, &dest_folder);
-            let outcome = shell_operations::copy_items_with_file_op(&paths, &dest_folder, hwnd.0);
-            let success = outcome.succeeded;
-            log::debug!("[FileOps] handle_copy_batch result: success={}", success);
-            *clean = Some(copied_every_item(&outcome, &paths));
-            let untracked =
-                super::undo_copies::untracked_copies(&outcome, paths.len(), &copied_dests);
-            super::undo_copies::record_copies(
-                outcome
-                    .transferred
-                    .into_iter()
-                    .map(|(_, copy)| copy)
-                    .collect(),
-                untracked,
-                &occupied,
-                result_sender,
+            let mut targets =
+                shell_completion::Targets::for_copy(&paths, &dest_folder, has_virtual_path);
+            let outcome = shell_operations::copy_items_with_occupancy(
+                &paths,
+                &dest_folder,
+                hwnd.0,
+                Some(&mut targets.occupied),
             );
-
-            if success {
-                let _ = result_sender.send(FileOperationResult::CopyCompleted {
-                    dest_folder,
-                    copied_dests,
-                });
-            } else {
-                let _ = result_sender.send(FileOperationResult::OperationFailed {
-                    message: rust_i18n::t!("operations.error_cancelled").to_string(),
-                });
-            }
+            let targets = targets.completed(WriteCompletion::now());
+            log::debug!(
+                "[FileOps] handle_copy_batch result: success={}",
+                outcome.succeeded
+            );
+            *clean = Some(copied_every_item(&outcome, &paths));
+            targets.finish_copy(paths.len(), dest_folder, outcome, result_sender);
             HandlerCompletion::CompletedSynchronously
         }
         (Err(err), _) | (_, Err(err)) => {
@@ -1246,7 +1166,7 @@ pub(super) fn handle_move_batch(
                     paths.len()
                 );
                 let moved_files = paths.clone();
-                let known_moved_pairs = known_exact_move_pairs(&paths, &dest_folder);
+                let known_moved_pairs = shell_completion::new_pairs(&paths, &dest_folder);
                 match archive_extract_sender.send(ArchiveExtractionRequest::MoveBatch {
                     paths,
                     dest_folder,
@@ -1264,40 +1184,31 @@ pub(super) fn handle_move_batch(
                 }
             }
 
-            let known_moved_pairs = known_exact_move_pairs(&paths, &dest_folder);
             // Prefer IFileOperation for all copy/move paths. It matches modern
             // Explorer behavior better than SHFileOperationW, especially for
             // virtual filesystem providers such as Cryptomator.
             let existing = super::batch_outcome::existing_paths(&paths);
-            let occupied = super::undo_moves::occupied_destinations(&paths, &dest_folder);
-            let outcome = shell_operations::move_items_with_file_op(&paths, &dest_folder, hwnd.0);
+            let mut targets = shell_completion::Targets::for_move(&paths, &dest_folder);
+            let outcome = shell_operations::move_items_with_occupancy(
+                &paths,
+                &dest_folder,
+                hwnd.0,
+                Some(&mut targets.occupied),
+            );
+            let targets = targets.completed(WriteCompletion::now());
             let success = outcome.succeeded;
             let moved_files = super::batch_outcome::completed_sources(existing);
-            let untracked = super::undo_moves::unreported_moves(&moved_files, &outcome.transferred);
-            super::undo_moves::record_moves(
-                outcome.transferred,
-                untracked,
-                &occupied,
-                result_sender,
-            );
             let fully_completed = success && moved_files.len() == paths.len();
-            let moved_sources: HashSet<_> = moved_files.iter().collect();
-            let known_moved_pairs = known_moved_pairs
-                .into_iter()
-                .filter(|(source, _)| moved_sources.contains(source))
-                .collect();
             log::debug!("[FileOps] handle_move_batch result: success={}", success);
 
-            if !moved_files.is_empty() && !source_folders.is_empty() {
-                let _ = result_sender.send(FileOperationResult::MoveBatchCompleted {
-                    source_folders: source_folders.into_iter().collect(),
-                    dest_folder,
-                    moved_files,
-                    known_moved_pairs,
-                    fast_moved_directory: None,
-                    clipboard_paste_token: clipboard_paste_token.filter(|_| fully_completed),
-                });
-            }
+            targets.finish_move_batch(
+                source_folders,
+                dest_folder,
+                moved_files,
+                clipboard_paste_token.filter(|_| fully_completed),
+                outcome,
+                result_sender,
+            );
             if !success || (clipboard_paste_token.is_some() && !fully_completed) {
                 send_failure(rust_i18n::t!("operations.error_cancelled").to_string());
             }
@@ -1309,20 +1220,6 @@ pub(super) fn handle_move_batch(
             HandlerCompletion::CompletedSynchronously
         }
     }
-}
-
-fn known_exact_move_dest(path: &Path, dest_folder: &Path) -> Option<PathBuf> {
-    let candidate = path.file_name().map(|name| dest_folder.join(name))?;
-    (!candidate.exists()).then_some(candidate)
-}
-
-fn known_exact_move_pairs(paths: &[PathBuf], dest_folder: &Path) -> Vec<(PathBuf, PathBuf)> {
-    paths
-        .iter()
-        .filter_map(|path| {
-            known_exact_move_dest(path, dest_folder).map(|dest| (path.clone(), dest))
-        })
-        .collect()
 }
 
 pub(super) fn handle_delete_permanently(
@@ -1392,52 +1289,6 @@ mod pause_tests;
 mod tests {
     use super::*;
     use crate::workers::file_operation_worker::OrganizerUndoExemptionRegistry;
-
-    #[test]
-    fn known_exact_new_copy_dests_includes_new_folder_dest() {
-        let src_parent = tempfile::tempdir().expect("create source parent");
-        let dest_parent = tempfile::tempdir().expect("create dest parent");
-        let src_folder = src_parent.path().join("videos");
-        std::fs::create_dir(&src_folder).expect("create source folder");
-
-        let dests = known_exact_new_copy_dests(
-            std::slice::from_ref(&src_folder),
-            dest_parent.path(),
-            false,
-        );
-
-        assert_eq!(dests, vec![dest_parent.path().join("videos")]);
-    }
-
-    #[test]
-    fn known_exact_new_copy_dests_skips_existing_dest() {
-        let src_parent = tempfile::tempdir().expect("create source parent");
-        let dest_parent = tempfile::tempdir().expect("create dest parent");
-        let src_folder = src_parent.path().join("videos");
-        let existing_dest = dest_parent.path().join("videos");
-        std::fs::create_dir(&src_folder).expect("create source folder");
-        std::fs::create_dir(&existing_dest).expect("create existing dest folder");
-
-        let dests = known_exact_new_copy_dests(&[src_folder], dest_parent.path(), false);
-
-        assert!(dests.is_empty());
-    }
-
-    #[test]
-    fn known_exact_move_pairs_include_only_non_existing_destinations() {
-        let src_parent = tempfile::tempdir().expect("create source parent");
-        let dest_parent = tempfile::tempdir().expect("create dest parent");
-        let src_a = src_parent.path().join("a.txt");
-        let src_b = src_parent.path().join("b.txt");
-        std::fs::write(&src_a, b"a").expect("create source a");
-        std::fs::write(&src_b, b"b").expect("create source b");
-        std::fs::write(dest_parent.path().join("b.txt"), b"existing")
-            .expect("create conflicting destination");
-
-        let pairs = known_exact_move_pairs(&[src_a.clone(), src_b], dest_parent.path());
-
-        assert_eq!(pairs, vec![(src_a, dest_parent.path().join("a.txt"))]);
-    }
 
     #[test]
     fn organizer_move_never_replaces_an_existing_destination() {

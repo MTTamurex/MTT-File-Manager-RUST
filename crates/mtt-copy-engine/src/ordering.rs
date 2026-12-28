@@ -33,6 +33,8 @@ mod tests {
 
     fn file(destination: &str) -> File {
         File {
+            merges: None,
+            source_parent: None,
             move_source: None,
             replacement: None,
             source: PathBuf::from(destination),

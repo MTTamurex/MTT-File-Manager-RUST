@@ -25,6 +25,7 @@ pub(super) fn create_shortcuts(
         let _ = sender.send(FileOperationResult::CopyCompleted {
             dest_folder: destination,
             copied_dests: created,
+            completed_at: crate::infrastructure::windows::file_flags::WriteCompletion::now(),
         });
         failure.map_or(Ok(()), Err)
     });
@@ -57,6 +58,7 @@ mod tests {
             let FileOperationResult::CopyCompleted {
                 dest_folder,
                 copied_dests,
+                ..
             } = receiver.recv().unwrap()
             else {
                 panic!("expected shortcut completion");

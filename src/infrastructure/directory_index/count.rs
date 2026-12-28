@@ -5,18 +5,17 @@ impl DirectoryIndex {
     /// Only used to size the first batch. A busy index can skip the hint.
     /// Listing the files still requires the normal freshness and metadata checks.
     pub(crate) fn file_count_hint(&self, dir: &Path) -> Option<usize> {
-        let conn = self.conn.try_lock()?;
-        let mut query = conn
-            .prepare_cached(
+        self.read_if_current(dir, false, |conn, path| {
+            conn.prepare_cached(
                 "SELECT file_count FROM directory_index WHERE dir_path = ? AND format_version = ?",
             )
-            .ok()?;
-        query
+            .ok()?
             .query_row(
-                rusqlite::params![dir.to_string_lossy(), DIRECTORY_INDEX_FORMAT_VERSION],
+                rusqlite::params![path, DIRECTORY_INDEX_FORMAT_VERSION],
                 |row| row.get(0),
             )
             .ok()
+        })
     }
 }
 

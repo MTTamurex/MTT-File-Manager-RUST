@@ -125,7 +125,17 @@ pub(crate) fn copy_file_impl<'a>(
         .ok_or_else(|| io::Error::other("Invalid target"))?;
     // Pinning opens every ancestor without following links, rejects links and
     // keeps each one from being renamed or replaced until the copy is published.
-    let _pins = crate::replacement::pin_parents(parent)?;
+    // Staged moves already hold both validated paths through source removal.
+    let _source_pins = item
+        .source_parent
+        .as_ref()
+        .filter(|_| item.move_source.is_none())
+        .map(|source| source.pin())
+        .transpose()?;
+    let _pins = match &item.merges {
+        Some(merges) if item.move_source.is_none() => merges.pin_target(parent)?,
+        _ => crate::replacement::pin_parents(parent)?,
+    };
     let existing_guard = match &item.replacement {
         Some(snapshot) => Some(snapshot.hold(&item.destination)?),
         None => {

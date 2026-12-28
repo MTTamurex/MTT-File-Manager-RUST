@@ -3,6 +3,7 @@
 //! This module processes incoming messages from various background workers
 //! (filesystem events, thumbnails, folder sizes, etc.) and updates the UI state.
 
+use super::folder_loading::tab_listing_path;
 use crate::app::state::ImageViewerApp;
 use eframe::egui;
 use std::path::{Path, PathBuf};
@@ -42,6 +43,24 @@ mod thumbnail_workers;
 mod watcher_events;
 mod watcher_legacy;
 mod watcher_reload;
+
+// A delete result can redirect the active pane before the next result or
+// the watcher runs. Reuse the key only while the navigation path is unchanged.
+#[derive(Default)]
+struct BatchListingPath {
+    view: String,
+    key: String,
+}
+
+impl BatchListingPath {
+    fn normalized(&mut self, view: &str) -> &str {
+        if self.view != view {
+            view.clone_into(&mut self.view);
+            self.key = ImageViewerApp::normalized_listing_path(view);
+        }
+        &self.key
+    }
+}
 
 fn should_clear_pending_deletions(
     file_ops_in_progress: usize,
@@ -113,12 +132,11 @@ impl ImageViewerApp {
         self.poll_network_location_wizard();
         self.poll_network_drive_dialog();
 
+        let mut listing = BatchListingPath::default();
         if !upload_textures {
-            let current_path_norm =
-                Self::normalize_for_match(Path::new(&self.navigation_state.current_path));
             self.process_hidden_menu_worker_results();
-            self.process_organizer_events(&current_path_norm);
-            self.process_file_operation_results(&current_path_norm, ctx);
+            self.process_organizer_events(listing.normalized(&self.navigation_state.current_path));
+            self.process_file_operation_results(&mut listing, ctx);
             self.flush_organizer_notification_summary();
             self.process_tag_assignment_gc_results();
             self.process_auto_tag_events();
@@ -192,9 +210,8 @@ impl ImageViewerApp {
             .onedrive_pin_reload_pending
             .swap(false, std::sync::atomic::Ordering::Acquire)
         {
-            self.directory_cache.invalidate(&std::path::PathBuf::from(
-                &self.navigation_state.current_path,
-            ));
+            self.directory_cache
+                .invalidate(&tab_listing_path(&self.navigation_state.current_path));
             self.loaded_path.clear();
             self.reload_current_folder_preserving_icon_cache();
         }
@@ -219,15 +236,11 @@ impl ImageViewerApp {
             self.restore_app_focus();
         }
 
-        // PERFORMANCE: Precompute normalized current path once for all comparisons
-        let current_path_norm =
-            Self::normalize_for_match(Path::new(&self.navigation_state.current_path));
-
         diagnostic_stage.lap("messages_operations");
-        self.process_organizer_events(&current_path_norm);
+        self.process_organizer_events(listing.normalized(&self.navigation_state.current_path));
 
         // BLOCKING: Process all available file operation results in batch
-        self.process_file_operation_results(&current_path_norm, ctx);
+        self.process_file_operation_results(&mut listing, ctx);
         self.organizer_state
             .reload_history_if_dirty(&self.app_state_db);
         self.flush_organizer_notification_summary();
@@ -241,7 +254,8 @@ impl ImageViewerApp {
 
         // 2. CHECK DE AUTO-REFRESH (WATCHER)
         diagnostic_stage.lap("messages_watcher");
-        let watcher_perf = self.process_watcher_events_and_auto_reload(&current_path_norm);
+        let current_path_norm = listing.normalized(&self.navigation_state.current_path);
+        let watcher_perf = self.process_watcher_events_and_auto_reload(current_path_norm);
         let _t_watcher_start = watcher_perf.watcher_start;
         let _t_drive_events_done = watcher_perf.drive_events_done;
         let _t_auto_reload_done = watcher_perf.auto_reload_done;
@@ -421,7 +435,21 @@ impl ImageViewerApp {
 
 #[cfg(test)]
 mod tests {
-    use super::should_clear_pending_deletions;
+    use super::{should_clear_pending_deletions, ImageViewerApp, Path};
+
+    #[test]
+    fn completion_matches_expand_only_the_panel_drive_root() {
+        let panel = ImageViewerApp::normalized_listing_path("D:");
+        assert_eq!(
+            panel,
+            ImageViewerApp::normalize_for_match(Path::new(r"D:\"))
+        );
+        assert_ne!(panel, ImageViewerApp::normalize_for_match(Path::new("D:")));
+        assert_eq!(
+            ImageViewerApp::normalized_listing_path("D:folder"),
+            "d:folder"
+        );
+    }
 
     #[test]
     fn pending_deletions_are_kept_while_file_operation_is_active() {

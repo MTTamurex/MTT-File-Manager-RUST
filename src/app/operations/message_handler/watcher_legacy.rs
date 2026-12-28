@@ -1,9 +1,19 @@
+#[cfg(feature = "notify-watcher")]
+use super::dual_panel_events::folder_key_for_match;
+#[cfg(feature = "notify-watcher")]
+use crate::app::operations::folder_loading::tab_listing_path;
 use crate::app::state::ImageViewerApp;
 #[cfg(feature = "notify-watcher")]
 use notify::event::{ModifyKind, RenameMode};
-use std::collections::HashSet;
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
+#[cfg(feature = "notify-watcher")]
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+#[cfg(feature = "notify-watcher")]
+mod deferred;
 
 #[cfg(feature = "notify-watcher")]
 fn may_change_folder_totals(kind: notify::EventKind) -> bool {
@@ -17,6 +27,7 @@ fn may_change_folder_totals(kind: notify::EventKind) -> bool {
     )
 }
 
+#[cfg(feature = "notify-watcher")]
 fn should_preserve_onedrive_media_thumbnail(path: &std::path::Path) -> bool {
     if !crate::infrastructure::onedrive::is_cloud_sync_path(path) {
         return false;
@@ -30,8 +41,7 @@ fn should_preserve_onedrive_media_thumbnail(path: &std::path::Path) -> bool {
 
 #[cfg(feature = "notify-watcher")]
 fn watcher_path_matches_current_folder(path: &std::path::Path, current_path_norm: &str) -> bool {
-    let cleaned = ImageViewerApp::clean_path(path);
-    ImageViewerApp::normalize_for_match(&cleaned) == current_path_norm
+    folder_key_for_match(path) == folder_key_for_match(Path::new(current_path_norm))
 }
 
 #[cfg(feature = "notify-watcher")]
@@ -63,10 +73,9 @@ fn notify_event_removes_current_folder(event: &notify::Event, current_path_norm:
 
 #[cfg(feature = "notify-watcher")]
 fn watcher_path_is_inside_current_folder(path: &std::path::Path, current_path_norm: &str) -> bool {
-    let cleaned = ImageViewerApp::clean_path(path);
-    let cleaned_norm = ImageViewerApp::normalize_for_match(&cleaned);
-    let current_prefix = format!("{}\\", current_path_norm.trim_end_matches(['\\', '/']));
-    cleaned_norm.starts_with(&current_prefix)
+    let path = folder_key_for_match(path);
+    let current = folder_key_for_match(Path::new(current_path_norm));
+    !current_path_norm.is_empty() && path != current && path.starts_with(&current)
 }
 
 #[cfg(feature = "notify-watcher")]
@@ -97,39 +106,30 @@ fn notify_event_is_name_change(event: &notify::Event) -> bool {
 
 impl ImageViewerApp {
     #[cfg(feature = "notify-watcher")]
+    fn invalidate_watched_parent(
+        &mut self,
+        parent: &std::path::Path,
+        invalidated: &mut HashSet<PathBuf>,
+    ) {
+        if invalidated.insert(parent.to_owned()) {
+            self.invalidate_directory_listing_caches(parent);
+        }
+    }
+
+    #[cfg(feature = "notify-watcher")]
     pub(super) fn defer_watcher_events_while_hidden(&mut self) {
         const MAX_EVENTS_PER_TICK: usize = 128;
-        const MAX_DEFERRED_FS_EVENTS: usize = 2048;
-        for _ in 0..MAX_EVENTS_PER_TICK {
-            match self.fs_event_receiver.try_recv() {
-                Ok(mut event) => {
-                    if self.absorb_engine_remove_event(&mut event) {
-                        continue;
-                    }
-                    if self.deferred_fs_events.len() >= MAX_DEFERRED_FS_EVENTS {
-                        if self
-                            .deferred_fs_events
-                            .pop_front()
-                            .is_some_and(|dropped| dropped.overflow)
-                        {
-                            event.overflow = true;
-                        }
-                        self.pending_auto_reload = true;
-                        event.overflow = true;
-                    }
-                    self.deferred_fs_events.push_back(event);
-                }
-                Err(_) => break,
-            }
-        }
+        self.defer_watcher_events(MAX_EVENTS_PER_TICK);
     }
 
     #[cfg(feature = "notify-watcher")]
     fn navigate_after_current_folder_removed_by_notify(&mut self, reason: &str) {
         log::warn!("{}: {}", reason, self.navigation_state.current_path);
-        self.pending_auto_reload = false;
+        self.cancel_current_watcher_reload();
         self.skip_next_auto_reload = false;
         self.drain_pending_notify_events_after_folder_vanished();
+        let current = PathBuf::from(&self.navigation_state.current_path);
+        self.navigate_inactive_panel_after_deleted_paths(&[current]);
         self.navigate_to_nearest_valid_ancestor();
     }
 
@@ -159,38 +159,19 @@ impl ImageViewerApp {
         let mut folders_with_changed_contents: HashSet<PathBuf> = HashSet::new();
         let mut metadata_only = HashSet::new();
         let mut paths_to_remove_from_ui: Vec<PathBuf> = Vec::new();
-        let mut remove_parents_invalidated: HashSet<PathBuf> = HashSet::new();
+        // Only the listing work is shared. Every path still reaches its own
+        // preview, rename, panel and reload handling below.
+        let mut invalidated_parents = HashSet::new();
+        let mut renames = deferred::RenameBatch::default();
         let mut forced_disk_cache_invalidations: Vec<PathBuf> = Vec::new();
         let mut batched_remove_events = 0usize;
+        let mut probe_after_remove = false;
+        let mut removed_roots = Vec::new();
         // Build owner/cache lookup only once, and only if a meaningful event arrives.
         let mut timestamp_targets = None;
 
         if self.file_operation_state.file_ops_in_progress > 0 {
-            // Defer events while a file operation is in progress so external
-            // changes on unrelated folders are not silently dropped.  Cap the
-            // buffer to avoid unbounded growth on pathological workloads.
-            const MAX_DEFERRED_FS_EVENTS: usize = 2048;
-            while processed_events < max_events_individual {
-                match self.fs_event_receiver.try_recv() {
-                    Ok(mut event) => {
-                        processed_events += 1;
-                        if self.absorb_engine_remove_event(&mut event) {
-                            continue;
-                        }
-                        if self.deferred_fs_events.len() >= MAX_DEFERRED_FS_EVENTS
-                            && self
-                                .deferred_fs_events
-                                .pop_front()
-                                .is_some_and(|dropped| dropped.overflow)
-                        {
-                            event.overflow = true;
-                        }
-                        self.deferred_fs_events.push_back(event);
-                    }
-                    Err(_) => break,
-                }
-            }
-            if processed_events >= max_events_individual {
+            if self.defer_watcher_events(max_events_individual) >= max_events_individual {
                 self.ui_ctx.request_repaint();
             }
             return;
@@ -212,32 +193,11 @@ impl ImageViewerApp {
             let received_at = timestamped_event.received_at;
             processed_events += 1;
 
-            // EST-01: coalesced overflow marker — the bounded channel dropped
-            // individual events during a sustained storm. Flag a single
-            // debounced reload scoped to the current folder instead of
-            // processing the synthetic marker.
-            if timestamped_event.overflow {
-                let current = PathBuf::from(&self.navigation_state.current_path);
-                self.queue_folder_timestamp_refresh(
-                    &current,
-                    crate::app::folder_timestamp_state::RefreshReason::Watcher,
-                );
-                self.directory_dirty_registry.mark_dirty(&current);
-                let inactive_path = self
-                    .dual_panel_inactive_state
-                    .as_ref()
-                    .map(|snapshot| PathBuf::from(&snapshot.path));
-                if let Some(path) = inactive_path.as_ref() {
-                    self.queue_folder_timestamp_refresh(
-                        path,
-                        crate::app::folder_timestamp_state::RefreshReason::Watcher,
-                    );
-                    self.directory_dirty_registry.mark_dirty(path);
-                    self.watcher_overflow_reload_inactive_for = Some(path.clone());
+            if deferred::reports_loss(&timestamped_event) {
+                self.schedule_watcher_overflow_reload();
+                if deferred::marker_only(&timestamped_event) {
+                    continue;
                 }
-                self.invalidate_all_inactive_panel_tab_snapshots();
-                self.watcher_overflow_reload_for = Some(current);
-                continue;
             }
 
             match timestamped_event.result {
@@ -259,6 +219,27 @@ impl ImageViewerApp {
                             let targets = timestamp_targets
                                 .get_or_insert_with(|| self.folder_timestamp_targets());
                             self.queue_folder_timestamp_changes(&paths, targets);
+                            // A liveness probe or an immediate navigation can
+                            // end processing before incremental UI updates.
+                            if matches!(evt.kind, notify::EventKind::Remove(_))
+                                || notify_event_is_name_change(&evt)
+                            {
+                                let roots: Vec<_> =
+                                    paths.iter().map(|path| Self::clean_path(path)).collect();
+                                self.invalidate_listing_subtrees(&roots);
+                                if matches!(evt.kind, notify::EventKind::Remove(_)) {
+                                    for parent in roots.iter().filter_map(|path| path.parent()) {
+                                        self.invalidate_watched_parent(
+                                            parent,
+                                            &mut invalidated_parents,
+                                        );
+                                        folders_with_changed_contents.insert(parent.to_owned());
+                                    }
+                                    if self.dual_panel_enabled {
+                                        removed_roots.extend(roots);
+                                    }
+                                }
+                            }
                         }
                     }
                     let mut meaningful_change = false;
@@ -279,11 +260,9 @@ impl ImageViewerApp {
                                 ) && watcher_path_is_inside_current_folder(path, current_path_norm)
                             })
                         {
-                            self.request_current_folder_liveness_probe_reloading_if_alive(
-                                "remove event inside current folder",
-                            );
-                            self.ui_ctx.request_repaint();
-                            return;
+                            probe_after_remove = true;
+                            batched_remove_events += 1;
+                            continue;
                         }
 
                         batched_remove_events += 1;
@@ -322,18 +301,10 @@ impl ImageViewerApp {
                                 &mut folders_with_changed_contents,
                             );
                             if let Some(parent) = cleaned.parent() {
-                                let parent_buf = parent.to_path_buf();
-                                // Deduplicate: invalidate each parent only once.
-                                if remove_parents_invalidated.insert(parent_buf) {
-                                    self.invalidate_directory_listing_caches(parent);
-                                }
-
-                                let parent_norm = Self::normalize_for_match(parent);
-                                if parent_norm == current_path_norm {
+                                if watcher_path_matches_current_folder(parent, current_path_norm) {
                                     paths_to_remove_from_ui.push(cleaned.clone());
                                 }
                             }
-                            self.directory_cache.invalidate_children(&cleaned);
                             // Drop the cached FileEntry row so tag views do not
                             // surface a deleted file on the next selection.
                             self.app_state_db.invalidate_cached_file_entry(&cleaned);
@@ -346,14 +317,11 @@ impl ImageViewerApp {
                         }
 
                         if current_folder_removed {
-                            let affected_folders: Vec<PathBuf> = evt
-                                .paths
-                                .iter()
-                                .map(|path| Self::clean_path(path))
-                                .filter_map(|path| path.parent().map(|parent| parent.to_path_buf()))
-                                .collect();
-                            let affected_refs: Vec<&PathBuf> = affected_folders.iter().collect();
-                            self.reload_inactive_panel_if_matches(&affected_refs);
+                            if !self.navigate_inactive_panel_after_deleted_paths(&removed_roots) {
+                                let affected_refs: Vec<_> =
+                                    folders_with_changed_contents.iter().collect();
+                                self.reload_inactive_after_notify(&affected_refs);
+                            }
                             self.navigate_after_current_folder_removed_by_notify(
                                 "[FS-WATCH-LEGACY] Current folder was removed externally",
                             );
@@ -383,10 +351,9 @@ impl ImageViewerApp {
                             );
 
                             if let Some(parent) = cleaned.parent() {
-                                self.invalidate_directory_listing_caches(parent);
+                                self.invalidate_watched_parent(parent, &mut invalidated_parents);
 
-                                let parent_norm = Self::normalize_for_match(parent);
-                                if parent_norm == current_path_norm
+                                if watcher_path_matches_current_folder(parent, current_path_norm)
                                     // Files created by an app-initiated move/copy
                                     // that just completed are already handled by the
                                     // completion handler (view reload + thumbnail
@@ -431,18 +398,34 @@ impl ImageViewerApp {
                                 &cleaned_new,
                                 received_at,
                             );
-                            self.register_changed_folder_for_path(
+                            for path in [&cleaned_old, &cleaned_new] {
+                                self.register_changed_folder_for_path(
+                                    path,
+                                    &mut folders_with_changed_contents,
+                                );
+                                if let Some(parent) =
+                                    renames.record_parent(path, &mut folders_with_changed_contents)
+                                {
+                                    self.invalidate_watched_parent(
+                                        parent,
+                                        &mut invalidated_parents,
+                                    );
+                                }
+                            }
+                            if let Some(target) = self.apply_rename_to_inactive_panel_if_affected(
                                 &cleaned_old,
-                                &mut folders_with_changed_contents,
-                            );
-                            self.register_changed_folder_for_path(
                                 &cleaned_new,
-                                &mut folders_with_changed_contents,
-                            );
-                            self.apply_rename_to_inactive_panel_if_affected(
-                                &cleaned_old,
-                                &cleaned_new,
-                            );
+                                &mut renames.invalidated_covers,
+                            ) {
+                                renames.redirected(
+                                    &target,
+                                    &mut folders_with_changed_contents,
+                                    &mut metadata_only,
+                                );
+                            } else if current_folder_removed {
+                                // Include the destination even for a dotted folder name.
+                                folders_with_changed_contents.insert(cleaned_new.clone());
+                            }
 
                             pending_disk_cache_invalidations.push(cleaned_old.clone());
                             pending_disk_cache_invalidations.push(cleaned_new.clone());
@@ -453,95 +436,55 @@ impl ImageViewerApp {
                             // and the new stat on next tag load refreshes it.
                             self.app_state_db
                                 .rename_cached_file_entry(&cleaned_old, &cleaned_new);
-                            self.move_tag_assignments_for_path(&cleaned_old, &cleaned_new);
+                            self.move_watcher_rename_tags(&cleaned_old, &cleaned_new);
                             self.reload_visible_tag_views();
 
-                            if let Some(parent) = cleaned_old.parent() {
-                                self.invalidate_directory_listing_caches(parent);
-                            }
-                            if let Some(parent) = cleaned_new.parent() {
-                                self.invalidate_directory_listing_caches(parent);
-                            }
-
-                            let old_in_current = cleaned_old
-                                .parent()
-                                .map(|parent| {
-                                    Self::normalize_for_match(parent) == current_path_norm
-                                })
-                                .unwrap_or(false);
-                            let new_in_current = cleaned_new
-                                .parent()
-                                .map(|parent| {
-                                    Self::normalize_for_match(parent) == current_path_norm
-                                })
-                                .unwrap_or(false);
-
-                            if (old_in_current || new_in_current)
-                                && !self.try_apply_rename_to_ui(&cleaned_old, &cleaned_new)
-                            {
-                                needs_reload = true;
-                            }
-
-                            if current_folder_removed {
-                                let mut affected_folders =
-                                    vec![cleaned_old.clone(), cleaned_new.clone()];
-                                if let Some(parent) = cleaned_old.parent() {
-                                    affected_folders.push(parent.to_path_buf());
-                                }
-                                if let Some(parent) = cleaned_new.parent() {
-                                    affected_folders.push(parent.to_path_buf());
-                                }
-                                let affected_refs: Vec<&PathBuf> =
-                                    affected_folders.iter().collect();
-                                self.reload_inactive_panel_if_matches(&affected_refs);
-                                self.navigate_after_current_folder_removed_by_notify(
-                                    "[FS-WATCH-LEGACY] Current folder was renamed or moved externally",
-                                );
-                                return;
+                            let in_current = |parent: &Path| {
+                                watcher_path_matches_current_folder(parent, current_path_norm)
+                            };
+                            let old_in_current = cleaned_old.parent().is_some_and(in_current);
+                            let new_in_current = cleaned_new.parent().is_some_and(in_current);
+                            if old_in_current || new_in_current {
+                                needs_reload = !self
+                                    .try_apply_rename_to_ui(&cleaned_old, &cleaned_new)
+                                    || (old_in_current && !ignore_old)
+                                    || (new_in_current && !ignore_new);
                             }
                         }
                     }
 
                     if is_name_change {
-                        let affected_folders: Vec<PathBuf> = evt
-                            .paths
-                            .iter()
-                            .filter(|path| {
-                                !self.should_ignore_watcher_path(
-                                    path,
-                                    internal_cache_root_norm,
-                                    internal_cache_root_prefix,
-                                )
-                            })
-                            .map(|path| Self::clean_path(path))
-                            .filter_map(|path| path.parent().map(|parent| parent.to_path_buf()))
-                            .collect();
-
-                        if !affected_folders.is_empty() {
-                            for folder in &affected_folders {
-                                self.invalidate_directory_listing_caches(folder);
+                        // A From or To can arrive alone. Paired paths already
+                        // registered both parents, even if one name was ignored.
+                        let unpaired = evt.paths.get(2..).unwrap_or(&evt.paths);
+                        for path in unpaired {
+                            if self.should_ignore_watcher_path(
+                                path,
+                                internal_cache_root_norm,
+                                internal_cache_root_prefix,
+                            ) {
+                                continue;
                             }
-
-                            if affected_folders.iter().any(|folder| {
-                                Self::normalize_for_match(folder) == current_path_norm
-                            }) {
-                                needs_reload = true;
+                            meaningful_change = true;
+                            let cleaned = Self::clean_path(path);
+                            if let Some(parent) =
+                                renames.record_parent(&cleaned, &mut folders_with_changed_contents)
+                            {
+                                self.invalidate_watched_parent(parent, &mut invalidated_parents);
+                                needs_reload |=
+                                    watcher_path_matches_current_folder(parent, current_path_norm);
                             }
-
-                            let affected_refs: Vec<&PathBuf> = affected_folders.iter().collect();
-                            self.reload_inactive_panel_if_matches(&affected_refs);
                         }
                     }
 
                     if current_folder_removed && is_name_change {
-                        let affected_folders: Vec<PathBuf> = evt
-                            .paths
-                            .iter()
-                            .map(|path| Self::clean_path(path))
-                            .filter_map(|path| path.parent().map(|parent| parent.to_path_buf()))
-                            .collect();
-                        let affected_refs: Vec<&PathBuf> = affected_folders.iter().collect();
-                        self.reload_inactive_panel_if_matches(&affected_refs);
+                        // Even an ignored name can be the watched folder itself.
+                        if !meaningful_change {
+                            folders_with_changed_contents.extend(evt.paths.iter().filter_map(
+                                |path| Self::clean_path(path).parent().map(Path::to_owned),
+                            ));
+                        }
+                        renames.before_navigation(self, folders_with_changed_contents);
                         self.navigate_after_current_folder_removed_by_notify(
                             "[FS-WATCH-LEGACY] Current folder was renamed or moved externally",
                         );
@@ -593,13 +536,16 @@ impl ImageViewerApp {
                             continue;
                         }
 
-                        if let Some(parent) = path.parent() {
-                            let parent_norm = Self::normalize_for_match(parent);
-                            if parent_norm == current_path_norm {
-                                let cleaned = Self::clean_path(path);
+                        let cleaned = Self::clean_path(path);
+                        if let Some(parent) = cleaned.parent() {
+                            // In-place writes need not change the directory mtime.
+                            if is_modify_event && may_change_folder_totals(evt.kind) {
+                                self.invalidate_watched_parent(parent, &mut invalidated_parents);
+                            }
+                            if watcher_path_matches_current_folder(parent, current_path_norm) {
                                 let is_known_dir = self.is_known_directory_path(&cleaned);
-                                if let Some(cache_parent) = cleaned.parent() {
-                                    self.directory_cache.invalidate(&cache_parent.to_path_buf());
+                                if !invalidated_parents.contains(parent) {
+                                    self.directory_cache.invalidate(parent);
                                 }
                                 #[cfg(debug_assertions)]
                                 log::trace!(
@@ -609,7 +555,7 @@ impl ImageViewerApp {
                                 if !(is_modify_event && !is_name_change && !is_known_dir) {
                                     // PERF FIX (M-6): Defer SQLite writer lock to background
                                     // instead of blocking UI thread during watcher events.
-                                    pending_disk_cache_invalidations.push(cleaned);
+                                    pending_disk_cache_invalidations.push(cleaned.clone());
                                 }
                             }
                         }
@@ -620,8 +566,7 @@ impl ImageViewerApp {
                                 if grandparent_norm == current_path_norm {
                                     let cleaned_parent = Self::clean_path(parent);
                                     if let Some(cache_parent) = cleaned_parent.parent() {
-                                        self.directory_cache
-                                            .invalidate(&cache_parent.to_path_buf());
+                                        self.directory_cache.invalidate(cache_parent);
                                     }
                                     #[cfg(debug_assertions)]
                                     log::trace!(
@@ -634,7 +579,6 @@ impl ImageViewerApp {
                             }
                         }
 
-                        let cleaned = Self::clean_path(path);
                         self.refresh_cached_sync_status_for_path(&cleaned);
                         crate::infrastructure::windows::file_flags::mark_recent_write_activity_at(
                             &cleaned,
@@ -662,7 +606,7 @@ impl ImageViewerApp {
                             && !is_name_change
                             && !self.is_known_directory_path(&cleaned)
                             && cleaned.parent().is_some_and(|parent| {
-                                Self::normalize_for_match(parent) == current_path_norm
+                                watcher_path_matches_current_folder(parent, current_path_norm)
                             });
                         if direct_current_file_modify {
                             if is_unsafe {
@@ -700,10 +644,18 @@ impl ImageViewerApp {
                     log::warn!("Erro de watch: {:?}", err);
 
                     if notify_error_implies_current_folder_removed(&err, current_path_norm) {
-                        let current_path = PathBuf::from(&self.navigation_state.current_path);
+                        let current_path =
+                            tab_listing_path(&self.navigation_state.current_path).into_owned();
+                        self.invalidate_listing_subtrees(std::slice::from_ref(&current_path));
                         if let Some(parent) = current_path.parent() {
+                            self.invalidate_listing_and_snapshots(parent);
+                        }
+                        if renames.pending() {
+                            renames
+                                .before_navigation(self, current_path.parent().map(Path::to_owned));
+                        } else if let Some(parent) = current_path.parent() {
                             let parent_path = parent.to_path_buf();
-                            self.reload_inactive_panel_if_matches(&[&parent_path]);
+                            self.reload_inactive_after_notify(&[&parent_path]);
                         }
                         self.navigate_after_current_folder_removed_by_notify(
                             "[FS-WATCH-LEGACY] Watcher reported missing current folder",
@@ -714,6 +666,23 @@ impl ImageViewerApp {
             }
         }
 
+        let redirected = !removed_roots.is_empty()
+            && self.navigate_inactive_panel_after_deleted_paths(&removed_roots);
+        let redirected = renames
+            .finish_redirect(&mut folders_with_changed_contents, &mut metadata_only)
+            || redirected;
+        let mut shared_reload = false;
+        if probe_after_remove {
+            if self.live_overflow_targets().0 {
+                self.request_current_folder_liveness_probe("remove during watcher recovery");
+            } else {
+                self.request_current_folder_liveness_probe_reloading_if_alive(
+                    "remove event inside current folder",
+                );
+                shared_reload = self.queue_shared_remove_reload(redirected, &invalidated_parents);
+            }
+            self.ui_ctx.request_repaint();
+        }
         self.remove_deleted_paths_from_navigation_history(&paths_to_remove_from_ui);
 
         // Batch-remove all paths from the current folder in a single O(n)
@@ -733,7 +702,10 @@ impl ImageViewerApp {
         }
 
         let unbatched_events = processed_events.saturating_sub(batched_remove_events);
-        if processed_events >= max_events_individual && unbatched_events >= max_events_individual {
+        if processed_events >= max_events_individual
+            && unbatched_events >= max_events_individual
+            && self.watcher_overflow_reload_for.is_none()
+        {
             has_more_events = true;
             log::warn!(
                 "[FS-WATCH-LEGACY] Event flood detected (processed {} unbatched / {} total in one frame). Triggering full reload.",
@@ -757,8 +729,10 @@ impl ImageViewerApp {
         }
 
         if !folders_with_changed_contents.is_empty() {
-            let affected_refs: Vec<&PathBuf> = folders_with_changed_contents.iter().collect();
-            self.reload_inactive_panel_if_matches(&affected_refs);
+            if !redirected && !shared_reload {
+                let affected_refs: Vec<&PathBuf> = folders_with_changed_contents.iter().collect();
+                self.reload_inactive_after_notify(&affected_refs);
+            }
             self.apply_folder_content_change_invalidations(
                 folders_with_changed_contents,
                 pending_disk_cache_invalidations,
@@ -809,6 +783,33 @@ mod tests {
             .add_path(PathBuf::from(r"\\?\C:\Temp\Gone"));
 
         assert!(notify_event_removes_current_folder(&event, &current));
+    }
+
+    #[test]
+    fn namespace_unc_and_mixed_separators_reach_the_same_watched_folder() {
+        let folder = normalized("//server/share/Folder/");
+        let root = Path::new(r"\\?\UNC\server\share\Folder");
+        assert_eq!(
+            ImageViewerApp::clean_path(root),
+            Path::new(r"\\server\share\Folder")
+        );
+        assert!(watcher_path_matches_current_folder(root, &folder));
+        assert!(watcher_path_is_inside_current_folder(
+            &root.join("file.txt"),
+            &folder
+        ));
+        assert!(!watcher_path_is_inside_current_folder(
+            Path::new(r"\\server\share\Folder2\file.txt"),
+            &folder
+        ));
+        assert!(watcher_path_matches_current_folder(
+            Path::new(r"\??\R:\"),
+            "r:"
+        ));
+        assert!(watcher_path_is_inside_current_folder(
+            Path::new(r"\\.\R:\Folder"),
+            "r:"
+        ));
     }
 
     #[test]

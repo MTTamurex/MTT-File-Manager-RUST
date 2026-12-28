@@ -60,6 +60,49 @@ fn run_move(
 }
 
 #[test]
+fn organizer_completion_preserves_a_later_write_to_the_moved_file() {
+    use crate::infrastructure::windows::file_flags;
+    use std::fs;
+    use std::time::{Duration, SystemTime};
+
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("clip.mp4");
+    let target = dir.path().join("target");
+    fs::create_dir(&target).unwrap();
+    fs::write(&source, b"original").unwrap();
+    let (event, _, destination) = run_move(source, &target, OrganizerConflictPolicy::Ask);
+
+    // Observe another write before consuming the move. Separate the mtimes
+    // explicitly even on filesystems with coarse timestamp resolution.
+    fs::write(&destination, b"later write").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&destination)
+        .unwrap()
+        .set_modified(SystemTime::now() + Duration::from_secs(10))
+        .unwrap();
+    file_flags::mark_recent_write_activity(&destination);
+
+    let FileOperationResult::OrganizerMoveCompleted {
+        moved_dest,
+        completed_at,
+        ..
+    } = event
+    else {
+        panic!("expected completed organizer move");
+    };
+    assert_eq!(moved_dest, destination);
+    let paths = std::slice::from_ref(&moved_dest);
+    completed_at.clear_write_activity(paths);
+    assert!(file_flags::is_file_unsafe_to_read_fast(&destination));
+    assert!(!file_flags::covers_completed_write(&destination));
+
+    // A cutoff taken at delivery would incorrectly erase the same activity.
+    WriteCompletion::now().clear_write_activity(paths);
+    assert!(!file_flags::is_file_unsafe_to_read_fast(&destination));
+}
+
+#[test]
 fn skip_policy_finishes_without_creating_a_conflict() {
     let source_parent = tempfile::tempdir().expect("source parent");
     let destination_parent = tempfile::tempdir().expect("destination parent");

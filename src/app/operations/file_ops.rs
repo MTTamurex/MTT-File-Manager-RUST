@@ -327,12 +327,7 @@ impl ImageViewerApp {
             }
         }
 
-        self.directory_dirty_registry.mark_dirty(parent);
-        self.directory_cache.invalidate(&parent.to_path_buf());
-        self.invalidate_panel_tab_snapshots_for_path(parent);
-        if let Some(directory_index) = &self.directory_index {
-            let _ = directory_index.invalidate(parent);
-        }
+        self.invalidate_listing_and_snapshots(parent);
         self.miller_columns.invalidate(parent);
         if let Some(snapshot) = self.dual_panel_inactive_state.as_mut() {
             snapshot.miller_columns.invalidate(parent);
@@ -447,7 +442,8 @@ impl ImageViewerApp {
         if self.path_is_network_operation_root(&path) {
             return false;
         }
-        if crate::infrastructure::windows::is_drive_root_path(&path) {
+        let drive = crate::infrastructure::windows::is_drive_root_path(&path);
+        if drive {
             let drive_path = path.to_string_lossy();
             if crate::infrastructure::windows::get_volume_label_raw(&drive_path).as_deref()
                 == Some(new_name.as_str())
@@ -468,8 +464,8 @@ impl ImageViewerApp {
             .file_op_sender
             .send(
                 crate::workers::file_operation_worker::FileOperationRequest::rename(
-                    path,
-                    new_name,
+                    path.clone(),
+                    new_name.clone(),
                     self.shell_op_hwnd(),
                 ),
             )
@@ -481,6 +477,10 @@ impl ImageViewerApp {
                 .saturating_sub(1);
             log::warn!("[FileOps] H-3: worker channel closed on rename");
             return false;
+        }
+        // Results are drained on this same UI thread, after dispatch returns.
+        if !drive {
+            self.remember_single_rename(path, new_name);
         }
         true
     }

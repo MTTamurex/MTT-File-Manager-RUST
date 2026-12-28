@@ -228,8 +228,15 @@ fn transfer_with<'a>(
         .destination
         .parent()
         .ok_or_else(|| io::Error::other("Invalid target parent"))?;
-    let _source_pins = source::pin_parents(source_parent)?;
-    let _target_pins = source::pin_parents(target_parent)?;
+    let source_pins = source::pin_parents(source_parent)?;
+    if let Some(parent) = &item.source_parent {
+        parent.check(&source_pins)?;
+    }
+    let _target_pins = if let Some(merges) = &item.merges {
+        merges.pin_target(target_parent)?
+    } else {
+        source::pin_parents(target_parent)?
+    };
     let file = source::open(&item.source, false)?;
     let expected = item
         .move_source
@@ -326,6 +333,9 @@ pub(crate) fn cleanup(plan: &plan::Plan, progress: &Progress, summary: &mut Summ
         match directory.remove_empty() {
             Ok(()) => {
                 progress.directories_moved.fetch_add(1, Ordering::Relaxed);
+                if let Some(merges) = &directory.merges {
+                    merges.record_change(&mut summary.merged_roots);
+                }
                 summary
                     .moved_pairs
                     .push((directory.path.clone(), directory.destination.clone()));

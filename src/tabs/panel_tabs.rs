@@ -1,4 +1,5 @@
 use crate::app::dual_panel::{ActivePanel, PanelSnapshot};
+use crate::application::navigation::NavigationHistory;
 use std::path::PathBuf;
 
 /// Maximum number of inner tabs shared by both panes of one outer workspace.
@@ -110,8 +111,12 @@ impl PanelTabSet {
     }
 
     pub fn remove_deleted_paths_from_histories(&mut self, deleted_paths: &[PathBuf]) {
+        self.prune_histories(|history| history.remove_paths_under(deleted_paths));
+    }
+
+    fn prune_histories(&mut self, prune: impl Fn(&mut NavigationHistory) -> bool) {
         for tab in &mut self.tabs {
-            if tab.snapshot.navigation.remove_paths_under(deleted_paths) {
+            if prune(&mut tab.snapshot.navigation) {
                 tab.snapshot.redirect_to_history_current();
             }
         }
@@ -216,9 +221,12 @@ impl DualPanelTabs {
     }
 
     pub fn remove_deleted_paths_from_histories(&mut self, deleted_paths: &[PathBuf]) {
-        self.left.remove_deleted_paths_from_histories(deleted_paths);
-        self.right
-            .remove_deleted_paths_from_histories(deleted_paths);
+        self.prune_histories(|history| history.remove_paths_under(deleted_paths));
+    }
+
+    pub(super) fn prune_histories(&mut self, prune: impl Fn(&mut NavigationHistory) -> bool) {
+        self.left.prune_histories(&prune);
+        self.right.prune_histories(prune);
     }
 }
 

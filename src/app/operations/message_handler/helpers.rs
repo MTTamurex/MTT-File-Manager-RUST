@@ -1,9 +1,13 @@
 use crate::app::init_workers::CoverScan;
+use crate::app::operations::folder_loading::tab_listing_path;
 use crate::app::state::ImageViewerApp;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+mod deleted_rows;
+mod watcher_entry;
 
 const FOLDER_COVER_REFRESH_DEBOUNCE: Duration = Duration::from_secs(2);
 const MAX_PENDING_FOLDER_COVER_REFRESHES: usize = 500;
@@ -398,20 +402,19 @@ impl ImageViewerApp {
             if is_known_directory || self.cache_manager.has_folder_preview_state(path) {
                 self.invalidate_listed_folder_preview(path);
             }
-            if is_known_directory {
-                self.directory_cache.invalidate_children(path);
-                if let Some(directory_index) = &self.directory_index {
-                    let _ = directory_index.invalidate_recursive(path);
-                }
-                self.miller_columns.invalidate(path);
-            }
         }
         self.enqueue_disk_cache_invalidations_forced(paths.to_vec());
     }
 
+    pub(super) fn normalized_listing_path(view: &str) -> String {
+        Self::normalize_for_match(&tab_listing_path(view))
+    }
+
     pub(in crate::app::operations) fn normalize_for_match(p: &Path) -> String {
         let s = p.to_string_lossy().to_lowercase();
-        if let Some(stripped) = s.strip_prefix(r"\\?\") {
+        if let Some(stripped) = s.strip_prefix(r"\\?\unc\") {
+            format!(r"\\{stripped}")
+        } else if let Some(stripped) = s.strip_prefix(r"\\?\") {
             stripped.to_string()
         } else {
             s
@@ -420,7 +423,11 @@ impl ImageViewerApp {
 
     pub(super) fn clean_path(p: &Path) -> PathBuf {
         let s = p.to_string_lossy();
-        if let Some(stripped) = s.strip_prefix(r"\\?\") {
+        if s.get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"\\?\UNC\"))
+        {
+            PathBuf::from(format!(r"\\{}", &s[8..]))
+        } else if let Some(stripped) = s.strip_prefix(r"\\?\") {
             PathBuf::from(stripped)
         } else {
             p.to_path_buf()
@@ -486,19 +493,31 @@ impl ImageViewerApp {
         self.invalidate_folder_cover_state(path);
     }
 
-    pub(super) fn invalidate_directory_listing_caches(&mut self, path: &Path) {
-        let path_buf = path.to_path_buf();
-        self.directory_dirty_registry.mark_dirty(path);
-        self.directory_cache.invalidate(&path_buf);
-        if let Some(di) = &self.directory_index {
-            let _ = di.invalidate(path);
+    pub(super) fn invalidate_listing_storage(&self, path: &Path, recursive: bool) {
+        if recursive {
+            self.directory_dirty_registry.mark_dirty_recursive(path);
+            self.directory_cache.invalidate_children(path);
+        } else {
+            self.directory_dirty_registry.mark_dirty(path);
+            self.directory_cache.invalidate(path);
         }
+        if let Some(index) = &self.directory_index {
+            if !index.invalidate_later(vec![(path.to_path_buf(), recursive)]) {
+                log::warn!("[DirectoryIndex] Could not queue listing cleanup");
+            }
+        }
+    }
+
+    pub(in crate::app::operations) fn invalidate_listing_and_snapshots(&mut self, path: &Path) {
+        self.invalidate_changed_listings(&[path]);
+    }
+
+    pub(super) fn invalidate_directory_listing_caches(&mut self, path: &Path) {
+        self.invalidate_listing_and_snapshots(path);
         self.miller_columns.invalidate(path);
         if let Some(snapshot) = self.dual_panel_inactive_state.as_mut() {
             snapshot.miller_columns.invalidate(path);
         }
-        let path_norm = Self::normalize_for_match(path);
-        super::panel_tab_cache::invalidate_cached_panel_tab_listings(self, &path_norm);
         // A directory cache invalidation means the folder's contents may have
         // changed. Invalidate folder-size caches here too so callers do not
         // need to remember to clear size separately from cover/listing state.
@@ -506,70 +525,51 @@ impl ImageViewerApp {
         self.invalidate_content_ancestor_sizes(&[path.to_path_buf()]);
     }
 
-    pub(super) fn try_remove_deleted_path_from_ui(&mut self, path: &Path) -> bool {
-        let path_to_remove = Self::clean_path(path);
-        let path_norm = Self::normalize_for_match(&path_to_remove);
+    fn watcher_listing_ready(&self) -> bool {
+        watcher_entry::listing_ready(
+            self.is_loading_folder,
+            self.pending_all_items_clear,
+            self.folder_load_error.is_some(),
+        )
+    }
 
-        self.evict_deleted_path_caches(std::slice::from_ref(&path_to_remove));
-        // Drop the persistent FileEntry cache row so the next tag view load
-        // does not surface a deleted/missing file. Idempotent: invalidate is
-        // a DELETE so a missing row is a no-op.
-        self.app_state_db
-            .invalidate_cached_file_entry(&path_to_remove);
-
-        let removed_from_all = self
-            .all_items
-            .iter()
-            .position(|item| Self::path_matches_normalized(&item.path, &path_norm))
-            .map(|idx| {
-                self.all_items_mut().remove(idx);
-                true
-            })
-            .unwrap_or(false);
-
-        if !removed_from_all {
+    fn remove_watcher_entry(
+        &mut self,
+        index: Option<usize>,
+        matches: impl Fn(&Path) -> bool,
+    ) -> bool {
+        let Some(idx) = index else {
             return false;
-        }
+        };
+        self.all_items_mut().remove(idx);
         self.invalidate_and_schedule_items_rebuild();
 
-        let items = Arc::make_mut(&mut self.items);
-        if let Some(idx) = items
-            .iter()
-            .position(|item| Self::path_matches_normalized(&item.path, &path_norm))
-        {
-            items.remove(idx);
-        }
-
+        watcher_entry::remove_visible_row(
+            &mut self.items,
+            &mut self.multi_selection,
+            &mut self.selected_item,
+            &mut self.selection_anchor,
+            &matches,
+        );
         self.total_items = self.items.len();
-        self.multi_selection
-            .retain(|selected_path| !Self::path_matches_normalized(selected_path, &path_norm));
 
         if self
             .selected_file
             .as_ref()
-            .is_some_and(|selected| Self::path_matches_normalized(&selected.path, &path_norm))
+            .is_some_and(|selected| matches(&selected.path))
         {
+            self.selected_item = None;
             self.selected_file = None;
             self.selected_thumbnail = None;
             self.selected_metadata = None;
         }
 
-        if let Some(selected) = self.selected_item {
-            if selected >= self.items.len() && !self.items.is_empty() {
-                self.selected_item = Some(self.items.len() - 1);
-            } else if self.items.is_empty() {
-                self.selected_item = None;
-                self.selected_file = None;
-            }
-        }
-
         self.rebuild_group_projection();
-        self.reconcile_visible_selection_index();
 
         true
     }
 
-    /// Batch variant of try_remove_deleted_path_from_ui: removes multiple paths
+    /// Batch variant of remove_watcher_entry: removes multiple paths
     /// from all_items/items in a single O(n) pass instead of O(n*m) per-path scans.
     ///
     /// Used by the watcher during REMOVE event floods to avoid repeated linear
@@ -580,78 +580,71 @@ impl ImageViewerApp {
         }
 
         self.evict_deleted_path_caches(paths);
-        self.remove_deleted_paths_from_listing(paths)
+        self.remove_deleted_paths_from_listing(paths, false)
     }
 
     /// Memory-only removal for engine batches; persistent cleanup is queued separately.
-    pub(super) fn remove_deleted_paths_from_listing(&mut self, paths: &[PathBuf]) -> bool {
-        let norms: std::collections::HashSet<String> =
-            paths.iter().map(|p| Self::normalize_for_match(p)).collect();
-        let had_any = self
-            .all_items
-            .iter()
-            .any(|item| norms.contains(&Self::normalize_for_match(&item.path)));
-
-        if !had_any {
-            return false;
-        }
-        self.invalidate_and_schedule_items_rebuild();
-
-        self.all_items_mut()
-            .retain(|item| !norms.contains(&Self::normalize_for_match(&item.path)));
-
-        let items = Arc::make_mut(&mut self.items);
-        items.retain(|item| !norms.contains(&Self::normalize_for_match(&item.path)));
-
-        self.total_items = self.items.len();
-        self.multi_selection
-            .retain(|selected_path| !norms.contains(&Self::normalize_for_match(selected_path)));
-
-        if self
-            .selected_file
-            .as_ref()
-            .is_some_and(|selected| norms.contains(&Self::normalize_for_match(&selected.path)))
-        {
-            self.selected_file = None;
+    pub(super) fn remove_deleted_paths_from_listing(
+        &mut self,
+        paths: &[PathBuf],
+        completed: bool,
+    ) -> bool {
+        let removed = deleted_rows::remove(
+            paths,
+            completed,
+            crate::domain::special_paths::search_base_from_view_path(
+                &self.navigation_state.current_path,
+            ),
+            &mut self.all_items,
+            &mut self.items,
+            &mut self.multi_selection,
+            &mut self.selected_file,
+            &mut self.selected_item,
+            &mut self.selection_anchor,
+        );
+        if removed.selected_file {
             self.selected_thumbnail = None;
             self.selected_metadata = None;
         }
-
-        if let Some(selected) = self.selected_item {
-            if selected >= self.items.len() && !self.items.is_empty() {
-                self.selected_item = Some(self.items.len() - 1);
-            } else if self.items.is_empty() {
-                self.selected_item = None;
-                self.selected_file = None;
-            }
+        if removed.rows {
+            // A reload can leave the old row only in the visible snapshot.
+            self.items_revision = self.items_revision.wrapping_add(1);
+            self.invalidate_and_schedule_items_rebuild();
+            self.total_items = self.items.len();
+            self.rebuild_group_projection();
         }
-
-        self.rebuild_group_projection();
-        self.reconcile_visible_selection_index();
-
-        true
+        removed.rows
     }
 
     pub(super) fn try_add_created_path_to_ui(&mut self, path: &Path) -> bool {
+        if !self.watcher_listing_ready() {
+            return false;
+        }
+
         let cleaned = Self::clean_path(path);
-
-        if crate::infrastructure::onedrive::is_cloud_sync_path(&cleaned)
-            || crate::infrastructure::io_priority::is_network_or_virtual(&cleaned)
-        {
+        let Some((attributes, target)) = watcher_entry::resolve_creation(
+            &self.navigation_state.current_path,
+            &cleaned,
+            |path| {
+                (!crate::infrastructure::onedrive::is_cloud_sync_path(path)
+                    && !crate::infrastructure::io_priority::is_network_or_virtual(path))
+                .then(|| crate::infrastructure::windows::get_file_attributes(path))
+            },
+            self.show_hidden_files,
+            &self.all_items,
+            &self.items,
+        ) else {
             return false;
-        }
+        };
 
-        if !crate::infrastructure::onedrive::fast_path_exists(&cleaned) {
-            return false;
-        }
-
-        let path_norm = Self::normalize_for_match(&cleaned);
-        if self
-            .all_items
-            .iter()
-            .any(|item| Self::path_matches_normalized(&item.path, &path_norm))
-        {
-            return true;
+        if let Some(index) = target.index {
+            // A duplicate notification can still change the row's visibility.
+            if !attributes.include {
+                return self.remove_watcher_entry(target.index, target.matches);
+            }
+            let existing = &self.all_items[index];
+            return existing.is_hidden == attributes.is_hidden
+                && existing.is_dir == (attributes.is_directory || existing.is_archive());
         }
 
         self.file_operation_state.pending_deletions.remove(&cleaned);
@@ -662,22 +655,27 @@ impl ImageViewerApp {
             &mut self.live_file_size_cache,
             &mut self.live_file_size_loading,
         );
-        let is_dir = crate::infrastructure::onedrive::fast_is_dir(&cleaned);
-        if is_dir {
+        if attributes.is_directory {
             self.invalidate_listed_folder_preview(&cleaned);
         }
-        let entry = crate::domain::file_entry::FileEntry::from_path(cleaned.clone(), is_dir);
+        if !attributes.include {
+            return true;
+        }
+        let mut entry = crate::domain::file_entry::FileEntry::from_path(
+            cleaned.clone(),
+            attributes.is_directory,
+        );
+        attributes.apply_to(&mut entry);
 
         self.invalidate_and_schedule_items_rebuild();
         self.all_items_mut().push(entry.clone());
 
-        let should_show = crate::application::sorting::filter_items_opt(
-            std::slice::from_ref(&entry),
+        if watcher_entry::matches_filters(
+            &entry,
             &self.search_query,
-        )
-        .is_none_or(|items| !items.is_empty());
-
-        if should_show {
+            self.active_tag_filter_ids().as_deref(),
+            &self.tag_assignments_normalized,
+        ) {
             Arc::make_mut(&mut self.items).push(entry);
             self.total_items = self.items.len();
             self.rebuild_group_projection();
@@ -694,15 +692,21 @@ impl ImageViewerApp {
         true
     }
 
+    #[cfg(feature = "notify-watcher")]
+    pub(super) fn move_watcher_rename_tags(&mut self, old: &Path, new: &Path) {
+        // The inactive panel handles the pair before this call, the active one
+        // afterwards. A case-folded tag remap could rename a sibling in either.
+        let preserve = |panel: &str| watcher_entry::preserve_rows_on_tag_move(panel, old, new);
+        self.move_tag_assignments_with_renamed_panels(
+            &[(old.to_owned(), new.to_owned())],
+            preserve(&self.navigation_state.current_path),
+            self.dual_panel_inactive_path().is_some_and(preserve),
+        );
+    }
+
     pub(super) fn try_apply_rename_to_ui(&mut self, old_path: &Path, new_path: &Path) -> bool {
         let cleaned_old = Self::clean_path(old_path);
         let cleaned_new = Self::clean_path(new_path);
-        let old_norm = Self::normalize_for_match(&cleaned_old);
-        let new_norm = Self::normalize_for_match(&cleaned_new);
-        let old_was_selected = self
-            .selected_file
-            .as_ref()
-            .is_some_and(|selected| Self::normalize_for_match(&selected.path) == old_norm);
 
         // Mark old path as pending deletion (remove from pending if new
         // path was previously pending — handles the OneDrive early-return
@@ -714,49 +718,92 @@ impl ImageViewerApp {
             .pending_deletions
             .remove(&cleaned_new);
 
-        // Move the persistent FileEntry cache row so tag view loads after a
-        // rename serve from the renamed path without re-stat. Done BEFORE
-        // try_remove_deleted_path_from_ui so the row survives (its entry under
-        // cleaned_old is moved to cleaned_new before the delete invalidates
-        // cleaned_old).
+        // Move the persistent row before retiring the source caches, even
+        // when the listing needs a full reload.
         self.app_state_db
             .rename_cached_file_entry(&cleaned_old, &cleaned_new);
+        self.evict_deleted_path_caches(std::slice::from_ref(&cleaned_old));
+        self.app_state_db.invalidate_cached_file_entry(&cleaned_old);
 
-        // NOTE: evict_deleted_path_caches / enqueue_disk_cache_invalidations_forced
-        // are called inside the sub-methods below.  Calling them here too would
-        // double-bump thumbnail_request_epochs and queue redundant invalidations.
-        let removed_old = self.try_remove_deleted_path_from_ui(&cleaned_old);
-        let added_new = self.try_add_created_path_to_ui(&cleaned_new);
-        if added_new {
-            self.rebuild_group_projection();
+        // Resolve both endpoints before removing the source or its selection.
+        if !self.watcher_listing_ready() {
+            return false;
         }
+        let Some([old_in_panel, new_in_panel]) = watcher_entry::rename_parents(
+            &self.navigation_state.current_path,
+            &cleaned_old,
+            &cleaned_new,
+        ) else {
+            return false;
+        };
+        let Some([old, new]) =
+            watcher_entry::resolve_rename(&cleaned_old, &cleaned_new, &self.all_items, &self.items)
+        else {
+            return false;
+        };
+        let matches_old = old.matches;
+        let matches_new = new.matches;
+        let focused = self
+            .selected_file
+            .as_ref()
+            .is_some_and(|selected| matches_old(&selected.path));
+        let anchored = self
+            .selection_anchor
+            .and_then(|index| self.items.get(index))
+            .is_some_and(|item| matches_old(&item.path));
+        let multi_count = self.multi_selection.len();
 
-        if old_was_selected {
-            if let Some(idx) = self
-                .items
-                .iter()
-                .position(|item| Self::path_matches_normalized(&item.path, &new_norm))
-            {
-                self.selected_item = Some(idx);
-                self.selected_file = Some(self.items[idx].clone());
-                self.selected_thumbnail = None;
-                self.selected_metadata = None;
-            }
+        let removed_old = self.remove_watcher_entry(old.index, &matches_old);
+        if !new_in_panel {
+            // A prior operation may already have updated the source row's path.
+            // Remove that row and its old selection without evicting the destination.
+            return removed_old
+                || (old_in_panel
+                    && self.remove_watcher_entry(new.index, |path| {
+                        matches_old(path) || matches_new(path)
+                    }));
         }
+        // Removing the old row cannot satisfy a reload required by the destination.
+        if !self.try_add_created_path_to_ui(&cleaned_new) {
+            return false;
+        }
+        self.rebuild_group_projection();
 
-        removed_old || added_new
+        if !removed_old {
+            // The old path may survive only in the selection.
+            self.multi_selection.retain(|path| !matches_old(path));
+        }
+        if focused {
+            self.selected_thumbnail = None;
+            self.selected_metadata = None;
+        }
+        watcher_entry::RenameSelection {
+            focused,
+            anchored,
+            multiple: self.multi_selection.len() < multi_count,
+        }
+        .restore(
+            &self.items,
+            matches_new,
+            &mut self.selected_item,
+            &mut self.selected_file,
+            &mut self.selection_anchor,
+            &mut self.multi_selection,
+        );
+
+        true
     }
 
     pub(super) fn request_watcher_auto_reload(&mut self) {
-        if !self.pending_auto_reload {
-            self.last_auto_reload = Instant::now();
+        let now = Instant::now();
+        if self.queue_current_watcher_reload(now) {
+            self.last_auto_reload = now;
             // Request repaint at exactly the debounce deadline so the reload
             // fires as soon as the debounce elapses, regardless of idle state.
             self.ui_ctx.request_repaint_after(Duration::from_millis(
                 crate::ui::theme::AUTO_RELOAD_MS.saturating_add(25),
             ));
         }
-        self.pending_auto_reload = true;
     }
 
     pub(in crate::app) fn invalidate_folder_size_cache(&mut self, folder: &Path) {
@@ -846,10 +893,14 @@ impl ImageViewerApp {
 
     pub(super) fn clear_tab_cache_for_normalized_path(&mut self, path_norm: &str) {
         for tab in self.tab_manager.tabs.iter_mut() {
-            let tab_path = Self::normalize_for_match(Path::new(&tab.path));
-            if tab_path == path_norm {
+            if tab.items.is_empty() && tab.all_items.is_empty() {
+                continue;
+            }
+            if Self::normalized_listing_path(&tab.path) == path_norm {
                 tab.items = Arc::new(Vec::new());
                 tab.all_items = Arc::new(Vec::new());
+                tab.items_snapshot_compact = false;
+                tab.total_items = 0;
                 tab.items_revision = tab.items_revision.wrapping_add(1);
                 tab.group_projection = Arc::new(Default::default());
             }
@@ -901,8 +952,7 @@ impl ImageViewerApp {
             log::debug!("[MTIME-SCHED]   changed folder: {:?}", fp);
         }
 
-        let current_path_norm =
-            Self::normalize_for_match(Path::new(&self.navigation_state.current_path));
+        let current_path_norm = Self::normalized_listing_path(&self.navigation_state.current_path);
         for folder_path in &folders_with_changed_contents {
             let folder_norm = Self::normalize_for_match(folder_path);
             super::panel_tab_cache::invalidate_cached_panel_tab_listings(self, &folder_norm);
@@ -914,10 +964,9 @@ impl ImageViewerApp {
             self.schedule_folder_cover_refresh(folder_path);
 
             if let Some(parent) = folder_path.parent() {
-                let parent_buf = parent.to_path_buf();
-                if !folders_with_changed_contents.contains(&parent_buf) {
+                if !folders_with_changed_contents.contains(parent) {
                     let parent_norm = Self::normalize_for_match(parent);
-                    self.directory_cache.invalidate(&parent_buf);
+                    self.directory_cache.invalidate(parent);
                     super::panel_tab_cache::invalidate_cached_panel_tab_listings(
                         self,
                         &parent_norm,
@@ -959,11 +1008,12 @@ impl ImageViewerApp {
                 continue;
             }
 
+            let child_key = folder_mtime::path_key(folder_path);
             let recheck_at = Instant::now() + Duration::from_secs(2);
             if let Some(existing) = self
                 .pending_folder_mtime_recheck
                 .iter_mut()
-                .find(|(p, _)| p == folder_path)
+                .find(|(p, _)| p == &child_key)
             {
                 existing.1 = recheck_at;
                 log::debug!(
@@ -983,7 +1033,7 @@ impl ImageViewerApp {
                     folder_path.file_name().unwrap_or_default()
                 );
                 self.pending_folder_mtime_recheck
-                    .push((folder_path.clone(), recheck_at));
+                    .push((child_key, recheck_at));
             }
             scheduled_any = true;
         }
@@ -1094,97 +1144,9 @@ impl ImageViewerApp {
             }
         }
     }
-
-    pub(super) fn process_pending_folder_mtime_rechecks(&mut self) {
-        if self.pending_folder_mtime_recheck.is_empty() {
-            return;
-        }
-
-        let now = Instant::now();
-
-        const MTIME_SORT_COOLDOWN: Duration = Duration::from_secs(3);
-        let cooldown_remaining = MTIME_SORT_COOLDOWN
-            .checked_sub(now.duration_since(self.last_folder_mtime_sort))
-            .unwrap_or(Duration::ZERO);
-        if cooldown_remaining > Duration::ZERO {
-            self.ui_ctx
-                .request_repaint_after(cooldown_remaining + Duration::from_millis(50));
-            return;
-        }
-
-        let due_entries: Vec<PathBuf> = self
-            .pending_folder_mtime_recheck
-            .iter()
-            .filter(|(_, recheck_at)| now >= *recheck_at)
-            .map(|(p, _)| p.clone())
-            .collect();
-
-        if due_entries.is_empty() {
-            if let Some(earliest) = self
-                .pending_folder_mtime_recheck
-                .iter()
-                .map(|(_, t)| *t)
-                .min()
-            {
-                if let Some(wait) = earliest.checked_duration_since(now) {
-                    self.ui_ctx
-                        .request_repaint_after(wait + Duration::from_millis(50));
-                }
-            }
-            return;
-        }
-
-        if self.file_operation_state.file_ops_in_progress > 0 {
-            self.ui_ctx
-                .request_repaint_after(Duration::from_millis(500));
-            return;
-        }
-
-        log::info!(
-            "[MTIME-CHECK] Processing {} due folder mtime rechecks via async folder reload (pending={}, cooldown_ok)",
-            due_entries.len(),
-            self.pending_folder_mtime_recheck.len()
-        );
-
-        self.pending_folder_mtime_recheck
-            .retain(|(_, recheck_at)| now < *recheck_at);
-
-        if !due_entries.is_empty()
-            && !self.is_loading_folder
-            && !self.navigation_state.is_computer_view
-            && !self.navigation_state.is_recycle_bin_view
-        {
-            let current_path_buf = PathBuf::from(&self.navigation_state.current_path);
-            self.directory_dirty_registry.mark_dirty(&current_path_buf);
-            self.directory_cache.invalidate(&current_path_buf);
-            self.invalidate_panel_tab_snapshots_for_path(&current_path_buf);
-            if let Some(di) = &self.directory_index {
-                let _ = di.invalidate(&current_path_buf);
-            }
-            self.loaded_path.clear();
-            self.reload_current_folder_preserving_icon_cache();
-            self.last_folder_mtime_sort = now;
-            self.ui_ctx.request_repaint();
-            log::info!(
-                "[MTIME-CHECK] Reloaded current folder asynchronously after deferred mtime event"
-            );
-        }
-
-        if !self.pending_folder_mtime_recheck.is_empty() {
-            if let Some(earliest) = self
-                .pending_folder_mtime_recheck
-                .iter()
-                .map(|(_, t)| *t)
-                .min()
-            {
-                if let Some(wait) = earliest.checked_duration_since(now) {
-                    self.ui_ctx
-                        .request_repaint_after(wait + Duration::from_millis(50));
-                }
-            }
-        }
-    }
 }
+
+mod folder_mtime;
 
 #[cfg(test)]
 mod tests {

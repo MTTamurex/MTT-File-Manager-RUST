@@ -1,10 +1,69 @@
 //! Dual panel operations: enable, disable, switch active panel, swap state.
 
+#[cfg(test)]
+mod resume_tests;
 mod transfers;
 
 use crate::app::dual_panel::{ActivePanel, PanelSnapshot};
 use crate::app::state::ImageViewerApp;
+use crate::infrastructure::directory_dirty_registry::DirectoryDirtyRegistry;
 use crate::tabs::DualPanelTabs;
+
+fn prepare_first_inactive_panel(
+    snapshot: &mut PanelSnapshot,
+    interactive: bool,
+    rebuild_in_flight: bool,
+) -> bool {
+    // Batches and the final sort result still belong to the original pane.
+    let reload = interactive
+        && (snapshot.is_loading_folder
+            || snapshot.pending_items_rebuild
+            || snapshot.inactive_final_items_rebuild_pending
+            || rebuild_in_flight)
+        && !snapshot.path.is_empty()
+        && !crate::domain::special_paths::is_virtual_path(&snapshot.path);
+
+    snapshot.rectangle_selection_state = None;
+    if reload {
+        // The inactive loader allocates its own generation before the first sync.
+        snapshot.loaded_path.clear();
+        snapshot.generation = 0;
+    } else {
+        snapshot.generation = super::folder_loading::allocate_folder_load_generation();
+        snapshot.is_loading_folder = false;
+        snapshot.pending_all_items_clear = false;
+        snapshot.hold_visible_items_until_load_complete = false;
+        snapshot.pending_items_rebuild = false;
+        snapshot.pending_items_count = 0;
+        snapshot.inactive_final_items_rebuild_pending = false;
+    }
+    // Detach the listing token before loading; the visual tracker stays shared.
+    snapshot.folder_load_generation =
+        std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(snapshot.generation));
+    reload
+}
+
+fn prepare_saved_inactive_panel(snapshot: &mut PanelSnapshot) {
+    snapshot.leave_saved_stream();
+    snapshot.generation = super::folder_loading::allocate_folder_load_generation();
+    snapshot.folder_load_generation =
+        std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(snapshot.generation));
+    // Enabling the panel syncs it again before the first render.
+    snapshot.restore_from_storage();
+}
+
+fn saved_inactive_needs_reload(
+    snapshot: &PanelSnapshot,
+    interactive: bool,
+    already_reloaded: bool,
+    dirty: &DirectoryDirtyRegistry,
+) -> bool {
+    // A fresh shared load also sets is_loading_folder. Only a saved stream
+    // needs restarting here. Startup leaves virtual views to the reveal pass.
+    !already_reloaded
+        && (interactive || !crate::domain::special_paths::is_virtual_path(&snapshot.path))
+        && (snapshot.needs_listing_on_restore() || snapshot.stale_listing_version(dirty).is_some())
+}
 
 impl ImageViewerApp {
     fn dual_panel_enable_impl(&mut self, interactive: bool) {
@@ -31,22 +90,16 @@ impl ImageViewerApp {
             else {
                 return;
             };
-            inactive_snapshot
-                .folder_load_generation
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            inactive_snapshot.generation =
-                crate::app::operations::folder_loading::allocate_folder_load_generation();
-            inactive_snapshot.folder_load_generation = std::sync::Arc::new(
-                std::sync::atomic::AtomicUsize::new(inactive_snapshot.generation),
-            );
+            prepare_saved_inactive_panel(&mut inactive_snapshot);
             self.dual_panel_inactive_state = Some(inactive_snapshot);
             self.dual_panel_enabled = true;
-            if let Some(snapshot) = pinned_snapshot {
+            let inactive_reloaded = if let Some(snapshot) = pinned_snapshot {
                 // Restore before any dual-panel sync can store the single-pane
                 // path into the pinned tab. Reuse tab restoration so cancelled
                 // loads, cached listings and preview ownership are reconciled.
-                self.restore_panel_tab_snapshot(snapshot);
+                let reloaded = self.restore_panel_tab_snapshot(snapshot);
                 self.update_video_visibility();
+                reloaded
             } else {
                 self.sync_thumbnail_generation_gate();
                 // Startup installs the watcher once both panel paths and any
@@ -54,20 +107,19 @@ impl ImageViewerApp {
                 if interactive {
                     self.watch_current_folder();
                 }
-            }
+                false
+            };
 
             let inactive_needs_reload =
                 self.dual_panel_inactive_state
                     .as_ref()
                     .is_some_and(|snapshot| {
-                        // The reveal pass sets up restored virtual views.
-                        if !interactive
-                            && crate::domain::special_paths::is_virtual_path(&snapshot.path)
-                        {
-                            return false;
-                        }
-                        snapshot.is_loading_folder
-                            || (snapshot.items.is_empty() && snapshot.all_items.is_empty())
+                        saved_inactive_needs_reload(
+                            snapshot,
+                            interactive,
+                            inactive_reloaded,
+                            &self.directory_dirty_registry,
+                        )
                     });
             if inactive_needs_reload {
                 self.with_inactive_panel(|app| {
@@ -98,22 +150,13 @@ impl ImageViewerApp {
         // Right panel starts as a snapshot of the current state.
         self.dual_panel_active = ActivePanel::Left;
         let mut snapshot = PanelSnapshot::from_app(self);
-        // Keep the SAME active-generation tracker for folder loading while the
-        // visual worker gate accepts independent generations from both panes.
-        // The new right panel still needs a globally unique folder generation.
-        snapshot.generation =
-            crate::app::operations::folder_loading::allocate_folder_load_generation();
-        snapshot.folder_load_generation =
-            std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(snapshot.generation));
-        snapshot.rectangle_selection_state = None;
-        snapshot.is_loading_folder = false;
-        snapshot.pending_all_items_clear = false;
-        snapshot.hold_visible_items_until_load_complete = false;
-        snapshot.pending_items_rebuild = false;
-        snapshot.pending_items_count = 0;
-        snapshot.inactive_final_items_rebuild_pending = false;
+        let reload =
+            prepare_first_inactive_panel(&mut snapshot, interactive, self.items_rebuild_in_flight);
         self.dual_panel_inactive_state = Some(snapshot);
         self.dual_panel_enabled = true;
+        if reload {
+            self.with_inactive_panel(Self::load_folder_for_inactive);
+        }
         let mut left = PanelSnapshot::from_app(self);
         left.compact_for_storage();
         let mut right = self
@@ -158,29 +201,47 @@ impl ImageViewerApp {
         // Capture the outgoing active panel first, then restore the incoming
         // inactive panel explicitly. This avoids cross-contaminating virtual
         // views (notably tag views) with the other panel's This PC snapshot.
-        let outgoing_active_snapshot = PanelSnapshot::from_app(self);
+        let mut outgoing_active_snapshot = PanelSnapshot::from_app(self);
+        outgoing_active_snapshot.requeue_prefix_on_focus_loss(
+            interactive && !self.in_inactive_panel_context && self.items_rebuild_in_flight,
+        );
         let incoming_panel = self.dual_panel_active.other();
         let inactive_rebuild_in_flight = self
             .inactive_items_rebuild_registry
             .contains(active_tab_id, incoming_panel);
+        // Focus may return before the inactive panel has had a frame to
+        // submit the rebuild saved by the previous switch.
+        let keep_rebuild = inactive_snapshot.keep_rebuild_on_focus(inactive_rebuild_in_flight);
+        let inactive_sort =
+            inactive_rebuild_in_flight || inactive_snapshot.inactive_final_items_rebuild_pending;
+        // The inactive slot is keyed by tab and pane, so it can still belong
+        // to a previous generation while this one is streaming.
+        let resume_prefix = inactive_snapshot.resume_prefix_on_focus();
+        let pending_version = inactive_snapshot.listing_version_on_focus();
         inactive_snapshot.apply_to(self);
         // Re-evaluate the restored panel's folder lock without resetting
         // saved unlocked view settings from its panel snapshot.
         // A dedicated final rebuild already captured these settings. Re-sorting
         // here would invalidate that result merely because focus changed.
-        if !self.inactive_final_items_rebuild_pending && !inactive_rebuild_in_flight {
+        if !inactive_sort {
             self.apply_folder_lock_on_tab_restore();
         }
         self.dual_panel_inactive_state = Some(outgoing_active_snapshot);
         self.dual_panel_active = self.dual_panel_active.other();
-        let inactive_final_items_rebuild_pending = self.inactive_final_items_rebuild_pending;
-        let pending_items_rebuild = self.pending_items_rebuild;
-        let pending_items_count = self.pending_items_count;
-        self.invalidate_active_items_rebuild();
-        if inactive_final_items_rebuild_pending || inactive_rebuild_in_flight {
-            self.inactive_final_items_rebuild_pending = inactive_final_items_rebuild_pending;
-            self.pending_items_rebuild = pending_items_rebuild;
-            self.pending_items_count = pending_items_count;
+        if resume_prefix {
+            // Invalidation resets the 80 ms throttle. Make the prefix eligible
+            // on the next frame even if no more batches arrive.
+            self.invalidate_and_schedule_items_rebuild();
+        } else {
+            let inactive_final_items_rebuild_pending = self.inactive_final_items_rebuild_pending;
+            let pending_items_rebuild = self.pending_items_rebuild;
+            let pending_items_count = self.pending_items_count;
+            self.invalidate_active_items_rebuild();
+            if keep_rebuild {
+                self.inactive_final_items_rebuild_pending = inactive_final_items_rebuild_pending;
+                self.pending_items_rebuild = pending_items_rebuild;
+                self.pending_items_count = pending_items_count;
+            }
         }
 
         // Update both accepted visual generations after the focus swap.
@@ -201,14 +262,16 @@ impl ImageViewerApp {
 
         // Check if the newly active panel's folder was marked dirty while inactive
         // (e.g., by a file operation that completed while this panel was inactive).
-        let current = std::path::PathBuf::from(&self.navigation_state.current_path);
-        if interactive && self.directory_dirty_registry.is_dirty(&current) {
+        let current = std::path::Path::new(&self.navigation_state.current_path);
+        if interactive && self.tab_path_staleness(current, pending_version, false).0 {
             log::info!(
                 "[DualPanel] Newly active panel folder is dirty, reloading: {:?}",
                 current
             );
             self.loaded_path.clear();
             self.load_folder(false);
+        } else if resume_prefix {
+            self.ui_ctx.request_repaint();
         }
 
         if interactive {
@@ -244,11 +307,8 @@ impl ImageViewerApp {
         self.context_menu.close();
         log::info!("[DualPanel] Disabling dual panel mode");
 
-        // Cancel any listing job owned by the panel being removed.
         if let Some(snapshot) = self.dual_panel_inactive_state.as_ref() {
-            snapshot
-                .folder_load_generation
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            snapshot.leave_saved_stream();
         }
         self.dual_panel_inactive_state = None;
         self.dual_panel_enabled = false;
@@ -324,5 +384,83 @@ impl ImageViewerApp {
         self.dual_panel_inactive_state
             .as_ref()
             .map(|s| s.path.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::prepare_first_inactive_panel;
+    use crate::app::operations::folder_loading::allocate_folder_load_generation;
+    use crate::domain::special_paths::{
+        search_view_path, tag_view_path, COMPUTER_VIEW_ID, RECYCLE_BIN_VIEW_ID,
+    };
+    use crate::tabs::test_panel_snapshot;
+    use std::sync::{atomic::Ordering::Relaxed, Arc};
+
+    #[test]
+    fn first_split_reloads_unfinished_folders_without_cancelling_the_source() {
+        let mut left = test_panel_snapshot(r"C:\Folder");
+        left.items = Arc::new(vec![crate::domain::file_entry::FileEntry {
+            path: r"C:\Folder\file.txt".into(),
+            name: "file.txt".into(),
+            is_dir: false,
+            size: 1,
+            modified: 0,
+            created: None,
+            folder_cover: None,
+            drive_info: None,
+            sync_status: crate::domain::file_entry::SyncStatus::None,
+            is_hidden: false,
+            recycle_bin: None,
+        }]);
+        left.all_items = left.items.clone();
+        left.total_items = left.items.len();
+        left.generation = allocate_folder_load_generation();
+        let original = left.folder_load_generation.clone();
+        original.store(left.generation, Relaxed);
+        let mut complete = left.clone();
+        assert!(!prepare_first_inactive_panel(&mut complete, true, false));
+        assert!(Arc::ptr_eq(&complete.items, &left.items));
+
+        for (loading, pending, sorting, final_pending) in [
+            (true, false, false, false),
+            (false, true, false, false),
+            (false, false, true, false),
+            (false, false, false, true),
+        ] {
+            left.is_loading_folder = loading;
+            left.pending_items_rebuild = pending;
+            left.inactive_final_items_rebuild_pending = final_pending;
+            let mut right = left.clone();
+            assert!(prepare_first_inactive_panel(&mut right, true, sorting));
+            assert!(right.loaded_path.is_empty());
+            assert_eq!(left.loaded_path, left.path);
+            assert!(Arc::ptr_eq(
+                &left.current_generation,
+                &right.current_generation
+            ));
+            assert!(!Arc::ptr_eq(&original, &right.folder_load_generation));
+            assert_eq!(original.load(Relaxed), left.generation);
+        }
+    }
+
+    #[test]
+    fn first_split_preserves_completed_folders_startup_and_virtual_views() {
+        let mut panel = test_panel_snapshot(r"C:\Folder");
+        assert!(!prepare_first_inactive_panel(&mut panel, true, false));
+        assert_eq!(panel.loaded_path, panel.path);
+        panel.is_loading_folder = true;
+        assert!(!prepare_first_inactive_panel(&mut panel, false, true));
+        for path in [
+            COMPUTER_VIEW_ID,
+            RECYCLE_BIN_VIEW_ID,
+            &tag_view_path(1),
+            &search_view_path(1, r"C:\Folder"),
+        ] {
+            let mut panel = test_panel_snapshot(path);
+            panel.is_loading_folder = true;
+            assert!(!prepare_first_inactive_panel(&mut panel, true, true));
+            assert_eq!(panel.loaded_path, path);
+        }
     }
 }

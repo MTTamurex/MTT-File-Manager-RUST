@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
 
 use crate::image_viewer::loader::{self, ExportImageFormat};
+use crate::infrastructure::windows::file_flags::WriteCompletion;
 use crate::workers::file_operation_worker::FileOperationResult;
 
 pub(crate) enum ImageConversionRequest {
@@ -28,11 +29,11 @@ pub(crate) fn start_image_conversion_worker(
                 crate::image_viewer::save::save_frame_atomically_without_cleanup(
                     frame, format, &dest,
                 )?;
-                Ok::<_, std::io::Error>(())
+                Ok::<_, std::io::Error>(WriteCompletion::now())
             }));
 
             match result {
-                Ok(Ok(())) => {
+                Ok(Ok(completed_at)) => {
                     let dest_folder = dest
                         .parent()
                         .map(std::path::Path::to_path_buf)
@@ -40,6 +41,7 @@ pub(crate) fn start_image_conversion_worker(
                     let _ = result_sender.send(FileOperationResult::ImageConversionCompleted {
                         dest_folder,
                         converted_path: dest,
+                        completed_at,
                     });
                 }
                 Ok(Err(error)) => {

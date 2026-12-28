@@ -3,7 +3,9 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 use windows::core::PCWSTR;
 use windows::Wdk::Storage::FileSystem::{FileDirectoryInformation, NtQueryDirectoryFile};
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{
+    CloseHandle, HANDLE, NTSTATUS, STATUS_NO_MORE_FILES, STATUS_SUCCESS,
+};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE,
     FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
@@ -72,13 +74,9 @@ pub fn read_directory_fast(dir_path: &Path) -> Option<Vec<DirectoryEntry>> {
         .ok()?
     });
 
-    let mut entries = Vec::with_capacity(1000);
-    let mut buffer = AlignedBuffer([0u8; BUFFER_SIZE]);
-    let mut restart_scan = true;
-
-    loop {
+    collect_directory(|buffer, restart_scan| {
         let mut io_status = IO_STATUS_BLOCK::default();
-
+        // CreateFileW opened a synchronous handle; the buffer lives through the call.
         let status = unsafe {
             NtQueryDirectoryFile(
                 handle.0,
@@ -94,44 +92,47 @@ pub fn read_directory_fast(dir_path: &Path) -> Option<Vec<DirectoryEntry>> {
                 restart_scan,
             )
         };
+        (status, io_status.Information)
+    })
+}
 
+fn collect_directory(
+    mut query: impl FnMut(&mut AlignedBuffer, bool) -> (NTSTATUS, usize),
+) -> Option<Vec<DirectoryEntry>> {
+    let mut entries = Vec::with_capacity(1000);
+    let mut buffer = AlignedBuffer([0u8; BUFFER_SIZE]);
+    let mut restart_scan = true;
+
+    loop {
+        let (status, used) = query(&mut buffer, restart_scan);
+        if status == STATUS_NO_MORE_FILES {
+            return Some(entries);
+        }
+        // Even after useful pages, an error or a truncated record must force
+        // a fresh enumeration by the next tier. Zero bytes give no progress.
+        if status != STATUS_SUCCESS || used == 0 {
+            return None;
+        }
         restart_scan = false;
 
-        if status.0 as u32 == 0x80000006 {
-            break;
-        }
-
-        if status.0 != 0 {
-            break;
-        }
-
-        let mut offset = 0usize;
+        let mut record = buffer.0.get(..used)?;
         loop {
-            if offset >= io_status.Information {
-                break;
+            let (header, tail) = record.split_at_checked(size_of::<FileDirectoryInfo>())?;
+            // SAFETY: the first header is aligned by AlignedBuffer and every
+            // subsequent step is checked below. All fields are integers.
+            let entry = unsafe { &*header.as_ptr().cast::<FileDirectoryInfo>() };
+            let name_len = entry.file_name_length as usize;
+            let step = entry.next_entry_offset as usize;
+            if name_len == 0 || !name_len.is_multiple_of(2) || name_len > tail.len() {
+                return None;
             }
-
-            // Bounds check: ensure the fixed-size entry header fits in the buffer
-            let entry_end = offset + std::mem::size_of::<FileDirectoryInfo>();
-            if entry_end > io_status.Information {
-                break;
+            if step != 0 && (!step.is_multiple_of(8) || step < header.len() + name_len) {
+                return None;
             }
-
-            let entry_ptr = unsafe { buffer.0.as_ptr().add(offset) as *const FileDirectoryInfo };
-            let entry = unsafe { &*entry_ptr };
-
-            // Bounds check: ensure the variable-length filename fits in the buffer
-            let name_end = entry_end + entry.file_name_length as usize;
-            if name_end > io_status.Information {
-                break;
-            }
-
-            let name_ptr =
-                unsafe { (entry_ptr as *const u8).add(std::mem::size_of::<FileDirectoryInfo>()) }
-                    as *const u16;
-
-            let name_len = (entry.file_name_length / 2) as usize;
-            let name_slice = unsafe { std::slice::from_raw_parts(name_ptr, name_len) };
+            // SAFETY: the aligned header ends on a UTF-16 boundary and the
+            // complete, even-length name fits in the returned page.
+            let name_slice =
+                unsafe { std::slice::from_raw_parts(tail.as_ptr().cast::<u16>(), name_len / 2) };
             let name = OsString::from_wide(name_slice)
                 .to_string_lossy()
                 .into_owned();
@@ -159,15 +160,12 @@ pub fn read_directory_fast(dir_path: &Path) -> Option<Vec<DirectoryEntry>> {
                 });
             }
 
-            if entry.next_entry_offset == 0 {
+            if step == 0 {
                 break;
             }
-            offset += entry.next_entry_offset as usize;
+            record = record.get(step..)?;
         }
     }
-
-    // handle dropped here — CloseHandle() guaranteed by HandleGuard RAII
-    Some(entries)
 }
 
 pub fn is_available() -> bool {
@@ -177,20 +175,106 @@ pub fn is_available() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Foundation::{STATUS_ACCESS_DENIED, STATUS_BUFFER_OVERFLOW};
+
+    const HEADER: usize = size_of::<FileDirectoryInfo>();
+    const LENGTH: usize = std::mem::offset_of!(FileDirectoryInfo, file_name_length);
+
+    fn write_record(record: &mut [u8], name: u8, step: u32) {
+        record[..4].copy_from_slice(&step.to_le_bytes());
+        record[LENGTH..LENGTH + 4].copy_from_slice(&2u32.to_le_bytes());
+        record[HEADER] = name;
+    }
 
     #[test]
-    fn test_read_directory() {
-        if !is_available() {
-            return;
+    fn only_no_more_files_accepts_the_collected_pages() {
+        for end in [
+            STATUS_NO_MORE_FILES,
+            STATUS_ACCESS_DENIED,
+            STATUS_BUFFER_OVERFLOW,
+        ] {
+            let mut calls = 0;
+            let result = collect_directory(|buffer, restart| {
+                calls += 1;
+                assert_eq!(restart, calls == 1);
+                match calls {
+                    1 => {
+                        write_record(&mut buffer.0, b'a', 72);
+                        write_record(&mut buffer.0[72..], b'b', 0);
+                        (STATUS_SUCCESS, 72 + HEADER + 2)
+                    }
+                    2 => {
+                        write_record(&mut buffer.0, b'c', 0);
+                        (STATUS_SUCCESS, HEADER + 2)
+                    }
+                    3 => (end, 0),
+                    _ => panic!("query repeated after terminal status"),
+                }
+            });
+            assert_eq!(calls, 3);
+            if end == STATUS_NO_MORE_FILES {
+                let entries = result.unwrap();
+                let names: Vec<_> = entries.iter().map(|entry| entry.name.as_str()).collect();
+                assert_eq!(names, ["a", "b", "c"]);
+            } else {
+                assert!(result.is_none());
+            }
         }
+    }
 
-        let entries = read_directory_fast(Path::new("C:\\Windows\\System32"));
-        assert!(entries.is_some());
+    #[test]
+    fn empty_directory_and_initial_failure_are_distinct() {
+        assert!(collect_directory(|_, _| (STATUS_NO_MORE_FILES, 0))
+            .unwrap()
+            .is_empty());
+        assert!(collect_directory(|_, _| (STATUS_ACCESS_DENIED, 0)).is_none());
+    }
 
-        let entries = entries.unwrap();
-        assert!(!entries.is_empty());
+    #[test]
+    fn incomplete_pages_discard_the_prefix() {
+        for (used, step, name_len) in [
+            (0, 0, 2u32),
+            (BUFFER_SIZE + 1, 0, 2),
+            (HEADER - 1, 0, 2),
+            (HEADER + 1, 0, 2),
+            (HEADER + 2, 0, 1),
+            (HEADER + 2, 0, 0),
+            (144, 64, 2),
+            (144, 67, 2),
+            (72, 72, 2),
+            (72, 80, 2),
+        ] {
+            let mut calls = 0;
+            let result = collect_directory(|buffer, _| {
+                calls += 1;
+                write_record(&mut buffer.0, b'a', 0);
+                match calls {
+                    1 => (STATUS_SUCCESS, HEADER + 2),
+                    2 => {
+                        write_record(&mut buffer.0, b'b', step);
+                        buffer.0[LENGTH..LENGTH + 4].copy_from_slice(&name_len.to_le_bytes());
+                        (STATUS_SUCCESS, used)
+                    }
+                    _ => (STATUS_NO_MORE_FILES, 0),
+                }
+            });
+            assert!(
+                result.is_none(),
+                "used={used} step={step} name_len={name_len}"
+            );
+        }
+    }
 
-        let has_dll = entries.iter().any(|e| e.name.ends_with(".dll"));
-        assert!(has_dll);
+    #[test]
+    fn reads_file_and_folder_without_dot_entries() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("file.txt"), b"data").unwrap();
+        std::fs::create_dir(root.path().join("child")).unwrap();
+        let entries = read_directory_fast(root.path()).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().any(|e| e.is_dir && e.name == "child"));
+        assert!(entries
+            .iter()
+            .any(|e| !e.is_dir && e.name == "file.txt" && e.size == 4));
     }
 }

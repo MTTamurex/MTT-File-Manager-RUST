@@ -1,15 +1,28 @@
+use crate::app::init_workers::folder_load_pool::FolderLoadJob;
 use crate::app::state::ImageViewerApp;
-use crate::domain::file_entry::FileEntry;
-use crate::infrastructure::adaptive_batch::{AdaptiveBatchConfig, AdaptiveBatchTracker};
+use crate::infrastructure::adaptive_batch::AdaptiveBatchConfig;
+use crate::infrastructure::directory_cache::ListingView;
 use crate::infrastructure::io_priority;
 use crate::infrastructure::onedrive;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+
+mod batches;
 mod cached_covers;
 mod fast_paths;
 mod network_server;
 mod optimized_tiers;
+mod publication;
 mod tier3_fallback;
 
-use std::path::PathBuf;
+pub(super) fn directory_path(path: &str) -> PathBuf {
+    if path.len() == 2 && path.ends_with(':') {
+        PathBuf::from(format!("{path}\\"))
+    } else {
+        PathBuf::from(path)
+    }
+}
 
 fn folder_load_lane(
     active_panel: crate::app::dual_panel::ActivePanel,
@@ -37,13 +50,9 @@ impl ImageViewerApp {
         let my_gen = self.generation;
         let gen_clone = self.folder_load_generation.clone();
         let current_path = self.navigation_state.current_path.clone();
-        let dirty_path = if current_path.len() == 2 && current_path.ends_with(':') {
-            PathBuf::from(format!("{}\\", current_path))
-        } else {
-            PathBuf::from(&current_path)
-        };
+        let dirty_path = directory_path(&current_path);
 
-        let job = crate::app::init_workers::folder_load_pool::FolderLoadJob {
+        let job = FolderLoadJob {
             lane: folder_load_lane(self.dual_panel_active, is_active_panel_load),
             my_gen,
             gen_clone,
@@ -52,11 +61,11 @@ impl ImageViewerApp {
             file_entry_sender: self.file_entry_sender.clone(),
             folder_load_failure_sender: self.folder_load_failure_sender.clone(),
             ctx: self.ui_ctx.clone(),
-            disk_cache: self.disk_cache.clone(),
             app_state_db: self.app_state_db.clone(),
             directory_cache: self.directory_cache.clone(),
             directory_dirty_registry: self.directory_dirty_registry.clone(),
-            dirty_version: self.directory_dirty_registry.version(&dirty_path),
+            publication_order: self.directory_cache.publication_order(&dirty_path),
+            observation: self.directory_dirty_registry.observe(&dirty_path),
             directory_index_opt: self.directory_index.clone(),
             show_hidden: self.show_hidden_files,
             diagnostic_trace:
@@ -68,33 +77,54 @@ impl ImageViewerApp {
         // generation guard; workers blocked in kernel I/O cap thread growth
         // at the pool size instead of accumulating one thread per navigation.
         diagnostic_stage.lap("folder_job_submit");
+        self.listing_dirty_version = job.observation.version();
         self.folder_load_pool.submit(job);
     }
 }
 
-/// EST-02: folder-load pipeline body, executed by the pool workers.
-pub(crate) fn run_folder_load_pipeline(
-    job: crate::app::init_workers::folder_load_pool::FolderLoadJob,
-) {
-    let crate::app::init_workers::folder_load_pool::FolderLoadJob {
-        mut diagnostic_trace,
-        lane: _,
-        my_gen,
-        gen_clone,
-        current_path,
-        force_refresh,
-        file_entry_sender,
-        folder_load_failure_sender,
-        ctx,
-        disk_cache,
-        app_state_db,
-        directory_cache,
-        directory_dirty_registry,
-        dirty_version,
-        directory_index_opt,
-        show_hidden,
-    } = job;
+struct Load<'a> {
+    job: &'a FolderLoadJob,
+    path: PathBuf,
+    scan_start: Instant,
+    config: AdaptiveBatchConfig,
+    view: ListingView,
+}
 
+impl<'a> Load<'a> {
+    fn new(
+        job: &'a FolderLoadJob,
+        path: PathBuf,
+        scan_start: Instant,
+        is_ssd: bool,
+        cloud: bool,
+    ) -> Self {
+        let config = AdaptiveBatchConfig {
+            is_ssd,
+            total_items: job
+                .directory_index_opt
+                .as_ref()
+                .and_then(|di| di.file_count_hint(&path)),
+        };
+        Self {
+            job,
+            path,
+            scan_start,
+            config,
+            view: ListingView {
+                show_hidden: job.show_hidden,
+                cloud,
+            },
+        }
+    }
+
+    fn active(&self) -> bool {
+        self.job.gen_clone.load(Ordering::Relaxed) == self.job.my_gen
+    }
+}
+
+/// EST-02: folder-load pipeline body, executed by the pool workers.
+pub(crate) fn run_folder_load_pipeline(mut job: FolderLoadJob) {
+    let mut diagnostic_trace = job.diagnostic_trace.take();
     if let Some(trace) = &mut diagnostic_trace {
         trace.start();
     }
@@ -102,23 +132,23 @@ pub(crate) fn run_folder_load_pipeline(
     // Immediate generation check: if a newer load was already started
     // before this job was picked up, exit instantly without doing
     // any I/O. This prevents stale work from rapid navigation.
-    if gen_clone.load(std::sync::atomic::Ordering::Relaxed) != my_gen {
+    if job.gen_clone.load(Ordering::Relaxed) != job.my_gen {
         return;
     }
 
-    let scan_start = std::time::Instant::now();
+    let scan_start = Instant::now();
     if let Some(trace) = &mut diagnostic_trace {
         trace.lap("network_server_check");
     }
 
     if network_server::try_load_network_server(
-        &current_path,
-        show_hidden,
-        my_gen,
-        &gen_clone,
-        &file_entry_sender,
-        &folder_load_failure_sender,
-        &ctx,
+        &job.current_path,
+        job.show_hidden,
+        job.my_gen,
+        &job.gen_clone,
+        &job.file_entry_sender,
+        &job.folder_load_failure_sender,
+        &job.ctx,
     ) {
         return;
     }
@@ -126,122 +156,40 @@ pub(crate) fn run_folder_load_pipeline(
     if let Some(trace) = &mut diagnostic_trace {
         trace.lap("drive_policy_and_directory_index");
     }
-    let base_path = if current_path.len() == 2 && current_path.ends_with(':') {
-        format!("{}\\", current_path)
-    } else {
-        current_path.clone()
-    };
-
-    let base_path_buf = PathBuf::from(&base_path);
-    let is_ssd = io_priority::is_ssd(&base_path_buf);
-    let config = AdaptiveBatchConfig {
-        is_ssd,
-        total_items: directory_index_opt
-            .as_ref()
-            .and_then(|di| di.file_count_hint(&base_path_buf)),
-    };
-    let mut batch_tracker = AdaptiveBatchTracker::new(config);
-    let mut batch_size = batch_tracker.batch_size();
-
-    // STALE-WHILE-REVALIDATE STRATEGY: Instant feedback via DirectoryCache
-    // PERFORMANCE: Only use is_cloud_sync_path() which is string-based (no I/O)
-    // path_has_cloud_attributes() was removed because GetFileAttributesW can BLOCK
-    // indefinitely on cloud-only provider folders
-    let is_onedrive_base = onedrive::is_cloud_sync_path(&base_path_buf);
+    let path = directory_path(&job.current_path);
+    let is_ssd = io_priority::is_ssd(&path);
+    // String-only detection: querying cloud attributes can block indefinitely.
+    let cloud = onedrive::is_cloud_sync_path(&path);
+    let load = Load::new(&job, path, scan_start, is_ssd, cloud);
     if let Some(trace) = &mut diagnostic_trace {
         trace.lap("filesystem_policy");
     }
-    let mut prefer_reliable_scan = directory_dirty_registry.is_dirty(base_path_buf.as_path())
-        || (!is_onedrive_base
-            && !crate::infrastructure::windows::path_is_usn_filesystem(base_path_buf.as_path())
-                .unwrap_or(true));
-    let mut batch = Vec::with_capacity(batch_size);
-    let mut all_entries_disk: Vec<FileEntry> = Vec::new();
-    let mut batch_start = std::time::Instant::now();
+    let mut prefer_reliable_scan = !load.can_reuse_listing()
+        || (!cloud
+            && !crate::infrastructure::windows::path_is_usn_filesystem(&load.path).unwrap_or(true));
     if let Some(trace) = &mut diagnostic_trace {
         trace.lap("cached_fast_paths");
     }
-    if fast_paths::try_handle_fast_paths(
-        my_gen,
-        &gen_clone,
-        &current_path,
-        force_refresh,
-        &base_path,
-        &base_path_buf,
-        is_ssd,
-        is_onedrive_base,
-        &mut prefer_reliable_scan,
-        &mut batch_size,
-        &mut batch_tracker,
-        &mut batch_start,
-        &file_entry_sender,
-        &ctx,
-        &disk_cache,
-        &app_state_db,
-        &directory_cache,
-        &directory_dirty_registry,
-        dirty_version,
-        &directory_index_opt,
-        show_hidden,
-    ) {
+    if fast_paths::try_handle_fast_paths(&load, &mut prefer_reliable_scan) || !load.active() {
         return;
     }
 
     if let Some(trace) = &mut diagnostic_trace {
         trace.lap("optimized_enumeration");
     }
-    if optimized_tiers::try_handle_optimized_tiers(
-        my_gen,
-        &gen_clone,
-        &scan_start,
-        &base_path,
-        is_ssd,
-        is_onedrive_base,
-        prefer_reliable_scan,
-        &mut batch_size,
-        &mut batch_tracker,
-        &mut batch_start,
-        &mut batch,
-        &mut all_entries_disk,
-        &file_entry_sender,
-        &ctx,
-        &disk_cache,
-        &app_state_db,
-        &directory_cache,
-        &directory_dirty_registry,
-        dirty_version,
-        &directory_index_opt,
-        show_hidden,
-    ) {
+    if (!prefer_reliable_scan
+        && !is_ssd
+        && load.can_reuse_listing()
+        && optimized_tiers::try_handle_optimized_tiers(&load))
+        || !load.active()
+    {
         return;
     }
 
     if let Some(trace) = &mut diagnostic_trace {
         trace.lap("fallback_enumeration");
     }
-    tier3_fallback::run_tier3_fallback(
-        my_gen,
-        &gen_clone,
-        &scan_start,
-        &current_path,
-        &base_path,
-        is_onedrive_base,
-        &mut batch_size,
-        &mut batch_tracker,
-        &mut batch_start,
-        &mut batch,
-        &mut all_entries_disk,
-        &file_entry_sender,
-        &folder_load_failure_sender,
-        &ctx,
-        &disk_cache,
-        &app_state_db,
-        &directory_cache,
-        &directory_dirty_registry,
-        dirty_version,
-        &directory_index_opt,
-        show_hidden,
-    );
+    tier3_fallback::run_tier3_fallback(&load, cloud);
 }
 
 #[cfg(test)]

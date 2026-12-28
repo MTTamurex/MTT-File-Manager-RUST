@@ -87,6 +87,24 @@ impl TagPathMoves {
             }
         }
     }
+
+    fn remap_panel_rows(
+        &self,
+        already_renamed: bool,
+        all: &mut Arc<Vec<FileEntry>>,
+        visible: Option<&mut Arc<Vec<FileEntry>>>,
+    ) {
+        // A second, case-folded pass could rename a sibling in a folder
+        // or a result from a different parent in a search.
+        if already_renamed {
+            return;
+        }
+        for rows in [Some(all), visible].into_iter().flatten() {
+            for entry in Arc::make_mut(rows) {
+                self.remap_entry(entry);
+            }
+        }
+    }
 }
 
 impl ImageViewerApp {
@@ -95,6 +113,15 @@ impl ImageViewerApp {
     }
 
     pub fn move_tag_assignments_for_paths(&mut self, pairs: &[(PathBuf, PathBuf)]) {
+        self.move_tag_assignments_with_renamed_panels(pairs, false, false);
+    }
+
+    pub(in crate::app::operations) fn move_tag_assignments_with_renamed_panels(
+        &mut self,
+        pairs: &[(PathBuf, PathBuf)],
+        active_renamed: bool,
+        inactive_renamed: bool,
+    ) {
         let pairs: Vec<_> = pairs
             .iter()
             .filter(|(old, new)| old != new)
@@ -123,26 +150,21 @@ impl ImageViewerApp {
             return;
         }
         self.replace_tag_paths(plan.changes.into_iter().collect());
-        let diverged = !Arc::ptr_eq(&self.items, &self.all_items);
-        for entry in Arc::make_mut(&mut self.all_items) {
-            remapper.remap_entry(entry);
-        }
-        if diverged {
-            for entry in Arc::make_mut(&mut self.items) {
-                remapper.remap_entry(entry);
-            }
-        } else {
+        let shared = Arc::ptr_eq(&self.items, &self.all_items);
+        remapper.remap_panel_rows(
+            active_renamed,
+            &mut self.all_items,
+            (!shared).then_some(&mut self.items),
+        );
+        if shared && !active_renamed {
             self.share_visible_items_from_all_items();
         }
-        if let Some(panel) = &mut self.dual_panel_inactive_state {
-            for entry in Arc::make_mut(&mut panel.all_items) {
-                remapper.remap_entry(entry);
-            }
-            if !panel.items_snapshot_compact {
-                for entry in Arc::make_mut(&mut panel.items) {
-                    remapper.remap_entry(entry);
-                }
-            }
+        if let Some(panel) = self.dual_panel_inactive_state.as_mut() {
+            remapper.remap_panel_rows(
+                inactive_renamed,
+                &mut panel.all_items,
+                (!panel.items_snapshot_compact).then_some(&mut panel.items),
+            );
         }
     }
 }
@@ -152,6 +174,44 @@ mod tests {
     use super::*;
     use crate::domain::auto_tag_rule::AutoTagRule;
     use crate::domain::file_tag::TagColor;
+
+    fn check_renamed_panel(old: &Path, sibling: &Path) {
+        let new = old.with_file_name("other.txt");
+        let moves = TagPathMoves::new(&[(old.into(), new.clone())]);
+        let mut all = Arc::new(vec![FileEntry {
+            path: sibling.into(),
+            name: sibling.file_name().unwrap().to_str().unwrap().into(),
+            is_dir: false,
+            size: 0,
+            modified: 0,
+            created: None,
+            folder_cover: None,
+            drive_info: None,
+            sync_status: crate::domain::file_entry::SyncStatus::None,
+            is_hidden: false,
+            recycle_bin: None,
+        }]);
+        let mut visible = all.clone();
+        let mut other_panel = all.clone();
+        moves.remap_panel_rows(true, &mut all, Some(&mut visible));
+        moves.remap_panel_rows(false, &mut other_panel, None);
+        assert_eq!(other_panel[0].path, new);
+        assert!(Arc::ptr_eq(&all, &visible));
+        assert_eq!(all[0].path, sibling);
+        moves.remap_panel_rows(false, &mut all, Some(&mut visible));
+        assert_eq!(all[0].path, new);
+        assert_eq!(visible[0].path, new);
+        assert_eq!(visible[0].name, "other.txt");
+    }
+
+    #[test]
+    fn handled_folder_and_search_rows_keep_their_siblings_across_tag_moves() {
+        check_renamed_panel(Path::new(r"C:\Folder\a.txt"), Path::new(r"C:\Folder\A.txt"));
+        check_renamed_panel(
+            Path::new(r"C:\Folder\A\file.txt"),
+            Path::new(r"C:\Folder\a\file.txt"),
+        );
+    }
 
     #[test]
     fn moving_tagged_items_orders_only_existing_links_in_the_rule_scope() {

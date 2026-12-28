@@ -107,14 +107,17 @@ impl NavigationHistory {
             return false;
         }
 
-        let old_current_index = self.current_index.min(self.paths.len() - 1);
+        self.remove_matching_paths(|path| history_path_is_under_any(path, &deleted_roots))
+    }
+
+    pub(crate) fn remove_matching_paths(&mut self, matches: impl Fn(&str) -> bool) -> bool {
+        let old_current_index = self.current_index.min(self.paths.len().saturating_sub(1));
         let mut removed_before_current = 0usize;
         let mut current_was_removed = false;
         let mut retained = VecDeque::with_capacity(self.paths.len());
 
         for (index, path) in self.paths.drain(..).enumerate() {
-            let is_removed = history_path_is_under_any(&path, &deleted_roots);
-            if is_removed {
+            if matches(&path) {
                 if index < old_current_index {
                     removed_before_current += 1;
                 } else if index == old_current_index {
@@ -133,8 +136,7 @@ impl NavigationHistory {
                 .saturating_sub(removed_before_current)
                 .min(self.paths.len() - 1)
         };
-        self.recent_paths
-            .retain(|path| !history_path_is_under_any(path, &deleted_roots));
+        self.recent_paths.retain(|path| !matches(path));
 
         current_was_removed
     }

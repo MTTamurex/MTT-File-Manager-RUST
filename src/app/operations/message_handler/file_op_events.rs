@@ -1,11 +1,24 @@
+use super::dual_panel_events::panel_matches_affected_folder;
+use crate::app::operations::folder_loading::tab_listing_path;
 use crate::app::state::ImageViewerApp;
+use crate::infrastructure::windows::file_flags::WriteCompletion;
 use crate::workers::file_operation_worker::FileOperationResult;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod merge;
 mod rename;
+
+#[cfg(test)]
+mod completion_folder_tests;
+
+fn completion_matches_panel(current_path_norm: &str, folder: &Path) -> bool {
+    // Navigation already resolved the drive root. A literal parent from the
+    // worker can still be drive-relative, e.g. `D:` for `D:file.jpg`.
+    Path::new(current_path_norm).has_root() == folder.has_root()
+        && panel_matches_affected_folder(current_path_norm, &[folder])
+}
 
 /// Logged once when the disk-cache invalidation channel is first found
 /// disconnected. `SendError` on this channel means the receiver (cache worker)
@@ -40,7 +53,7 @@ impl ImageViewerApp {
 
     pub(super) fn process_file_operation_results(
         &mut self,
-        current_path_norm: &str,
+        listing: &mut super::BatchListingPath,
         ctx: &eframe::egui::Context,
     ) {
         let _timing = crate::infrastructure::diagnostic_logger::navigation_trace::Stage::new(
@@ -74,8 +87,16 @@ impl ImageViewerApp {
             match result {
                 Some(res) => {
                     processed += 1;
+                    let current_path_norm = listing.normalized(&self.navigation_state.current_path);
+                    let (res, merged) = merge::unpack(res);
                     self.refresh_network_locations_after_operation(&res);
+                    let end_rename = rename::ends_batch(
+                        &res,
+                        self.file_operation_state.file_ops_in_progress,
+                        self.file_operation_state.batch_rename_progress.as_ref(),
+                    );
                     match res {
+                        FileOperationResult::MergedTransfer { .. } => unreachable!("nested merge"),
                         FileOperationResult::ShellTransferReturned {
                             parent_folders,
                             clipboard_paste_token,
@@ -91,6 +112,7 @@ impl ImageViewerApp {
                             new_name,
                             parent_folder,
                         } => self.handle_rename_completed(
+                            rename::Origin::Worker,
                             path,
                             new_name,
                             parent_folder,
@@ -104,7 +126,16 @@ impl ImageViewerApp {
                         FileOperationResult::RenameBatchCompleted { count, origin } => {
                             self.handle_rename_batch_completed(count, origin)
                         }
-                        FileOperationResult::UndoRecorded(entry) => self.record_undo(entry),
+                        FileOperationResult::UndoRecorded(entry) => {
+                            // Undo can send its first RenameCompleted before any
+                            // batch progress. Only a user rename records an undo.
+                            if let crate::domain::undo::UndoEntry::Rename(items) = &entry {
+                                if let [item] = items.as_slice() {
+                                    self.confirm_worker_rename(&item.from, &item.to);
+                                }
+                            }
+                            self.record_undo(entry);
+                        }
                         FileOperationResult::UndoDeleteCompleted { restored } => {
                             self.finish_undo_delete(restored)
                         }
@@ -174,12 +205,15 @@ impl ImageViewerApp {
                         FileOperationResult::CopyCompleted {
                             dest_folder,
                             copied_dests,
+                            completed_at,
                         } => {
                             self.handle_copy_completed(
                                 dest_folder,
                                 copied_dests,
+                                completed_at,
                                 current_path_norm,
                             );
+                            self.refresh_transfer_listings(merged, false);
                             self.request_global_search_refresh();
                         }
                         FileOperationResult::ClipboardFileCreated { path } => {
@@ -188,10 +222,12 @@ impl ImageViewerApp {
                         FileOperationResult::CompressionCompleted {
                             dest_folder,
                             archive_path,
+                            completed_at,
                         } => {
                             self.handle_compression_completed(
                                 dest_folder,
                                 archive_path,
+                                completed_at,
                                 current_path_norm,
                             );
                             self.request_global_search_refresh();
@@ -199,10 +235,12 @@ impl ImageViewerApp {
                         FileOperationResult::ImageConversionCompleted {
                             dest_folder,
                             converted_path,
+                            completed_at,
                         } => {
                             self.handle_image_conversion_completed(
                                 dest_folder,
                                 converted_path,
+                                completed_at,
                                 current_path_norm,
                             );
                             self.request_global_search_refresh();
@@ -212,12 +250,14 @@ impl ImageViewerApp {
                             dest_folder,
                             source_path,
                             moved_dest,
+                            completed_at,
                         } => {
                             self.handle_move_completed(
                                 source_folder,
                                 dest_folder,
                                 source_path,
                                 moved_dest,
+                                completed_at,
                                 current_path_norm,
                             );
                             self.cleanup_deleted_pinned_folders();
@@ -230,6 +270,7 @@ impl ImageViewerApp {
                             known_moved_pairs,
                             fast_moved_directory,
                             clipboard_paste_token,
+                            completed_at,
                         } => {
                             let current_sequence = self.clipboard.current_sequence();
                             if let (Some(token), Some(pending)) = (
@@ -266,7 +307,11 @@ impl ImageViewerApp {
                                 source_folders,
                                 dest_folder,
                                 moved_files,
-                                known_moved_pairs,
+                                merge::MoveTargets {
+                                    known_moved_pairs,
+                                    merged,
+                                    completed_at,
+                                },
                                 fast_moved_directory,
                                 current_path_norm,
                             );
@@ -284,6 +329,7 @@ impl ImageViewerApp {
                             source_path,
                             moved_dest,
                             destination_snapshot: _,
+                            completed_at,
                         } => {
                             if !self.organizer_state.operation_finished(operation_id) {
                                 continue;
@@ -292,7 +338,8 @@ impl ImageViewerApp {
                                 source_folder,
                                 dest_folder,
                                 source_path,
-                                Some(moved_dest.clone()),
+                                Some(moved_dest),
+                                completed_at,
                                 current_path_norm,
                             );
                             self.cleanup_deleted_pinned_folders();
@@ -414,6 +461,9 @@ impl ImageViewerApp {
                             self.handle_file_operation_finished(false)
                         }
                     }
+                    if end_rename {
+                        self.flush_rename_reloads();
+                    }
                 }
                 None => break,
             }
@@ -485,11 +535,16 @@ impl ImageViewerApp {
                                 .map(|name| name.to_string_lossy().into_owned()),
                         ) {
                             self.handle_rename_completed(
+                                rename::Origin::Organizer,
                                 old_path,
                                 new_name,
                                 parent,
                                 current_path_norm,
                             );
+                            self.select_organizer_rename(&new_path);
+                            if self.file_operation_state.file_ops_in_progress == 0 {
+                                self.flush_rename_reloads();
+                            }
                         }
                     }
                     if conflict_result {
@@ -623,97 +678,6 @@ impl ImageViewerApp {
         self.schedule_folder_cover_refresh(folder);
     }
 
-    fn apply_rename_completed_to_memory(
-        &mut self,
-        path: &Path,
-        new_name: &str,
-        parent_folder: &Path,
-    ) -> PathBuf {
-        let old_path = path.to_path_buf();
-        let new_path = parent_folder.join(new_name);
-        let path_str = Self::normalize_for_match(path);
-
-        if let Some(selected) = &mut self.selected_file {
-            if Self::normalize_for_match(&selected.path) == path_str {
-                rename::apply_to_entry(selected, &new_path, new_name);
-            }
-        }
-
-        if self.multi_selection.remove(&old_path) {
-            self.multi_selection.insert(new_path.clone());
-        }
-
-        let should_destroy_preview = match self.media_preview.as_ref() {
-            Some(crate::ui::components::media_preview::MediaPreview::Video(player)) => {
-                Self::normalize_for_match(&player.path) == path_str
-            }
-            _ => false,
-        };
-        if should_destroy_preview {
-            self.destroy_media_preview();
-        }
-
-        // Update items in-place so no full folder reload is needed.
-        // Prefer exact PathBuf equality and only fall back to normalized matching
-        // for verbatim-prefix or casing differences.
-        let items_diverged = !Arc::ptr_eq(&self.items, &self.all_items);
-        self.invalidate_and_schedule_items_rebuild();
-        let all_items = self.all_items_mut();
-        rename::apply_to_listing(all_items, &old_path, &path_str, &new_path, new_name);
-        if items_diverged {
-            let items = Arc::make_mut(&mut self.items);
-            rename::apply_to_listing(items, &old_path, &path_str, &new_path, new_name);
-        } else {
-            self.items = Arc::clone(&self.all_items);
-        }
-        self.rebuild_group_projection();
-        self.reconcile_visible_selection_index();
-
-        self.remap_visual_caches_for_path(&old_path, &new_path);
-
-        new_path
-    }
-
-    fn remap_visual_caches_for_path(&mut self, old_path: &Path, new_path: &Path) {
-        if old_path == new_path {
-            return;
-        }
-
-        let old_path = old_path.to_path_buf();
-        let new_path = new_path.to_path_buf();
-
-        // A deferred retry may have released its loading marker before
-        // the result was sent. Retire both names even in that interval.
-        self.bump_thumbnail_request_epoch(&old_path);
-        let new_epoch = self.bump_thumbnail_request_epoch(&new_path);
-        self.cancel_queued_thumbnails([&old_path, &new_path]);
-        for path in [&old_path, &new_path] {
-            crate::workers::thumbnail::remove_from_unsafe_registry(path);
-            crate::workers::thumbnail::clear_failure_cache(path);
-        }
-        rename::remap_thumbnail(
-            &mut self.cache_manager,
-            &mut self.pending_thumbnails,
-            &old_path,
-            &new_path,
-            new_epoch,
-        );
-
-        self.scanned_folders.pop(&old_path);
-        self.scanned_folders.pop(&new_path);
-        self.suppress_next_folder_preview_invalidation
-            .remove(&old_path);
-        self.suppress_next_folder_preview_invalidation
-            .remove(&new_path);
-        if self
-            .cache_manager
-            .remap_folder_preview(&old_path, &new_path)
-        {
-            // The destination may have a valid hint from a former occupant.
-            self.schedule_folder_cover_refresh(&new_path);
-        }
-    }
-
     fn enqueue_thumbnail_cache_renames(&self, moves: &[(PathBuf, PathBuf)]) {
         if moves.is_empty() {
             return;
@@ -740,29 +704,76 @@ impl ImageViewerApp {
 
     fn handle_rename_completed(
         &mut self,
+        origin: rename::Origin,
         path: PathBuf,
         new_name: String,
         parent_folder: PathBuf,
         current_path_norm: &str,
     ) {
-        let selection_moved_away_from_renamed_item =
-            self.selected_file.as_ref().is_some_and(|selected| {
-                Self::normalize_for_match(&selected.path) != Self::normalize_for_match(&path)
-            });
-        let parent_str = Self::normalize_for_match(parent_folder.as_path());
         self.invalidate_folder_and_tab_caches(&parent_folder);
-        self.invalidate_panel_tab_snapshots_for_path(&path);
-        let new_path =
-            self.apply_rename_completed_to_memory(&path, &new_name, parent_folder.as_path());
+        let new_path = parent_folder.join(&new_name);
+        let rename = rename::Rename::new(&path, &new_name);
+        let active = rename::matches_folder(current_path_norm, &parent_folder);
+        let inactive_view = self
+            .dual_panel_inactive_state
+            .as_ref()
+            .filter(|_| self.dual_panel_enabled)
+            .map(|panel| panel.path.as_str());
+        let inactive = inactive_view.is_some_and(|view| {
+            rename::matches_folder(&Self::normalized_listing_path(view), &parent_folder)
+        });
+        if active || inactive {
+            // A focus switch reloads a dirty folder immediately. Live panels
+            // handle this change below; deferred scans re-mark their own paths
+            // together at the end of the batch.
+            self.directory_dirty_registry.clear_dirty(&parent_folder);
+        }
+        let (from_active, from_inactive) = match origin {
+            rename::Origin::Worker => self.check_worker_rename_origin(&rename, active, inactive),
+            rename::Origin::Organizer => (false, false),
+        };
+        let search = std::cell::OnceCell::new();
+        let active_rows = rename.for_panel(&self.navigation_state.current_path, active, &search);
+        let inactive_rows =
+            inactive_view.and_then(|view| rename.for_panel(view, inactive, &search));
+        // Other focused views can also contain a result from another folder.
+        let focused = active_rows.unwrap_or(&rename);
+        let applied = self.apply_rename_to_panel(focused, &new_path, active, from_active);
+        if let Some(other) = inactive_rows {
+            self.with_inactive_panel(|app| {
+                app.apply_rename_to_panel(other, &new_path, inactive, from_inactive)
+            });
+        }
+
+        if applied
+            && matches!(
+                self.media_preview.as_ref(),
+                Some(crate::ui::components::media_preview::MediaPreview::Video(player))
+                    if focused.matches(&player.path)
+            )
+        {
+            self.destroy_media_preview();
+        }
+        let renamed = [(path.clone(), new_path.clone())];
+        self.remap_visual_caches_for_paths(&renamed);
+        self.invalidate_listing_subtrees(&[path.clone(), new_path.clone()]);
         self.sidebar_tree.remap_renamed_folder(&path, &new_path);
-        self.move_tag_assignments_for_path(&path, &new_path);
+        // Deferred listings also own their rows: a case-folded tag pass
+        // would otherwise remap the sibling before its scan returns.
+        self.move_tag_assignments_with_renamed_panels(
+            &renamed,
+            active_rows.is_some(),
+            inactive_rows.is_some(),
+        );
 
         if self.global_search.active {
-            if let Some(result) = self.global_search.results.iter_mut().find(|result| {
-                result
-                    .full_path
-                    .eq_ignore_ascii_case(&path.to_string_lossy())
-            }) {
+            let search = search.get_or_init(|| rename.for_search());
+            if let Some(result) = self
+                .global_search
+                .results
+                .iter_mut()
+                .find(|result| search.matches(Path::new(&result.full_path)))
+            {
                 result.full_path = new_path.to_string_lossy().into_owned();
                 result.name.clone_from(&new_name);
                 self.global_search.results_generation =
@@ -787,24 +798,6 @@ impl ImageViewerApp {
             }])
         {
             warn_disk_cache_invalidation_disconnected("rename completed", err.0.len());
-        }
-
-        if parent_str == current_path_norm {
-            // Clear the dirty flag set by invalidate_folder_and_tab_caches above.
-            // The in-place update already reflects the rename in self.items /
-            // self.all_items, so the tab-switch staleness check must not force
-            // an unnecessary full reload of the already-correct view.
-            // Inactive tabs had their cached items cleared by
-            // clear_tab_cache_for_normalized_path and will reload via the
-            // empty-items path in sync_from_tab instead.
-            self.directory_dirty_registry.clear_dirty(&parent_folder);
-            // Only move selection for single (non-batch) renames.
-            if self.file_operation_state.batch_rename_progress.is_none()
-                && !selection_moved_away_from_renamed_item
-            {
-                self.pending_select_path = Some(new_path);
-            }
-            self.pending_items_rebuild = true;
         }
     }
 
@@ -832,9 +825,6 @@ impl ImageViewerApp {
         count: usize,
         origin: crate::domain::undo::OperationOrigin,
     ) {
-        // Each item was already handled incrementally by handle_rename_completed
-        // (in-place path/name update, cache key migration, dirty-flag cleanup).
-        // This handler only finalises the progress indicator and shows the toast.
         self.file_operation_state.batch_rename_progress = None;
         if count > 0 {
             let key = match origin {
@@ -852,24 +842,60 @@ impl ImageViewerApp {
         self.queue_recycle_bin_refresh();
     }
 
+    fn prepare_transfer_reloads(
+        &self,
+        active: bool,
+        matches_inactive: impl FnOnce(&str) -> bool,
+    ) -> (bool, bool) {
+        super::dual_panel_events::prepare_transfer_reloads(
+            matches_inactive,
+            active.then_some(self.navigation_state.current_path.as_str()),
+            self.dual_panel_inactive_path()
+                .filter(|_| self.dual_panel_enabled),
+            &self.directory_dirty_registry,
+            |path| self.invalidate_listing_storage(path, false),
+        )
+    }
+
+    fn reload_transfer_panels(&mut self, parents: &[impl AsRef<Path>], active: bool) {
+        let panels = self
+            .prepare_transfer_reloads(active, |view| panel_matches_affected_folder(view, parents));
+        self.reload_prepared_panels(panels);
+    }
+
+    pub(super) fn output_parent_matches_view(view: &str, parent: &Path) -> bool {
+        completion_matches_panel(&Self::normalized_listing_path(view), parent)
+    }
+
+    fn reload_output_parent(&mut self, current_path_norm: &str, parent: &Path) {
+        let active = completion_matches_panel(current_path_norm, parent);
+        let panels = self.prepare_transfer_reloads(active, |view| {
+            Self::output_parent_matches_view(view, parent)
+        });
+        self.reload_prepared_panels(panels);
+    }
+
+    fn reload_prepared_panels(&mut self, (active, inactive): (bool, bool)) {
+        if active {
+            self.loaded_path.clear();
+            self.reload_current_folder_preserving_icon_cache();
+        }
+        if inactive {
+            self.with_inactive_panel(Self::reload_folder_for_inactive);
+        }
+    }
+
     pub(super) fn handle_parent_folder_updates(
         &mut self,
         parent_folders: Vec<PathBuf>,
         current_path_norm: &str,
     ) {
-        let mut should_reload_current = false;
-        for parent in parent_folders {
-            self.invalidate_folder_and_tab_caches(&parent);
-            let parent_str = Self::normalize_for_match(parent.as_path());
-            if parent_str == current_path_norm {
-                should_reload_current = true;
-            }
+        for parent in &parent_folders {
+            self.invalidate_folder_and_tab_caches(parent);
         }
 
-        if should_reload_current {
-            self.loaded_path.clear();
-            self.reload_current_folder_preserving_icon_cache();
-        }
+        let active = panel_matches_affected_folder(current_path_norm, &parent_folders);
+        self.reload_transfer_panels(&parent_folders, active);
     }
 
     pub(in crate::app::operations) fn restore_app_focus(&self) {
@@ -953,38 +979,46 @@ impl ImageViewerApp {
         &mut self,
         dest_folder: PathBuf,
         copied_dests: Vec<PathBuf>,
+        completed_at: WriteCompletion,
         current_path_norm: &str,
     ) {
-        let dest_str = Self::normalize_for_match(dest_folder.as_path());
+        use crate::infrastructure::diagnostic_logger::navigation_trace::Stage;
+
+        let mut timing = Stage::new("copy_folder_caches");
         self.invalidate_folder_listing_and_tab_caches(&dest_folder);
+        let affected = [&dest_folder];
+        let active = panel_matches_affected_folder(current_path_norm, &affected);
+        let (active, inactive) = self.prepare_transfer_reloads(active, |view| {
+            panel_matches_affected_folder(view, &affected)
+        });
+        timing.lap("copy_tab_snapshots");
         self.invalidate_panel_tab_snapshots_for_paths(&copied_dests);
 
         // Retry files that previously failed thumbnail extraction while copy was in progress.
+        timing.lap("copy_thumbnail_failures");
         self.cache_manager.clear_failed();
         crate::workers::thumbnail::clear_all_failures();
 
-        // Clear write-activity markers for the files/folders we just copied so the
-        // stability guard does not delay thumbnail generation after Shell completes.
-        // These paths were fully written by Windows Shell — they are safe to read.
+        // Keep the reported destinations intact, including partial results.
         if !copied_dests.is_empty() {
-            crate::infrastructure::windows::file_flags::clear_write_activity_after_completed_file_operation(
-                &copied_dests,
-            );
+            timing.lap("copy_write_activity");
+            completed_at.clear_write_activity(&copied_dests);
+            timing.lap("copy_tag_cleanup");
             self.clear_tag_assignments_for_copied_paths(&copied_dests);
         }
 
-        if dest_str == current_path_norm {
+        if active {
+            timing.lap("copy_active_reload");
             #[cfg(debug_assertions)]
-            log::debug!(
-                "[COPY] Dest folder matches current view, reloading: {}",
-                self.navigation_state.current_path
-            );
+            log::debug!("[COPY] Dest folder matches current view, reloading");
             self.loaded_path.clear();
             self.reload_current_folder_preserving_icon_cache();
         }
 
-        // Reload inactive dual panel if it shows the destination folder
-        self.reload_inactive_panel_if_matches(&[&dest_folder]);
+        timing.lap("copy_inactive_reload");
+        if inactive {
+            self.with_inactive_panel(Self::reload_folder_for_inactive);
+        }
 
         // Suppress watcher-triggered reloads for 2 seconds to avoid redundant
         // reloads from filesystem events generated by the Shell copy operation.
@@ -995,24 +1029,14 @@ impl ImageViewerApp {
         &mut self,
         dest_folder: PathBuf,
         archive_path: PathBuf,
+        completed_at: WriteCompletion,
         current_path_norm: &str,
     ) {
-        let dest_str = Self::normalize_for_match(dest_folder.as_path());
         self.invalidate_folder_listing_and_tab_caches(&dest_folder);
 
-        // The archive was fully written and renamed into place by the worker —
-        // it is safe to read for thumbnails immediately.
-        crate::infrastructure::windows::file_flags::clear_write_activity_after_completed_file_operation(
-            std::slice::from_ref(&archive_path),
-        );
+        completed_at.clear_write_activity(std::slice::from_ref(&archive_path));
 
-        if dest_str == current_path_norm {
-            self.loaded_path.clear();
-            self.reload_current_folder_preserving_icon_cache();
-        }
-
-        // Reload inactive dual panel if it shows the destination folder
-        self.reload_inactive_panel_if_matches(&[&dest_folder]);
+        self.reload_output_parent(current_path_norm, &dest_folder);
 
         // Suppress watcher-triggered reloads for 2 seconds to avoid redundant
         // reloads from filesystem events generated by the archive write.
@@ -1032,20 +1056,13 @@ impl ImageViewerApp {
         &mut self,
         dest_folder: PathBuf,
         converted_path: PathBuf,
+        completed_at: WriteCompletion,
         current_path_norm: &str,
     ) {
-        let dest_str = Self::normalize_for_match(dest_folder.as_path());
         self.invalidate_folder_listing_and_tab_caches(&dest_folder);
-        crate::infrastructure::windows::file_flags::clear_write_activity_after_completed_file_operation(
-            std::slice::from_ref(&converted_path),
-        );
+        completed_at.clear_write_activity(std::slice::from_ref(&converted_path));
 
-        if dest_str == current_path_norm {
-            self.loaded_path.clear();
-            self.reload_current_folder_preserving_icon_cache();
-        }
-
-        self.reload_inactive_panel_if_matches(&[&dest_folder]);
+        self.reload_output_parent(current_path_norm, &dest_folder);
         self.watcher_cooldown_until = Some(Instant::now() + Duration::from_secs(2));
 
         let name = converted_path
@@ -1062,11 +1079,9 @@ impl ImageViewerApp {
         dest_folder: PathBuf,
         source_path: PathBuf,
         moved_dest: Option<PathBuf>,
+        completed_at: WriteCompletion,
         current_path_norm: &str,
     ) {
-        let source_str = Self::normalize_for_match(source_folder.as_path());
-        let dest_str = Self::normalize_for_match(dest_folder.as_path());
-
         self.invalidate_folder_listing_and_tab_caches(&source_folder);
         self.invalidate_folder_listing_and_tab_caches(&dest_folder);
         self.invalidate_panel_tab_snapshots_for_path(&source_path);
@@ -1077,40 +1092,23 @@ impl ImageViewerApp {
         self.cache_manager.clear_failed();
         crate::workers::thumbnail::clear_all_failures();
 
-        // Clear write-activity markers for the moved file so thumbnail generation
-        // is not delayed by the stability guard.
+        // Preserve writes observed after the move while its result was queued.
         if let Some(dest_path) = moved_dest.as_ref() {
-            crate::infrastructure::windows::file_flags::clear_write_activity_after_completed_file_operation(
-                std::slice::from_ref(dest_path),
-            );
-            self.remap_visual_caches_for_path(&source_path, dest_path);
+            completed_at.clear_write_activity(std::slice::from_ref(dest_path));
+            let moves = [(source_path.clone(), dest_path.clone())];
+            self.remap_visual_caches_for_paths(&moves);
             self.move_tag_assignments_for_path(&source_path, dest_path);
-            self.enqueue_thumbnail_cache_renames(&[(source_path.clone(), dest_path.clone())]);
+            self.enqueue_thumbnail_cache_renames(&moves);
             self.reload_visible_tag_views();
         }
 
-        if current_path_norm == source_str {
-            #[cfg(debug_assertions)]
-            log::debug!(
-                "[MOVE] Source folder matches current view, reloading: {}",
-                self.navigation_state.current_path
-            );
-            self.loaded_path.clear();
-            self.reload_current_folder_preserving_icon_cache();
+        let affected = [&source_folder, &dest_folder];
+        let active = panel_matches_affected_folder(current_path_norm, &affected);
+        #[cfg(debug_assertions)]
+        if active {
+            log::debug!("[MOVE] Current folder affected, reloading");
         }
-
-        if current_path_norm == dest_str {
-            #[cfg(debug_assertions)]
-            log::debug!(
-                "[MOVE] Dest folder matches current view, reloading: {}",
-                self.navigation_state.current_path
-            );
-            self.loaded_path.clear();
-            self.reload_current_folder_preserving_icon_cache();
-        }
-
-        // Reload inactive dual panel if it shows source or destination
-        self.reload_inactive_panel_if_matches(&[&source_folder, &dest_folder]);
+        self.reload_transfer_panels(&affected, active);
         self.rerun_search_view();
 
         // Suppress watcher-triggered reloads for 2 seconds to avoid redundant
@@ -1123,59 +1121,53 @@ impl ImageViewerApp {
         source_folders: Vec<PathBuf>,
         dest_folder: PathBuf,
         moved_files: Vec<PathBuf>,
-        known_moved_pairs: Vec<(PathBuf, PathBuf)>,
+        mut targets: merge::MoveTargets,
         fast_moved_directory: Option<(PathBuf, PathBuf)>,
         current_path_norm: &str,
     ) {
-        let dest_str = Self::normalize_for_match(dest_folder.as_path());
-
         self.cache_manager.clear_failed();
         crate::workers::thumbnail::clear_all_failures();
 
-        let moved_dests: Vec<std::path::PathBuf> = known_moved_pairs
+        let had_moves = !targets.known_moved_pairs.is_empty();
+        self.move_tag_assignments_for_paths(&targets.known_moved_pairs);
+        targets.separate_merged_directories();
+        let known_moved_pairs = targets.known_moved_pairs;
+        let moved_dests: Vec<_> = known_moved_pairs
             .iter()
             .map(|(_, dest)| dest.clone())
             .collect();
         if !moved_dests.is_empty() {
-            crate::infrastructure::windows::file_flags::clear_write_activity_after_completed_file_operation(
-                &moved_dests,
-            );
+            targets.completed_at.clear_write_activity(&moved_dests);
         }
-        for (source, dest) in &known_moved_pairs {
-            self.remap_visual_caches_for_path(source, dest);
-        }
-        self.move_tag_assignments_for_paths(&known_moved_pairs);
+        self.remap_visual_caches_for_paths(&known_moved_pairs);
         self.enqueue_thumbnail_cache_renames(&known_moved_pairs);
-        if !known_moved_pairs.is_empty() {
+        if had_moves {
             self.reload_visible_tag_views();
         }
         if let Some((source, destination)) = fast_moved_directory {
             // Descendant paths were intentionally not enumerated. Invalidate
             // both subtree caches and rediscover folder covers at the new root.
-            self.invalidate_folder_listing_and_tab_caches(&source);
-            self.invalidate_folder_listing_and_tab_caches(&destination);
-            self.enqueue_disk_cache_invalidations_forced(vec![source, destination.clone()]);
+            self.enqueue_disk_cache_invalidations_forced(vec![source.clone(), destination.clone()]);
             self.schedule_folder_cover_refresh(&destination);
+            self.refresh_transfer_listings(vec![source, destination], true);
         }
 
+        if !targets.merged.is_empty() {
+            self.refresh_merged_move(targets.merged, source_folders, moved_files, moved_dests);
+            return;
+        }
         for source_folder in &source_folders {
             self.invalidate_folder_listing_and_tab_caches(source_folder);
         }
         self.invalidate_folder_listing_and_tab_caches(&dest_folder);
-        let moved_paths: Vec<PathBuf> = moved_files
-            .iter()
-            .chain(moved_dests.iter())
-            .cloned()
-            .collect();
-        self.invalidate_panel_tab_snapshots_for_paths(&moved_paths);
-
         // If any moved file was a folder cover, force re-discovery.
         match self.app_state_db.try_get_folder_covers(&source_folders) {
             crate::infrastructure::app_state_db::FolderCoverReadOutcome::Completed(covers) => {
+                let moved: std::collections::HashSet<_> = moved_files.iter().collect();
                 for source_folder in &source_folders {
                     if covers
                         .get(source_folder)
-                        .is_some_and(|cover| moved_files.iter().any(|file| file == cover))
+                        .is_some_and(|cover| moved.contains(cover))
                     {
                         self.remove_folder_cover_without_blocking(source_folder, true);
                         self.cache_manager.invalidate_folder_preview(source_folder);
@@ -1195,33 +1187,18 @@ impl ImageViewerApp {
             }
         }
 
-        let mut should_reload_source_view = false;
-        for source_folder in &source_folders {
-            let source_str = Self::normalize_for_match(source_folder.as_path());
-            if current_path_norm == source_str {
-                should_reload_source_view = true;
-            }
-        }
+        let mut moved_paths = moved_files;
+        moved_paths.extend(moved_dests);
+        self.invalidate_panel_tab_snapshots_for_paths(&moved_paths);
 
-        if should_reload_source_view {
-            self.loaded_path.clear();
-            self.reload_current_folder_preserving_icon_cache();
-        }
-
-        if current_path_norm == dest_str {
-            #[cfg(debug_assertions)]
-            log::debug!(
-                "[MOVE-BATCH] Dest folder matches current view, reloading: {}",
-                self.navigation_state.current_path
-            );
-            self.loaded_path.clear();
-            self.reload_current_folder_preserving_icon_cache();
-        }
-
-        // Reload inactive dual panel if it shows any affected folder
         let mut affected: Vec<&PathBuf> = source_folders.iter().collect();
         affected.push(&dest_folder);
-        self.reload_inactive_panel_if_matches(&affected);
+        let active = panel_matches_affected_folder(current_path_norm, &affected);
+        #[cfg(debug_assertions)]
+        if active {
+            log::debug!("[MOVE-BATCH] Current folder affected, reloading");
+        }
+        self.reload_transfer_panels(&affected, active);
         self.rerun_search_view();
 
         // Suppress watcher-triggered reloads for 2 seconds to avoid redundant
@@ -1247,7 +1224,6 @@ impl ImageViewerApp {
             {
                 self.file_operation_state.batch_rename_progress = None;
             }
-            self.pending_auto_reload = false;
             // Keep pending_deletions until folder load completion to avoid stale thumbnail retries.
             self.maybe_clear_pending_deletions();
 
@@ -1269,14 +1245,9 @@ impl ImageViewerApp {
                     return;
                 }
 
-                let current = PathBuf::from(&self.navigation_state.current_path);
+                let current = tab_listing_path(&self.navigation_state.current_path).into_owned();
                 log::info!("[FILE-OP] Invalidating cache for current={:?}", current);
-                self.directory_dirty_registry.mark_dirty(&current);
-                self.directory_cache.invalidate(&current);
-                self.invalidate_panel_tab_snapshots_for_path(&current);
-                if let Some(ref di) = self.directory_index {
-                    let _ = di.invalidate(&current);
-                }
+                self.invalidate_listing_and_snapshots(&current);
 
                 // Also invalidate the PARENT folder's caches (DirectoryCache +
                 // DirectoryIndex).  When a file operation happens inside folder B,
@@ -1288,34 +1259,25 @@ impl ImageViewerApp {
                 // disk re-read when navigating back to A.
                 if let Some(parent) = current.parent() {
                     log::info!("[FILE-OP] Invalidating cache for parent={:?}", parent);
-                    let parent_buf = parent.to_path_buf();
-                    self.directory_dirty_registry.mark_dirty(&parent_buf);
-                    self.directory_cache.invalidate(&parent_buf);
-                    self.invalidate_panel_tab_snapshots_for_path(&parent_buf);
-                    if let Some(ref di) = self.directory_index {
-                        let _ = di.invalidate(&parent_buf);
+                    self.invalidate_listing_and_snapshots(parent);
+                }
+
+                // The generic refresh also covers an unrelated inactive folder.
+                // Finish invalidating before either pane starts its scan.
+                let (reload_inactive, inactive_path) = self
+                    .dual_panel_inactive_state
+                    .as_ref()
+                    .filter(|_| self.dual_panel_enabled)
+                    .map(super::dual_panel_events::inactive_operation_refresh)
+                    .unwrap_or_default();
+                if let Some(inactive_path) = inactive_path {
+                    if inactive_path != current && Some(inactive_path.as_path()) != current.parent()
+                    {
+                        self.invalidate_listing_and_snapshots(&inactive_path);
                     }
                 }
 
-                self.loaded_path.clear();
-                self.reload_current_folder_preserving_icon_cache();
-
-                // Also reload the inactive dual panel if it exists
-                // (its folder may have been affected by the operation)
-                if self.dual_panel_enabled {
-                    if let Some(ref snapshot) = self.dual_panel_inactive_state {
-                        let inactive_path = PathBuf::from(&snapshot.path);
-                        self.directory_dirty_registry.mark_dirty(&inactive_path);
-                        self.directory_cache.invalidate(&inactive_path);
-                        self.invalidate_panel_tab_snapshots_for_path(&inactive_path);
-                        if let Some(ref di) = self.directory_index {
-                            let _ = di.invalidate(&inactive_path);
-                        }
-                    }
-                    self.with_inactive_panel(|app| {
-                        app.reload_folder_for_inactive();
-                    });
-                }
+                self.reload_prepared_panels((true, reload_inactive));
 
                 // Suppress watcher-triggered reloads for 2 seconds after the
                 // forced reload. Archive extraction creates many files, causing the

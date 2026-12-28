@@ -59,6 +59,46 @@ fn diagnostics_count_inventory_and_measure_preparation() {
 }
 
 #[test]
+fn interactive_inventory_probes_each_source_and_verifies_empty_files() {
+    let (root, source, target) = fixture();
+    let selected = root.path().join("selected.bin");
+    fs::write(&selected, b"root").unwrap();
+    fs::create_dir(source.join("nested")).unwrap();
+    fs::write(source.join("nested/empty.bin"), b"").unwrap();
+    for index in 0..32 {
+        fs::write(source.join(format!("{index}.bin")), [index]).unwrap();
+    }
+    let progress = Progress::default();
+    progress.verify.store(true, Ordering::Relaxed);
+    progress.telemetry.enable_detailed_timings();
+    plan::SOURCE_LOOKUPS.set(0);
+    let summary = copy_with_conflicts(&[source, selected], &target, &progress).unwrap();
+    assert_eq!(summary.failures, 0);
+    assert_eq!(summary.files_copied, 34);
+    assert_eq!(progress.bytes_verified.load(Ordering::Relaxed), 36);
+    assert_eq!(progress.telemetry.inventory_snapshot().files, 34);
+    assert_eq!(fs::read(target.join("selected.bin")).unwrap(), b"root");
+    assert!(fs::read(target.join("source/nested/empty.bin"))
+        .unwrap()
+        .is_empty());
+    // One preflight symlink_metadata per file and directory without conflicts.
+    // This includes all 33 descendant files, even on Windows.
+    assert_eq!(plan::SOURCE_LOOKUPS.get(), 34 + 2);
+}
+
+#[cfg(windows)]
+#[test]
+fn move_inventory_keeps_path_checks_and_source_identities_for_descendants() {
+    let (_root, source, target) = fixture();
+    fs::write(source.join("file.bin"), b"data").unwrap();
+    plan::SOURCE_LOOKUPS.set(0);
+    let plan = plan::build_move(&[source], &target, &Progress::default()).unwrap();
+    assert_eq!(plan::SOURCE_LOOKUPS.get(), 2);
+    assert_eq!(plan.move_directories.len(), 1);
+    assert!(plan.files[0].move_source.is_some());
+}
+
+#[test]
 fn refuses_same_sized_existing_file_without_changing_either_file() {
     let (_root, source, target) = fixture();
     let file = source.join("file.txt");
@@ -105,14 +145,33 @@ fn cancellation_during_preflight_writes_nothing() {
 
 #[test]
 fn cancellation_keeps_only_successfully_created_directories_in_progress() {
-    let (_root, _source, target) = fixture();
+    let (_root, source, target) = fixture();
     let progress = Progress::default();
-    let directory = target.join("folder");
-    directories::prepare(&directory, false, &progress).unwrap();
-    directories::prepare(&directory, true, &progress).unwrap();
-    assert!(directories::prepare(&directory, false, &progress).is_err());
+    let plan = plan::build(&[source], &target, &progress).unwrap();
+    let directory = &plan.directories[0];
+    let mut summary = Summary::default();
+    assert!(directories::prepare(
+        directory,
+        &plan.report,
+        &progress,
+        &mut summary
+    ));
+    assert!(!directories::prepare(
+        directory,
+        &plan.report,
+        &progress,
+        &mut summary
+    ));
+    assert_eq!(summary.failures, 1);
     progress.cancel();
-    assert!(directory.is_dir());
+    assert!(!directories::prepare(
+        directory,
+        &plan.report,
+        &progress,
+        &mut summary
+    ));
+    assert!(summary.cancelled);
+    assert!(directory.destination.is_dir());
     assert_eq!(progress.directories_created.load(Ordering::Relaxed), 1);
     assert_eq!(progress.files_copied.load(Ordering::Relaxed), 0);
 }
@@ -240,7 +299,11 @@ fn junction_in_tree_is_rejected_without_writes() {
         .output()
         .unwrap();
     assert!(output.status.success());
-    assert!(copy(&[source], &target, &Progress::default()).is_err());
+    let progress = Progress::default();
+    let expected = fs::canonicalize(&source).unwrap().join("junction");
+    let error = copy(&[source], &target, &progress).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    assert_eq!(progress.preflight_failure_path(), Some(expected.as_path()));
     assert_eq!(fs::read_dir(target).unwrap().count(), 0);
     fs::remove_dir(link).unwrap();
 }

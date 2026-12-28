@@ -1,9 +1,16 @@
-use parking_lot::Mutex;
+mod write_tracking;
+
+pub use write_tracking::{
+    clear_write_activity_after_completed_file_operation, clear_write_activity_for_path,
+    clear_write_activity_for_paths, covers_completed_write, mark_recent_write_activity,
+    mark_recent_write_activity_at, WriteCompletion,
+};
+use write_tracking::{is_stable_enough_with_duration, recent_write_activity_baseline};
+
 use std::fs::File;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
-use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
@@ -141,13 +148,6 @@ const FAST_RECENT_GUARD_SECS: u64 = 5;
 /// are the baseline, 3 s of silence reliably signals that writing has stopped.
 const STABLE_AFTER_ACTIVITY_SECS: Duration = Duration::from_secs(3);
 
-const STABILITY_STATE_CAP: usize = 8192;
-const STABILITY_STATE_TTL: Duration = Duration::from_secs(15 * 60);
-const WRITE_ACTIVITY_STATE_CAP: usize = 8192;
-const WRITE_ACTIVITY_STATE_TTL: Duration = Duration::from_secs(2 * 60);
-const COMPLETED_WRITE_STATE_CAP: usize = 2048;
-const COMPLETED_WRITE_STATE_TTL: Duration = Duration::from_secs(5 * 60);
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileReadSafety {
     Safe,
@@ -160,172 +160,6 @@ pub enum FileReadSafety {
 struct FileStabilitySnapshot {
     len: u64,
     modified: SystemTime,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct FileStabilityState {
-    last_len: u64,
-    last_modified: SystemTime,
-    stable_since: Instant,
-    last_seen: Instant,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct CompletedWriteState {
-    completed_at_system: SystemTime,
-    recorded_at: Instant,
-}
-
-static FILE_STABILITY_CACHE: OnceLock<
-    Mutex<std::collections::HashMap<PathBuf, FileStabilityState>>,
-> = OnceLock::new();
-static FILE_WRITE_ACTIVITY_CACHE: OnceLock<Mutex<std::collections::HashMap<PathBuf, Instant>>> =
-    OnceLock::new();
-static FILE_COMPLETED_WRITE_CACHE: OnceLock<
-    Mutex<std::collections::HashMap<PathBuf, CompletedWriteState>>,
-> = OnceLock::new();
-
-fn get_file_stability_cache(
-) -> &'static Mutex<std::collections::HashMap<PathBuf, FileStabilityState>> {
-    FILE_STABILITY_CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
-}
-
-fn get_file_write_activity_cache() -> &'static Mutex<std::collections::HashMap<PathBuf, Instant>> {
-    FILE_WRITE_ACTIVITY_CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
-}
-
-fn get_file_completed_write_cache(
-) -> &'static Mutex<std::collections::HashMap<PathBuf, CompletedWriteState>> {
-    FILE_COMPLETED_WRITE_CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
-}
-
-fn is_path_or_descendant(path: &Path, root: &Path) -> bool {
-    path == root || path.starts_with(root)
-}
-
-fn remove_cached_paths_under_roots<T>(
-    cache: &mut std::collections::HashMap<PathBuf, T>,
-    roots: &[PathBuf],
-) {
-    cache.retain(|path, _| {
-        !roots
-            .iter()
-            .any(|root| is_path_or_descendant(path, root.as_path()))
-    });
-}
-
-fn remember_completed_write_roots(paths: &[PathBuf]) {
-    if paths.is_empty() {
-        return;
-    }
-
-    let now = Instant::now();
-    let completed_at_system = SystemTime::now();
-    let mut cache = get_file_completed_write_cache().lock();
-
-    if cache.len() > COMPLETED_WRITE_STATE_CAP {
-        cache.retain(|_, state| now.duration_since(state.recorded_at) <= COMPLETED_WRITE_STATE_TTL);
-    }
-
-    for path in paths {
-        cache.insert(
-            path.clone(),
-            CompletedWriteState {
-                completed_at_system,
-                recorded_at: now,
-            },
-        );
-    }
-}
-
-fn completed_write_covers_modified_path(path: &Path, modified: SystemTime) -> bool {
-    let now = Instant::now();
-    let mut cache = get_file_completed_write_cache().lock();
-
-    if cache.len() > COMPLETED_WRITE_STATE_CAP {
-        cache.retain(|_, state| now.duration_since(state.recorded_at) <= COMPLETED_WRITE_STATE_TTL);
-    }
-
-    cache.iter().any(|(root, state)| {
-        now.duration_since(state.recorded_at) <= COMPLETED_WRITE_STATE_TTL
-            && is_path_or_descendant(path, root.as_path())
-            && modified <= state.completed_at_system
-    })
-}
-
-fn completed_write_covers_current_path(path: &Path) -> bool {
-    std::fs::metadata(path)
-        .and_then(|metadata| metadata.modified())
-        .is_ok_and(|modified| completed_write_covers_modified_path(path, modified))
-}
-
-/// Returns `true` when the path was written by a Shell file operation this app
-/// recently completed (move/copy). Watcher Create events for such files are
-/// echoes of our own operation: the file-op completion handler already
-/// refreshed the affected views and remapped the thumbnail caches, so the
-/// watcher must not treat them as external creations.
-pub fn covers_completed_write(path: &Path) -> bool {
-    completed_write_covers_current_path(path)
-}
-
-pub fn mark_recent_write_activity(path: &Path) {
-    mark_recent_write_activity_at(path, Instant::now());
-}
-
-pub fn mark_recent_write_activity_at(path: &Path, seen_at: Instant) {
-    if !is_media_file(path) {
-        return;
-    }
-
-    // After Shell reports a copy/move complete, notify can still deliver old
-    // Create/Modify events. Ignore only events for files whose current mtime is
-    // covered by that completed operation; newer writes must remain guarded.
-    if completed_write_covers_current_path(path) {
-        return;
-    }
-
-    let now = Instant::now();
-    let mut cache = get_file_write_activity_cache().lock();
-
-    if cache.len() > WRITE_ACTIVITY_STATE_CAP {
-        cache.retain(|_, seen_at| now.duration_since(*seen_at) <= WRITE_ACTIVITY_STATE_TTL);
-    }
-
-    cache.insert(path.to_path_buf(), seen_at.min(now));
-}
-
-/// Remove a file/folder from the write-activity and stability caches so that
-/// `classify_file_read_safety` no longer considers it "recently changing".
-pub fn clear_write_activity_for_path(path: &Path) {
-    clear_write_activity_for_paths(&[path.to_path_buf()]);
-}
-
-/// Batch variant of [`clear_write_activity_for_path`].
-pub fn clear_write_activity_for_paths(paths: &[std::path::PathBuf]) {
-    if paths.is_empty() {
-        return;
-    }
-
-    {
-        let mut act = get_file_write_activity_cache().lock();
-        remove_cached_paths_under_roots(&mut act, paths);
-    }
-    // Also reset stability tracking so the stability window isn't ticking
-    // from the original create-event baseline.
-    {
-        let mut stab = get_file_stability_cache().lock();
-        remove_cached_paths_under_roots(&mut stab, paths);
-    }
-}
-
-/// Clear write-activity state after Shell reports that a copy/move finished.
-///
-/// Files with mtimes at or before completion are fully written and safe to read
-/// immediately. Remembering the completed root also prevents delayed notify
-/// events from the just-finished copy from renewing the write cooldown.
-pub fn clear_write_activity_after_completed_file_operation(paths: &[std::path::PathBuf]) {
-    clear_write_activity_for_paths(paths);
-    remember_completed_write_roots(paths);
 }
 
 /// Returns `true` if the file extension indicates an incomplete download.
@@ -387,67 +221,8 @@ pub fn is_file_locked_for_write(path: &Path) -> bool {
     }
 }
 
-fn is_media_file(path: &Path) -> bool {
-    let ext = match path.extension().and_then(|e| e.to_str()) {
-        Some(e) => e,
-        None => return false,
-    };
-
-    let lower = ext.to_ascii_lowercase();
-    crate::infrastructure::windows::file_type::is_video_extension(&lower)
-        || crate::infrastructure::windows::file_type::is_image_extension(&lower)
-}
-
-fn cached_write_activity_baseline(path: &Path) -> Option<Instant> {
-    if !is_media_file(path) {
-        return None;
-    }
-
-    let now = Instant::now();
-    let mut cache = get_file_write_activity_cache().lock();
-    if cache.len() > WRITE_ACTIVITY_STATE_CAP {
-        cache.retain(|_, seen_at| now.duration_since(*seen_at) <= WRITE_ACTIVITY_STATE_TTL);
-    }
-
-    match cache.get(path).copied() {
-        Some(seen_at) if now.duration_since(seen_at) <= WRITE_ACTIVITY_STATE_TTL => Some(seen_at),
-        Some(_) => {
-            cache.remove(path);
-            None
-        }
-        None => None,
-    }
-}
-
-fn recent_write_activity_baseline(path: &Path) -> Option<Instant> {
-    if !is_media_file(path) {
-        return None;
-    }
-
-    let now = Instant::now();
-    let event_baseline = {
-        let mut cache = get_file_write_activity_cache().lock();
-        if cache.len() > WRITE_ACTIVITY_STATE_CAP {
-            cache.retain(|_, seen_at| now.duration_since(*seen_at) <= WRITE_ACTIVITY_STATE_TTL);
-        }
-
-        match cache.get(path).copied() {
-            Some(seen_at) if now.duration_since(seen_at) <= WRITE_ACTIVITY_STATE_TTL => {
-                Some(seen_at)
-            }
-            Some(_) => {
-                cache.remove(path);
-                None
-            }
-            None => None,
-        }
-    };
-
-    event_baseline
-}
-
 fn has_recent_write_activity(path: &Path, max_age: Duration) -> bool {
-    cached_write_activity_baseline(path)
+    recent_write_activity_baseline(path)
         .is_some_and(|baseline| Instant::now().duration_since(baseline) < max_age)
 }
 
@@ -458,63 +233,6 @@ fn read_stability_snapshot(path: &Path) -> Option<FileStabilitySnapshot> {
         len: metadata.len(),
         modified,
     })
-}
-
-/// Tracks per-path stability across classify calls.  Returns `true` once the
-/// file has been unchanged (same `len` + `mtime`) for at least `required_duration`
-/// since the last observed write activity.
-/// stability duration.  This lets `classify_file_read_safety` use a shorter
-/// window (3 s) when the write-activity baseline comes from a live watcher event.
-fn is_stable_enough_with_duration(
-    path: &Path,
-    snapshot: FileStabilitySnapshot,
-    recent_write_baseline: Option<Instant>,
-    required_duration: Duration,
-) -> bool {
-    let now = Instant::now();
-
-    let mut cache = get_file_stability_cache().lock();
-
-    if cache.len() > STABILITY_STATE_CAP {
-        cache.retain(|_, state| now.duration_since(state.last_seen) <= STABILITY_STATE_TTL);
-    }
-
-    let key = path.to_path_buf();
-    let is_stable = match cache.get_mut(&key) {
-        Some(state) => {
-            if let Some(baseline) = recent_write_baseline {
-                if baseline > state.stable_since {
-                    state.stable_since = baseline;
-                }
-            }
-
-            if state.last_len != snapshot.len || state.last_modified != snapshot.modified {
-                state.last_len = snapshot.len;
-                state.last_modified = snapshot.modified;
-                state.stable_since = now;
-                state.last_seen = now;
-                false
-            } else {
-                state.last_seen = now;
-                now.duration_since(state.stable_since) >= required_duration
-            }
-        }
-        None => {
-            let stable_since = recent_write_baseline.unwrap_or(now);
-            cache.insert(
-                key,
-                FileStabilityState {
-                    last_len: snapshot.len,
-                    last_modified: snapshot.modified,
-                    stable_since,
-                    last_seen: now,
-                },
-            );
-            now.duration_since(stable_since) >= required_duration
-        }
-    };
-
-    is_stable
 }
 
 /// Classify whether a file is currently safe to read for expensive media probes
@@ -548,9 +266,7 @@ pub fn classify_file_read_safety(path: &Path) -> FileReadSafety {
         return FileReadSafety::IncompleteDownload;
     }
 
-    let recent_write_baseline = recent_write_activity_baseline(path);
-
-    if recent_write_baseline.is_some() {
+    if let Some(recent_write_baseline) = recent_write_activity_baseline(path) {
         // Watcher (or recent mtime) has observed write activity on this file.
         // Use only std::fs::metadata-based stability (share-all, never hostile to
         // active writers) — do NOT call is_file_locked_for_write here.
@@ -573,7 +289,7 @@ pub fn classify_file_read_safety(path: &Path) -> FileReadSafety {
         return FileReadSafety::Safe;
     }
 
-    if completed_write_covers_current_path(path) {
+    if covers_completed_write(path) {
         return FileReadSafety::Safe;
     }
 
@@ -659,7 +375,9 @@ mod tests {
 
     #[test]
     fn test_open_sequential() {
-        let result = open_sequential(Path::new("C:\\Windows\\System32\\ntdll.dll"));
+        let mut fixture = tempfile::NamedTempFile::new().unwrap();
+        fixture.write_all(b"MZ").unwrap();
+        let result = open_sequential(fixture.path());
         assert!(result.is_ok());
 
         let mut file = result.unwrap();
@@ -670,7 +388,8 @@ mod tests {
 
     #[test]
     fn test_open_random_access() {
-        let result = open_random_access(Path::new("C:\\Windows\\System32\\ntdll.dll"));
+        let fixture = tempfile::NamedTempFile::new().unwrap();
+        let result = open_random_access(fixture.path());
         assert!(result.is_ok());
     }
 
@@ -750,46 +469,5 @@ mod tests {
 
         assert!(!is_file_unsafe_to_read_fast(&path));
         assert_eq!(classify_file_read_safety(&path), FileReadSafety::Safe);
-    }
-
-    #[test]
-    fn completed_copy_root_records_post_completion_write_activity() {
-        let dir = tempfile::tempdir().expect("create temp dir");
-        let root = dir.path().join("copied");
-        std::fs::create_dir_all(&root).expect("create copied folder");
-        let path = root.join("video.mp4");
-        {
-            let mut file = std::fs::File::create(&path).expect("create media file");
-            file.write_all(b"not real media").expect("write media file");
-        }
-
-        clear_write_activity_after_completed_file_operation(std::slice::from_ref(&root));
-
-        {
-            let mut cache = get_file_completed_write_cache().lock();
-            cache
-                .get_mut(&root)
-                .expect("completed root is remembered")
-                .completed_at_system = SystemTime::UNIX_EPOCH;
-        }
-
-        {
-            let mut file = std::fs::OpenOptions::new()
-                .append(true)
-                .open(&path)
-                .expect("open media file");
-            file.write_all(b"new bytes").expect("append media file");
-        }
-
-        mark_recent_write_activity(&path);
-
-        assert!(is_file_unsafe_to_read_fast(&path));
-        assert_eq!(
-            classify_file_read_safety(&path),
-            FileReadSafety::RecentlyChanging
-        );
-
-        clear_write_activity_for_path(&root);
-        get_file_completed_write_cache().lock().remove(&root);
     }
 }

@@ -198,8 +198,10 @@ impl ImageViewerApp {
         // Cancel pending batch folder-size calculations for the old folder.
         self.folder_size_state.cancel_batch();
 
-        // Discard pending mtime rechecks for the old folder's subfolders.
-        self.pending_folder_mtime_recheck.clear();
+        Self::reset_mtime_rechecks_on_navigation(
+            &mut self.pending_folder_mtime_recheck,
+            self.dual_panel_enabled,
+        );
 
         if self.in_inactive_panel_context {
             diagnostic_stage.lap("navigation_load_inactive");
@@ -228,14 +230,6 @@ impl ImageViewerApp {
 
         self.tab_manager
             .remove_deleted_paths_from_histories(deleted_paths);
-
-        for tab in &mut self.tab_manager.tabs {
-            if let Some(snapshot) = tab.dual_panel_inactive_state.as_mut() {
-                if snapshot.navigation.remove_paths_under(deleted_paths) {
-                    snapshot.redirect_to_history_current();
-                }
-            }
-        }
 
         if let Some(snapshot) = self.dual_panel_inactive_state.as_mut() {
             if snapshot.navigation.remove_paths_under(deleted_paths) {
@@ -542,14 +536,18 @@ impl ImageViewerApp {
         // Remove the vanished folder before adding its parent. Otherwise the
         // next Back action can return to the same invalid history entry.
         self.remove_deleted_paths_from_navigation_history(std::slice::from_ref(&current));
+        self.navigate_to_parent_after_removal(&current);
+    }
 
+    /// The caller has already pruned history with the appropriate path comparison.
+    pub(in crate::app::operations) fn navigate_to_parent_after_removal(&mut self, current: &Path) {
         // FIX: Avoid blocking is_dir() calls on the UI thread.
         // GetFileAttributesW can block indefinitely on network/cloud/USB drives.
         // Instead, navigate directly to the parent directory. If the parent
         // doesn't exist either, the loading pipeline will detect the error
         // and we'll handle it via the next watcher event / consistency probe.
         // For root drives (e.g. "E:\"), go straight to computer view.
-        if let Some(parent) = current.as_path().parent() {
+        if let Some(parent) = current.parent() {
             if !parent.as_os_str().is_empty() {
                 log::info!(
                     "[NAV] Navigating to parent: {:?} (no blocking I/O check)",

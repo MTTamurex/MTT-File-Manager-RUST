@@ -1,4 +1,4 @@
-use crate::app::dual_panel::ActivePanel;
+use crate::app::dual_panel::{listing::pending_folder_rebuild, ActivePanel};
 use crate::app::init_workers::CoverScan;
 use crate::app::state::{
     ImageViewerApp, InactiveItemsRebuildRegistry, InactiveItemsRebuildResult, ItemsRebuildResult,
@@ -355,6 +355,7 @@ impl ImageViewerApp {
         // old GPU textures for items whose content changed on disk, causing the
         // UI to show the wrong thumbnail until the texture is LRU-evicted.
         self.reconcile_stale_visual_caches();
+        self.reconcile_completed_folder_selection();
         self.sync_selected_file_from_all_items();
 
         // Small listings can still have expensive grouping. Use the same worker
@@ -393,7 +394,18 @@ impl ImageViewerApp {
             return;
         }
 
-        if self.items_rebuild_in_flight {
+        // A final sort started while this pane was inactive follows it
+        // across focus changes. Let its generation/signature check run first.
+        let awaiting_inactive_sort = self.dual_panel_enabled
+            && pending_folder_rebuild(
+                &self.navigation_state.current_path,
+                self.is_loading_folder,
+                self.pending_items_rebuild,
+            )
+            && self
+                .inactive_items_rebuild_registry
+                .contains(self.tab_manager.active().id, self.dual_panel_active);
+        if self.items_rebuild_in_flight || awaiting_inactive_sort {
             ctx.request_repaint_after(Duration::from_millis(REBUILD_THROTTLE_MS));
             return;
         }

@@ -11,6 +11,7 @@ use crate::infrastructure::archive_create::{
     self, CompressionCancelFlag, CompressionFormat, SharedCompressionProgress,
 };
 use crate::infrastructure::diagnostic_logger::{diag_error, field_label};
+use crate::infrastructure::windows::file_flags::WriteCompletion;
 use crate::workers::file_operation_worker::FileOperationResult;
 
 /// Request sent from the UI thread to the archive compression worker.
@@ -55,9 +56,11 @@ pub(crate) fn start_archive_compression_worker(
                         &sources, &dest, format, &progress, &cancel,
                     ) {
                         Ok(archive_path) => {
+                            let completed_at = WriteCompletion::now();
                             let _ = result_sender.send(FileOperationResult::CompressionCompleted {
                                 dest_folder,
                                 archive_path,
+                                completed_at,
                             });
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {

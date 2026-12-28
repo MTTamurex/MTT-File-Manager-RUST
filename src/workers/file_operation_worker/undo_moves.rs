@@ -100,6 +100,7 @@ pub(super) fn handle_undo_move(items: Vec<MovedItem>, sender: &Sender<FileOperat
         }
     }
 
+    let completed_at = crate::infrastructure::windows::file_flags::WriteCompletion::now();
     let count: usize = returned.values().map(Vec::len).sum();
     for (dest_folder, pairs) in returned {
         let mut source_folders: Vec<PathBuf> = pairs
@@ -115,6 +116,7 @@ pub(super) fn handle_undo_move(items: Vec<MovedItem>, sender: &Sender<FileOperat
             known_moved_pairs: pairs,
             fast_moved_directory: None,
             clipboard_paste_token: None,
+            completed_at,
         });
     }
     if count > 0 {

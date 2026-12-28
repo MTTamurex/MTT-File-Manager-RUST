@@ -1,10 +1,85 @@
 //! Manual Move/MoveBatch only. Organizer and virtual transfers stay unchanged.
-use super::{native_transfer, FileOperationRequest, FileOperationResult};
+use super::native_transfer::{self, watcher_path};
+use super::{FileOperationRequest, FileOperationResult};
 use crate::infrastructure::copy_engine::CopyRuntime;
+use crate::infrastructure::windows::file_flags::WriteCompletion;
 use crate::infrastructure::windows::shell_operations::comparable_path;
+use mtt_copy_engine::Summary;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{atomic::Ordering, mpsc::Sender, Arc};
+
+/// CopyCompleted clears tags recursively. Confirmed moves already transferred
+/// their tags through MoveBatchCompleted, including an atomic directory rename.
+fn retained_copies(
+    destinations: Vec<PathBuf>,
+    pairs: &[(PathBuf, PathBuf)],
+    complete: bool,
+) -> Vec<PathBuf> {
+    if complete || destinations.is_empty() {
+        return Vec::new();
+    }
+    // Partial jobs may contain both retained copies and confirmed moves inside
+    // a newly created root. Clearing that root would also clear the moved files.
+    let mut protected = HashSet::new();
+    for (_, path) in pairs {
+        for ancestor in path.ancestors() {
+            if !protected.insert(ancestor) {
+                break;
+            }
+        }
+    }
+    destinations
+        .into_iter()
+        .map(watcher_path)
+        .filter(|path| !protected.contains(path.as_path()))
+        .collect()
+}
+
+/// Build only the UI events here, after collecting the engine paths for Undo.
+fn completions(
+    paths: &[PathBuf],
+    destination: &Path,
+    summary: Summary,
+    complete: bool,
+    token: Option<u64>,
+    completed_at: WriteCompletion,
+) -> [FileOperationResult; 2] {
+    let watcher_pair = |(source, target)| (watcher_path(source), watcher_path(target));
+    let pairs: Vec<_> = summary.moved_pairs.into_iter().map(watcher_pair).collect();
+    let copied_dests = retained_copies(summary.destinations, &pairs, complete);
+    // Deduplicate before cloning a shared parent, then fold any aliases from
+    // the request and the validated sources without sorting the batch.
+    let mut parents = HashSet::new();
+    let mut reported = HashSet::new();
+    let source_folders = paths
+        .iter()
+        .chain(pairs.iter().map(|(source, _)| source))
+        .filter_map(|path| path.parent())
+        .filter(|folder| parents.insert(*folder))
+        .map(|folder| watcher_path(folder.to_owned()))
+        .filter(|folder| reported.insert(folder.clone()))
+        .collect();
+
+    let dest_folder = watcher_path(destination.to_owned());
+    let moved = FileOperationResult::MoveBatchCompleted {
+        source_folders,
+        dest_folder: dest_folder.clone(),
+        moved_files: pairs.iter().map(|(source, _)| source.clone()).collect(),
+        known_moved_pairs: pairs,
+        fast_moved_directory: summary.fast_moved_directory.map(watcher_pair),
+        clipboard_paste_token: token.filter(|_| complete),
+        completed_at,
+    };
+    [
+        moved.with_merged_directories(summary.merged_directories),
+        FileOperationResult::CopyCompleted {
+            dest_folder,
+            copied_dests,
+            completed_at,
+        },
+    ]
+}
 
 pub(super) fn try_handle(
     request: &FileOperationRequest,
@@ -42,56 +117,44 @@ pub(super) fn try_handle(
     let target = validated
         .as_ref()
         .map_or_else(|_| destination.clone(), |(_, target)| target.clone());
-    let occupied = super::undo_moves::occupied_destinations(paths, &target);
-    let folders: Vec<_> = paths.iter().filter(|path| path.is_dir()).cloned().collect();
+    let mut occupied = super::undo_moves::occupied_destinations(paths, &target);
+    // The engine reports submitted (validated) sources. Keep the user's
+    // original spelling for Undo, even when validation resolved a parent.
+    let requested: HashMap<_, _> = validated
+        .as_ref()
+        .map(|(sources, _)| sources.iter().cloned().zip(paths).collect())
+        .unwrap_or_default();
     let job = runtime.start_move(paths.to_vec(), destination.clone());
     let _monitor =
         crate::infrastructure::copy_engine::diagnostics::Monitor::start(job.operation.clone());
-    let (result, outcome) = native_transfer::run(&job.operation, validated);
+    let (result, outcome, completed_at) = native_transfer::run(&job.operation, validated);
     let complete = result.as_ref().is_some_and(|summary| {
         !summary.cancelled
             && summary.failures == 0
             && summary.items_skipped == 0
             && summary.sources_retained == 0
     });
-    let pairs = result
-        .as_ref()
-        .map(|summary| summary.moved_pairs.clone())
-        .unwrap_or_default();
-    let fast_moved_directory = result
-        .as_ref()
-        .and_then(|summary| summary.fast_moved_directory.clone());
-    let undoable = requested_moves(paths, &target, &folders, &pairs, &fast_moved_directory);
-    let partly_moved = partly_moved_folders(&folders, &pairs);
-    let mut source_folders: Vec<_> = paths
-        .iter()
-        .filter_map(|path| path.parent().map(std::path::Path::to_path_buf))
-        .collect();
-    source_folders.extend(
-        pairs
+    let summary = result.unwrap_or_default();
+    // Conflicts can appear after the initial probe. Keep confirmed pairs in
+    // the count even when Undo must leave their destinations in place.
+    occupied.extend(
+        summary
+            .replaced_roots
             .iter()
-            .filter_map(|(path, _)| path.parent().map(std::path::Path::to_path_buf)),
+            .chain(&summary.merged_directories)
+            .map(|path| comparable_path(path)),
     );
-    source_folders.sort();
-    source_folders.dedup();
+    let undoable = requested_moves(requested, &summary);
+    let partly_moved = if complete {
+        0
+    } else {
+        partial_roots(&target, &summary).saturating_sub(undoable.len())
+    };
     // Send even for partial/cancelled jobs. Only identity-confirmed removals may
     // remap tags/caches. Publication alone is not a completed source movement.
-    let _ = sender.send(FileOperationResult::MoveBatchCompleted {
-        source_folders,
-        dest_folder: destination.clone(),
-        moved_files: pairs.iter().map(|(source, _)| source.clone()).collect(),
-        known_moved_pairs: pairs,
-        fast_moved_directory,
-        clipboard_paste_token: token.filter(|_| complete),
-    });
-    // Retained copies and partial roots still need destination view refresh.
-    let _ = sender.send(FileOperationResult::CopyCompleted {
-        dest_folder: destination.clone(),
-        copied_dests: result
-            .as_ref()
-            .map(|summary| summary.destinations.clone())
-            .unwrap_or_default(),
-    });
+    for event in completions(paths, destination, summary, complete, token, completed_at) {
+        let _ = sender.send(event);
+    }
     if !complete {
         if let Some(token) = token {
             let _ = sender.send(FileOperationResult::ClipboardMoveFailed {
@@ -105,60 +168,67 @@ pub(super) fn try_handle(
     true
 }
 
-/// The requested items the engine moved, as `(source, final path)`. Files
-/// are reported one by one, so a folder counts as moved when it left its
-/// source; `record_moves` keeps it only if its target was free before.
+/// The engine reports directory removals too. A missing source alone cannot
+/// authorize Undo to move an unrelated occupant of a guessed destination.
 fn requested_moves(
-    paths: &[PathBuf],
-    destination: &Path,
-    folders: &[PathBuf],
-    pairs: &[(PathBuf, PathBuf)],
-    fast_moved_directory: &Option<(PathBuf, PathBuf)>,
+    mut requested: HashMap<PathBuf, &PathBuf>,
+    summary: &Summary,
 ) -> Vec<(PathBuf, PathBuf)> {
-    // `pairs` lists every moved file, so look the requested items up by key.
-    let by_key: HashMap<String, &PathBuf> = paths
+    summary
+        .fast_moved_directory
         .iter()
-        .map(|path| (comparable_path(path), path))
-        .collect();
-    let requested = |path: &Path| {
-        by_key
-            .get(&comparable_path(path))
-            .map(|path| (*path).clone())
-    };
-    let reported = fast_moved_directory
-        .iter()
-        .chain(pairs)
-        .filter_map(|(source, target)| Some((requested(source)?, target.clone())));
-    let left = folders
-        .iter()
-        .filter(|folder| !folder.exists())
-        .filter_map(|folder| Some((folder.clone(), destination.join(folder.file_name()?))));
-    let mut seen = HashSet::new();
-    reported
-        .chain(left)
-        .filter(|(source, _)| seen.insert(source.clone()))
+        .chain(&summary.moved_pairs)
+        .filter_map(|(source, target)| Some((requested.remove(source)?.clone(), target.clone())))
         .collect()
 }
 
-/// Requested folders that are still there although some of their files moved.
-fn partly_moved_folders(folders: &[PathBuf], pairs: &[(PathBuf, PathBuf)]) -> usize {
-    let mut remaining: HashSet<String> = folders
+/// Count published or moved roots once, including copies whose source stayed.
+/// The engine counts changed merges, including empty children created before
+/// cancellation, separately from the listings prepared for refresh.
+fn partial_roots(target: &Path, summary: &Summary) -> usize {
+    let target = watcher_path(target.to_owned());
+    let mut roots = HashSet::new();
+    for path in summary
+        .destinations
         .iter()
-        .filter(|folder| folder.exists())
-        .map(|folder| comparable_path(folder))
-        .collect();
-    let mut partly = 0;
-    // Each moved file names its folders through its ancestors, so the check
-    // stays linear in the number of moved files.
-    for (source, _) in pairs {
-        for ancestor in source.ancestors().skip(1) {
-            if remaining.remove(&comparable_path(ancestor)) {
-                partly += 1;
+        .chain(summary.moved_pairs.iter().map(|(_, path)| path))
+    {
+        let converted;
+        let relative = match path.strip_prefix(&target) {
+            Ok(relative) => relative,
+            Err(_) => {
+                converted = watcher_path(path.clone());
+                let Ok(relative) = converted.strip_prefix(&target) else {
+                    continue;
+                };
+                relative
+            }
+        };
+        if let Some(name) = relative.iter().next() {
+            if !roots.contains(name) {
+                roots.insert(name.to_owned());
             }
         }
     }
-    partly
+    // A merge's files and confirmed removals are covered by merged_roots.
+    // A nested listing can share a name with an independent top-level item.
+    for directory in &summary.merged_directories {
+        if roots.is_empty() {
+            break;
+        }
+        let (Some(parent), Some(name)) = (directory.parent(), directory.file_name()) else {
+            continue;
+        };
+        if roots.contains(name)
+            && (parent == target.as_path() || watcher_path(parent.to_owned()) == target)
+        {
+            roots.remove(name);
+        }
+    }
+    roots.len() + summary.merged_roots
 }
 
+#[cfg(test)]
+mod conflict_undo_tests;
 #[cfg(test)]
 mod tests;

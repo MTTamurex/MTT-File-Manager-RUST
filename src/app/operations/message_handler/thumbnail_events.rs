@@ -1,8 +1,31 @@
-use crate::app::state::{FolderLoadError, FolderLoadErrorKind, ImageViewerApp};
+use crate::app::state::ImageViewerApp;
 use crate::domain::file_entry::FileEntry;
 use eframe::egui;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+mod failure;
+mod folder_selection;
+#[cfg(test)]
+mod tests;
+mod timeout;
+
+fn defer_inactive_items_rebuild(
+    path: &str,
+    item_count: usize,
+    loading: bool,
+    hold_visible: bool,
+) -> bool {
+    if !loading {
+        return false;
+    }
+
+    // The receiver cancels partial folder sorts. Keep large listings pending
+    // until the end marker submits the final sort.
+    hold_visible
+        || (!super::thumbnail_rebuild::should_inline_inactive_items_rebuild(item_count)
+            && !path.is_empty()
+            && !crate::domain::special_paths::is_virtual_path(path))
+}
 
 impl ImageViewerApp {
     pub(super) fn process_streaming_and_thumbnail_events(
@@ -20,35 +43,6 @@ impl ImageViewerApp {
 
         if self.process_folder_load_failures(ctx) {
             return Instant::now();
-        }
-
-        // SAFETY TIMEOUT: Clear is_loading_folder if stuck for more than 30 seconds
-        // This prevents infinite spinner if the loading thread fails silently
-        if self.is_loading_folder && self.loading_started_at.elapsed().as_secs() > 30 {
-            log::warn!(
-                "[FOLDER-LOADING] TIMEOUT: Loading took more than 30 seconds, clearing loading state"
-            );
-            self.is_loading_folder = false;
-            self.hold_visible_items_until_load_complete = false;
-            self.maybe_clear_pending_deletions();
-        }
-
-        // Also check inactive panel loading timeout
-        let mut inactive_load_timed_out = false;
-        if self.dual_panel_enabled {
-            if let Some(ref mut snapshot) = self.dual_panel_inactive_state {
-                if snapshot.is_loading_folder
-                    && snapshot.loading_started_at.elapsed().as_secs() > 30
-                {
-                    log::warn!("[FOLDER-LOADING] TIMEOUT: Inactive panel loading timed out");
-                    snapshot.is_loading_folder = false;
-                    snapshot.hold_visible_items_until_load_complete = false;
-                    inactive_load_timed_out = true;
-                }
-            }
-        }
-        if inactive_load_timed_out {
-            self.maybe_clear_pending_deletions();
         }
 
         // Determine inactive panel generation for routing (if dual panel active)
@@ -81,6 +75,9 @@ impl ImageViewerApp {
 
                     if gen_id == self.generation {
                         // ── Active panel batch ──
+                        if !self.note_stream_progress(ctx, stream_start) {
+                            continue;
+                        }
                         if new_batch.is_empty() {
                             saw_end_of_load = true;
                         } else {
@@ -155,6 +152,9 @@ impl ImageViewerApp {
         } else if process_visual_results {
             self.maybe_rebuild_inactive_panel_items(ctx);
         }
+
+        // The next frame may still contain either panel's final marker.
+        self.check_stream_timeouts(ctx, stream_start, has_more_stream_batches);
 
         let t_rebuild = Instant::now();
         diagnostic_stage.lap("stream_covers");
@@ -235,106 +235,6 @@ impl ImageViewerApp {
         t_sizes
     }
 
-    fn apply_folder_load_error_to_current_panel(&mut self, failure: FolderLoadError) {
-        log::warn!(
-            "[FOLDER-LOADING] Current folder load failed: kind={:?} path={} message={:?}",
-            failure.kind,
-            failure.path.display(),
-            failure.message
-        );
-
-        self.is_loading_folder = false;
-        self.stale_items_snapshot = None;
-        self.pending_all_items_clear = false;
-        self.hold_visible_items_until_load_complete = false;
-        self.pending_items_rebuild = false;
-        self.pending_items_count = 0;
-        self.items = Arc::new(Vec::new());
-        self.group_projection = Arc::new(Default::default());
-        self.all_items_mut().clear();
-        self.total_items = 0;
-        self.selected_item = None;
-        self.selected_file = None;
-        self.folder_load_error = Some(failure);
-    }
-
-    fn process_folder_load_failures(&mut self, ctx: &egui::Context) -> bool {
-        let mut handled_current = false;
-
-        while let Ok((gen_id, failure)) = self.folder_load_failure_receiver.try_recv() {
-            if gen_id != self.generation {
-                let inactive_gen = self
-                    .dual_panel_inactive_state
-                    .as_ref()
-                    .map(|snapshot| snapshot.generation);
-                if !self.dual_panel_enabled || Some(gen_id) != inactive_gen {
-                    continue;
-                }
-
-                let mut handled_inactive = false;
-                self.with_inactive_panel(|app| {
-                    let current_path = std::path::PathBuf::from(&app.navigation_state.current_path);
-                    if Self::normalize_for_match(&failure.path)
-                        == Self::normalize_for_match(&current_path)
-                    {
-                        app.apply_folder_load_error_to_current_panel(failure.clone());
-                        handled_inactive = true;
-                    }
-                });
-
-                if handled_inactive {
-                    self.maybe_clear_pending_deletions();
-                    ctx.request_repaint();
-                    handled_current = true;
-                }
-                continue;
-            }
-
-            let current_path = std::path::PathBuf::from(&self.navigation_state.current_path);
-            if Self::normalize_for_match(&failure.path) != Self::normalize_for_match(&current_path)
-            {
-                continue;
-            }
-
-            match failure.kind {
-                FolderLoadErrorKind::NotFound => {
-                    log::warn!(
-                        "[FOLDER-LOADING] Current folder load failed because path vanished: {:?}",
-                        failure.path
-                    );
-                    self.is_loading_folder = false;
-                    self.pending_all_items_clear = false;
-                    self.hold_visible_items_until_load_complete = false;
-                    self.pending_auto_reload = false;
-                    self.skip_next_auto_reload = false;
-                    self.folder_load_error = None;
-                    self.navigate_to_nearest_valid_ancestor();
-                }
-                FolderLoadErrorKind::LockedVolume => {
-                    self.pending_auto_reload = false;
-                    self.skip_next_auto_reload = false;
-                    let requested = self.pending_unlock_prompt.take().is_some_and(|path| {
-                        Self::normalize_for_match(&path) == Self::normalize_for_match(&failure.path)
-                    });
-                    if requested {
-                        Self::launch_drive_unlock(&failure.path);
-                    }
-                    self.apply_folder_load_error_to_current_panel(failure);
-                }
-                FolderLoadErrorKind::AccessDenied | FolderLoadErrorKind::Other => {
-                    self.pending_auto_reload = false;
-                    self.skip_next_auto_reload = false;
-                    self.apply_folder_load_error_to_current_panel(failure);
-                }
-            }
-            self.maybe_clear_pending_deletions();
-            ctx.request_repaint();
-            handled_current = true;
-        }
-
-        handled_current
-    }
-
     /// Apply collected batches to the inactive panel via state swap.
     /// Avoids calling `handle_items_after_end_of_load` directly (which has
     /// global side-effects); instead performs lightweight filter + sort.
@@ -349,6 +249,9 @@ impl ImageViewerApp {
         let tab_id = self.tab_manager.active().id;
         let inactive_panel = self.dual_panel_active.other();
         self.with_inactive_panel(|app| {
+            if !app.note_stream_progress(ctx, Instant::now()) {
+                return;
+            }
             for mut batch in batches {
                 if app.pending_all_items_clear {
                     app.capture_stale_items_snapshot();
@@ -370,12 +273,13 @@ impl ImageViewerApp {
                 }
                 // Reconcile stale textures
                 app.reconcile_stale_visual_caches();
+                app.reconcile_completed_folder_selection();
                 app.hold_visible_items_until_load_complete = false;
                 app.loaded_path = app.navigation_state.current_path.clone();
                 if super::thumbnail_rebuild::should_inline_inactive_items_rebuild(
                     app.all_items.len(),
                 ) {
-                    app.filter_items();
+                    app.rebuild_inactive_items_inline();
                     app.pending_items_rebuild = false;
                     app.pending_items_count = 0;
                     app.inactive_final_items_rebuild_pending = false;
@@ -410,7 +314,12 @@ impl ImageViewerApp {
                 return;
             }
 
-            if app.hold_visible_items_until_load_complete && app.is_loading_folder {
+            if defer_inactive_items_rebuild(
+                &app.navigation_state.current_path,
+                app.all_items.len(),
+                app.is_loading_folder,
+                app.hold_visible_items_until_load_complete,
+            ) {
                 return;
             }
 
@@ -433,7 +342,7 @@ impl ImageViewerApp {
             // reflect watcher/file-op changes as soon as the next frame arrives.
             // Keep the batch coalescing done earlier in this frame, but do not
             // throttle the visual rebuild behind the active-panel debounce.
-            app.filter_items();
+            app.rebuild_inactive_items_inline();
             app.pending_items_rebuild = false;
             app.pending_items_count = 0;
             app.last_items_rebuild = Instant::now();

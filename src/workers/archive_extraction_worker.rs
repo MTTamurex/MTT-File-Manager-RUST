@@ -12,6 +12,7 @@ use crate::infrastructure::archive_extract::{
     self, ExtractionCancelFlag, ExtractionFailure, ExtractionProblem, SharedExtractionProgress,
 };
 use crate::infrastructure::diagnostic_logger::{diag_error, field_label};
+use crate::infrastructure::windows::file_flags::WriteCompletion;
 use crate::workers::file_operation_worker::FileOperationResult;
 
 /// Request sent from the file-operation worker to the archive extraction worker.
@@ -123,6 +124,7 @@ pub(crate) fn start_archive_extraction_worker(
                     });
                     return;
                 }
+                let completed_at = WriteCompletion::now();
                 match request {
                     ArchiveExtractionRequest::Copy {
                         dest_folder,
@@ -132,6 +134,7 @@ pub(crate) fn start_archive_extraction_worker(
                         let _ = result_sender.send(FileOperationResult::CopyCompleted {
                             dest_folder,
                             copied_dests,
+                            completed_at,
                         });
                     }
                     ArchiveExtractionRequest::MoveSingle {
@@ -149,6 +152,7 @@ pub(crate) fn start_archive_extraction_worker(
                             dest_folder,
                             source_path,
                             moved_dest,
+                            completed_at,
                         });
                     }
                     ArchiveExtractionRequest::MoveBatch {
@@ -167,6 +171,7 @@ pub(crate) fn start_archive_extraction_worker(
                                 known_moved_pairs,
                                 fast_moved_directory: None,
                                 clipboard_paste_token,
+                                completed_at,
                             });
                         }
                     }

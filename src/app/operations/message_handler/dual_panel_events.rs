@@ -1,3 +1,4 @@
+use crate::app::operations::folder_loading::tab_listing_path;
 use crate::app::state::ImageViewerApp;
 use crate::domain::special_paths::COMPUTER_VIEW_ID;
 use std::path::{Path, PathBuf};
@@ -11,9 +12,7 @@ fn renamed_path_for_candidate(
     let old_clean = ImageViewerApp::clean_path(old_path);
     let new_clean = ImageViewerApp::clean_path(new_path);
 
-    if ImageViewerApp::normalize_for_match(&candidate_clean)
-        == ImageViewerApp::normalize_for_match(&old_clean)
-    {
+    if folder_key_for_match(&candidate_clean) == folder_key_for_match(&old_clean) {
         return Some(new_clean);
     }
 
@@ -58,13 +57,26 @@ fn parent_path_for_deleted_panel(path: &Path) -> Option<String> {
 /// panel path against folders affected by file operations. `Path::parent()`
 /// of `C:\x\a.jpg` yields `C:\x` while a drive-root parent yields `C:\`;
 /// panel paths may carry either form, so trailing separators are ignored.
-fn folder_key_for_match(path: &Path) -> String {
-    ImageViewerApp::normalize_for_match(path)
-        .trim_end_matches(['\\', '/'])
-        .to_string()
+pub(super) fn folder_key_for_match(path: &Path) -> PathBuf {
+    folder_path_for_load(&crate::domain::file_tag::normalize_tag_path_key(path))
 }
 
-fn folder_path_for_load(path: &str) -> PathBuf {
+/// A probe echoes the requested folder. Resolve namespace and root aliases
+/// without folding any component of that folder or its descendants.
+pub(super) fn probed_folder_key(path: &Path) -> PathBuf {
+    let Some(view) = path.to_str() else {
+        return path.to_owned();
+    };
+    let key = crate::domain::file_tag::normalize_tag_path_text(view);
+    if key.is_empty() {
+        // A lone root separator must never become a prefix of every history entry.
+        path.to_owned()
+    } else {
+        folder_path_for_load(&key)
+    }
+}
+
+pub(super) fn folder_path_for_load(path: &str) -> PathBuf {
     if path.len() == 2 && path.ends_with(':') {
         PathBuf::from(format!("{path}\\"))
     } else {
@@ -72,44 +84,69 @@ fn folder_path_for_load(path: &str) -> PathBuf {
     }
 }
 
+/// Match once per panel. The loader keeps the panel's own path spelling.
+pub(super) fn panel_matches_affected_folder(
+    panel_path: &str,
+    folders: &[impl AsRef<Path>],
+) -> bool {
+    let panel = folder_key_for_match(Path::new(panel_path));
+    folders
+        .iter()
+        .any(|folder| folder_key_for_match(folder.as_ref()) == panel)
+}
+
 fn inactive_panel_reload_target(
     dual_panel_enabled: bool,
     inactive_path: &str,
     affected_folders: &[&PathBuf],
 ) -> Option<PathBuf> {
-    if !dual_panel_enabled {
-        return None;
-    }
-
-    let inactive_norm = folder_key_for_match(Path::new(inactive_path));
-    affected_folders
-        .iter()
-        .find(|folder| folder_key_for_match(folder) == inactive_norm)
-        .map(|_| folder_path_for_load(inactive_path))
+    (dual_panel_enabled && panel_matches_affected_folder(inactive_path, affected_folders))
+        .then(|| folder_path_for_load(inactive_path))
 }
 
-fn path_is_same_or_descendant(candidate: &Path, root: &Path) -> bool {
-    let candidate_clean = ImageViewerApp::clean_path(candidate);
-    let root_clean = ImageViewerApp::clean_path(root);
+/// Computer and Recycle Bin refresh independently. The inactive loader routes
+/// searches and tags to their own handlers without reading a directory.
+pub(super) fn inactive_operation_refresh(
+    panel: &crate::app::dual_panel::PanelSnapshot,
+) -> (bool, Option<PathBuf>) {
+    use crate::domain::special_paths::{is_virtual_path, RECYCLE_BIN_VIEW_ID};
 
-    if ImageViewerApp::normalize_for_match(&candidate_clean)
-        == ImageViewerApp::normalize_for_match(&root_clean)
+    let view = panel.path.as_str();
+    if panel.is_computer_view
+        || panel.is_recycle_bin_view
+        || matches!(view, COMPUTER_VIEW_ID | RECYCLE_BIN_VIEW_ID)
     {
-        return true;
+        return (false, None);
     }
+    let directory = (!is_virtual_path(view)).then(|| tab_listing_path(view).into_owned());
+    (true, directory)
+}
 
-    let candidate_components: Vec<_> = candidate_clean.components().collect();
-    let root_components: Vec<_> = root_clean.components().collect();
+/// The caller already invalidated the parents and checked the active filter.
+/// Mark any other listing spellings before either panel observes a version.
+pub(super) fn prepare_transfer_reloads(
+    matches_inactive: impl FnOnce(&str) -> bool,
+    active: Option<&str>,
+    inactive: Option<&str>,
+    dirty: &crate::infrastructure::directory_dirty_registry::DirectoryDirtyRegistry,
+    mut invalidate: impl FnMut(&Path),
+) -> (bool, bool) {
+    let inactive = inactive.filter(|view| matches_inactive(view));
+    for view in active.into_iter().chain(inactive) {
+        let path = tab_listing_path(view);
+        if !dirty.is_dirty(&path) {
+            invalidate(&path);
+        }
+    }
+    (active.is_some(), inactive.is_some())
+}
 
-    candidate_components.len() > root_components.len()
-        && root_components.iter().zip(candidate_components.iter()).all(
-            |(root_component, candidate_component)| {
-                root_component
-                    .as_os_str()
-                    .to_string_lossy()
-                    .eq_ignore_ascii_case(&candidate_component.as_os_str().to_string_lossy())
-            },
-        )
+fn deleted_root_for_panel<'a>(candidate: &Path, deleted: &'a [PathBuf]) -> Option<&'a PathBuf> {
+    let candidate = folder_key_for_match(candidate);
+    deleted
+        .iter()
+        .filter(|root| candidate.starts_with(folder_key_for_match(root)))
+        .min_by_key(|root| folder_key_for_match(root).components().count())
 }
 
 impl ImageViewerApp {
@@ -128,18 +165,7 @@ impl ImageViewerApp {
             return false;
         }
 
-        Self::normalize_for_match(Path::new(&snapshot.path)) == Self::normalize_for_match(path)
-    }
-
-    pub(super) fn navigate_inactive_panel_to_parent_after_vanished(
-        &mut self,
-        vanished_path: &Path,
-    ) -> bool {
-        if !self.inactive_panel_path_matches(vanished_path) {
-            return false;
-        }
-
-        self.navigate_inactive_panel_to_parent_of_deleted_path(vanished_path)
+        super::watcher_reload::same_reload_folder(Path::new(&snapshot.path), path)
     }
 
     pub(super) fn navigate_inactive_panel_after_deleted_paths(
@@ -150,56 +176,40 @@ impl ImageViewerApp {
             return false;
         }
 
-        let Some(inactive_path) = self
-            .dual_panel_inactive_state
-            .as_ref()
-            .map(|snapshot| PathBuf::from(&snapshot.path))
+        let Some(inactive) = self.dual_panel_inactive_state.as_mut() else {
+            return false;
+        };
+
+        let Some(deleted_root) = deleted_root_for_panel(Path::new(&inactive.path), deleted_paths)
         else {
             return false;
         };
 
-        let Some(deleted_root) = deleted_paths
-            .iter()
-            .find(|deleted_path| path_is_same_or_descendant(&inactive_path, deleted_path))
-            .cloned()
-        else {
-            return false;
-        };
-
-        self.navigate_inactive_panel_to_parent_of_deleted_path(&deleted_root)
+        inactive
+            .navigation
+            .remove_paths_under(std::slice::from_ref(deleted_root));
+        if let Some(parent) = deleted_root.parent().filter(|p| !p.as_os_str().is_empty()) {
+            self.invalidate_listing_and_snapshots(parent);
+        }
+        self.navigate_inactive_panel_to_parent_of_deleted_path(deleted_root)
     }
 
-    fn navigate_inactive_panel_to_parent_of_deleted_path(&mut self, deleted_path: &Path) -> bool {
+    /// Both callers have already retired listings and pruned the affected histories.
+    pub(super) fn navigate_inactive_panel_to_parent_of_deleted_path(
+        &mut self,
+        deleted_path: &Path,
+    ) -> bool {
         if !self.dual_panel_enabled {
             return false;
         }
 
-        let deleted_path = deleted_path.to_path_buf();
-        let target_parent = parent_path_for_deleted_panel(&deleted_path);
-        self.directory_cache.invalidate_children(&deleted_path);
-        self.invalidate_panel_tab_snapshots_for_path(&deleted_path);
-        if let Some(ref di) = self.directory_index {
-            let _ = di.invalidate_recursive(&deleted_path);
-        }
-        if let Some(parent) = target_parent.as_deref().map(PathBuf::from) {
-            self.directory_dirty_registry.mark_dirty(&parent);
-            self.directory_cache.invalidate(&parent);
-            let parent_norm = Self::normalize_for_match(&parent);
-            super::panel_tab_cache::invalidate_cached_panel_tab_listings(self, &parent_norm);
-            if let Some(ref di) = self.directory_index {
-                let _ = di.invalidate(&parent);
-            }
-        }
-
+        let target_parent = parent_path_for_deleted_panel(deleted_path);
         log::warn!(
             "[DualPanel] Inactive panel folder vanished: {}",
             deleted_path.display()
         );
 
         self.with_inactive_panel(|app| {
-            app.navigation_state
-                .navigation
-                .remove_paths_under(std::slice::from_ref(&deleted_path));
             app.loaded_path.clear();
             app.items = std::sync::Arc::new(Vec::new());
             app.group_projection = std::sync::Arc::new(Default::default());
@@ -257,13 +267,7 @@ impl ImageViewerApp {
             inactive_path
         );
 
-        self.directory_dirty_registry.mark_dirty(&reload_folder);
-        self.directory_cache.invalidate(&reload_folder);
-        let reload_folder_norm = Self::normalize_for_match(&reload_folder);
-        super::panel_tab_cache::invalidate_cached_panel_tab_listings(self, &reload_folder_norm);
-        if let Some(ref di) = self.directory_index {
-            let _ = di.invalidate(&reload_folder);
-        }
+        self.invalidate_listing_and_snapshots(&reload_folder);
 
         self.with_inactive_panel(|app| {
             app.reload_folder_for_inactive();
@@ -274,39 +278,41 @@ impl ImageViewerApp {
         &mut self,
         old_path: &Path,
         new_path: &Path,
-    ) {
+        invalidated_covers: &mut std::collections::HashSet<PathBuf>,
+    ) -> Option<PathBuf> {
         if !self.dual_panel_enabled {
-            return;
+            return None;
         }
 
-        let Some(inactive_path) = self
+        let inactive_path = self
             .dual_panel_inactive_state
             .as_ref()
-            .map(|snapshot| PathBuf::from(&snapshot.path))
-        else {
-            return;
-        };
+            .map(|snapshot| PathBuf::from(&snapshot.path))?;
 
         let old_clean = Self::clean_path(old_path);
         let new_clean = Self::clean_path(new_path);
-        let inactive_norm = Self::normalize_for_match(&inactive_path);
+        let inactive_norm = folder_key_for_match(&inactive_path);
         let inactive_is_renamed_path =
             renamed_path_for_candidate(&inactive_path, &old_clean, &new_clean);
 
         let inactive_shows_rename_parent = [old_clean.parent(), new_clean.parent()]
             .into_iter()
             .flatten()
-            .any(|parent| Self::normalize_for_match(parent) == inactive_norm);
+            .any(|parent| folder_key_for_match(parent) == inactive_norm);
 
         if inactive_is_renamed_path.is_none() && !inactive_shows_rename_parent {
-            return;
+            return None;
         }
 
-        if let Some(parent) = old_clean.parent() {
-            self.invalidate_directory_caches(parent);
-        }
-        if let Some(parent) = new_clean.parent() {
-            self.invalidate_directory_caches(parent);
+        // The notify batch invalidates listings even for single-sided events.
+        // A prior create or write may have invalidated only the listing.
+        for parent in [old_clean.parent(), new_clean.parent()]
+            .into_iter()
+            .flatten()
+        {
+            if invalidated_covers.insert(parent.to_owned()) {
+                self.invalidate_folder_cover_state(parent);
+            }
         }
 
         log::info!(
@@ -340,15 +346,19 @@ impl ImageViewerApp {
                 app.multi_selection.clear();
                 app.selection_anchor = None;
                 app.load_folder_for_inactive();
-            } else if inactive_shows_rename_parent
-                && !app.try_apply_rename_to_ui(&old_clean, &new_clean)
-            {
-                app.loaded_path.clear();
-                app.load_folder_for_inactive();
+                Some(renamed_path)
+            } else {
+                // Both parents are queued for the batch reload, including
+                // when a streaming or failed listing rejects this update.
+                app.try_apply_rename_to_ui(&old_clean, &new_clean);
+                None
             }
-        });
+        })?
     }
 }
+
+#[cfg(test)]
+mod transfer_tests;
 
 #[cfg(test)]
 mod tests {
@@ -404,18 +414,28 @@ mod tests {
 
     #[test]
     fn path_is_same_or_descendant_matches_descendant_case_insensitively() {
-        assert!(path_is_same_or_descendant(
-            Path::new(r"D:\Teste\Sub"),
-            Path::new(r"d:\teste")
-        ));
+        let deleted = [PathBuf::from(r"d:\teste")];
+        assert_eq!(
+            deleted_root_for_panel(Path::new(r"D:\Teste\Sub"), &deleted),
+            Some(&deleted[0])
+        );
     }
 
     #[test]
     fn path_is_same_or_descendant_rejects_common_prefix_sibling() {
-        assert!(!path_is_same_or_descendant(
-            Path::new(r"D:\Teste 10"),
-            Path::new(r"D:\Teste")
-        ));
+        let deleted = [PathBuf::from(r"D:\Teste")];
+        assert!(deleted_root_for_panel(Path::new(r"D:\Teste 10"), &deleted).is_none());
+    }
+
+    #[test]
+    fn inactive_panel_redirect_skips_all_deleted_ancestors_in_the_batch() {
+        let deleted = [
+            PathBuf::from("c:/Data/Folder/Child"),
+            PathBuf::from(r"\??\C:\Data\Folder"),
+            PathBuf::from(r"C:\Data\Folder2"),
+        ];
+        let panel = Path::new(r"\\?\C:\Data\Folder\Child\Open");
+        assert_eq!(deleted_root_for_panel(panel, &deleted), Some(&deleted[1]));
     }
 
     #[test]

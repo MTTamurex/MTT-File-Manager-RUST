@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use windows::core::PCWSTR;
@@ -9,7 +10,7 @@ use super::shfile_ops::{
     copy_item_with_shell, copy_items_with_shell, copy_operation_flags, move_item_with_shell,
     move_items_with_shell,
 };
-use super::transfer_tracking::{perform_tracked, ShellTransferOutcome};
+use super::transfer_tracking::{perform_tracked, perform_with_occupancy, ShellTransferOutcome};
 
 #[cfg(test)]
 #[path = "copy_tests.rs"]
@@ -40,6 +41,15 @@ impl Drop for FileOpComGuard {
 
 /// Robust copy using IFileOperation (supports virtual paths like ZIP items).
 pub fn copy_item_with_file_op(path: &Path, dest_folder: &Path, hwnd: HWND) -> ShellTransferOutcome {
+    copy_item_with_occupancy(path, dest_folder, hwnd, None)
+}
+
+pub(crate) fn copy_item_with_occupancy(
+    path: &Path,
+    dest_folder: &Path,
+    hwnd: HWND,
+    occupied: Option<&mut HashSet<String>>,
+) -> ShellTransferOutcome {
     let _com = FileOpComGuard::init();
     unsafe {
         // Use IFileOperation for modern Shell features (like ZIP extraction).
@@ -97,7 +107,11 @@ pub fn copy_item_with_file_op(path: &Path, dest_folder: &Path, hwnd: HWND) -> Sh
             return ShellTransferOutcome::untracked(copy_item_with_shell(path, dest_folder, hwnd));
         }
 
-        perform_tracked(&file_op, std::slice::from_ref(&path.to_path_buf()))
+        perform_with_occupancy(
+            &file_op,
+            std::slice::from_ref(&path.to_path_buf()),
+            occupied,
+        )
     }
 }
 
@@ -107,6 +121,15 @@ pub fn copy_items_with_file_op(
     paths: &[PathBuf],
     dest_folder: &Path,
     hwnd: HWND,
+) -> ShellTransferOutcome {
+    copy_items_with_occupancy(paths, dest_folder, hwnd, None)
+}
+
+pub(crate) fn copy_items_with_occupancy(
+    paths: &[PathBuf],
+    dest_folder: &Path,
+    hwnd: HWND,
+    occupied: Option<&mut HashSet<String>>,
 ) -> ShellTransferOutcome {
     if paths.is_empty() {
         return ShellTransferOutcome::untracked(false);
@@ -176,7 +199,7 @@ pub fn copy_items_with_file_op(
             }
         }
 
-        perform_tracked(&file_op, paths)
+        perform_with_occupancy(&file_op, paths, occupied)
     }
 }
 
@@ -229,6 +252,15 @@ pub fn recycle_items_with_file_op(
 
 /// Robust move using IFileOperation (supports virtual paths like ZIP items).
 pub fn move_item_with_file_op(path: &Path, dest_folder: &Path, hwnd: HWND) -> ShellTransferOutcome {
+    move_item_with_occupancy(path, dest_folder, hwnd, None)
+}
+
+pub(crate) fn move_item_with_occupancy(
+    path: &Path,
+    dest_folder: &Path,
+    hwnd: HWND,
+    occupied: Option<&mut HashSet<String>>,
+) -> ShellTransferOutcome {
     // Skip if moving to same folder.
     if let Some(parent) = path.parent() {
         if parent == dest_folder {
@@ -291,7 +323,11 @@ pub fn move_item_with_file_op(path: &Path, dest_folder: &Path, hwnd: HWND) -> Sh
             return ShellTransferOutcome::untracked(move_item_with_shell(path, dest_folder, hwnd));
         }
 
-        perform_tracked(&file_op, std::slice::from_ref(&path.to_path_buf()))
+        perform_with_occupancy(
+            &file_op,
+            std::slice::from_ref(&path.to_path_buf()),
+            occupied,
+        )
     }
 }
 
@@ -300,6 +336,15 @@ pub fn move_items_with_file_op(
     paths: &[PathBuf],
     dest_folder: &Path,
     hwnd: HWND,
+) -> ShellTransferOutcome {
+    move_items_with_occupancy(paths, dest_folder, hwnd, None)
+}
+
+pub(crate) fn move_items_with_occupancy(
+    paths: &[PathBuf],
+    dest_folder: &Path,
+    hwnd: HWND,
+    occupied: Option<&mut HashSet<String>>,
 ) -> ShellTransferOutcome {
     if paths.is_empty() {
         return ShellTransferOutcome::untracked(false);
@@ -375,7 +420,7 @@ pub fn move_items_with_file_op(
             }
         }
 
-        perform_tracked(&file_op, paths)
+        perform_with_occupancy(&file_op, paths, occupied)
     }
 }
 

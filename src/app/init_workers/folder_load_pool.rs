@@ -16,9 +16,10 @@ use crate::app::state::FolderLoadError;
 use crate::domain::file_entry::FileEntry;
 use crate::infrastructure::app_state_db::AppStateDb;
 use crate::infrastructure::directory_cache::DirectoryCache;
-use crate::infrastructure::directory_dirty_registry::DirectoryDirtyRegistry;
+use crate::infrastructure::directory_dirty_registry::{
+    DirectoryDirtyRegistry, DirectoryObservation,
+};
 use crate::infrastructure::directory_index::DirectoryIndex;
-use crate::infrastructure::disk_cache::ThumbnailDiskCache;
 use eframe::egui;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{mpsc, Arc};
@@ -47,11 +48,13 @@ pub(crate) struct FolderLoadJob {
     pub file_entry_sender: mpsc::Sender<(usize, Vec<FileEntry>)>,
     pub folder_load_failure_sender: mpsc::Sender<(usize, FolderLoadError)>,
     pub ctx: egui::Context,
-    pub disk_cache: Arc<ThumbnailDiskCache>,
     pub app_state_db: Arc<AppStateDb>,
     pub directory_cache: Arc<DirectoryCache>,
     pub directory_dirty_registry: Arc<DirectoryDirtyRegistry>,
-    pub dirty_version: Option<u64>,
+    // Keep both guards alive in the queue, including while another panel
+    // finishes a newer request and releases its own references.
+    pub observation: Arc<DirectoryObservation>,
+    pub publication_order: Arc<parking_lot::Mutex<usize>>,
     pub directory_index_opt: Option<Arc<DirectoryIndex>>,
     pub show_hidden: bool,
 }

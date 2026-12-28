@@ -3,7 +3,8 @@ use crate::app::dual_panel::{ActivePanel, PanelListColumnWidths};
 use crate::application::navigation::NavigationHistory;
 use crate::domain::file_entry::{FileEntry, SyncStatus};
 use crate::tabs::DualPanelTabs;
-use std::sync::{atomic::AtomicUsize, Arc};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Instant;
 
 fn entries(path: &str) -> Arc<Vec<FileEntry>> {
@@ -87,6 +88,7 @@ fn snapshot(path: &str) -> PanelSnapshot {
         generation: tab.generation,
         current_generation: Arc::new(AtomicUsize::new(tab.generation)),
         folder_load_generation: Arc::new(AtomicUsize::new(tab.generation)),
+        listing_dirty_version: None,
         pending_all_items_clear: false,
         hold_visible_items_until_load_complete: true,
         pending_items_rebuild: true,
@@ -121,6 +123,63 @@ fn mono_panel_tabs_keep_identity_and_drop_compacted_removed_drive_contents() {
 }
 
 #[test]
+fn deleted_subtree_redirect_retires_only_the_removed_panel_load() {
+    let mut removed = snapshot(r"R:\Folder\Child");
+    let active = snapshot(r"S:\Folder");
+    removed.current_generation = active.current_generation.clone();
+    let old_token = removed.folder_load_generation.clone();
+    let old_generation = removed.generation;
+    let active_generation = active.generation;
+    let mut panels = DualPanelTabs::new(removed, active);
+
+    panels.remove_deleted_paths_from_histories(&[PathBuf::from(r"R:\Folder")]);
+
+    let redirected = &panels.left.active().unwrap().snapshot;
+    let active = &panels.right.active().unwrap().snapshot;
+    assert_eq!(redirected.path, COMPUTER_VIEW_ID);
+    assert!(redirected.generation > active_generation);
+    assert_ne!(old_token.load(Ordering::Relaxed), old_generation);
+    assert!(!Arc::ptr_eq(&redirected.folder_load_generation, &old_token));
+    assert_eq!(
+        redirected.folder_load_generation.load(Ordering::Relaxed),
+        redirected.generation
+    );
+    assert_eq!(active.generation, active_generation);
+    assert_eq!(
+        active.folder_load_generation.load(Ordering::Relaxed),
+        active_generation
+    );
+    assert_eq!(
+        active.current_generation.load(Ordering::Relaxed),
+        active_generation
+    );
+}
+
+#[test]
+fn stale_drive_snapshot_redirect_preserves_the_visible_load_on_its_shared_token() {
+    let mut stored = snapshot(r"R:\Folder");
+    let visible = snapshot(r"S:\Folder");
+    stored.folder_load_generation = visible.folder_load_generation.clone();
+
+    redirect_snapshot(&mut stored, &[r"R:\".to_owned()]);
+
+    assert_eq!(stored.path, COMPUTER_VIEW_ID);
+    assert_eq!(
+        visible.folder_load_generation.load(Ordering::Relaxed),
+        visible.generation
+    );
+    assert_ne!(stored.generation, visible.generation);
+    assert!(!Arc::ptr_eq(
+        &stored.folder_load_generation,
+        &visible.folder_load_generation
+    ));
+    assert_eq!(
+        stored.folder_load_generation.load(Ordering::Relaxed),
+        stored.generation
+    );
+}
+
+#[test]
 fn dual_panel_removal_covers_both_sides_and_background_inner_tabs() {
     for focused in [ActivePanel::Left, ActivePanel::Right] {
         let mut workspace = tab(31, r"S:\Folder");
@@ -152,6 +211,7 @@ fn dual_panel_removal_covers_both_sides_and_background_inner_tabs() {
         assert!(!inactive.hold_visible_items_until_load_complete);
         assert!(inactive.loaded_path.is_empty());
         assert_ne!(token.load(Ordering::Relaxed), old_generation);
+        assert_eq!(token.load(Ordering::Relaxed), inactive.generation);
         let panels = workspace.dual_panel_tabs.as_ref().unwrap();
         assert_eq!(panels.count(), count);
         assert_eq!(panels.right.active_tab, 0);
@@ -183,4 +243,63 @@ fn removed_roots_ignore_case_labels_and_cloud_reclassification() {
         &[r"R:\".to_string()]
     ));
     assert!(is_on_removed_drive(r"\\?\r:\Folder", &[r"R:\".to_string()]));
+    assert!(is_on_removed_drive(r"\\.\R:\Folder", &[r"R:\".to_string()]));
+}
+
+#[test]
+fn removal_cancels_old_scans_and_queues_cleanup_while_sqlite_is_busy() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("index.db");
+    let index = Arc::new(DirectoryIndex::open(&db).unwrap());
+    let cache = DirectoryCache::new();
+    let registry = DirectoryDirtyRegistry::new();
+    let child = PathBuf::from("r:/Data/Folder");
+    let sibling = PathBuf::from(r"R:\Other");
+    let extended = PathBuf::from(r"\\?\r:\Data\Nested");
+    let native = PathBuf::from(r"\??\R:\Data\Other");
+    let unaffected = PathBuf::from(r"S:\Data");
+    for path in [&child, &sibling, &extended, &native, &unaffected] {
+        cache.put(path.clone(), Vec::new());
+        index.put_directory(path, &[], 1).unwrap();
+    }
+    let scan = registry.observe(&child);
+    let extended_scan = registry.observe(&extended);
+    let other_scan = registry.observe(&unaffected);
+
+    let mut control = rusqlite::Connection::open(&db).unwrap();
+    let lock = control
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let (done, received) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            invalidate_removed_drive_listings(
+                &[r"R:\".to_owned()],
+                &registry,
+                &cache,
+                Some(&index),
+            );
+            done.send(()).unwrap();
+        });
+        let result = received.recv_timeout(std::time::Duration::from_secs(2));
+        let pending = index.requires_rescan(&child);
+        let extended_pending = index.requires_rescan(&extended);
+        drop(lock);
+        result.expect("removal waited for the SQLite writer");
+        assert!(pending && extended_pending);
+    });
+    assert!(scan.changed() && extended_scan.changed());
+    assert!(!other_scan.changed());
+    assert!(!cache.put_if_current(child.clone(), Some(Vec::new()), || !scan.changed()));
+    assert!(cache.get(&child).is_none() && cache.get(&sibling).is_none());
+    assert!(cache.get(&extended).is_none() && cache.get(&native).is_none());
+    assert!(cache.get(&unaffected).is_some());
+
+    // The same letter may already have been reassigned before cleanup runs.
+    index.put_directory(&child, &[], 2).unwrap();
+    assert_eq!(index.get_directory(&child).unwrap().0.scan_duration_ms, 2);
+    assert!(index.get_directory(&sibling).is_none());
+    assert!(index.get_directory(&extended).is_none() && index.get_directory(&native).is_none());
+    assert!(index.get_directory(&unaffected).is_some());
+    assert_eq!(index.stats(), Some((2, 0)));
 }

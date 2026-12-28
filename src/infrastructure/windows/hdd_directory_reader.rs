@@ -9,6 +9,7 @@
 
 use std::path::Path;
 use windows::core::PCWSTR;
+use windows::Win32::Foundation::{ERROR_NO_MORE_FILES, HANDLE};
 use windows::Win32::Storage::FileSystem::{
     FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW,
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FIND_FIRST_EX_LARGE_FETCH, WIN32_FIND_DATAW,
@@ -23,6 +24,37 @@ use crate::infrastructure::windows::directory_entry_filter::should_include_direc
 
 /// Batch size for sending results via channel (reduces lock contention)
 const BATCH_SIZE: usize = 500;
+
+/// FindFirstFile(W/ExW) searches require FindClose, including on early return.
+pub(crate) struct FindHandle(HANDLE);
+
+impl FindHandle {
+    /// # Safety
+    /// `handle` must be a newly opened search owned by the caller.
+    pub(crate) unsafe fn new(handle: HANDLE) -> Self {
+        Self(handle)
+    }
+
+    pub(crate) fn next(&self, data: &mut WIN32_FIND_DATAW) -> windows::core::Result<()> {
+        unsafe { FindNextFileW(self.0, data) }
+    }
+}
+
+impl Drop for FindHandle {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = FindClose(self.0);
+        }
+    }
+}
+
+pub(crate) fn has_next_file(result: windows::core::Result<()>) -> windows::core::Result<bool> {
+    match result {
+        Ok(()) => Ok(true),
+        Err(error) if error.code() == ERROR_NO_MORE_FILES.to_hresult() => Ok(false),
+        Err(error) => Err(error),
+    }
+}
 
 /// HDD-optimized directory entry with metadata from WIN32_FIND_DATAW
 #[derive(Debug, Clone)]
@@ -50,7 +82,18 @@ pub fn read_directory_hdd_optimized(
         let _ = SetThreadPriority(thread, THREAD_PRIORITY_NORMAL);
     }
 
-    let result = read_directory_impl(path, is_onedrive, show_hidden);
+    let result = open_directory(path).and_then(|(handle, data)| {
+        let mut entries = Vec::new();
+        visit_entries(
+            path,
+            is_onedrive,
+            show_hidden,
+            data,
+            |data| handle.next(data),
+            |entry| entries.push(entry),
+        )?;
+        Ok(entries)
+    });
 
     // Reset thread priority after operation
     unsafe {
@@ -77,7 +120,11 @@ pub fn read_directory_hdd_batched(
         let _ = SetThreadPriority(thread, THREAD_PRIORITY_NORMAL);
     }
 
-    let result = read_directory_impl_batched(path, is_onedrive, show_hidden);
+    let result = open_directory(path).and_then(|(handle, data)| {
+        collect_batches(path, is_onedrive, show_hidden, data, |data| {
+            handle.next(data)
+        })
+    });
 
     // Reset thread priority after operation
     unsafe {
@@ -90,76 +137,24 @@ pub fn read_directory_hdd_batched(
 
 /// Internal batched implementation — builds Vec<Vec<FileEntry>> during
 /// the FindFirstFileExW loop, avoiding the double-pass of collect-then-split.
-fn read_directory_impl_batched(
+fn collect_batches(
     path: &Path,
     is_onedrive: bool,
     show_hidden: bool,
+    data: WIN32_FIND_DATAW,
+    next: impl FnMut(&mut WIN32_FIND_DATAW) -> windows::core::Result<()>,
 ) -> Result<Vec<Vec<FileEntry>>, String> {
-    let search_path = if path.to_string_lossy().ends_with('\\') {
-        format!("{}*", path.display())
-    } else {
-        format!("{}\\*", path.display())
-    };
-
-    let wide_path: Vec<u16> = search_path
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-
-    let mut find_data = WIN32_FIND_DATAW::default();
     let mut batches = Vec::new();
     let mut current_batch = Vec::with_capacity(BATCH_SIZE);
-
-    unsafe {
-        let handle = FindFirstFileExW(
-            PCWSTR(wide_path.as_ptr()),
-            FindExInfoBasic,
-            &mut find_data as *mut _ as *mut std::ffi::c_void,
-            FindExSearchNameMatch,
-            Some(std::ptr::null_mut()),
-            FIND_FIRST_EX_LARGE_FETCH,
-        );
-
-        let handle = match handle {
-            Ok(handle) => handle,
-            Err(_) => {
-                return Err(format!("Failed to open directory: {}", path.display()));
-            }
-        };
-
-        loop {
-            let filename = extract_filename(&find_data.cFileName)?;
-
-            if filename == "." || filename == ".." {
-                if FindNextFileW(handle, &mut find_data).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            let attrs = find_data.dwFileAttributes;
-            if !should_include_directory_entry(&filename, attrs, show_hidden) {
-                if FindNextFileW(handle, &mut find_data).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            let entry = create_file_entry(&find_data, path, &filename, is_onedrive)?;
-
-            current_batch.push(entry);
-            if current_batch.len() >= BATCH_SIZE {
-                batches.push(current_batch);
-                current_batch = Vec::with_capacity(BATCH_SIZE);
-            }
-
-            if FindNextFileW(handle, &mut find_data).is_err() {
-                break;
-            }
+    visit_entries(path, is_onedrive, show_hidden, data, next, |entry| {
+        current_batch.push(entry);
+        if current_batch.len() == BATCH_SIZE {
+            batches.push(std::mem::replace(
+                &mut current_batch,
+                Vec::with_capacity(BATCH_SIZE),
+            ));
         }
-
-        let _ = FindClose(handle);
-    }
+    })?;
 
     if !current_batch.is_empty() {
         batches.push(current_batch);
@@ -168,12 +163,7 @@ fn read_directory_impl_batched(
     Ok(batches)
 }
 
-/// Internal implementation using Win32 APIs
-fn read_directory_impl(
-    path: &Path,
-    is_onedrive: bool,
-    show_hidden: bool,
-) -> Result<Vec<FileEntry>, String> {
+fn open_directory(path: &Path) -> Result<(FindHandle, WIN32_FIND_DATAW), String> {
     let search_path = if path.to_string_lossy().ends_with('\\') {
         format!("{}*", path.display())
     } else {
@@ -187,10 +177,7 @@ fn read_directory_impl(
         .collect();
 
     let mut find_data = WIN32_FIND_DATAW::default();
-    let mut entries = Vec::new();
-
-    unsafe {
-        // Use FindFirstFileExW with optimization flags
+    let handle = unsafe {
         let handle = FindFirstFileExW(
             PCWSTR(wide_path.as_ptr()),
             FindExInfoBasic, // Skip 8.3 short name generation
@@ -198,52 +185,34 @@ fn read_directory_impl(
             FindExSearchNameMatch,      // Standard name matching
             Some(std::ptr::null_mut()), // No additional search criteria
             FIND_FIRST_EX_LARGE_FETCH,  // Critical: Read larger directory chunks
-        );
+        )
+        .map_err(|error| format!("Failed to open directory: {error}"))?;
+        FindHandle::new(handle)
+    };
+    Ok((handle, find_data))
+}
 
-        let handle = match handle {
-            Ok(handle) => handle,
-            Err(_) => {
-                return Err(format!("Failed to open directory: {}", path.display()));
-            }
-        };
-
-        loop {
-            // Extract filename from wide string
-            let filename = extract_filename(&find_data.cFileName)?;
-
-            // Skip special entries
-            if filename == "." || filename == ".." {
-                if FindNextFileW(handle, &mut find_data).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            // Check hidden attribute before creating entry
-            let attrs = find_data.dwFileAttributes;
-            if !should_include_directory_entry(&filename, attrs, show_hidden) {
-                if FindNextFileW(handle, &mut find_data).is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            // Extract metadata in one pass
-            let entry = create_file_entry(&find_data, path, &filename, is_onedrive)?;
-
-            entries.push(entry);
-
-            // Get next entry
-            if FindNextFileW(handle, &mut find_data).is_err() {
-                break;
-            }
+fn visit_entries(
+    path: &Path,
+    is_onedrive: bool,
+    show_hidden: bool,
+    mut data: WIN32_FIND_DATAW,
+    mut next: impl FnMut(&mut WIN32_FIND_DATAW) -> windows::core::Result<()>,
+    mut push: impl FnMut(FileEntry),
+) -> Result<(), String> {
+    loop {
+        let filename = extract_filename(&data.cFileName)?;
+        if filename != "."
+            && filename != ".."
+            && should_include_directory_entry(&filename, data.dwFileAttributes, show_hidden)
+        {
+            push(create_file_entry(&data, path, &filename, is_onedrive)?);
         }
-
-        // Always close the handle
-        let _ = FindClose(handle);
+        // Filtered records must take the same error path as visible records.
+        if !has_next_file(next(&mut data)).map_err(|error| error.to_string())? {
+            return Ok(());
+        }
     }
-
-    Ok(entries)
 }
 
 /// Extract filename from wide character array
@@ -323,4 +292,87 @@ pub(crate) fn create_file_entry(
         is_hidden,
         recycle_bin: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_READ_FAULT};
+
+    fn record(name: &str, attrs: u32) -> WIN32_FIND_DATAW {
+        let mut data = WIN32_FIND_DATAW {
+            dwFileAttributes: attrs,
+            ..Default::default()
+        };
+        for (unit, value) in data.cFileName.iter_mut().zip(name.encode_utf16()) {
+            *unit = value;
+        }
+        data
+    }
+
+    #[test]
+    fn a_full_batch_and_tail_are_returned_only_at_normal_end() {
+        for end in [ERROR_NO_MORE_FILES, ERROR_READ_FAULT, ERROR_FILE_NOT_FOUND] {
+            let mut remaining = BATCH_SIZE;
+            let result = collect_batches(
+                Path::new("folder"),
+                false,
+                false,
+                record("first", 0),
+                |data| {
+                    if remaining == 0 {
+                        return Err(windows::core::Error::from_hresult(end.to_hresult()));
+                    }
+                    remaining -= 1;
+                    *data = record(&format!("file{remaining}"), 0);
+                    Ok(())
+                },
+            );
+            assert_eq!(remaining, 0);
+            if end == ERROR_NO_MORE_FILES {
+                let batches = result.unwrap();
+                assert_eq!(batches.len(), 2);
+                assert_eq!(batches[0].len(), BATCH_SIZE);
+                assert_eq!(batches[1].len(), 1);
+                assert_eq!(batches[1][0].name, "file0");
+            } else {
+                assert!(result.is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn errors_after_filtered_records_are_not_empty_listings() {
+        for data in [
+            record(".", 0),
+            record("..", 0),
+            record("hidden", FILE_ATTRIBUTE_HIDDEN.0),
+        ] {
+            for end in [ERROR_NO_MORE_FILES, ERROR_READ_FAULT] {
+                let result = collect_batches(Path::new("folder"), false, false, data, |_| {
+                    Err(windows::core::Error::from_hresult(end.to_hresult()))
+                });
+                if end == ERROR_NO_MORE_FILES {
+                    assert!(result.unwrap().is_empty());
+                } else {
+                    assert!(result.is_err());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn both_hdd_readers_keep_the_same_visible_entries() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("file.txt"), b"data").unwrap();
+        std::fs::write(root.path().join("desktop.ini"), b"ignored").unwrap();
+        let flat = read_directory_hdd_optimized(root.path(), false, false).unwrap();
+        let batches = read_directory_hdd_batched(root.path(), false, false).unwrap();
+        assert_eq!(batches.len(), 1);
+        for entries in [&flat, &batches[0]] {
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].name, "file.txt");
+            assert_eq!(entries[0].size, 4);
+        }
+    }
 }

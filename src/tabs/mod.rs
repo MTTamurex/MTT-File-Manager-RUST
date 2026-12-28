@@ -80,6 +80,7 @@ pub struct TabState {
     pub items_snapshot_compact: bool,
     /// Folder-load generation owned by this tab.
     pub generation: usize,
+    pub(crate) listing_dirty_version: Option<u64>,
     /// Whether the last active-panel load was still streaming when the tab was
     /// switched away. Partial snapshots must be restarted on restoration.
     pub is_loading_folder: bool,
@@ -88,6 +89,8 @@ pub struct TabState {
     pub inactive_final_items_rebuild_pending: bool,
     /// Selected item index
     pub selected_item: Option<usize>,
+    /// Shift range origin in the visible snapshot, independent of focus.
+    pub(crate) selection_anchor: Option<usize>,
     /// Selected file entry
     pub selected_file: Option<FileEntry>,
     /// Search query for this tab
@@ -175,11 +178,13 @@ impl TabState {
             items_revision: 0,
             items_snapshot_compact: false,
             generation: 0,
+            listing_dirty_version: None,
             is_loading_folder: false,
             pending_items_rebuild: false,
             pending_items_count: 0,
             inactive_final_items_rebuild_pending: false,
             selected_item: None,
+            selection_anchor: None,
             selected_file: None,
             search_query: String::new(),
             scroll_to_selected: false,
@@ -240,11 +245,13 @@ impl TabState {
             items_revision: 0,
             items_snapshot_compact: false,
             generation: 0,
+            listing_dirty_version: None,
             is_loading_folder: false,
             pending_items_rebuild: false,
             pending_items_count: 0,
             inactive_final_items_rebuild_pending: false,
             selected_item: None,
+            selection_anchor: None,
             selected_file: None,
             search_query: String::new(),
             scroll_to_selected: false,
@@ -365,11 +372,13 @@ impl TabState {
         self.items_revision = self.items_revision.wrapping_add(1);
         self.items_snapshot_compact = false;
         self.total_items = 0;
+        self.listing_dirty_version = None;
         self.is_loading_folder = false;
         self.pending_items_rebuild = false;
         self.pending_items_count = 0;
         self.inactive_final_items_rebuild_pending = false;
         self.selected_item = None;
+        self.selection_anchor = None;
         self.selected_file = None;
         self.selected_thumbnail = None;
         self.selected_metadata = None;
@@ -433,8 +442,10 @@ impl TabState {
         self.items_snapshot_compact = false;
         self.group_projection = Arc::new(Default::default());
         self.generation = 0;
+        self.listing_dirty_version = None;
         self.is_loading_folder = false;
         self.selected_item = None;
+        self.selection_anchor = None;
         self.selected_file = None;
         self.selected_thumbnail = None;
         self.selected_metadata = None;
@@ -514,12 +525,23 @@ impl TabManager {
     }
 
     pub(crate) fn remove_deleted_paths_from_histories(&mut self, deleted_paths: &[PathBuf]) {
+        self.prune_histories(|history| history.remove_paths_under(deleted_paths));
+    }
+
+    pub(crate) fn prune_histories(&mut self, prune: impl Fn(&mut NavigationHistory) -> bool) {
         for tab in self.tabs.iter_mut().chain(self.closed_tabs.iter_mut()) {
-            if tab.navigation.remove_paths_under(deleted_paths) {
+            if prune(&mut tab.navigation) {
                 tab.redirect_to_history_current();
             }
             if let Some(panel_tabs) = tab.dual_panel_tabs.as_mut() {
-                panel_tabs.remove_deleted_paths_from_histories(deleted_paths);
+                panel_tabs.prune_histories(&prune);
+            }
+        }
+        for tab in &mut self.tabs {
+            if let Some(snapshot) = tab.dual_panel_inactive_state.as_mut() {
+                if prune(&mut snapshot.navigation) {
+                    snapshot.redirect_to_history_current();
+                }
             }
         }
     }

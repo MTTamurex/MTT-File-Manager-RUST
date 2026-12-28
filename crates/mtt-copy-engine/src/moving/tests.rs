@@ -4,6 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+mod inventory;
 mod safety;
 
 fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {

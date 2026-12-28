@@ -41,38 +41,54 @@ pub(super) fn try_handle(
     let validated = native_transfer::validate(paths, destination);
     // The engine reports paths under the validated destination.
     let target = validated.as_ref().ok().map(|(_, target)| target.clone());
-    let occupied = target
+    let mut occupied = target
         .as_deref()
         .map(|target| super::undo_moves::occupied_destinations(paths, target))
         .unwrap_or_default();
     let job = runtime.start(paths.to_vec(), destination.clone());
     let _monitor =
         crate::infrastructure::copy_engine::diagnostics::Monitor::start(job.operation.clone());
-    let (result, outcome) = native_transfer::run(&job.operation, validated);
+    let (result, outcome, completed_at) = native_transfer::run(&job.operation, validated);
     let clean = outcome.kind == crate::infrastructure::copy_engine::OutcomeKind::Completed
         && result
             .as_ref()
             .is_some_and(|summary| summary.failures == 0 && summary.items_skipped == 0);
     // Refresh even after partial failure/cancellation. Never retry an attempted
     // native job through Shell: some destination files may already exist.
-    let copied_dests = result
-        .map(|summary| summary.destinations)
-        .unwrap_or_default();
+    let summary = result.unwrap_or_default();
+    // A target can appear during an earlier conflict. Replace approval
+    // excludes it from Undo without counting a failed publication.
+    occupied.extend(
+        summary
+            .replaced_roots
+            .iter()
+            .map(|path| comparable_path(path)),
+    );
     let created = target
         .as_deref()
-        .map(|target| top_level(&copied_dests, target))
+        .map(|target| top_level(&summary.destinations, target))
         .unwrap_or_default();
-    let _ = sender.send(FileOperationResult::CopyCompleted {
-        dest_folder: destination.clone(),
-        copied_dests,
-    });
-    super::undo_copies::record_copies(created, 0, &occupied, sender);
+    // Undo keeps the engine paths for identity checks. Only the UI uses watcher paths.
+    let completion = FileOperationResult::CopyCompleted {
+        dest_folder: native_transfer::watcher_path(destination.clone()),
+        copied_dests: native_transfer::watcher_paths(summary.destinations),
+        completed_at,
+    };
+    let _ = sender.send(completion.with_merged_directories(summary.merged_directories));
+    // Merges still need an undo entry even when no root can be recycled.
+    super::undo_copies::record_copies(
+        created,
+        summary.merged_roots,
+        &occupied,
+        completed_at.system_time(),
+        sender,
+    );
     job.finish(outcome);
     Some(clean)
 }
 
-/// The engine reports every file it published plus each folder root; the
-/// items placed directly in `target` are the ones the copy created.
+/// The engine reports published files and newly created folder roots.
+/// Only items placed directly in `target` are candidates for undo.
 fn top_level(copied: &[PathBuf], target: &Path) -> Vec<PathBuf> {
     let target = comparable_path(target);
     // Every copied file passes through here, so duplicates are found by key.
@@ -89,10 +105,13 @@ fn top_level(copied: &[PathBuf], target: &Path) -> Vec<PathBuf> {
 }
 
 #[cfg(test)]
+mod merge_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::infrastructure::copy_engine::OutcomeKind;
     use std::path::PathBuf;
+
     #[test]
     fn default_runtime_does_not_intercept_copy() {
         let runtime = Arc::new(CopyRuntime::default());
@@ -142,6 +161,8 @@ mod tests {
 
     #[test]
     fn enabled_copy_completes_and_skipped_conflict_is_not_retried_through_shell() {
+        use crate::infrastructure::windows::shell_operations::item_identity;
+
         let root = tempfile::tempdir().unwrap();
         let source = root.path().join("file.txt");
         let destination = root.path().join("target");
@@ -156,22 +177,22 @@ mod tests {
         runtime.enabled.store(true, Ordering::Relaxed);
         let (sender, receiver) = std::sync::mpsc::channel();
         assert_eq!(try_handle(&request, &sender, &runtime), Some(true));
+        let published = destination.join("file.txt");
         assert!(matches!(
             receiver.try_recv().unwrap(),
-            FileOperationResult::CopyCompleted { .. }
+            FileOperationResult::CopyCompleted { dest_folder, copied_dests, .. }
+                if dest_folder == destination && copied_dests == std::slice::from_ref(&published)
         ));
         match receiver.try_recv().unwrap() {
             FileOperationResult::UndoRecorded(crate::domain::undo::UndoEntry::Copy {
                 items,
                 left_behind: 0,
                 ..
-            }) => assert_eq!(
-                items
-                    .iter()
-                    .map(|item| comparable_path(&item.path))
-                    .collect::<Vec<_>>(),
-                [comparable_path(&destination.join("file.txt"))]
-            ),
+            }) => {
+                assert_eq!(items.len(), 1);
+                assert_eq!(items[0].path, std::fs::canonicalize(&published).unwrap());
+                assert_eq!(items[0].identity, item_identity(&published).unwrap());
+            }
             _ => panic!("Expected the created copy to be recorded for undo"),
         }
         assert!(receiver.try_recv().is_err());

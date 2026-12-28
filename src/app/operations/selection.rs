@@ -12,6 +12,8 @@ use crate::ui::preview_panel::ts_preview::{self, Status as TsStatus};
 use std::path::Path;
 
 mod detail_thumbnail;
+#[cfg(test)]
+mod selected_entry_tests;
 
 fn inverted_visible_selection<'a>(
     visible_paths: impl Iterator<Item = &'a std::path::PathBuf>,
@@ -43,6 +45,51 @@ fn normalize_selection_path(path: &Path) -> String {
 
 pub(super) fn selected_paths_match(left: &Path, right: &Path) -> bool {
     left == right || normalize_selection_path(left) == normalize_selection_path(right)
+}
+
+fn selected_entry_index(items: &[FileEntry], selected_path: &Path) -> Option<usize> {
+    let exact = items.iter().position(|item| item.path == selected_path);
+    if exact.is_some() || items.is_empty() {
+        return exact;
+    }
+
+    // A parent alias can hide an exact leaf among case-sensitive siblings.
+    let key = normalize_selection_path(selected_path);
+    let name = selected_path.file_name();
+    let mut same_name = None;
+    let mut variant = None;
+    let mut ambiguous_variant = false;
+    for (index, item) in items.iter().enumerate() {
+        if normalize_selection_path(&item.path) != key {
+            continue;
+        }
+        if item.path.file_name() == name {
+            let first = *same_name.get_or_insert(index);
+            if items[first].path != item.path {
+                return None;
+            }
+        } else {
+            let first = *variant.get_or_insert(index);
+            ambiguous_variant |= items[first].path != item.path;
+        }
+    }
+    same_name.or(variant.filter(|_| !ambiguous_variant))
+}
+
+fn visible_selected_entry_index(
+    items: &[FileEntry],
+    all_items: &[FileEntry],
+    selected_path: &Path,
+) -> Option<usize> {
+    let index = selected_entry_index(items, selected_path)?;
+    let visible_path = items[index].path();
+    if visible_path == selected_path || all_items.is_empty() || std::ptr::eq(items, all_items) {
+        return Some(index);
+    }
+
+    // A stale or filtered list can hide an exact path or an ambiguous parent alias.
+    let full_index = selected_entry_index(all_items, selected_path)?;
+    (all_items[full_index].path == visible_path).then_some(index)
 }
 
 fn selected_path_is_in_miller_ancestor(current_path: &Path, selected_path: &Path) -> bool {
@@ -126,19 +173,15 @@ impl ImageViewerApp {
     }
 
     pub(crate) fn sync_selected_file_from_all_items(&mut self) -> bool {
-        let Some(selected_path) = self.selected_file.as_ref().map(|file| file.path.clone()) else {
+        let Some(index) = self
+            .selected_file
+            .as_ref()
+            .and_then(|selected| selected_entry_index(&self.all_items, &selected.path))
+        else {
             return false;
         };
 
-        let fresh_entry = self
-            .all_items
-            .iter()
-            .find(|item| selected_paths_match(&item.path, &selected_path))
-            .cloned();
-
-        fresh_entry
-            .map(|entry| self.replace_selected_file_with_fresh_entry(entry))
-            .unwrap_or(false)
+        self.replace_selected_file_with_fresh_entry(self.all_items[index].clone())
     }
 
     /// Keeps the visible focus index aligned with the currently selected file.
@@ -149,9 +192,7 @@ impl ImageViewerApp {
     /// focus ring must only appear if that same file is still visible.
     pub fn reconcile_visible_selection_index(&mut self) {
         let resolved_index = self.selected_file.as_ref().and_then(|selected| {
-            self.items
-                .iter()
-                .position(|item| selected_paths_match(&item.path, &selected.path))
+            visible_selected_entry_index(&self.items, &self.all_items, &selected.path)
         });
         let is_miller_ancestor_selection = resolved_index.is_none()
             && matches!(self.view_mode, crate::domain::file_entry::ViewMode::Miller)

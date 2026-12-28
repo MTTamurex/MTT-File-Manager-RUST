@@ -1,8 +1,11 @@
-use super::probe_paths::{is_filesystem_probe_target, next_filesystem_probe_result};
+use super::probe_paths::{listing_probe_path, next_filesystem_probe_result};
+use super::watcher_reload::same_reload_folder;
 use crate::app::init_workers::consistency_probe_worker::{
     ConsistencyProbeMode, ConsistencyProbeRequest, ConsistencyProbeResult,
 };
 use crate::app::init_workers::CoverScan;
+use crate::app::navigation_state::NavigationState;
+use crate::app::operations::folder_loading::tab_listing_path;
 use crate::app::state::ImageViewerApp;
 use crate::domain::file_entry::FileEntry;
 use std::collections::hash_map::DefaultHasher;
@@ -14,6 +17,13 @@ use std::time::{Duration, Instant};
 const INACTIVE_PANEL_PROBE_INTERVAL: Duration = Duration::from_secs(3);
 
 mod content_probe;
+mod liveness;
+
+fn current_panel_matches_probe(nav: &NavigationState, path: &Path) -> bool {
+    !nav.is_computer_view
+        && !nav.is_recycle_bin_view
+        && same_reload_folder(path, Path::new(&nav.current_path))
+}
 
 pub(super) struct WatcherPerfMarks {
     pub(super) watcher_start: Instant,
@@ -32,9 +42,9 @@ impl ImageViewerApp {
             .map(|fs| !(fs.eq_ignore_ascii_case("NTFS") || fs.eq_ignore_ascii_case("ReFS")))
             .unwrap_or(false);
 
-        let drive_letter = crate::infrastructure::windows::extract_drive_letter(
-            std::path::Path::new(&self.navigation_state.current_path),
-        );
+        let drive_letter = crate::infrastructure::windows::extract_drive_letter(Path::new(
+            &self.navigation_state.current_path,
+        ));
         let known_bad = drive_letter
             .map(|dl| {
                 self.rdcw_unreliable_drives
@@ -123,9 +133,6 @@ impl ImageViewerApp {
             self.maybe_send_indexed_folder_size_probe();
             return;
         }
-        if !is_filesystem_probe_target(&self.navigation_state.current_path) {
-            return;
-        }
         if self.is_loading_folder
             || self.file_operation_state.file_ops_in_progress > 0
             || self.layout.saved_is_minimized
@@ -164,9 +171,11 @@ impl ImageViewerApp {
         if self.watcher_fallback_last_probe.elapsed() < interval {
             return;
         }
+        let Some(current_path) = listing_probe_path(&self.navigation_state.current_path) else {
+            return;
+        };
         self.watcher_fallback_last_probe = Instant::now();
 
-        let current_path = PathBuf::from(&self.navigation_state.current_path);
         let ui_signature = Self::compute_entries_signature(&self.all_items);
         self.watcher_fallback_signature = Some(ui_signature);
 
@@ -176,7 +185,7 @@ impl ImageViewerApp {
 
         let is_onedrive = crate::infrastructure::onedrive::is_cloud_sync_path(&current_path);
         let _ = self.consistency_probe_tx.send(ConsistencyProbeRequest {
-            path: current_path,
+            path: current_path.into_owned(),
             is_onedrive,
             ui_signature,
             show_hidden_files: self.show_hidden_files,
@@ -212,27 +221,22 @@ impl ImageViewerApp {
         if snapshot.is_loading_folder
             || snapshot.is_computer_view
             || snapshot.is_recycle_bin_view
-            || !is_filesystem_probe_target(&snapshot.path)
+            || self.dual_panel_inactive_last_probe.elapsed() < INACTIVE_PANEL_PROBE_INTERVAL
         {
             return;
         }
 
-        let inactive_path = PathBuf::from(&snapshot.path);
+        let Some(inactive_path) = listing_probe_path(&snapshot.path) else {
+            return;
+        };
         #[cfg(feature = "notify-watcher")]
         if crate::infrastructure::removal_aware_watcher::path_is_suspended(&inactive_path) {
             return;
         }
-        let current_path = PathBuf::from(&self.navigation_state.current_path);
-        if !self.navigation_state.is_computer_view
-            && !self.navigation_state.is_recycle_bin_view
-            && Self::normalize_for_match(&inactive_path) == Self::normalize_for_match(&current_path)
-        {
+        if current_panel_matches_probe(&self.navigation_state, &inactive_path) {
             return;
         }
 
-        if self.dual_panel_inactive_last_probe.elapsed() < INACTIVE_PANEL_PROBE_INTERVAL {
-            return;
-        }
         self.dual_panel_inactive_last_probe = Instant::now();
 
         let ui_signature = Self::compute_entries_signature(&snapshot.all_items);
@@ -240,7 +244,7 @@ impl ImageViewerApp {
         let is_onedrive = crate::infrastructure::onedrive::is_cloud_sync_path(&inactive_path);
 
         let _ = self.consistency_probe_tx.send(ConsistencyProbeRequest {
-            path: inactive_path,
+            path: inactive_path.into_owned(),
             is_onedrive,
             ui_signature,
             show_hidden_files: self.show_hidden_files,
@@ -250,31 +254,11 @@ impl ImageViewerApp {
         });
     }
 
-    fn inactive_panel_matches_path(&self, path: &Path) -> bool {
-        self.dual_panel_enabled
-            && self
-                .dual_panel_inactive_state
-                .as_ref()
-                .is_some_and(|snapshot| {
-                    !snapshot.is_computer_view
-                        && !snapshot.is_recycle_bin_view
-                        && Self::normalize_for_match(Path::new(&snapshot.path))
-                            == Self::normalize_for_match(path)
-                })
-    }
-
     fn handle_inactive_consistency_probe_result(
         &mut self,
         result: ConsistencyProbeResult,
         pending_disk_cache_invalidations: &mut Vec<PathBuf>,
     ) {
-        if result.path_vanished {
-            if self.navigate_inactive_panel_to_parent_after_vanished(&result.path) {
-                self.ui_ctx.request_repaint();
-            }
-            return;
-        }
-
         let inactive_signature = self
             .dual_panel_inactive_state
             .as_ref()
@@ -305,13 +289,7 @@ impl ImageViewerApp {
             return;
         }
 
-        self.directory_dirty_registry.mark_dirty(&result.path);
-        self.directory_cache.invalidate(&result.path);
-        let path_norm = Self::normalize_for_match(&result.path);
-        super::panel_tab_cache::invalidate_cached_panel_tab_listings(self, &path_norm);
-        if let Some(di) = &self.directory_index {
-            let _ = di.invalidate(&result.path);
-        }
+        self.invalidate_listing_and_snapshots(&result.path);
         pending_disk_cache_invalidations.push(result.path.clone());
 
         log::info!(
@@ -357,146 +335,63 @@ impl ImageViewerApp {
         reason: &str,
         reload_if_alive: bool,
     ) {
-        let active_is_filesystem = is_filesystem_probe_target(&self.navigation_state.current_path);
-        let current_path = PathBuf::from(&self.navigation_state.current_path);
-        if active_is_filesystem {
-            let should_send_active_probe =
-                if self.current_folder_liveness_probe_pending.as_ref() == Some(&current_path) {
-                    self.current_folder_liveness_reload_if_alive |= reload_if_alive;
-                    false
-                } else {
-                    self.current_folder_liveness_probe_pending = Some(current_path.clone());
-                    self.current_folder_liveness_reload_if_alive = reload_if_alive;
-                    true
-                };
-
-            if should_send_active_probe {
-                let is_onedrive =
-                    crate::infrastructure::onedrive::is_cloud_sync_path(&current_path);
-                let request = ConsistencyProbeRequest {
-                    path: current_path.clone(),
-                    is_onedrive,
-                    ui_signature: 0,
-                    show_hidden_files: self.show_hidden_files,
-                    mode: ConsistencyProbeMode::PathLiveness,
-                    modified_threshold_secs: 0,
-                    folder_cover_states: Vec::new(),
-                };
-
-                if self.consistency_probe_tx.send(request).is_ok() {
-                    log::debug!("[FS-WATCH-LIVENESS] Queued current-folder probe: {reason}");
-                }
-            } else {
-                log::debug!("[FS-WATCH-LIVENESS] Current-folder probe already pending: {reason}");
+        let [current, inactive] = liveness::sync_visible(
+            &mut self.pending_liveness_probes,
+            &self.navigation_state.current_path,
+            self.dual_panel_enabled,
+            self.dual_panel_inactive_state.as_ref(),
+        );
+        for (path, reload, panel) in [
+            (current, reload_if_alive, "current"),
+            (inactive, false, "inactive"),
+        ] {
+            let Some(path) = path else { continue };
+            if liveness::begin_probe(&mut self.pending_liveness_probes, path, reload, |path| {
+                let is_onedrive = crate::infrastructure::onedrive::is_cloud_sync_path(&path);
+                self.consistency_probe_tx
+                    .send(ConsistencyProbeRequest {
+                        path,
+                        is_onedrive,
+                        ui_signature: 0,
+                        show_hidden_files: self.show_hidden_files,
+                        mode: ConsistencyProbeMode::PathLiveness,
+                        modified_threshold_secs: 0,
+                        folder_cover_states: Vec::new(),
+                    })
+                    .is_ok()
+            }) {
+                log::debug!("[FS-WATCH-LIVENESS] Queued {panel}-folder probe: {reason}");
             }
-        }
-
-        let Some(snapshot) = self.dual_panel_inactive_state.as_ref() else {
-            return;
-        };
-        if snapshot.is_computer_view
-            || snapshot.is_recycle_bin_view
-            || !is_filesystem_probe_target(&snapshot.path)
-        {
-            return;
-        }
-
-        let inactive_path = PathBuf::from(&snapshot.path);
-        if active_is_filesystem
-            && Self::normalize_for_match(&inactive_path) == Self::normalize_for_match(&current_path)
-        {
-            return;
-        }
-
-        let is_onedrive = crate::infrastructure::onedrive::is_cloud_sync_path(&inactive_path);
-        let request = ConsistencyProbeRequest {
-            path: inactive_path,
-            is_onedrive,
-            ui_signature: 0,
-            show_hidden_files: self.show_hidden_files,
-            mode: ConsistencyProbeMode::PathLiveness,
-            modified_threshold_secs: 0,
-            folder_cover_states: Vec::new(),
-        };
-
-        if self.consistency_probe_tx.send(request).is_ok() {
-            log::debug!("[FS-WATCH-LIVENESS] Queued inactive-folder probe: {reason}");
-        }
-    }
-
-    #[cfg(feature = "notify-watcher")]
-    pub(super) fn drain_pending_notify_events_after_folder_vanished(&mut self) {
-        let mut drained = 0usize;
-        while self.fs_event_receiver.try_recv().is_ok() {
-            drained = drained.saturating_add(1);
-        }
-        if drained > 0 {
-            log::debug!(
-                "[FS-WATCH-LIVENESS] Drained {} stale notify event(s) after current folder vanished",
-                drained
-            );
         }
     }
 
     #[cfg(not(feature = "notify-watcher"))]
     pub(super) fn drain_pending_notify_events_after_folder_vanished(&mut self) {}
 
-    fn handle_current_liveness_probe_result(&mut self, result: ConsistencyProbeResult) -> bool {
-        let current_path = PathBuf::from(&self.navigation_state.current_path);
-        let result_matches_current =
-            Self::normalize_for_match(&result.path) == Self::normalize_for_match(&current_path);
-
-        if !result_matches_current {
-            if result.path_vanished
-                && self.navigate_inactive_panel_to_parent_after_vanished(&result.path)
-            {
-                self.ui_ctx.request_repaint();
-            }
-            return true;
+    fn reload_inactive_for_probe(&mut self, path: &Path) {
+        // The general event/transfer matcher also accepts case-only aliases.
+        if self.inactive_panel_path_matches(path) {
+            self.reload_inactive_panel_if_matches(&[&path.to_owned()]);
         }
+    }
 
-        let reload_if_alive = self.current_folder_liveness_reload_if_alive;
-        self.current_folder_liveness_probe_pending = None;
-        self.current_folder_liveness_reload_if_alive = false;
-
-        if result.path_vanished {
-            log::warn!(
-                "[FS-WATCH-FALLBACK] Current folder vanished: {:?} - navigating up",
-                result.path
-            );
-            self.drain_pending_notify_events_after_folder_vanished();
-            if let Some(parent) = result.path.parent() {
-                let parent_path = parent.to_path_buf();
-                self.reload_inactive_panel_if_matches(&[&parent_path]);
-            }
-            self.navigate_inactive_panel_to_parent_after_vanished(&result.path);
-            self.navigate_to_nearest_valid_ancestor();
-            return true;
+    fn reload_current_after_liveness(&mut self) {
+        #[cfg(feature = "notify-watcher")]
+        if self.live_overflow_targets().0 {
+            return;
         }
-
-        if reload_if_alive
-            && !self.is_loading_folder
-            && self.file_operation_state.file_ops_in_progress == 0
-            && !self.navigation_state.is_computer_view
-            && !self.navigation_state.is_recycle_bin_view
-        {
-            log::info!(
-                "[FS-WATCH-LIVENESS] Current folder still exists after remove event; reloading asynchronously: {:?}",
-                result.path
-            );
-            self.directory_dirty_registry.mark_dirty(&current_path);
-            self.directory_cache.invalidate(&current_path);
-            let path_norm = Self::normalize_for_match(&current_path);
-            super::panel_tab_cache::invalidate_cached_panel_tab_listings(self, &path_norm);
-            if let Some(di) = &self.directory_index {
-                let _ = di.invalidate(&current_path);
-            }
-            self.loaded_path.clear();
-            self.reload_current_folder_preserving_icon_cache();
-            self.ui_ctx.request_repaint();
+        if self.is_loading_folder || self.file_operation_state.file_ops_in_progress > 0 {
+            self.request_watcher_auto_reload();
+            return;
         }
-
-        false
+        let reload_path = tab_listing_path(&self.navigation_state.current_path).into_owned();
+        log::info!(
+            "[FS-WATCH-LIVENESS] Current folder still exists after remove event; reloading asynchronously: {:?}",
+            reload_path
+        );
+        self.invalidate_listing_and_snapshots(&reload_path);
+        self.loaded_path.clear();
+        self.reload_current_folder_preserving_icon_cache();
     }
 
     /// Processes results from the async consistency probe worker.
@@ -505,36 +400,38 @@ impl ImageViewerApp {
         &mut self,
         pending_disk_cache_invalidations: &mut Vec<PathBuf>,
     ) {
+        // Navigation can retire a folder without requesting another probe.
+        if self.pending_liveness_probes.iter().any(Option::is_some) {
+            let _ = liveness::sync_visible(
+                &mut self.pending_liveness_probes,
+                &self.navigation_state.current_path,
+                self.dual_panel_enabled,
+                self.dual_panel_inactive_state.as_ref(),
+            );
+        }
         while let Some(result) = next_filesystem_probe_result(&self.consistency_probe_rx) {
-            if result.mode == ConsistencyProbeMode::PathLiveness {
-                if self.handle_current_liveness_probe_result(result) {
-                    continue;
-                }
-                return;
-            }
-
-            let current_path = PathBuf::from(&self.navigation_state.current_path);
-            let result_matches_current =
-                Self::normalize_for_match(&result.path) == Self::normalize_for_match(&current_path);
-
             if result.mode == ConsistencyProbeMode::FolderContents {
                 self.apply_indexed_folder_size_probe_result(result);
                 continue;
             }
 
-            if !result_matches_current {
-                if self.inactive_panel_matches_path(&result.path) {
+            // Both modes echo the request path. Focus may have changed since it was sent.
+            let is_liveness = result.mode == ConsistencyProbeMode::PathLiveness;
+            let reload = is_liveness
+                && liveness::take_reload(&mut self.pending_liveness_probes, &result.path);
+            if !current_panel_matches_probe(&self.navigation_state, &result.path) {
+                if result.path_vanished {
+                    if self.inactive_panel_path_matches(&result.path) {
+                        self.recover_vanished_probe(result.path);
+                        self.ui_ctx.request_repaint();
+                    }
+                } else if reload {
+                    self.reload_inactive_for_probe(&result.path);
+                } else if !is_liveness && self.inactive_panel_path_matches(&result.path) {
                     self.handle_inactive_consistency_probe_result(
                         result,
                         pending_disk_cache_invalidations,
                     );
-                    continue;
-                }
-
-                if result.path_vanished
-                    && self.navigate_inactive_panel_to_parent_after_vanished(&result.path)
-                {
-                    self.ui_ctx.request_repaint();
                 }
                 continue;
             }
@@ -544,12 +441,20 @@ impl ImageViewerApp {
                     "[FS-WATCH-FALLBACK] Current folder vanished: {:?} - navigating up",
                     result.path
                 );
-                if let Some(parent) = result.path.parent() {
-                    let parent_path = parent.to_path_buf();
-                    self.reload_inactive_panel_if_matches(&[&parent_path]);
+                self.recover_vanished_probe(result.path);
+                if is_liveness {
+                    continue;
                 }
-                self.navigate_inactive_panel_to_parent_after_vanished(&result.path);
-                self.navigate_to_nearest_valid_ancestor();
+                self.ui_ctx.request_repaint();
+                return;
+            }
+
+            if is_liveness {
+                if reload {
+                    self.reload_current_after_liveness();
+                }
+                // The worker's repaint requests for both results can coalesce.
+                self.ui_ctx.request_repaint();
                 return;
             }
 
@@ -630,13 +535,9 @@ impl ImageViewerApp {
                 self.invalidate_folder_size_cache(&folder_path);
             }
 
-            self.directory_dirty_registry.mark_dirty(&result.path);
-            self.directory_cache.invalidate(&result.path);
-            let path_norm = Self::normalize_for_match(&result.path);
-            super::panel_tab_cache::invalidate_cached_panel_tab_listings(self, &path_norm);
-            if let Some(di) = &self.directory_index {
-                let _ = di.invalidate(&result.path);
-            }
+            self.invalidate_listing_and_snapshots(&result.path);
+            // The inactive probe is suppressed when both panes share a path.
+            self.reload_inactive_for_probe(&result.path);
             pending_disk_cache_invalidations.push(result.path);
             self.watcher_fallback_signature = Some(result.disk_signature);
 
@@ -656,7 +557,6 @@ impl ImageViewerApp {
                 self.loaded_path.clear();
                 self.reload_current_folder_preserving_icon_cache();
                 self.last_auto_reload = Instant::now();
-                self.pending_auto_reload = false;
             } else {
                 self.request_watcher_auto_reload();
             }
@@ -668,14 +568,20 @@ impl ImageViewerApp {
         &mut self,
         current_path_norm: &str,
     ) -> WatcherPerfMarks {
+        #[cfg(not(feature = "notify-watcher"))]
+        let _ = current_path_norm;
+
+        #[cfg(feature = "notify-watcher")]
         let internal_cache_root_norm =
             dirs::data_local_dir().map(|d| Self::normalize_for_match(&d.join("MTT-File-Manager")));
+        #[cfg(feature = "notify-watcher")]
         let internal_cache_root_prefix = internal_cache_root_norm
             .as_ref()
             .map(|root| format!("{root}\\"));
 
         let watcher_start = Instant::now();
 
+        #[cfg(feature = "notify-watcher")]
         const MAX_EVENTS_INDIVIDUAL: usize = 50;
 
         let mut pending_disk_cache_invalidations: Vec<PathBuf> = Vec::new();
