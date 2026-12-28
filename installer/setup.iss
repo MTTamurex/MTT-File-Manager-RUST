@@ -40,7 +40,7 @@ OutputDir={#SrcRoot}\installer\output
 OutputBaseFilename=MTT-File-Manager-Setup-{#MyAppVersion}{#InstallerSuffix}
 SetupIconFile={#SrcRoot}\appicon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
-Compression=lzma2/ultra64
+Compression=lzma2/ultra
 ; Non-solid packing kept Deep Instinct from flagging the 0.2.14 installer.
 SolidCompression=no
 LZMAUseSeparateProcess=yes
