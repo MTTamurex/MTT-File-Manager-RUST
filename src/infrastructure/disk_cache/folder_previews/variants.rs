@@ -26,6 +26,17 @@ pub(crate) fn initialize_variant_table(conn: &rusqlite::Connection) {
     ) {
         log::warn!("[FOLDER PREVIEW CACHE] Failed to index custom colours: {error}");
     }
+    // Keep a separate, bounded custom-color slot for the open style.
+    let open_custom = crate::domain::folder_appearance::FolderPreviewVariant::OPEN_CUSTOM_BASE;
+    if let Err(error) = conn.execute(
+        &format!(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_folder_preview_open_custom
+                  ON folder_preview_variants(folder_path) WHERE format_version >= {open_custom}"
+        ),
+        [],
+    ) {
+        log::warn!("[FOLDER PREVIEW CACHE] Failed to index open custom colours: {error}");
+    }
     // Existing rows remain intact but must be recomposed once before source-validated reuse.
     let _ = conn.execute(
         "ALTER TABLE folder_preview_variants ADD COLUMN source_fingerprint TEXT",
@@ -80,6 +91,46 @@ mod tests {
             assert!(cache
                 .get_folder_preview_for_appearance(folder, 16, appearance)
                 .is_none());
+        }
+    }
+
+    #[test]
+    fn classic_and_open_covers_have_separate_slots_including_custom_colors() {
+        use crate::domain::folder_appearance::FolderPreviewStyle;
+        let cache = ThumbnailDiskCache::new_in_memory().unwrap();
+        let folder = Path::new("folder");
+        let open = |color| FolderPreviewVariant {
+            color,
+            style: FolderPreviewStyle::Open,
+        };
+        let classic_pixels = [30, 10, 90, 255].repeat(16 * 16);
+        let open_pixels = [240, 50, 10, 255].repeat(16 * 16);
+        for color in FolderAppearance::ALL {
+            cache.put_folder_preview_for_appearance(folder, 16, &classic_pixels, 16, 16, color);
+            assert!(cache
+                .get_folder_preview_for_appearance(folder, 16, open(color))
+                .is_none());
+            cache.put_folder_preview_for_appearance(folder, 16, &open_pixels, 16, 16, open(color));
+            let classic = cache
+                .get_folder_preview_for_appearance(folder, 16, color)
+                .unwrap();
+            let opened = cache
+                .get_folder_preview_for_appearance(folder, 16, open(color))
+                .unwrap();
+            assert!(classic.0[0] < 80 && opened.0[0] > 200);
+            if matches!(color, FolderAppearance::Custom(_)) {
+                let next = open(FolderAppearance::Custom([1, 2, 3]));
+                cache.put_folder_preview_for_appearance(folder, 16, &open_pixels, 16, 16, next);
+                assert!(cache
+                    .get_folder_preview_for_appearance(folder, 16, open(color))
+                    .is_none());
+                assert!(cache
+                    .get_folder_preview_for_appearance(folder, 16, color)
+                    .is_some());
+                assert!(cache
+                    .get_folder_preview_for_appearance(folder, 16, next)
+                    .is_some());
+            }
         }
     }
 

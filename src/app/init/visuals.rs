@@ -51,7 +51,7 @@ impl ImageViewerApp {
             .set_folder_icon(ctx, &pixels, width, height);
 
         crate::ui::icon_pack::remember(ctx, self.icon_style(), self.icon_areas);
-        if self.folder_appearance != crate::domain::folder_appearance::FolderAppearance::Original {
+        if self.folder_preview_variant() != Default::default() {
             self.apply_folder_appearance(ctx);
         } else if self.icon_pack.is_custom() {
             self.push_folder_icon(ctx);

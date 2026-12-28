@@ -103,6 +103,22 @@ impl FolderSizeState {
         self.selection_size.invalidate(path);
     }
 
+    /// Each visible view gets the same budget. A deferred or duplicate request
+    /// must not starve later rows that are ready for a refresh.
+    pub(crate) fn enqueue_visible_sizes(&mut self, paths: Vec<PathBuf>) {
+        let mut sent = 0;
+        for path in paths {
+            match self.enqueue_batch_size(path) {
+                Ok(true) => sent += 1,
+                Ok(false) => continue,
+                Err(_) => break,
+            }
+            if sent >= MAX_REQUESTS_PER_UPDATE {
+                break;
+            }
+        }
+    }
+
     /// Returns false when already pending or temporarily deferred/capacity-limited.
     pub fn enqueue_batch_size(
         &mut self,

@@ -161,12 +161,7 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                             ViewMode::Miller => ViewMode::Grid,
                         };
                         app.watch_current_folder();
-                        if matches!(
-                            app.view_mode,
-                            ViewMode::Grid | ViewMode::ColumnList | ViewMode::Miller
-                        ) {
-                            app.folder_size_state.cancel_batch();
-                        }
+                        app.cancel_unused_sizes_after_view_change();
                         let selection_is_outside_current_folder =
                             app.selected_file.as_ref().is_some_and(|selected| {
                                 !app.items.iter().any(|item| item.path == selected.path)

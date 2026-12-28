@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod dimensions;
 mod writer;
 
 const GET_LATEST_BATCH_CHUNK_SIZE: usize = 500;

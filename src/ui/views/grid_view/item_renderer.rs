@@ -27,14 +27,7 @@ fn resolve_tooltip_live_size(ui: &Ui, item: &FileEntry, ctx: &mut GridViewContex
                 });
 
         if (now - state.checked_at) >= 1.0 {
-            state.size = crate::app::live_file_size::resolve_cached_or_enqueue_live_file_size(
-                &item.path,
-                item.modified,
-                item.size,
-                ctx.live_file_size_cache,
-                ctx.live_file_size_loading,
-                ctx.live_file_size_req_sender,
-            );
+            state.size = ctx.sizes.live_file(item);
             state.checked_at = now;
             d.insert_temp(cache_id, state);
         }
@@ -86,12 +79,25 @@ pub(super) fn render_grid_item(
         pointer_pos,
     );
     let rectangle_select_active = ctx.rectangle_selection_state.is_some();
+    let inner_rect = ctx.layout.content_rect(rect);
+    let size_label = if ctx.layout.options.has_size_row() && ui.is_rect_visible(rect) {
+        let enqueue = allow_thumbnail_requests && !is_scrolling && !ctx.is_recycle_bin_view;
+        ctx.sizes.grid_label(item, ctx.layout.options, enqueue)
+    } else {
+        None
+    };
     if drag_candidate && !rectangle_select_active {
         if ctx.is_computer_view {
             *ctx.drag_started_item = Some(index);
         } else if let Some(origin) = ui.input(|input| input.pointer.press_origin()) {
-            let content_rect = rect.shrink(3.0);
-            if super::hit_testing::grid_item_content_contains(ui, item, content_rect, ctx, origin) {
+            if super::hit_testing::grid_item_content_contains(
+                ui,
+                item,
+                inner_rect,
+                ctx,
+                origin,
+                size_label.as_deref(),
+            ) {
                 *ctx.drag_started_item = Some(index);
             } else {
                 ctx.rectangle_selection_frame.request_start(origin);
@@ -140,7 +146,7 @@ pub(super) fn render_grid_item(
         should_zoom,
         0.12,
     );
-    let hover_scale = egui::lerp(1.0..=1.04, hover_progress);
+    let hover_scale = ctx.layout.hover_scale(hover_progress, is_selected, rect);
     let allow_hover = matches!(ctx.last_input, crate::app::state::LastInput::Mouse);
     let is_hovered_visual = allow_hover && response.hovered() && !is_selected;
     let is_focused = ctx.selected_item == Some(index);
@@ -193,7 +199,6 @@ pub(super) fn render_grid_item(
         );
     }
 
-    let inner_rect = rect.shrink(3.0);
     let show_tooltip = crate::ui::views::file_tooltip::tooltip_ready(
         ui.ctx(),
         response.id,
@@ -214,6 +219,7 @@ pub(super) fn render_grid_item(
         allow_thumbnail_requests,
         show_tooltip,
         hover_scale,
+        size_label.as_deref(),
     );
     // Hover zoom can reach the inset border; paint it above the item content.
     crate::ui::clipboard_feedback::paint(ui, rect, &item.path);
@@ -300,6 +306,7 @@ fn render_item_slot_for_grid(
     allow_thumbnail_requests: bool,
     icon_for_tooltip: bool,
     hover_scale: f32,
+    size_label: Option<&str>,
 ) -> (Option<Rect>, SlotVisual) {
     use crate::ui::components::item_slot::{render_item_slot, ItemSlotContext};
 
@@ -320,7 +327,8 @@ fn render_item_slot_for_grid(
         let mut item_slot_ctx = ItemSlotContext {
             item,
             idx,
-            thumbnail_size: ctx.thumbnail_size,
+            layout: ctx.layout,
+            size_label,
             hover_scale,
             is_renaming,
             renaming_text,

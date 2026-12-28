@@ -1,6 +1,7 @@
 use super::badges::{render_sync_badge, render_tag_badge};
 use super::*;
 use crate::domain::file_entry::IconSize;
+use crate::domain::grid_preferences::MediaBadge;
 
 #[cfg(test)]
 mod tests;
@@ -13,6 +14,7 @@ pub(super) fn render_file_slot<O: ItemSlotOperations>(
     ops: &mut O,
 ) {
     let item = ctx.item;
+    let (thumb_rect, text_rect) = ctx.layout.file(rect);
     let icon_tint = egui::Color32::WHITE.gamma_multiply(
         crate::ui::clipboard_feedback::icon_opacity(ui.ctx(), &item.path),
     );
@@ -42,8 +44,8 @@ pub(super) fn render_file_slot<O: ItemSlotOperations>(
         && !ctx.skip_folder_media_reads
     {
         // CRITICAL: compute the bucket EXACTLY the way `request_thumbnail_load_internal`
-        // does. Previously the slot used `ctx.thumbnail_size as f32 * ppp` (preserving
-        // fractional part), while internal used `(ctx.thumbnail_size as u32) as f32 * ppp`
+        // does. Previously the slot used `thumbnail_size as f32 * ppp` (preserving
+        // fractional part), while internal used `(thumbnail_size as u32) as f32 * ppp`
         // (truncating first). When `thumbnail_size` had a fractional part that pushed
         // the scaled value across a bucket boundary, the slot believed it had requested
         // a higher bucket than internal actually did — every frame the slot saw
@@ -54,7 +56,12 @@ pub(super) fn render_file_slot<O: ItemSlotOperations>(
         // triggers re-extraction. On memory-sensitive backends while scrolling,
         // use bucket 256 first and upgrade after scrolling stops.
         let ppp = ui.ctx().pixels_per_point().max(1.0);
-        let display_request_size_px = (ctx.thumbnail_size as u32).max(1);
+        let display_request_size_px = if ctx.layout.options.gallery {
+            thumb_rect.size().max_elem().round()
+        } else {
+            ctx.layout.thumbnail_size
+        } as u32;
+        let display_request_size_px = display_request_size_px.max(1);
         let display_effective_size_px = ((display_request_size_px as f32) * ppp).ceil() as u32;
         let display_bucket =
             crate::workers::thumbnail::processing::get_bucket_size(display_effective_size_px);
@@ -119,24 +126,17 @@ pub(super) fn render_file_slot<O: ItemSlotOperations>(
         }
     }
 
-    // GEOMETRY - reduce size to fit area with margin
-    let available_h = rect.height();
-    let available_w = rect.width();
-    let thumb_size = (ctx.thumbnail_size - 6.0).min(available_w - 4.0); // 6px margem total
-    let text_height = crate::ui::fonts::layout::row_height(ui, 18.0, 11.0, 2.0);
-    let content_h = thumb_size + text_height;
-    let vertical_margin = ((available_h - content_h) / 2.0).max(2.0);
-
-    // Center horizontally in available area
-    let x_offset = (available_w - thumb_size) / 2.0;
-    let start_pos = rect.min + egui::vec2(x_offset.max(0.0), vertical_margin);
-    let thumb_rect = egui::Rect::from_min_size(start_pos, egui::vec2(thumb_size, thumb_size));
-
-    // Keep the usual icon warm-up at rest. During motion only the fallback
-    // and the hover card need the regular file icon.
+    let visible = ui.is_rect_visible(thumb_rect);
+    let badge_mode = if visible && !ctx.is_dense_mode {
+        ctx.layout.options.media_badge
+    } else {
+        MediaBadge::Off
+    };
+    // Share one non-blocking lookup between the file, its badge and the hover card.
     let need_icon = !ctx.is_scrolling
         || ctx.icon_for_tooltip
-        || (thumbnail.is_none() && ui.is_rect_visible(thumb_rect));
+        || badge_mode == MediaBadge::Icon
+        || (visible && thumbnail.is_none());
     ctx.drawn.icon = if need_icon {
         let icon = ctx.icon_loader.get_or_load_icon_sized(
             ui.ctx(),
@@ -158,28 +158,19 @@ pub(super) fn render_file_slot<O: ItemSlotOperations>(
     };
     ctx.drawn.shows_thumbnail = thumbnail.is_some();
     if let Some(texture) = thumbnail {
-        let tex_size = texture.size_vec2();
-        let aspect = tex_size.x / tex_size.y;
-        let (draw_w, draw_h) = if aspect > 1.0 {
-            (thumb_size, thumb_size / aspect)
-        } else {
-            (thumb_size * aspect, thumb_size)
-        };
-        let offset_x = (thumb_size - draw_w) / 2.0;
-        let offset_y = (thumb_size - draw_h) / 2.0;
-        let draw_rect = egui::Rect::from_min_size(
-            thumb_rect.min + egui::vec2(offset_x, offset_y),
-            egui::vec2(draw_w, draw_h),
-        );
-        let draw_rect = scaled_visual_rect(draw_rect, ctx.hover_scale);
+        let draw_rect = layout::aspect_fit_rect(texture.size_vec2(), thumb_rect);
         ui.painter().image(
             texture.id(),
-            draw_rect,
+            scaled_visual_rect(draw_rect, ctx.hover_scale),
             egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
             icon_tint,
         );
+        if let Some(badge) = media_badge::for_thumbnail(ui, badge_mode, item, thumb_rect, draw_rect)
+        {
+            badge.paint(ui, ctx.drawn.icon.as_ref());
+        }
     } else if let Some(icon_texture) = &ctx.drawn.icon {
-        let icon_size = thumb_size * 0.5;
+        let icon_size = thumb_rect.size().min_elem() * 0.5;
         let icon_rect = crate::ui::views::common::snap_rect_to_physical_pixels(
             ui.ctx(),
             scaled_visual_rect(
@@ -204,17 +195,7 @@ pub(super) fn render_file_slot<O: ItemSlotOperations>(
     // Allocate thumbnail space
     ui.allocate_rect(thumb_rect, egui::Sense::hover());
 
-    // Name text - same as folders
-    let text_start_y = thumb_rect.bottom() + 4.0;
-
     if !ctx.is_dense_mode {
-        let text_rect = egui::Rect::from_min_size(
-            egui::pos2(rect.left(), text_start_y),
-            egui::vec2(
-                rect.width(),
-                crate::ui::fonts::layout::row_height(ui, 20.0, 11.0, 4.0),
-            ),
-        );
         ctx.rename_name_rect = Some(text_rect);
 
         if ctx.is_renaming {
@@ -261,23 +242,6 @@ pub(super) fn render_file_slot<O: ItemSlotOperations>(
                     ops.rename_item(ctx.idx);
                 }
             }
-        } else if !ui.is_rect_visible(text_rect) {
-            // Preserve the label's layout and auto ID without shaping clipped text.
-            ui.advance_cursor_after_rect(text_rect);
-        } else {
-            // Let the enclosing card handle selection and click-to-rename.
-            ui.put(
-                text_rect,
-                egui::Label::new(egui::RichText::new(&item.name).size(11.0).color(
-                    crate::ui::file_type_colors::name_color(
-                        ui.ctx(),
-                        item,
-                        crate::ui::theme::text_color(ui.ctx()),
-                    ),
-                ))
-                .selectable(false)
-                .truncate(),
-            );
         }
     }
 }

@@ -67,7 +67,7 @@ mod tests {
                 [bytes / 4, 1],
                 eframe::egui::Color32::WHITE,
             )),
-            appearance: FolderAppearance::Original,
+            appearance: FolderAppearance::Original.into(),
             source: FolderPreviewSource::capture(folder, None).unwrap(),
         }
     }

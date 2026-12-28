@@ -30,14 +30,7 @@ fn resolve_tooltip_live_size(ui: &egui::Ui, item: &FileEntry, ctx: &mut ListView
                 });
 
         if (now - state.checked_at) >= 1.0 {
-            state.size = crate::app::live_file_size::resolve_cached_or_enqueue_live_file_size(
-                &item.path,
-                item.modified,
-                item.size,
-                ctx.live_file_size_cache,
-                ctx.live_file_size_loading,
-                ctx.live_file_size_req_sender,
-            );
+            state.size = ctx.sizes.live_file(item);
             state.checked_at = now;
             d.insert_temp(cache_id, state);
         }

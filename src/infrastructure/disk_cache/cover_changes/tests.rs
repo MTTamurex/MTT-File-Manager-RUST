@@ -86,10 +86,10 @@ fn folder_preview_manual_refresh_tracks_only_changed_cover_across_all_colors() {
     assert!(!cache.has_changed_covers());
     for color in FolderAppearance::ALL {
         assert!(cache
-            .get_folder_preview_snapshot(&folder, 16, color, Some(&cover))
+            .get_folder_preview_snapshot(&folder, 16, color.into(), Some(&cover))
             .is_none());
         assert!(cache
-            .get_folder_preview_snapshot(&other, 32, color, Some(&unrelated))
+            .get_folder_preview_snapshot(&other, 32, color.into(), Some(&unrelated))
             .is_some());
     }
     // An older larger preview must neither block nor overwrite a replacement.
@@ -113,14 +113,14 @@ fn folder_preview_manual_refresh_tracks_only_changed_cover_across_all_colors() {
     drop(cache);
     let cache = ThumbnailDiskCache::new(cache_dir).unwrap();
     for color in FolderAppearance::ALL {
-        let snapshot = cache.get_folder_preview_snapshot(&folder, 16, color, Some(&cover));
+        let snapshot = cache.get_folder_preview_snapshot(&folder, 16, color.into(), Some(&cover));
         if color == FolderAppearance::Original {
             assert_eq!(snapshot.unwrap().cover_hash, new.cover_hash);
         } else {
             assert!(snapshot.is_none());
         }
         assert!(cache
-            .get_folder_preview_snapshot(&other, 32, color, Some(&unrelated))
+            .get_folder_preview_snapshot(&other, 32, color.into(), Some(&unrelated))
             .is_some());
     }
 }

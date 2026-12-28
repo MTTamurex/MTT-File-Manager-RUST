@@ -185,6 +185,9 @@ pub(super) fn grouped_visual_order(
     cached: Option<&Arc<[usize]>>,
     cached_source: Option<&GroupedProjectionIdentity>,
 ) -> Option<(Arc<[usize]>, GroupedProjectionIdentity)> {
+    if let RectangleSelectionMetrics::Gallery(gallery) = metrics {
+        return gallery.grouped_order();
+    }
     let RectangleSelectionMetrics::Grouped(metrics) = metrics else {
         return None;
     };

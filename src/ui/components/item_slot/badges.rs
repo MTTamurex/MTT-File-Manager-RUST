@@ -1,18 +1,21 @@
 use super::*;
 
+pub(crate) fn sync_badge_rect(thumb: egui::Rect, status: SyncStatus) -> Option<egui::Rect> {
+    (status != SyncStatus::None).then(|| {
+        egui::Rect::from_center_size(
+            thumb.right_bottom() - egui::Vec2::splat(11.0),
+            egui::Vec2::splat(18.0),
+        )
+    })
+}
+
 /// Renders a sync status badge (OneDrive) on the bottom-right corner of the thumbnail
 pub(super) fn render_sync_badge(ui: &mut egui::Ui, thumb_rect: egui::Rect, status: SyncStatus) {
-    if status == SyncStatus::None {
-        return; // No badge for normal files
-    }
-
-    let badge_size = 18.0;
-    let badge_pos = egui::pos2(
-        thumb_rect.right() - badge_size - 2.0,
-        thumb_rect.bottom() - badge_size - 2.0,
-    );
-    let badge_center = badge_pos + egui::vec2(badge_size / 2.0, badge_size / 2.0);
-    let badge_radius = badge_size / 2.0;
+    let Some(rect) = sync_badge_rect(thumb_rect, status) else {
+        return;
+    };
+    let badge_center = rect.center();
+    let badge_radius = rect.width() / 2.0;
 
     let painter = ui.painter();
 

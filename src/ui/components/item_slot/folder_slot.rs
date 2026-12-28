@@ -9,19 +9,7 @@ fn paint_texture_centered(
     container: egui::Rect,
     tint: egui::Color32,
 ) {
-    let aspect = tex_size.x / tex_size.y;
-    let container_aspect = container.width() / container.height();
-    let (draw_w, draw_h) = if aspect > container_aspect {
-        (container.width(), container.width() / aspect)
-    } else {
-        (container.height() * aspect, container.height())
-    };
-    let offset_x = (container.width() - draw_w) / 2.0;
-    let offset_y = (container.height() - draw_h) / 2.0;
-    let draw_rect = egui::Rect::from_min_size(
-        container.min + egui::vec2(offset_x, offset_y),
-        egui::vec2(draw_w, draw_h),
-    );
+    let draw_rect = layout::aspect_fit_rect(tex_size, container);
     ui.painter().image(
         tex_id,
         draw_rect,
@@ -57,10 +45,20 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
         // raw cover thumbnail here, or every folder creates a second upload wave.
     }
 
-    // Saved locations use the drive icon scale in This PC; folders use preview geometry.
-    let available_h = rect.height();
-    let folder_w = ctx.thumbnail_size * 0.85;
-    let folder_h = folder_w * 0.85;
+    let has_registered_folder_icon = ctx.icon_loader.has_registered_folder_icon(&item_path_text);
+    let is_special = has_registered_folder_icon
+        || crate::infrastructure::onedrive::is_special_icon_folder(&item.path);
+    let (folder_rect, text_rect) = ctx.layout.folder(rect, is_special);
+    // Deriving this from screen coordinates could round a fractional width
+    // across a bucket boundary as the item moves between columns.
+    let folder_w = if ctx.layout.options.gallery {
+        folder_rect.width().round()
+    } else {
+        ctx.layout
+            .options
+            .density
+            .folder_width(ctx.layout.thumbnail_size)
+    };
     let ppp = ui.ctx().pixels_per_point().max(1.0);
     let display_effective_px = (folder_w.max(1.0) * ppp).ceil() as u32;
     let display_preview_bucket =
@@ -82,22 +80,12 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
     } else {
         display_effective_px.max(min_effective_size_for_bucket)
     };
-    let text_height = crate::ui::fonts::layout::row_height(ui, 18.0, 11.0, 2.0);
-    let content_h = folder_h + text_height;
-    let vertical_margin = ((available_h - content_h) / 2.0).max(2.0);
-
-    // Center folder horizontally in cell
-    let cell_width = rect.width();
-    let x_offset = (cell_width - folder_w) / 2.0;
-    let start_pos = rect.min + egui::vec2(x_offset.max(0.0), vertical_margin);
-    let folder_rect = egui::Rect::from_min_size(start_pos, egui::vec2(folder_w, folder_h));
     let visual_folder_rect = scaled_visual_rect(folder_rect, ctx.hover_scale);
 
     // === FOLDER DRAWING ===
 
     // Special folders (Documents, Pictures, Desktop, etc.) always use their native
     // Windows icon — skip the composed preview entirely so it doesn't replace them.
-    let has_registered_folder_icon = ctx.icon_loader.has_registered_folder_icon(&item_path_text);
     let registered_folder_icon = has_registered_folder_icon
         .then(|| {
             ctx.icon_loader.get_or_load_registered_folder_icon(
@@ -107,18 +95,7 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
             )
         })
         .flatten();
-    let is_special = has_registered_folder_icon
-        || crate::infrastructure::onedrive::is_special_icon_folder(&item.path);
-
     if is_special {
-        // Native icons are square; retain the scale chosen for this slot.
-        let special_side = folder_w;
-        let special_rect = egui::Rect::from_center_size(
-            folder_rect.center(),
-            egui::vec2(special_side, special_side),
-        );
-        let special_rect = scaled_visual_rect(special_rect, ctx.hover_scale);
-
         let icon = registered_folder_icon.or_else(|| {
             ctx.icon_loader
                 .get_or_load_folder_path_icon(
@@ -129,7 +106,13 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
                 .or_else(|| ctx.icon_loader.folder_icon().cloned())
         });
         if let Some(icon) = &icon {
-            paint_texture_centered(ui, icon.id(), icon.size_vec2(), special_rect, icon_tint);
+            paint_texture_centered(
+                ui,
+                icon.id(),
+                icon.size_vec2(),
+                visual_folder_rect,
+                icon_tint,
+            );
         }
         ctx.drawn.icon = icon;
     } else {
@@ -196,7 +179,7 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
                         ctx.icon_loader
                             .get_or_load_icon(ui.ctx(), &item.path, true, false)
                     {
-                        let icon_size = folder_w.min(folder_h);
+                        let icon_size = folder_w.min(folder_rect.height());
                         let icon_rect = egui::Rect::from_center_size(
                             folder_rect.center(),
                             egui::vec2(icon_size, icon_size),
@@ -248,17 +231,7 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
 
     // NOTE: Allocation for interaction is handled by caller using `rect`
 
-    // TEXT: Uses Label with truncate (same as files) to respect bounds
-    let text_start_y = folder_rect.bottom() + 6.0;
-
     if !ctx.is_dense_mode {
-        let text_rect = egui::Rect::from_min_size(
-            egui::pos2(rect.left(), text_start_y),
-            egui::vec2(
-                rect.width(),
-                crate::ui::fonts::layout::row_height(ui, 20.0, 11.0, 4.0),
-            ),
-        );
         ctx.rename_name_rect = Some(text_rect);
 
         if ctx.is_renaming {
@@ -300,20 +273,6 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
                     ops.rename_item(ctx.idx);
                 }
             }
-        } else if !ui.is_rect_visible(text_rect) {
-            ui.advance_cursor_after_rect(text_rect);
-        } else {
-            // Let the enclosing card handle selection and click-to-rename.
-            ui.put(
-                text_rect,
-                egui::Label::new(
-                    egui::RichText::new(super::display_name_for_item(item).as_ref())
-                        .size(11.0)
-                        .color(crate::ui::theme::text_color(ui.ctx())),
-                )
-                .selectable(false)
-                .truncate(),
-            );
         }
     }
 }

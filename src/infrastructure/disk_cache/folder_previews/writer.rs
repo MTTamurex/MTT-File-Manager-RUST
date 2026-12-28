@@ -2,7 +2,7 @@ use super::{
     FolderPreviewSource, ThumbnailDiskCache, FOLDER_PREVIEW_CACHE_FORMAT_VERSION,
     FOLDER_PREVIEW_WEBP_QUALITY,
 };
-use crate::domain::folder_appearance::FolderAppearance;
+use crate::domain::folder_appearance::{FolderAppearance, FolderPreviewVariant};
 use crate::domain::folder_preview_validity::FolderPreviewValidity;
 use rusqlite::params;
 use std::path::Path;
@@ -64,7 +64,7 @@ impl ThumbnailDiskCache {
         rgba: &[u8],
         width: u32,
         height: u32,
-        appearance: FolderAppearance,
+        appearance: impl Into<FolderPreviewVariant>,
     ) -> bool {
         let source = FolderPreviewSource::capture(path, None);
         self.put_folder_preview_inner(
@@ -75,7 +75,7 @@ impl ThumbnailDiskCache {
                 width,
                 height,
             },
-            appearance,
+            appearance.into(),
             source.as_ref(),
             None,
         )
@@ -88,7 +88,7 @@ impl ThumbnailDiskCache {
         path: &Path,
         bucket: u32,
         pixels: FolderPreviewPixels<'_>,
-        appearance: FolderAppearance,
+        appearance: impl Into<FolderPreviewVariant>,
         source: &FolderPreviewSource,
         validity: &FolderPreviewValidity,
     ) -> bool {
@@ -96,7 +96,7 @@ impl ThumbnailDiskCache {
             path,
             bucket,
             pixels,
-            appearance,
+            appearance.into(),
             Some(source),
             Some(validity),
         );
@@ -108,7 +108,7 @@ impl ThumbnailDiskCache {
         path: &Path,
         bucket: u32,
         pixels: FolderPreviewPixels<'_>,
-        appearance: FolderAppearance,
+        appearance: FolderPreviewVariant,
         source: Option<&FolderPreviewSource>,
         validity: Option<&FolderPreviewValidity>,
     ) -> bool {

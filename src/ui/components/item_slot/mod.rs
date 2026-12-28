@@ -10,10 +10,13 @@ use crate::ui::icon_loader::IconLoader;
 use eframe::egui;
 use rustc_hash::FxHashMap;
 
-mod badges;
+pub(crate) mod badges;
+mod captions;
 mod drive_slot;
 mod file_slot;
 mod folder_slot;
+pub(crate) mod layout;
+pub(crate) mod media_badge;
 
 pub(crate) use drive_slot::{drive_card_size, CARD_RADIUS as DRIVE_CARD_RADIUS};
 use drive_slot::{render_drive_slot, render_location_card};
@@ -63,8 +66,8 @@ pub struct ItemSlotContext<'a> {
     pub item: &'a FileEntry,
     /// Item index in the list
     pub idx: usize,
-    /// Thumbnail size
-    pub thumbnail_size: f32,
+    pub(crate) layout: layout::GridLayout,
+    pub(crate) size_label: Option<&'a str>,
     /// Visual scale applied to the thumbnail or icon without changing layout.
     pub hover_scale: f32,
     /// Whether renaming is active
@@ -153,11 +156,23 @@ pub fn render_item_slot<O: ItemSlotOperations>(
 ) {
     if let Some(drive_info) = &ctx.item.drive_info {
         render_drive_slot(ui, rect, ctx, ops, drive_info);
+        return;
     } else if ctx.is_computer_view {
         render_location_card(ui, rect, ctx, ops);
+        return;
     } else if ctx.item.is_dir && !ctx.item.is_archive() {
         render_directory_slot(ui, rect, ctx, ops);
     } else {
         render_file_slot(ui, rect, ctx, ops);
+    }
+    if let Some(name) = ctx.rename_name_rect {
+        captions::render(
+            ui,
+            ctx.item,
+            ctx.layout,
+            name,
+            ctx.is_renaming,
+            ctx.size_label,
+        );
     }
 }

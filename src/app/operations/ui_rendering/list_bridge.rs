@@ -523,17 +523,15 @@ impl ImageViewerApp {
             drag_hovered_item: &mut drag_hovered_item,
             rectangle_selection_state,
             rectangle_selection_frame: &mut rectangle_selection_frame,
-            live_file_size_cache: &mut self.live_file_size_cache,
-            live_file_size_loading: &mut self.live_file_size_loading,
-            live_file_size_req_sender: &self.live_file_size_req_sender,
+            sizes: crate::ui::views::item_sizes::ItemSizes {
+                folders: &self.folder_size_state,
+                folder_requests: &mut folder_size_requests,
+                files: &mut self.live_file_size_cache,
+                loading: &mut self.live_file_size_loading,
+                sender: &self.live_file_size_req_sender,
+            },
             show_preview_panel: self.show_preview_panel,
             thumbnail_requests_this_frame: 0,
-            folder_size_cache: &self.folder_size_state.batch_cache,
-            folder_size_display_cache: &self.folder_size_state.display_size_cache,
-            folder_size_progress: &self.folder_size_state.batch_progress,
-            folder_sort_sizes: &self.folder_size_state.size_sorting,
-            folder_size_batch_loading: &self.folder_size_state.batch_loading,
-            folder_size_requests: &mut folder_size_requests,
             col_name_width,
             col_date_width,
             col_type_width,
@@ -609,23 +607,8 @@ impl ImageViewerApp {
             self.finish_rectangle_selection();
         }
 
-        // ── Send batch folder-size requests (capped per frame) ──
-        {
-            const MAX_BATCH_REQUESTS_PER_FRAME: usize = 30;
-            let mut sent = 0;
-            for path in folder_size_requests {
-                if sent >= MAX_BATCH_REQUESTS_PER_FRAME {
-                    break;
-                }
-                // Deferred/duplicate paths must not consume the frame budget
-                // and starve later visible folders that are ready to refresh.
-                match self.folder_size_state.enqueue_batch_size(path) {
-                    Ok(true) => sent += 1,
-                    Ok(false) => {}
-                    Err(_) => break,
-                }
-            }
-        }
+        self.folder_size_state
+            .enqueue_visible_sizes(folder_size_requests);
 
         // Process actions (blocked during renaming)
         let is_renaming = self.renaming_state.is_some();

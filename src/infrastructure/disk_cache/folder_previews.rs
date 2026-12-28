@@ -1,4 +1,5 @@
 use super::{ThumbnailDiskCache, FOLDER_PREVIEW_CACHE_FORMAT_VERSION, FOLDER_PREVIEW_WEBP_QUALITY};
+use crate::domain::folder_appearance::{FolderAppearance, FolderPreviewVariant};
 use image::{imageops, DynamicImage, ImageBuffer, Rgba};
 use rusqlite::params;
 use std::path::Path;
@@ -54,16 +55,16 @@ impl ThumbnailDiskCache {
         folder_path: &Path,
         bucket_size: u32,
     ) -> Option<(Vec<u8>, u32, u32, i64)> {
-        self.get_folder_preview_for_appearance(folder_path, bucket_size, Default::default())
+        self.get_folder_preview_for_appearance(folder_path, bucket_size, FolderAppearance::Original)
     }
 
     pub fn get_folder_preview_for_appearance(
         &self,
         folder_path: &Path,
         bucket_size: u32,
-        appearance: crate::domain::folder_appearance::FolderAppearance,
+        appearance: impl Into<FolderPreviewVariant>,
     ) -> Option<(Vec<u8>, u32, u32, i64)> {
-        self.get_folder_preview_snapshot(folder_path, bucket_size, appearance, None)
+        self.get_folder_preview_snapshot(folder_path, bucket_size, appearance.into(), None)
             .map(FolderPreviewSnapshot::into_pixels)
     }
 
@@ -72,7 +73,7 @@ impl ThumbnailDiskCache {
         &self,
         folder_path: &Path,
         bucket_size: u32,
-        appearance: crate::domain::folder_appearance::FolderAppearance,
+        appearance: FolderPreviewVariant,
         expected_cover: Option<&Path>,
     ) -> Option<FolderPreviewSnapshot> {
         self.get_folder_preview_inner(folder_path, bucket_size, appearance, expected_cover, None)
@@ -82,13 +83,13 @@ impl ThumbnailDiskCache {
         &self,
         folder_path: &Path,
         bucket_size: u32,
-        appearance: crate::domain::folder_appearance::FolderAppearance,
+        appearance: impl Into<FolderPreviewVariant>,
         source: &FolderPreviewSource,
     ) -> Option<(Vec<u8>, u32, u32, i64)> {
         let preview = self.get_folder_preview_inner(
             folder_path,
             bucket_size,
-            appearance,
+            appearance.into(),
             source.cover(),
             Some(source),
         )?;
@@ -101,7 +102,7 @@ impl ThumbnailDiskCache {
         &self,
         folder_path: &Path,
         bucket_size: u32,
-        appearance: crate::domain::folder_appearance::FolderAppearance,
+        appearance: FolderPreviewVariant,
         expected_cover: Option<&Path>,
         source: Option<&FolderPreviewSource>,
     ) -> Option<FolderPreviewSnapshot> {

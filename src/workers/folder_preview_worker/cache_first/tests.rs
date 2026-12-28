@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::folder_appearance::FolderAppearance;
 use crate::domain::folder_preview_validity::FolderPreviewRequests;
 use crate::workers::folder_preview_worker::CachedFolderPreview;
 use std::path::PathBuf;
@@ -84,14 +85,14 @@ fn folder_preview_unhinted_snapshot_retains_the_stored_cover_during_validation()
                 width: 128,
                 height: 128,
             },
-            Default::default(),
+            FolderAppearance::Original,
             &source,
             &Default::default(),
         ));
     }
     let cache = cache_at(&dir);
     let mut request = FolderPreviewRequest::new(folder.clone(), 128, None);
-    let result = cached_result(&mut request, Default::default(), &cache).unwrap();
+    let result = cached_result(&mut request, FolderAppearance::Original, &cache).unwrap();
     assert_eq!(result.cache_source, Some(source));
     assert_eq!(result.cover_path.as_ref(), Some(&cover));
     // The source worker still discovers the current cover independently.
@@ -111,7 +112,7 @@ fn folder_preview_cache_first_preserves_ram_source_for_background_validation() {
     let image = Arc::new(egui::ColorImage::filled([128, 128], egui::Color32::WHITE));
     let cached = CachedFolderPreview {
         image: image.clone(),
-        appearance: FolderAppearance::Original,
+        appearance: FolderAppearance::Original.into(),
         source: source.clone(),
     };
     std::fs::rename(&path, dir.path().join("renamed-folder")).unwrap();

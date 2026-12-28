@@ -33,6 +33,21 @@ pub(super) fn render_virtualized_grid(
     child_ui.set_clip_rect(clip);
     let content_min = viewport_rect.min;
 
+    if let Some(gallery) = ctx.gallery.clone() {
+        gallery.render(
+            &mut child_ui,
+            ctx,
+            content_min - egui::vec2(0.0, current_scroll),
+            is_scrolling,
+            clicked_item,
+            double_clicked_item,
+            secondary_clicked_item,
+            toggled_group,
+            grouped_prefetch_candidates,
+        );
+        return None;
+    }
+
     if ctx.group_projection.is_grouped() {
         // Newly requested items are visible. Check the backlog before rendering,
         // when the bridge also decides whether to collect the other pane's paths.

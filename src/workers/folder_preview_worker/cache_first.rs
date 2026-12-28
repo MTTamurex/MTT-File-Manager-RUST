@@ -1,7 +1,7 @@
 //! Cache-only workers never inspect the source drive. Slow misses and freshness
 //! checks use a separate bounded queue, so Cryptomator cannot stall cache hits.
 use super::{FolderPreviewData, FolderPreviewRequest, FolderPreviewRequestMode};
-use crate::domain::folder_appearance::FolderAppearance;
+use crate::domain::folder_appearance::FolderPreviewVariant;
 use crate::infrastructure::disk_cache::{FolderPreviewSource, ThumbnailDiskCache};
 use crate::workers::thumbnail::processing::get_bucket_size;
 use eframe::egui;
@@ -9,13 +9,14 @@ use std::sync::{mpsc::Sender, Arc};
 
 fn cached_result(
     request: &mut FolderPreviewRequest,
-    appearance: FolderAppearance,
+    appearance: impl Into<FolderPreviewVariant>,
     disk_cache: &ThumbnailDiskCache,
 ) -> Option<FolderPreviewData> {
     if request.mode != FolderPreviewRequestMode::Load || !request.validity.is_current() {
         return None;
     }
     let bucket = get_bucket_size(request.size_px);
+    let appearance = appearance.into();
     let mut result = request.empty_result(appearance);
     if let Some(cached) = request.cached_preview.take().filter(|cached| {
         cached.matches_request(
@@ -73,7 +74,7 @@ pub fn spawn_folder_preview_cache_worker(
                 if !request.validity.is_current() {
                     continue;
                 }
-                let appearance = crate::ui::folder_appearance::current(&ctx);
+                let appearance = crate::ui::folder_appearance::artwork(&ctx).appearance;
                 if let Some(data) = cached_result(&mut request, appearance, &disk_cache) {
                     // Send before dispatching validation: terminal/corrected results
                     // must never overtake the speculative image in the UI channel.

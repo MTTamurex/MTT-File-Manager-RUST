@@ -34,14 +34,21 @@ impl ImageViewerApp {
         if mode != ViewMode::Miller && selection_is_outside_current_folder {
             self.clear_file_view_selection();
         }
-        if matches!(
-            mode,
-            ViewMode::Grid | ViewMode::ColumnList | ViewMode::Miller
-        ) {
-            self.folder_size_state.cancel_batch();
-        }
+        self.cancel_unused_sizes_after_view_change();
         self.save_preferences();
         true
+    }
+
+    pub(crate) fn cancel_unused_sizes_after_view_change(&mut self) {
+        // Details and Grid can share the same pending scans in this listing.
+        let uses_sizes = match self.view_mode {
+            ViewMode::List => true,
+            ViewMode::Grid => self.explorer_preferences.grid.show_folder_sizes,
+            ViewMode::ColumnList | ViewMode::Miller => false,
+        };
+        if !uses_sizes {
+            self.folder_size_state.cancel_batch();
+        }
     }
 }
 

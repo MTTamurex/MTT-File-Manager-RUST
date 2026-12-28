@@ -14,6 +14,7 @@ use crate::ui::views::rectangle_selection::{
     GroupedRectangleMetrics, GroupedRectangleSection, RectangleSelectionFrame,
     RectangleSelectionMetrics, RectangleSelectionState, RectangleSelectionView,
 };
+mod gallery;
 mod hit_testing;
 mod interactions;
 mod item_renderer;
@@ -21,10 +22,8 @@ mod loading;
 mod prefetch;
 mod scroll;
 mod virtualization;
+pub use gallery::Gallery;
 pub(crate) use loading::needs_loading_cleanup;
-
-// STRICT LIMIT: Minimum zoom allowed to prevent performance degradation
-const MIN_THUMBNAIL_SIZE: f32 = crate::ui::theme::THUMBNAIL_MIN;
 
 #[derive(Clone, Copy)]
 pub struct ScrollPredictor {
@@ -141,7 +140,8 @@ pub struct GridViewContext<'a> {
     pub selected_item: Option<usize>,
     pub selected_file: Option<&'a FileEntry>,
     pub multi_selection: &'a FxHashSet<PathBuf>,
-    pub thumbnail_size: f32,
+    pub(crate) layout: crate::ui::components::item_slot::layout::GridLayout,
+    pub(crate) gallery: Option<std::sync::Arc<Gallery>>,
     pub last_grid_cols: usize,
     pub renaming_state: Option<(PathBuf, String)>,
     pub focus_rename: bool,
@@ -201,10 +201,7 @@ pub struct GridViewContext<'a> {
     pub drag_hovered_item: &'a mut Option<usize>,
     pub rectangle_selection_state: Option<&'a RectangleSelectionState>,
     pub rectangle_selection_frame: &'a mut RectangleSelectionFrame,
-    pub live_file_size_cache: &'a mut crate::app::live_file_size::LiveFileSizeCache,
-    pub live_file_size_loading: &'a mut crate::app::live_file_size::ActiveLiveFileSizeRequests,
-    pub live_file_size_req_sender:
-        &'a std::sync::mpsc::Sender<crate::app::live_file_size::LiveFileSizeRequest>,
+    pub(crate) sizes: super::item_sizes::ItemSizes<'a>,
     /// PERFORMANCE: Pre-computed local drive indices for computer view (avoids per-frame allocation)
     pub computer_local_indices: &'a [usize],
     /// PERFORMANCE: Pre-computed network drive indices for computer view
@@ -281,25 +278,11 @@ pub fn render_grid_view(
             .map(|item| item.path.as_path()),
     );
     let t_total = std::time::Instant::now();
-    // ENFORCE MINIMUM ZOOM (Hard Floor)
-    // Prevents any calculation or render with size smaller than 96px
-    ctx.thumbnail_size = ctx.thumbnail_size.max(MIN_THUMBNAIL_SIZE);
-
-    let padding = 8.0;
-    // This PC shows wide cards whose width follows the zoom.
-    let (item_w, item_h) = if ctx.is_computer_view {
-        let card = crate::ui::components::item_slot::drive_card_size(ui, ctx.thumbnail_size);
-        (card.x, card.y)
-    } else {
-        (
-            ctx.thumbnail_size,
-            ctx.thumbnail_size + crate::ui::fonts::layout::row_height(ui, 20.0, 11.0, 4.0),
-        )
-    };
+    let padding = ctx.layout.padding;
+    let item_w = ctx.layout.item_size.x;
+    let item_h = ctx.layout.item_size.y;
     let available_w = ui.available_width();
-    let cols = ((available_w - padding) / (item_w + padding))
-        .floor()
-        .max(1.0) as usize;
+    let cols = ctx.layout.columns(available_w);
     ctx.last_grid_cols = cols;
 
     // Keyboard navigation (handled by caller)
@@ -319,7 +302,9 @@ pub fn render_grid_view(
     let virtual_cell_h = visual_cell_h.max(MIN_VIRTUAL_CELL_HEIGHT);
 
     let total_rows = (count as f32 / cols as f32).ceil() as usize;
-    let total_content_height = if grouped {
+    let total_content_height = if let Some(gallery) = &ctx.gallery {
+        gallery.height
+    } else if grouped {
         ctx.group_projection
             .sections
             .iter()
@@ -341,34 +326,34 @@ pub fn render_grid_view(
     let viewport_rect = ui.available_rect_before_wrap();
     let viewport_h = viewport_rect.height();
     let max_scroll = (total_content_height - viewport_h).max(0.0);
-    let pointer_over_viewport = ui.ctx().pointer_hover_pos().is_some_and(|pos| {
-        viewport_rect.contains(pos)
-            && ui
-                .ctx()
-                .layer_id_at(pos)
-                .is_none_or(|layer| layer.order == egui::Order::Background)
-    });
-    let consume_scroll = pointer_over_viewport && !ctx.global_search_active;
-
-    scroll::apply_scroll_input(
-        ui,
-        ctx.mut_scroll_offset_y,
-        max_scroll,
-        consume_scroll,
-        ctx.scroll_interpolation_enabled,
-    );
+    // Gallery::prepare already used this frame's wheel input to measure
+    // the rows about to enter the viewport.
+    if ctx.gallery.is_none() {
+        scroll::apply_scroll_input(
+            ui,
+            ctx.mut_scroll_offset_y,
+            max_scroll,
+            ctx.global_search_active,
+            ctx.scroll_interpolation_enabled,
+        );
+    }
     // Resolve the target before calculating the visual position, so a one-shot
     // reveal request is reflected in this frame even without another repaint.
     if ctx.scroll_to_selected {
         if let Some(selected_idx) = ctx.selected_item {
             if selected_idx < count {
-                let item_top = if grouped {
+                let bounds = if let Some(gallery) = &ctx.gallery {
+                    gallery
+                        .item_rect(selected_idx)
+                        .map(|rect| (rect.top(), rect.bottom()))
+                } else if grouped {
                     grouped_item_top(ctx, selected_idx, cols, virtual_cell_h, padding)
+                        .map(|top| (top, top + item_h))
                 } else {
-                    Some((selected_idx / cols) as f32 * virtual_cell_h + padding)
+                    let top = (selected_idx / cols) as f32 * virtual_cell_h + padding;
+                    Some((top, top + item_h))
                 };
-                if let Some(item_top) = item_top {
-                    let item_bottom = item_top + item_h;
+                if let Some((item_top, item_bottom)) = bounds {
                     let current_target = *ctx.mut_scroll_offset_y;
 
                     if item_top < current_target {
@@ -399,6 +384,8 @@ pub fn render_grid_view(
         || bg_response.drag_started_by(egui::PointerButton::Primary);
     let rectangle_metrics = if ctx.is_computer_view {
         None
+    } else if let Some(gallery) = &ctx.gallery {
+        Some(RectangleSelectionMetrics::Gallery(gallery.clone()))
     } else if grouped && rectangle_geometry_needed {
         Some(RectangleSelectionMetrics::Grouped(
             grouped_grid_rectangle_metrics(
@@ -445,6 +432,15 @@ pub fn render_grid_view(
     let thumbnail_work_scrolling = is_scrolling
         || (ctx.low_res_thumbnails_while_scrolling
             && ctx.last_scroll_time.elapsed() < THUMBNAIL_SCROLL_SETTLING_DURATION);
+    // Size requests and resolution upgrades still wait for the settled
+    // viewport. A wheel step without interpolation can be a single frame.
+    if thumbnail_work_scrolling
+        && (ctx.layout.options.has_size_row()
+            || (ctx.gallery.is_some() && ctx.low_res_thumbnails_while_scrolling))
+    {
+        ui.ctx()
+            .request_repaint_after(THUMBNAIL_SCROLL_SETTLING_DURATION);
+    }
 
     // 3. Render Virtual Grid
     if !ctx.is_computer_view
@@ -524,15 +520,17 @@ pub fn render_grid_view(
     prefetch::flush_pending_operations(ctx, ops);
     let t_after_flush = std::time::Instant::now();
     let thumbnails_enabled = crate::ui::media_previews::thumbnails_enabled(ui.ctx());
-    if grouped && thumbnails_enabled {
-        prefetch::process_grouped_prefetch(
-            ui.ctx(),
-            ctx,
-            &mut grouped_prefetch_candidates,
-            thumbnail_work_scrolling,
-            ops,
-        );
-    } else if !grouped {
+    if grouped || ctx.gallery.is_some() {
+        if thumbnails_enabled {
+            prefetch::process_grouped_prefetch(
+                ui.ctx(),
+                ctx,
+                &mut grouped_prefetch_candidates,
+                thumbnail_work_scrolling,
+                ops,
+            );
+        }
+    } else {
         prefetch::process_visible_range_prefetch(
             ui.ctx(),
             ctx,

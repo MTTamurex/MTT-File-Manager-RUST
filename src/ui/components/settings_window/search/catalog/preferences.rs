@@ -135,6 +135,40 @@ pub(super) const APPEARANCE: &[Group] = &[
         ],
     ),
     (
+        "settings.grid_thumbnails",
+        &[
+            (
+                "settings.grid_media_badge",
+                &[
+                    "settings.grid_badge_off",
+                    "settings.grid_badge_icon",
+                    "settings.grid_badge_extension",
+                ],
+            ),
+            (
+                "settings.folder_preview_style",
+                &[
+                    "settings.folder_style_classic",
+                    "settings.folder_style_open",
+                ],
+            ),
+            ("settings.grid_gallery", &["settings.grid_gallery_hint"]),
+            (
+                "settings.grid_density",
+                &[
+                    "settings.grid_density_normal",
+                    "settings.grid_density_compact",
+                    "settings.grid_density_maximum",
+                ],
+            ),
+            (
+                "settings.grid_folder_sizes",
+                &["settings.grid_folder_sizes_hint"],
+            ),
+            ("settings.grid_file_sizes", &[]),
+        ],
+    ),
+    (
         "settings.group_colors",
         &[
             (

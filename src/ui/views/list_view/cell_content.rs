@@ -7,26 +7,7 @@ use eframe::egui::{self, Color32, FontId, Pos2, Rect, Ui};
 
 /// The same cache-only size is used by painting and automatic-width invalidation.
 pub(super) fn cached_size(item: &FileEntry, ctx: &ListViewContext) -> Option<u64> {
-    if item.is_dir && !item.is_archive() {
-        if !crate::infrastructure::folder_size_policy::sizes_available(&item.path) {
-            return None;
-        }
-        ctx.folder_size_display_cache
-            .peek(&item.path)
-            .map(|confirmed| confirmed.size)
-            .or_else(|| ctx.folder_size_progress.get(&item.path).copied())
-            .or_else(|| ctx.folder_size_cache.peek(&item.path).copied())
-            .or_else(|| ctx.folder_sort_sizes.sizes.get(&item.path).copied())
-    } else {
-        Some(
-            crate::app::live_file_size::cached_live_file_size(
-                &item.path,
-                item.modified,
-                ctx.live_file_size_cache,
-            )
-            .unwrap_or(item.size),
-        )
-    }
+    ctx.sizes.cached(item)
 }
 
 pub(super) fn text(
@@ -92,37 +73,11 @@ pub(super) fn text(
             }
         }
         ColumnId::Status => String::new(),
-        ColumnId::Size if item.is_dir && !item.is_archive() => {
-            // A display-only old value must never suppress a fresh request.
-            if enqueue
-                && crate::infrastructure::folder_size_policy::sizes_available(&item.path)
-                && !ctx.folder_size_cache.contains(&item.path)
-                && !ctx.folder_sort_sizes.has_current_size(&item.path)
-                && !ctx.folder_size_batch_loading.contains(&item.path)
-            {
-                ctx.folder_size_requests.push(item.path.clone());
-            }
-            if let Some(size) = cached_size(item, ctx) {
-                format_size(size)
-            } else {
-                String::new()
-            }
-        }
-        ColumnId::Size => {
-            let size = if enqueue {
-                crate::app::live_file_size::resolve_cached_or_enqueue_live_file_size(
-                    &item.path,
-                    item.modified,
-                    item.size,
-                    ctx.live_file_size_cache,
-                    ctx.live_file_size_loading,
-                    ctx.live_file_size_req_sender,
-                )
-            } else {
-                cached_size(item, ctx).unwrap_or(item.size)
-            };
-            format_size(size)
-        }
+        ColumnId::Size => ctx
+            .sizes
+            .display(item, enqueue)
+            .map(format_size)
+            .unwrap_or_default(),
     }
 }
 

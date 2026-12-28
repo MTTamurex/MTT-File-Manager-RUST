@@ -1029,7 +1029,7 @@ impl ImageViewerApp {
         is_scrolling: bool,
         visible_paths: Option<&crate::ui::cache::FxHashSet<PathBuf>>,
     ) -> bool {
-        if data.appearance != self.folder_appearance || !data.validity.is_current() {
+        if data.appearance != self.folder_preview_variant() || !data.validity.is_current() {
             return false;
         }
         // Background validation must not finish a newer foreground load (e.g.

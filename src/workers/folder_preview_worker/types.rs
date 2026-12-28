@@ -1,5 +1,5 @@
 use super::CachedFolderPreview;
-use crate::domain::folder_appearance::FolderAppearance;
+use crate::domain::folder_appearance::FolderPreviewVariant;
 use crate::domain::folder_preview_validity::FolderPreviewValidity;
 use crate::domain::thumbnail::{is_valid_rgba_buffer, MAX_FOLDER_PREVIEW_SIDE};
 use crate::infrastructure::disk_cache::{FolderPreviewSource, ThumbnailDiskCache};
@@ -21,7 +21,7 @@ pub struct FolderPreviewData {
     pub retry_after_source_change: bool,
     pub cover_path: Option<PathBuf>,
     pub validity: FolderPreviewValidity,
-    pub appearance: FolderAppearance,
+    pub appearance: FolderPreviewVariant,
     pub path: PathBuf,
     /// Shared by the upload and the RAM cache. Completions carry no pixels.
     pub image: Option<Arc<ColorImage>>,
@@ -123,7 +123,7 @@ impl FolderPreviewRequest {
         }
     }
 
-    pub(super) fn empty_result(&self, appearance: FolderAppearance) -> FolderPreviewData {
+    pub(super) fn empty_result(&self, appearance: FolderPreviewVariant) -> FolderPreviewData {
         FolderPreviewData {
             cache_source: None,
             validation_pending: false,
@@ -142,7 +142,7 @@ impl FolderPreviewRequest {
     /// cover can still wake the preview when its file thumbnail is published.
     pub(super) fn offline_result(
         &self,
-        appearance: FolderAppearance,
+        appearance: FolderPreviewVariant,
         cache: &ThumbnailDiskCache,
     ) -> FolderPreviewData {
         if let Some(cover) = &self.cover_path {

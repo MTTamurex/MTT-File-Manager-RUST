@@ -1,4 +1,5 @@
 use crate::app::sidebar_mode::SidebarMode;
+use crate::domain::grid_preferences::GridPreferences;
 use std::collections::HashMap;
 
 /// How the detailed list decides column widths.
@@ -34,6 +35,7 @@ impl ListColumnSizeMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExplorerPreferences {
+    pub grid: GridPreferences,
     pub column_size_mode: ListColumnSizeMode,
     pub type_to_search: bool,
     pub hover_preview: bool,
@@ -61,6 +63,7 @@ pub struct ExplorerPreferences {
 impl Default for ExplorerPreferences {
     fn default() -> Self {
         Self {
+            grid: GridPreferences::default(),
             column_size_mode: ListColumnSizeMode::AutoFit,
             type_to_search: false,
             hover_preview: true,
@@ -83,6 +86,7 @@ impl Default for ExplorerPreferences {
 impl ExplorerPreferences {
     pub(crate) fn load(prefs: &HashMap<String, String>) -> Self {
         Self {
+            grid: GridPreferences::load(prefs),
             column_size_mode: prefs
                 .get("list_column_size_mode")
                 .and_then(|value| ListColumnSizeMode::from_persisted_value(value))
@@ -199,6 +203,7 @@ impl ExplorerPreferences {
             ),
         ]
         .into_iter()
+        .chain(self.grid.preferences())
         // A window saving its layout on exit may have an older visibility setting.
         .chain(command_bar_changed.then(|| self.command_bar_preference()))
     }
@@ -278,6 +283,7 @@ mod tests {
                 for sidebar_unified_scroll in [false, true] {
                     for auto_dismiss_successful_transfers in [false, true] {
                         let options = ExplorerPreferences {
+                            grid: GridPreferences::default(),
                             column_size_mode,
                             type_to_search: !sidebar_unified_scroll,
                             hover_preview,
@@ -320,6 +326,14 @@ mod tests {
             ExplorerPreferences::default()
         );
         let options = ExplorerPreferences {
+            grid: GridPreferences {
+                gallery: true,
+                density: crate::domain::grid_preferences::GridDensity::Compact,
+                media_badge: crate::domain::grid_preferences::MediaBadge::Extension,
+                folder_style: crate::domain::folder_appearance::FolderPreviewStyle::Open,
+                show_folder_sizes: true,
+                show_file_sizes: true,
+            },
             column_size_mode: ListColumnSizeMode::RememberPerFolder,
             type_to_search: true,
             hover_preview: false,

@@ -7,12 +7,14 @@ use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::app::operations::navigation::{process_grid_keyboard_input, should_handle_navigation};
+use crate::app::operations::navigation::should_handle_navigation;
 use crate::app::state::ImageViewerApp;
 use crate::infrastructure::io_priority;
 use crate::ui::cache::FxHashSet;
 use crate::ui::views::rectangle_selection::{RectangleSelectionFrame, RectangleSelectionView};
 use crate::ui::views::{grid_view, GridViewContext, GridViewOperations};
+
+mod keyboard;
 
 // Helper function equivalent to open_with_shell from ops
 fn open_with_shell(app: &mut ImageViewerApp, path: &Path) {
@@ -130,21 +132,28 @@ impl ImageViewerApp {
         shared_visible_paths: Option<FxHashSet<PathBuf>>,
     ) {
         let t_total = Instant::now();
-        // Calculate cols for keyboard navigation
-        let padding = 8.0;
-        let item_w = self.thumbnail_size;
-        let item_h =
-            self.thumbnail_size + crate::ui::fonts::layout::row_height(ui, 20.0, 11.0, 4.0);
-        let cell_h = item_h + padding;
-        let available_w = ui.available_width();
-        let cols = ((available_w - padding) / (item_w + padding))
-            .floor()
-            .max(1.0) as usize;
+        let layout = crate::ui::components::item_slot::layout::GridLayout::new(
+            ui,
+            self.thumbnail_size,
+            self.explorer_preferences.grid,
+            self.navigation_state.is_computer_view,
+        );
         let collapsed_groups = self
             .collapsed_groups_by_context
             .get(&self.grouping_context_key())
             .cloned()
             .unwrap_or_default();
+        let skip_folder_media_reads = self.navigation_state.is_computer_view
+            || crate::infrastructure::windows::is_windows_system_path(
+                &self.navigation_state.current_path,
+            );
+        let gallery = grid_view::Gallery::prepare(
+            ui,
+            self,
+            layout,
+            &collapsed_groups,
+            skip_folder_media_reads,
+        );
 
         // Keyboard navigation (ONLY when not renaming and media is NOT focused)
         if !self.suppress_file_panel_keyboard
@@ -172,90 +181,54 @@ impl ImageViewerApp {
                 self.is_media_keyboard_focused(),
             )
         {
-            let visual_slots = crate::application::grouping::grid_visual_slots(
-                &self.group_projection,
-                Some(&collapsed_groups),
-                self.items.len(),
-                cols,
-            );
-            let current_index = self.selected_item.and_then(|selected| {
-                visual_slots
-                    .iter()
-                    .position(|index| *index == Some(selected))
-            });
-
-            let nav_result = process_grid_keyboard_input(
-                ui,
-                current_index,
-                visual_slots.len(),
-                cols,
-                cell_h,
-                ui.available_height(),
-                Some(
-                    self.shortcuts
-                        .get(crate::app::shortcuts::ShortcutAction::Properties),
-                ),
-            );
-
+            let navigation =
+                keyboard::resolve(self, ui, layout, &collapsed_groups, gallery.as_deref());
             let shift = ui.input(|i| i.modifiers.shift);
-            let selected_is_visible = self
-                .selected_item
-                .is_some_and(|selected| visual_slots.contains(&Some(selected)));
+            if let Some(clamped) = navigation.destination {
+                if let Some(item) = self.items.get(clamped) {
+                    // Clone path before any mutable borrows
+                    let item_path = item.path.clone();
 
-            if let Some(new_idx) = nav_result.new_index {
-                if let Some(clamped) = crate::application::grouping::resolve_visual_slot(
-                    &visual_slots,
-                    new_idx,
-                    current_index,
-                    cols,
-                    ui.input(|input| input.key_pressed(egui::Key::ArrowRight)),
-                ) {
-                    if let Some(item) = self.items.get(clamped) {
-                        // Clone path before any mutable borrows
-                        let item_path = item.path.clone();
+                    // UPDATED: Decoupled Focus (selected_item) from Selection (multi_selection)
+                    let old_focus = self.selected_item;
+                    self.selected_item = Some(clamped);
+                    self.selected_file = Some(item.clone());
+                    self.update_selected_thumbnail();
+                    self.last_keyboard_nav = Instant::now();
 
-                        // UPDATED: Decoupled Focus (selected_item) from Selection (multi_selection)
-                        let old_focus = self.selected_item;
-                        self.selected_item = Some(clamped);
-                        self.selected_file = Some(item.clone());
-                        self.update_selected_thumbnail();
-                        self.last_keyboard_nav = Instant::now();
-
-                        if shift {
-                            // Shift + Arrow/Page: Range selection
-                            if self.selection_anchor.is_none() {
-                                self.selection_anchor = old_focus;
-                            }
-                            if let Some(anchor) = self.selection_anchor {
-                                for i in self.visible_group_range(anchor, clamped) {
-                                    if let Some(it) = self.items.get(i) {
-                                        self.multi_selection.insert(it.path.clone());
-                                    }
+                    if shift {
+                        // Shift + Arrow/Page: Range selection
+                        if self.selection_anchor.is_none() {
+                            self.selection_anchor = old_focus;
+                        }
+                        if let Some(anchor) = self.selection_anchor {
+                            for i in self.visible_group_range(anchor, clamped) {
+                                if let Some(it) = self.items.get(i) {
+                                    self.multi_selection.insert(it.path.clone());
                                 }
                             }
-                        } else {
-                            // Navigation without shift: Single-item selection (clear + add focused item)
-                            // This ensures the focused item shows the dark blue selection border
-                            self.multi_selection.clear();
-                            self.multi_selection.insert(item_path);
-                            self.selection_anchor = Some(clamped);
                         }
-
-                        // Trigger scroll normalization in the view
-                        self.scroll_to_selected = true;
-
-                        // Request visibility for the new selected index
-                        self.scroll_request =
-                            crate::app::state::ScrollRequest::EnsureVisible(clamped);
-
-                        ui.ctx().request_repaint();
+                    } else {
+                        // Navigation without shift: Single-item selection (clear + add focused item)
+                        // This ensures the focused item shows the dark blue selection border
+                        self.multi_selection.clear();
+                        self.multi_selection.insert(item_path);
+                        self.selection_anchor = Some(clamped);
                     }
+
+                    // Trigger scroll normalization in the view
+                    self.scroll_to_selected = true;
+
+                    // Request visibility for the new selected index
+                    self.scroll_request = crate::app::state::ScrollRequest::EnsureVisible(clamped);
+
+                    ui.ctx().request_repaint();
                 }
             }
 
             // Enter to open (only when not renaming)
-            if nav_result.enter_pressed
-                && (selected_is_visible || self.multi_selection.len() > 1)
+            if navigation.enter_pressed
+                && (navigation.selected_is_visible || self.multi_selection.len() > 1)
                 && !self.queue_selected_folders_open(ui.ctx())
             {
                 if let Some(selected) = self.selected_file.as_ref() {
@@ -277,7 +250,6 @@ impl ImageViewerApp {
         let selected_item = self.selected_item;
         let group_projection = self.group_projection.clone();
         let selected_file = self.selected_file.clone();
-        let thumbnail_size = self.thumbnail_size;
         let last_grid_cols = self.last_grid_cols;
         let renaming_state = self.renaming_state.clone();
         let focus_rename = self.focus_rename;
@@ -291,11 +263,6 @@ impl ImageViewerApp {
 
         // PERFORMANCE: Clear shared buffers before rendering (reuse, don't reallocate)
         self.pending_ops.clear();
-
-        let skip_folder_media_reads = self.navigation_state.is_computer_view
-            || crate::infrastructure::windows::is_windows_system_path(
-                &self.navigation_state.current_path,
-            );
 
         // Non-blocking in render loop: use cached profile only.
         // Unknown drives fall back to HDD behavior to avoid UI stalls.
@@ -335,6 +302,7 @@ impl ImageViewerApp {
         let low_res_folder_previews_while_scrolling =
             self.uses_conservative_folder_preview_policy();
 
+        let mut folder_size_requests = Vec::new();
         let mut ctx = GridViewContext {
             items: &self.items,
             group_projection: &group_projection,
@@ -342,7 +310,8 @@ impl ImageViewerApp {
             selected_item,
             selected_file: selected_file.as_ref(),
             multi_selection,
-            thumbnail_size,
+            layout,
+            gallery,
             last_grid_cols,
             renaming_state,
             focus_rename,
@@ -389,9 +358,13 @@ impl ImageViewerApp {
             drag_hovered_item: &mut drag_hovered_item,
             rectangle_selection_state,
             rectangle_selection_frame: &mut rectangle_selection_frame,
-            live_file_size_cache: &mut self.live_file_size_cache,
-            live_file_size_loading: &mut self.live_file_size_loading,
-            live_file_size_req_sender: &self.live_file_size_req_sender,
+            sizes: crate::ui::views::item_sizes::ItemSizes {
+                folders: &self.folder_size_state,
+                folder_requests: &mut folder_size_requests,
+                files: &mut self.live_file_size_cache,
+                loading: &mut self.live_file_size_loading,
+                sender: &self.live_file_size_req_sender,
+            },
             computer_local_indices: &self.navigation_state.computer_view_local_indices,
             computer_network_indices: &self.navigation_state.computer_view_network_indices,
             frame_time_peak_ms: self.frame_time_peak_ms,
@@ -424,6 +397,8 @@ impl ImageViewerApp {
         let renaming_state = ctx.renaming_state.take();
         let cancelled = std::mem::take(&mut ctx.cancelled_thumbnail_loads);
         drop(ctx);
+        self.folder_size_state
+            .enqueue_visible_sizes(folder_size_requests);
         for path in cancelled {
             self.cache_manager.retry_cancelled_thumbnail_upgrade(&path);
         }

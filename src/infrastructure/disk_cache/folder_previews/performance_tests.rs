@@ -20,7 +20,7 @@ fn folder_preview_concurrent_cache_hits_preserve_pixels_and_source_validation() 
         cache.put_folder_preview_cache(&folder, 64, &pixels, 64, 64);
         let expected = [32, 64].map(|bucket| {
             cache
-                .get_folder_preview_for_source(&folder, bucket, Default::default(), &source)
+                .get_folder_preview_for_source(&folder, bucket, FolderAppearance::Original, &source)
                 .unwrap()
         });
         entries.push((folder, source, expected));
@@ -35,7 +35,7 @@ fn folder_preview_concurrent_cache_hits_preserve_pixels_and_source_validation() 
                             .get_folder_preview_for_source(
                                 folder,
                                 bucket,
-                                Default::default(),
+                                FolderAppearance::Original,
                                 source,
                             )
                             .unwrap();
@@ -49,7 +49,7 @@ fn folder_preview_concurrent_cache_hits_preserve_pixels_and_source_validation() 
     for (folder, source, _) in &entries {
         std::fs::write(folder.join("file.txt"), b"changed").unwrap();
         assert!(cache
-            .get_folder_preview_for_source(folder, 32, Default::default(), source)
+            .get_folder_preview_for_source(folder, 32, FolderAppearance::Original, source)
             .is_none());
     }
 }

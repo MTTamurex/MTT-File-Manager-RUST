@@ -1,5 +1,5 @@
 use crate::app::ImageViewerApp;
-use crate::domain::folder_appearance::FolderAppearance;
+use crate::domain::folder_appearance::{FolderAppearance, FolderPreviewVariant};
 use crate::infrastructure::folder_compose::FolderComposer;
 use eframe::egui;
 use std::sync::Arc;
@@ -8,7 +8,7 @@ use std::sync::Arc;
 /// requests can finish with their own copy of the Arc after the colour changes.
 #[derive(Clone, Default)]
 pub(crate) struct FolderArtwork {
-    pub appearance: FolderAppearance,
+    pub appearance: FolderPreviewVariant,
     pub composer: Option<Arc<FolderComposer>>,
 }
 
@@ -18,14 +18,16 @@ pub(crate) fn artwork(ctx: &egui::Context) -> FolderArtwork {
 }
 
 pub(crate) fn current(ctx: &egui::Context) -> FolderAppearance {
-    artwork(ctx).appearance
+    artwork(ctx).appearance.color
 }
 
-pub(crate) fn remember(ctx: &egui::Context, appearance: FolderAppearance) {
+pub(crate) fn remember(ctx: &egui::Context, appearance: impl Into<FolderPreviewVariant>) {
+    let appearance = appearance.into();
     // Workers already hold the original composer from startup.
-    let composer = match appearance {
-        FolderAppearance::Original => None,
-        _ => FolderComposer::try_new().map(|base| Arc::new(base.with_appearance(appearance))),
+    let composer = if appearance == FolderPreviewVariant::default() {
+        None
+    } else {
+        FolderComposer::try_new().map(|base| Arc::new(base.with_variant(appearance)))
     };
     ctx.data_mut(|data| {
         data.insert_temp(
@@ -39,8 +41,15 @@ pub(crate) fn remember(ctx: &egui::Context, appearance: FolderAppearance) {
 }
 
 impl ImageViewerApp {
+    pub(crate) fn folder_preview_variant(&self) -> FolderPreviewVariant {
+        FolderPreviewVariant {
+            color: self.folder_appearance,
+            style: self.explorer_preferences.grid.folder_style,
+        }
+    }
+
     pub(crate) fn apply_folder_appearance(&mut self, ctx: &egui::Context) {
-        remember(ctx, self.folder_appearance);
+        remember(ctx, self.folder_preview_variant());
         self.cache_manager.folder_preview_requests.invalidate_all();
         self.cache_manager.folder_preview_cache.clear();
         self.cache_manager.clear_folder_preview_inflight_state();
@@ -53,10 +62,9 @@ impl ImageViewerApp {
     /// always refreshed, because areas without an icon pack draw it; list
     /// folders then switch to the pack folder when that area uses a pack.
     pub(crate) fn push_folder_icon(&mut self, ctx: &egui::Context) {
-        let composer = match self.folder_appearance {
-            FolderAppearance::Original => FolderComposer::try_new().map(Arc::new),
-            _ => artwork(ctx).composer,
-        };
+        let composer = artwork(ctx)
+            .composer
+            .or_else(|| FolderComposer::try_new().map(Arc::new));
         if let Some(composer) = composer {
             let (pixels, width, height) = composer.compose_empty();
             self.cache_manager

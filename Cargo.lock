@@ -3701,7 +3701,7 @@ dependencies = [
 
 [[package]]
 name = "mtt-copy-engine"
-version = "0.2.18"
+version = "0.2.19"
 dependencies = [
  "tempfile",
  "windows",
@@ -3709,7 +3709,7 @@ dependencies = [
 
 [[package]]
 name = "mtt-file-manager"
-version = "0.2.18"
+version = "0.2.19"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-docx-edit",
@@ -3808,7 +3808,7 @@ dependencies = [
 
 [[package]]
 name = "mtt-search-protocol"
-version = "0.2.18"
+version = "0.2.19"
 dependencies = [
  "pcre2-oxide",
  "serde",
@@ -3817,7 +3817,7 @@ dependencies = [
 
 [[package]]
 name = "mtt-search-service"
-version = "0.2.18"
+version = "0.2.19"
 dependencies = [
  "libmimalloc-sys",
  "memchr",

@@ -49,10 +49,25 @@ impl ImageViewerApp {
                     &self.navigation_state.current_path,
                 );
 
+            let layout = crate::ui::components::item_slot::layout::GridLayout::new(
+                ui,
+                self.thumbnail_size,
+                self.explorer_preferences.grid,
+                self.navigation_state.is_computer_view,
+            );
+            let size_label = crate::ui::views::item_sizes::ItemSizes {
+                folders: &self.folder_size_state,
+                folder_requests: &mut Vec::new(),
+                files: &mut self.live_file_size_cache,
+                loading: &mut self.live_file_size_loading,
+                sender: &self.live_file_size_req_sender,
+            }
+            .grid_label(item, layout.options, false);
             let mut ctx = ItemSlotContext {
                 item,
                 idx,
-                thumbnail_size: self.thumbnail_size,
+                layout,
+                size_label: size_label.as_deref(),
                 hover_scale: 1.0,
                 is_renaming,
                 renaming_text,
@@ -134,9 +149,8 @@ impl ImageViewerApp {
                 pending_rename: &mut pending_rename,
             };
 
-            let item_w = self.thumbnail_size;
-            let item_h = self.thumbnail_size + 24.0; // Margin + Text
-            let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(item_w, item_h));
+            let rect =
+                layout.content_rect(egui::Rect::from_min_size(ui.cursor().min, layout.item_size));
             render_item_slot(ui, rect, &mut ctx, &mut ops);
         }
 

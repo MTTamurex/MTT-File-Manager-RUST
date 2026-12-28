@@ -307,7 +307,7 @@ fn check_cover_with_full_queue(state: CoverState) {
                 width: 16,
                 height: 16
             },
-            Default::default(),
+            crate::domain::folder_appearance::FolderAppearance::Original,
             &identity,
             &FolderPreviewValidity::default(),
         ));

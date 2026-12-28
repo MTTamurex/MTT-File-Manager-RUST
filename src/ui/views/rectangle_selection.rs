@@ -133,6 +133,7 @@ impl GroupedRectangleMetrics {
 #[derive(Clone, Debug)]
 pub enum RectangleSelectionMetrics {
     Grid(GridRectangleMetrics),
+    Gallery(Arc<super::grid_view::Gallery>),
     List(ListRectangleMetrics),
     ColumnList(ColumnListRectangleMetrics),
     Grouped(GroupedRectangleMetrics),
@@ -141,7 +142,7 @@ pub enum RectangleSelectionMetrics {
 impl RectangleSelectionMetrics {
     pub fn view(&self) -> RectangleSelectionView {
         match self {
-            Self::Grid(_) => RectangleSelectionView::Grid,
+            Self::Grid(_) | Self::Gallery(_) => RectangleSelectionView::Grid,
             Self::List(_) => RectangleSelectionView::List,
             Self::ColumnList(_) => RectangleSelectionView::ColumnList,
             Self::Grouped(metrics) => metrics.view,
@@ -151,6 +152,7 @@ impl RectangleSelectionMetrics {
     pub fn content_width(&self) -> f32 {
         match self {
             Self::Grid(metrics) => metrics.content_width,
+            Self::Gallery(gallery) => gallery.width,
             Self::List(metrics) => metrics.content_width,
             Self::ColumnList(metrics) => metrics.content_width,
             Self::Grouped(metrics) => metrics.content_width,
@@ -160,6 +162,7 @@ impl RectangleSelectionMetrics {
     pub fn content_height(&self) -> f32 {
         match self {
             Self::Grid(metrics) => metrics.content_height,
+            Self::Gallery(gallery) => gallery.height,
             Self::List(metrics) => metrics.content_height,
             Self::ColumnList(metrics) => metrics.content_height,
             Self::Grouped(metrics) => metrics.content_height,
@@ -320,6 +323,7 @@ pub fn collect_indices_in_rect(
 ) -> FxHashSet<usize> {
     match metrics {
         RectangleSelectionMetrics::Grid(metrics) => collect_grid_indices(selection_rect, metrics),
+        RectangleSelectionMetrics::Gallery(gallery) => gallery.hits(selection_rect),
         RectangleSelectionMetrics::List(metrics) => collect_list_indices(selection_rect, metrics),
         RectangleSelectionMetrics::ColumnList(metrics) => {
             collect_column_list_indices(selection_rect, metrics)
@@ -623,7 +627,7 @@ fn collect_list_indices(selection_rect: Rect, metrics: ListRectangleMetrics) -> 
     indices
 }
 
-fn rects_intersect(a: Rect, b: Rect) -> bool {
+pub(super) fn rects_intersect(a: Rect, b: Rect) -> bool {
     a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y
 }
 

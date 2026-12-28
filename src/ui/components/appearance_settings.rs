@@ -10,6 +10,7 @@ mod date_age_colors;
 mod drive_usage_colors;
 mod file_type_colors;
 mod folder_colors;
+mod grid;
 mod icon_pack_settings;
 mod media_preview_settings;
 mod window_effects;
@@ -47,6 +48,8 @@ pub fn render_appearance_page(ui: &mut egui::Ui, app: &mut crate::app::ImageView
         });
         media_preview_settings::render(card, app);
     });
+
+    grid::render(ui, app);
 
     Group::new(&t!("settings.group_colors")).show(ui, |card| {
         card.row(|ui| clipboard_highlights::render(ui, app));

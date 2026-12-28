@@ -1,3 +1,42 @@
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FolderPreviewStyle {
+    #[default]
+    Classic,
+    Open,
+}
+
+/// Color and style must travel together through composition and both preview caches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct FolderPreviewVariant {
+    pub color: FolderAppearance,
+    pub style: FolderPreviewStyle,
+}
+
+impl From<FolderAppearance> for FolderPreviewVariant {
+    fn from(color: FolderAppearance) -> Self {
+        Self {
+            color,
+            style: FolderPreviewStyle::Classic,
+        }
+    }
+}
+
+impl FolderPreviewVariant {
+    pub(crate) const OPEN_CUSTOM_BASE: i64 = 1 << 62;
+
+    pub(crate) fn cache_version(self, format: i64) -> i64 {
+        let version = self.color.cache_version(format);
+        match self.style {
+            FolderPreviewStyle::Classic => version,
+            // Negative values belong to the existing single classic custom-color slot.
+            FolderPreviewStyle::Open if version < 0 => {
+                Self::OPEN_CUSTOM_BASE | (version & i64::MAX)
+            }
+            FolderPreviewStyle::Open => (1 << 61) | version,
+        }
+    }
+}
+
 /// User-selected folder artwork, independent of the interface theme.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum FolderAppearance {

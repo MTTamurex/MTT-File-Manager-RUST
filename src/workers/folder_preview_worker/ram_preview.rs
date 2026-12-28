@@ -1,5 +1,5 @@
 use super::FolderPreviewData;
-use crate::domain::folder_appearance::FolderAppearance;
+use crate::domain::folder_appearance::FolderPreviewVariant;
 use crate::infrastructure::disk_cache::FolderPreviewSource;
 use eframe::egui::ColorImage;
 use std::path::Path;
@@ -22,7 +22,7 @@ impl FolderPreviewData {
 #[derive(Clone, Debug)]
 pub struct CachedFolderPreview {
     pub image: Arc<ColorImage>,
-    pub appearance: FolderAppearance,
+    pub appearance: FolderPreviewVariant,
     pub source: FolderPreviewSource,
 }
 
@@ -32,17 +32,18 @@ impl CachedFolderPreview {
         folder: &Path,
         cover: Option<&Path>,
         bucket: u32,
-        appearance: FolderAppearance,
+        appearance: impl Into<FolderPreviewVariant>,
     ) -> bool {
         self.source.matches_paths(folder, cover)
             && self.image.width() >= bucket as usize
-            && self.appearance == appearance
+            && self.appearance == appearance.into()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::folder_appearance::{FolderAppearance, FolderPreviewStyle};
     use std::fs::{File, FileTimes};
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -56,10 +57,15 @@ mod tests {
         let source = FolderPreviewSource::capture(dir.path(), Some(&cover)).unwrap();
         let preview = CachedFolderPreview {
             image: FolderPreviewData::prepare_image(&[255; 16 * 16 * 4], 16, 16).unwrap(),
-            appearance: FolderAppearance::Original,
+            appearance: FolderAppearance::Original.into(),
             source: source.clone(),
         };
         assert!(preview.matches_request(dir.path(), Some(&cover), 16, FolderAppearance::Original));
+        let open = FolderPreviewVariant {
+            style: FolderPreviewStyle::Open,
+            ..Default::default()
+        };
+        assert!(!preview.matches_request(dir.path(), Some(&cover), 16, open));
         assert!(!preview.matches_request(dir.path(), None, 16, FolderAppearance::Original));
         assert!(!preview.matches_request(dir.path(), Some(&cover), 32, FolderAppearance::Original));
         assert!(!preview.matches_request(dir.path(), Some(&other), 16, FolderAppearance::Original));
@@ -91,7 +97,7 @@ mod tests {
             retry_after_source_change: false,
             cover_path: None,
             validity: Default::default(),
-            appearance: FolderAppearance::Original,
+            appearance: FolderAppearance::Original.into(),
             path: dir.path().to_path_buf(),
             image: FolderPreviewData::prepare_image(&[255; 16 * 16 * 4], 16, 16),
         };

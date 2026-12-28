@@ -12,6 +12,7 @@ pub mod folder_appearance;
 pub mod folder_group;
 pub mod folder_lock;
 pub mod folder_preview_validity;
+pub mod grid_preferences;
 mod group_mode;
 pub mod icon_area;
 pub mod icon_pack;

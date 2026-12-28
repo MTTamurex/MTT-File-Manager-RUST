@@ -10,6 +10,50 @@ use std::time::{Duration, Instant};
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 #[test]
+fn folder_preview_style_switch_reuses_the_cover_but_never_the_other_styles_pixels() {
+    use crate::domain::folder_appearance::{FolderPreviewStyle, FolderPreviewVariant};
+    let dir = tempfile::tempdir().unwrap();
+    let cover = dir.path().join("image.png");
+    image::RgbImage::from_pixel(64, 64, image::Rgb([10, 40, 240]))
+        .save(&cover)
+        .unwrap();
+    let ctx = egui::Context::default();
+    let trace = Arc::new(FolderPreviewTraceCounters::default());
+    let (requests, results) = spawn_folder_preview_workers(
+        &ctx,
+        Arc::new(ThumbnailDiskCache::new_in_memory().unwrap()),
+        Some(Arc::new(FolderComposer::try_new().unwrap())),
+        trace.clone(),
+    );
+    let request = FolderPreviewRequest::new(dir.path().to_owned(), 128, Some(cover));
+    let load = |style, previous| {
+        let variant = FolderPreviewVariant {
+            style,
+            ..Default::default()
+        };
+        crate::ui::folder_appearance::remember(&ctx, variant);
+        requests
+            .send(request.clone().with_cached_preview(previous))
+            .unwrap();
+        let result = results.recv_timeout(TIMEOUT).unwrap();
+        assert_eq!(result.appearance, variant);
+        result.cached_preview().unwrap()
+    };
+    let classic = load(FolderPreviewStyle::Classic, None);
+    let open = load(FolderPreviewStyle::Open, Some(classic.clone()));
+    assert_eq!(classic.source, open.source);
+    assert_ne!(classic.image, open.image);
+    assert_eq!(trace.take_snapshot().composes, 2);
+    let restored = load(FolderPreviewStyle::Classic, Some(open));
+    assert_eq!(restored.source, classic.source);
+    assert!(results
+        .recv_timeout(TIMEOUT)
+        .unwrap()
+        .is_background_validation());
+    assert_eq!(trace.take_snapshot().composes, 0);
+}
+
+#[test]
 fn folder_preview_first_thumbnail_wakes_a_cover_with_missing_metadata() {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().to_owned();

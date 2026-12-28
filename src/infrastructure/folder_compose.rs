@@ -1,6 +1,7 @@
 //! Custom folder cover composition
 //!
-//! Composes a folder preview by overlaying three layers:
+//! Classic previews overlay three layers; open previews fit the cover within
+//! the back layer and omit the front flap. Empty folders always use all three.
 //! 1. `folder_back_512.png`  - folder silhouette background
 //! 2. Media thumbnail        - content preview (image/video from inside the folder)
 //! 3. `folder_front_512.png` - folder front flap overlay
@@ -17,6 +18,7 @@
 //! - Each composition takes ~1-2ms (resize + two alpha-blend passes)
 //! - Much faster than Shell API (20-200ms per folder via COM interop)
 
+use crate::domain::folder_appearance::{FolderPreviewStyle, FolderPreviewVariant};
 use image::{imageops, DynamicImage, RgbaImage};
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -24,6 +26,7 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 mod appearance;
+mod open;
 
 #[cfg(test)]
 mod clipping_tests;
@@ -58,6 +61,7 @@ struct FolderCompositionLayers {
 /// The embedded PNGs are decoded once at startup. Bucket-specific scaled layers
 /// are built on first use and then shared by all folder preview workers.
 pub struct FolderComposer {
+    preview_style: FolderPreviewStyle,
     back_img: DynamicImage,
     front_img: DynamicImage,
     sheet_img: DynamicImage,
@@ -65,6 +69,11 @@ pub struct FolderComposer {
 }
 
 impl FolderComposer {
+    pub(crate) fn with_variant(mut self, variant: FolderPreviewVariant) -> Self {
+        self.preview_style = variant.style;
+        self.with_appearance(variant.color)
+    }
+
     /// Changes only the folder shell; paper and media retain their original colors.
     pub fn with_appearance(
         mut self,
@@ -115,6 +124,7 @@ impl FolderComposer {
         .ok()?;
 
         Some(Self {
+            preview_style: FolderPreviewStyle::Classic,
             back_img,
             front_img,
             sheet_img,
@@ -195,11 +205,12 @@ impl FolderComposer {
     pub fn compose_empty_for_size(&self, output_w: u32) -> (Vec<u8>, u32, u32) {
         let layers = self.layers_for(output_w);
         let sheet = &layers.paper_sheet;
-        let result = self.compose_with_layers(
+        let result = Self::compose_with_layers(
             layers.as_ref(),
             sheet.as_raw(),
             sheet.width(),
             sheet.height(),
+            FolderPreviewStyle::Classic,
         );
         result.unwrap_or_else(|| {
             let mut canvas = RgbaImage::new(layers.output_w, layers.canvas_h);
@@ -232,15 +243,21 @@ impl FolderComposer {
         output_w: u32,
     ) -> Option<(Vec<u8>, u32, u32)> {
         let layers = self.layers_for(output_w);
-        self.compose_with_layers(layers.as_ref(), content_rgba, content_w, content_h)
+        Self::compose_with_layers(
+            &layers,
+            content_rgba,
+            content_w,
+            content_h,
+            self.preview_style,
+        )
     }
 
     fn compose_with_layers(
-        &self,
         layers: &FolderCompositionLayers,
         content_rgba: &[u8],
         content_w: u32,
         content_h: u32,
+        style: FolderPreviewStyle,
     ) -> Option<(Vec<u8>, u32, u32)> {
         let expected = (content_w as usize)
             .checked_mul(content_h as usize)?
@@ -255,12 +272,17 @@ impl FolderComposer {
         imageops::overlay(&mut canvas, &layers.back, bx as i64, layers.back_y as i64);
 
         let gap_top = layers.back_y + layers.content_margin_top;
-        let gap_bottom = layers.front_y.saturating_sub(layers.content_margin_bottom);
-        let gap_h = gap_bottom.saturating_sub(gap_top);
         let gap_w = layers
             .output_w
             .saturating_sub(layers.content_margin_left + layers.content_margin_right);
+        if style == FolderPreviewStyle::Open {
+            let content = RgbaImage::from_raw(content_w, content_h, content_rgba.to_vec())?;
+            open::paint(&mut canvas, layers, content, gap_top, gap_w);
+            return Some((canvas.into_raw(), layers.output_w, layers.canvas_h));
+        }
 
+        let gap_bottom = layers.front_y.saturating_sub(layers.content_margin_bottom);
+        let gap_h = gap_bottom.saturating_sub(gap_top);
         if gap_h > 0 && gap_w > 0 {
             let content_img = RgbaImage::from_raw(content_w, content_h, content_rgba.to_vec())?;
             let content_dyn = DynamicImage::ImageRgba8(content_img);

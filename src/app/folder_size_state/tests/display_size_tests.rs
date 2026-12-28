@@ -58,6 +58,22 @@ fn display_cache_is_bounded_and_partial_values_never_enter_it() {
 }
 
 #[test]
+fn visible_size_requests_skip_pending_folders_without_spending_the_frame_budget() {
+    let mut state = test_state();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    state.batch_req_sender = sender;
+    let paths: Vec<_> = (0..40)
+        .map(|n| PathBuf::from(format!("folder-{n}")))
+        .collect();
+    state.enqueue_visible_sizes(paths.clone());
+    assert_eq!(receiver.try_iter().count(), 30);
+    state.enqueue_visible_sizes(paths.clone());
+    assert_eq!(receiver.try_iter().count(), 10);
+    state.enqueue_visible_sizes(paths);
+    assert_eq!(receiver.try_iter().count(), 0);
+}
+
+#[test]
 fn batch_dispatch_deduplicates_and_caps_all_producers() {
     let mut state = test_state();
     let (sender, receiver) = std::sync::mpsc::channel();

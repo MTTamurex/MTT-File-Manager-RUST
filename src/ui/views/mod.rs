@@ -7,6 +7,7 @@ pub mod computer_view;
 pub mod file_tooltip;
 pub mod grid_view;
 pub mod group_header;
+pub(crate) mod item_sizes;
 pub mod list_view;
 pub mod miller_columns_view;
 pub mod rectangle_selection;

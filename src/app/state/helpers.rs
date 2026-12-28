@@ -695,7 +695,11 @@ impl ImageViewerApp {
 
     pub(crate) fn effective_folder_preview_request_size_px(&self) -> u32 {
         let scale = self.ui_ctx.pixels_per_point().max(1.0);
-        let logical_size = self.thumbnail_size.max(crate::ui::theme::THUMBNAIL_MIN) * 0.85;
+        let logical_size = self
+            .explorer_preferences
+            .grid
+            .density
+            .folder_width(self.thumbnail_size.max(crate::ui::theme::THUMBNAIL_MIN));
         let display_size = ((logical_size.max(1.0)) * scale).ceil() as u32;
         // Ensure at least bucket 512 to avoid re-extraction when zooming
         display_size.max(257)
@@ -2295,13 +2299,15 @@ impl ImageViewerApp {
         central_width = (central_width - 24.0).max(0.0);
 
         let thumbnail_size = self.thumbnail_size.max(crate::ui::theme::THUMBNAIL_MIN);
-        let padding = 8.0;
+        let grid = self.explorer_preferences.grid;
+        let padding = grid.density.spacing();
         let cols = ((central_width - padding) / (thumbnail_size + padding))
             .floor()
             .max(1.0) as usize;
 
         let central_height = (screen.height() - 72.0).max(0.0);
-        let row_height = thumbnail_size + 20.0 + padding;
+        let row_height =
+            thumbnail_size + 20.0 + padding + if grid.has_size_row() { 16.0 } else { 0.0 };
         let rows = (central_height / row_height).ceil().max(1.0) as usize;
 
         cols.saturating_mul(rows.saturating_add(2))
