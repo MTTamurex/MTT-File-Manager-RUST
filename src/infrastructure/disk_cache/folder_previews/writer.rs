@@ -16,6 +16,19 @@ pub struct FolderPreviewPixels<'a> {
     pub height: u32,
 }
 
+impl FolderPreviewPixels<'_> {
+    fn encode(self) -> Option<webp::WebPMemory> {
+        // Composition waits for the checked write. Spend less time searching
+        // for a smaller bitstream while keeping q90 and lossless transparency.
+        let mut config = webp::WebPConfig::new().ok()?;
+        config.quality = FOLDER_PREVIEW_WEBP_QUALITY;
+        config.method = 0;
+        webp::Encoder::from_rgba(self.rgba, self.width, self.height)
+            .encode_advanced(&config)
+            .ok()
+    }
+}
+
 fn preserves_larger_variant(
     db: &rusqlite::Connection,
     path: &Path,
@@ -144,10 +157,7 @@ impl ThumbnailDiskCache {
             }
         }
 
-        // Lossy q90: several times faster to decode on the warm DB-hit path than
-        // lossless, with far smaller blobs. Alpha stays lossless (alpha_quality=100).
-        let data =
-            webp::Encoder::from_rgba(rgba, width, height).encode(FOLDER_PREVIEW_WEBP_QUALITY);
+        let data = pixels.encode();
         // Invalidation can occur while encoding; never resurrect its old cache entry.
         if source.is_some_and(|source| !source.is_current()) {
             return false;
@@ -167,6 +177,10 @@ impl ThumbnailDiskCache {
             if let Some(cover) = cover {
                 self.cover_changes.lock().wait_for_cover(path, cover);
             }
+        };
+        let Some(data) = data else {
+            remember_unstored_cover();
+            return true;
         };
         // The preview and its cover record are stored together or not at all;
         // IMMEDIATE reports a file held by another window before either.

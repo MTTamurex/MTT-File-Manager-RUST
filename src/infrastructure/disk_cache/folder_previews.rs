@@ -1,6 +1,6 @@
 use super::{ThumbnailDiskCache, FOLDER_PREVIEW_CACHE_FORMAT_VERSION, FOLDER_PREVIEW_WEBP_QUALITY};
 use crate::domain::folder_appearance::{FolderAppearance, FolderPreviewVariant};
-use image::{imageops, DynamicImage, ImageBuffer, Rgba};
+use crate::infrastructure::folder_compose::resize_rgba;
 use rusqlite::params;
 use std::path::Path;
 
@@ -36,12 +36,15 @@ fn resize_rgba_to_width(
         return None;
     }
 
-    let img: ImageBuffer<Rgba<u8>, Vec<u8>> = ImageBuffer::from_raw(width, height, rgba_data)?;
-    let resized = DynamicImage::ImageRgba8(img)
-        .resize(target_width, u32::MAX, imageops::FilterType::CatmullRom)
-        .into_rgba8();
-    let (w, h) = (resized.width(), resized.height());
-    Some((resized.into_raw(), w, h))
+    let scale = f64::from(target_width) / f64::from(width);
+    let target_height = ((f64::from(height) * scale).round() as u32).max(1);
+    let resized = resize_rgba(
+        &rgba_data,
+        [width, height],
+        [target_width, target_height],
+        target_height,
+    )?;
+    Some((resized.into_raw(), target_width, target_height))
 }
 
 impl ThumbnailDiskCache {

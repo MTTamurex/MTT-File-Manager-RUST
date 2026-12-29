@@ -1,7 +1,5 @@
 use crate::infrastructure::disk_cache::{ThumbnailCacheEntry, ThumbnailDiskCache, ThumbnailSource};
 use crate::workers::thumbnail::processing::resize::SizedRgba;
-use crate::workers::thumbnail::processing::resize_to_bucket;
-use image::ImageFormat;
 use std::path::Path;
 
 pub(super) fn try_cached_content_thumbnail(
@@ -26,15 +24,15 @@ fn decode_content_thumbnail_cache_entry(
         return None;
     }
 
-    let img = image::load_from_memory_with_format(&entry.data, ImageFormat::WebP).ok()?;
-    let rgba = img.into_rgba8();
-    let (width, height) = (rgba.width(), rgba.height());
-    Some(resize_to_bucket(
-        rgba.into_raw(),
-        width,
-        height,
-        bucket_size,
-    ))
+    // Check the actual WebP dimensions against the bounded cache entry before
+    // decoding. Keep all the pixels for the composer's single resize.
+    let info = webp::BitstreamFeatures::new(&entry.data)?;
+    if (info.width(), info.height()) != (entry.width, entry.height) {
+        return None;
+    }
+    let image = webp::Decoder::new(&entry.data).decode()?;
+    let rgba = image.to_image().into_rgba8();
+    Some((rgba.into_raw(), entry.width, entry.height))
 }
 
 #[cfg(test)]
@@ -53,7 +51,7 @@ mod tests {
     }
 
     #[test]
-    fn cached_content_thumbnail_satisfies_smaller_folder_preview_bucket() {
+    fn cached_content_thumbnail_keeps_full_resolution_until_composition() {
         let dir = tempdir().expect("create temp dir");
         let cache = ThumbnailDiskCache::new(dir.path().to_path_buf()).expect("create cache");
         let media_path = dir.path().join("cover.jpg");
@@ -74,9 +72,26 @@ mod tests {
             try_cached_content_thumbnail(&cache, &media_path, modified.into(), 128)
                 .expect("larger cached thumbnail should satisfy folder preview content");
 
-        assert_eq!(width, 128);
-        assert_eq!(height, 128);
-        assert_eq!(data.len(), 128 * 128 * 4);
+        assert_eq!((width, height), (512, 512));
+        assert_eq!(data.len(), 512 * 512 * 4);
+    }
+
+    #[test]
+    fn folder_cover_thumbnail_checks_webp_size_and_preserves_alpha() {
+        let pixels = [10, 20, 30, 130].repeat(32 * 16);
+        let mut entry = ThumbnailCacheEntry {
+            data: webp::Encoder::from_rgba(&pixels, 32, 16)
+                .encode_lossless()
+                .to_vec(),
+            width: 32,
+            height: 16,
+            requested_size: 512,
+            modified_at: 0,
+        };
+        let decoded = decode_content_thumbnail_cache_entry(entry.clone(), 128).unwrap();
+        assert_eq!(decoded, (pixels, 32, 16));
+        entry.height = 32;
+        assert!(decode_content_thumbnail_cache_entry(entry, 128).is_none());
     }
 
     #[test]

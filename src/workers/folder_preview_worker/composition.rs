@@ -1,5 +1,6 @@
 //! Compose from the same thumbnail the file grid uses, tracking its version.
 use super::content_thumbnail_cache::try_cached_content_thumbnail;
+use crate::domain::folder_appearance::FolderPreviewStyle;
 use crate::domain::folder_preview_validity::FolderPreviewValidity;
 use crate::infrastructure::disk_cache::{
     FolderPreviewSource, ThumbnailDiskCache, ThumbnailExtraction, ThumbnailSource,
@@ -9,7 +10,7 @@ use crate::infrastructure::io_priority::IOPriority;
 use crate::workers::thumbnail::extraction::{
     generate_thumbnail_hybrid_cancellable, ThumbnailExtractionOutcome,
 };
-use crate::workers::thumbnail::processing::{resize::SizedRgba, resize_to_bucket};
+use crate::workers::thumbnail::processing::resize::SizedRgba;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -67,6 +68,7 @@ pub(super) fn try_custom_compose(
     folder: &Path,
     cover: Option<Cover<'_>>,
     composer: &FolderComposer,
+    style: FolderPreviewStyle,
     disk_cache: &ThumbnailDiskCache,
     bucket_size: u32,
     priority: IOPriority,
@@ -139,13 +141,16 @@ pub(super) fn try_custom_compose(
                 None
             }
         };
-        (resize_to_bucket(pixels, width, height, bucket_size), hash)
+        // The composer scales straight to the visible cover area, including
+        // for the smaller scroll bucket. Retain the original aspect ratio.
+        ((pixels, width, height), hash)
     };
 
     if !validity.is_current() {
         return ComposeOutcome::Cancelled;
     }
-    let Some(result) = composer.compose_for_size(&pixels, width, height, bucket_size) else {
+    let Some(result) = composer.compose_preview(&pixels, [width, height], bucket_size, style)
+    else {
         return ComposeOutcome::Unavailable { retry: false };
     };
     log::debug!(

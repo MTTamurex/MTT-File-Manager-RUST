@@ -13,12 +13,10 @@
 //! to avoid issues with black backgrounds, missing thumbnails, and icon fallbacks
 //! that the OS-generated previews frequently exhibit.
 //!
-//! PERFORMANCE:
-//! - PNG layers are decoded ONCE at startup (~2ms) and kept in memory
-//! - Each composition takes ~1-2ms (resize + two alpha-blend passes)
-//! - Much faster than Shell API (20-200ms per folder via COM interop)
+//! Scaled shells are shared by the workers. Covers are sampled directly at
+//! their destination size, including when scrolling at a smaller resolution.
 
-use crate::domain::folder_appearance::{FolderPreviewStyle, FolderPreviewVariant};
+use crate::domain::folder_appearance::FolderPreviewStyle;
 use image::{imageops, DynamicImage, RgbaImage};
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -27,6 +25,8 @@ use std::sync::Arc;
 
 mod appearance;
 mod open;
+mod resize;
+pub(crate) use resize::resize_rgba;
 
 #[cfg(test)]
 mod clipping_tests;
@@ -44,7 +44,7 @@ const CONTENT_MARGIN_BOTTOM: u32 = 0;
 
 struct FolderCompositionLayers {
     output_w: u32,
-    back: RgbaImage,
+    background: RgbaImage,
     front: RgbaImage,
     paper_sheet: RgbaImage,
     canvas_h: u32,
@@ -61,7 +61,6 @@ struct FolderCompositionLayers {
 /// The embedded PNGs are decoded once at startup. Bucket-specific scaled layers
 /// are built on first use and then shared by all folder preview workers.
 pub struct FolderComposer {
-    preview_style: FolderPreviewStyle,
     back_img: DynamicImage,
     front_img: DynamicImage,
     sheet_img: DynamicImage,
@@ -69,11 +68,6 @@ pub struct FolderComposer {
 }
 
 impl FolderComposer {
-    pub(crate) fn with_variant(mut self, variant: FolderPreviewVariant) -> Self {
-        self.preview_style = variant.style;
-        self.with_appearance(variant.color)
-    }
-
     /// Changes only the folder shell; paper and media retain their original colors.
     pub fn with_appearance(
         mut self,
@@ -124,7 +118,6 @@ impl FolderComposer {
         .ok()?;
 
         Some(Self {
-            preview_style: FolderPreviewStyle::Classic,
             back_img,
             front_img,
             sheet_img,
@@ -140,14 +133,17 @@ impl FolderComposer {
     ) -> FolderCompositionLayers {
         let back = back_img
             .resize(output_w, u32::MAX, imageops::FilterType::CatmullRom)
-            .to_rgba8();
+            .into_rgba8();
         let front = front_img
             .resize(output_w, u32::MAX, imageops::FilterType::CatmullRom)
-            .to_rgba8();
+            .into_rgba8();
 
         let canvas_h = back.height().max(front.height());
         let back_y = canvas_h.saturating_sub(back.height());
         let front_y = canvas_h.saturating_sub(front.height());
+        let mut background = RgbaImage::new(output_w, canvas_h);
+        let bx = output_w.saturating_sub(back.width()) / 2;
+        imageops::overlay(&mut background, &back, i64::from(bx), i64::from(back_y));
 
         let content_margin_left = scale_margin(CONTENT_MARGIN_LEFT, output_w);
         let content_margin_right = scale_margin(CONTENT_MARGIN_RIGHT, output_w);
@@ -157,11 +153,11 @@ impl FolderComposer {
         let gap_w = output_w.saturating_sub(content_margin_left + content_margin_right);
         let paper_sheet = sheet_img
             .resize(gap_w, u32::MAX, imageops::FilterType::CatmullRom)
-            .to_rgba8();
+            .into_rgba8();
 
         FolderCompositionLayers {
             output_w,
-            back,
+            background,
             front,
             paper_sheet,
             canvas_h,
@@ -213,9 +209,7 @@ impl FolderComposer {
             FolderPreviewStyle::Classic,
         );
         result.unwrap_or_else(|| {
-            let mut canvas = RgbaImage::new(layers.output_w, layers.canvas_h);
-            let bx = layers.output_w.saturating_sub(layers.back.width()) / 2;
-            imageops::overlay(&mut canvas, &layers.back, bx as i64, layers.back_y as i64);
+            let mut canvas = layers.background.clone();
             let fx = layers.output_w.saturating_sub(layers.front.width()) / 2;
             imageops::overlay(&mut canvas, &layers.front, fx as i64, layers.front_y as i64);
             let w = canvas.width();
@@ -242,14 +236,23 @@ impl FolderComposer {
         content_h: u32,
         output_w: u32,
     ) -> Option<(Vec<u8>, u32, u32)> {
-        let layers = self.layers_for(output_w);
-        Self::compose_with_layers(
-            &layers,
+        self.compose_preview(
             content_rgba,
-            content_w,
-            content_h,
-            self.preview_style,
+            [content_w, content_h],
+            output_w,
+            FolderPreviewStyle::Classic,
         )
+    }
+
+    /// A style switch changes the cover placement, not the shared color layers.
+    pub(crate) fn compose_preview(
+        &self,
+        rgba: &[u8],
+        [width, height]: [u32; 2],
+        output_w: u32,
+        style: FolderPreviewStyle,
+    ) -> Option<(Vec<u8>, u32, u32)> {
+        Self::compose_with_layers(&self.layers_for(output_w), rgba, width, height, style)
     }
 
     fn compose_with_layers(
@@ -266,44 +269,35 @@ impl FolderComposer {
             return None;
         }
 
-        let mut canvas = RgbaImage::new(layers.output_w, layers.canvas_h);
-
-        let bx = layers.output_w.saturating_sub(layers.back.width()) / 2;
-        imageops::overlay(&mut canvas, &layers.back, bx as i64, layers.back_y as i64);
-
+        let mut canvas = layers.background.clone();
+        let source = [content_w, content_h];
         let gap_top = layers.back_y + layers.content_margin_top;
         let gap_w = layers
             .output_w
             .saturating_sub(layers.content_margin_left + layers.content_margin_right);
         if style == FolderPreviewStyle::Open {
-            let content = RgbaImage::from_raw(content_w, content_h, content_rgba.to_vec())?;
-            open::paint(&mut canvas, layers, content, gap_top, gap_w);
+            open::paint(&mut canvas, layers, content_rgba, source, gap_top, gap_w)?;
             return Some((canvas.into_raw(), layers.output_w, layers.canvas_h));
         }
 
         let gap_bottom = layers.front_y.saturating_sub(layers.content_margin_bottom);
         let gap_h = gap_bottom.saturating_sub(gap_top);
         if gap_h > 0 && gap_w > 0 {
-            let content_img = RgbaImage::from_raw(content_w, content_h, content_rgba.to_vec())?;
-            let content_dyn = DynamicImage::ImageRgba8(content_img);
-
             let scale = gap_w as f32 / content_w as f32;
-            let scaled_h = (content_h as f32 * scale).round() as u32;
-            let scaled = content_dyn
-                .resize_exact(gap_w, scaled_h, imageops::FilterType::CatmullRom)
-                .to_rgba8();
+            let scaled_h = ((content_h as f32 * scale).round() as u32).max(1);
 
             // Keep overlap behind the flap's sloped top, but stop inside its body.
             // The front PNG is slightly translucent, so extending media to the
             // canvas bottom leaks its colors through the lower shell and edge.
             let content_bottom = layers.front_y + layers.front.height() / 2;
             let max_h = content_bottom.saturating_sub(gap_top);
-            let crop_h = scaled_h.min(max_h);
-            let cropped = imageops::crop_imm(&scaled, 0, 0, gap_w, crop_h).to_image();
-
-            let cx = layers.content_margin_left + gap_w.saturating_sub(cropped.width()) / 2;
-            let cy = gap_top;
-            imageops::overlay(&mut canvas, &cropped, cx as i64, cy as i64);
+            let cropped = resize_rgba(content_rgba, source, [gap_w, scaled_h], max_h)?;
+            imageops::overlay(
+                &mut canvas,
+                &cropped,
+                i64::from(layers.content_margin_left),
+                i64::from(gap_top),
+            );
         }
 
         let fx = layers.output_w.saturating_sub(layers.front.width()) / 2;

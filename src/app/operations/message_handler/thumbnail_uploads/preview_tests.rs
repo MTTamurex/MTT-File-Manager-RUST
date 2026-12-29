@@ -1,17 +1,18 @@
-use super::folder_budget::Frame;
 use crate::app::init_workers::spawn_folder_preview_workers;
+use crate::domain::folder_appearance::{FolderPreviewStyle, FolderPreviewVariant};
 use crate::infrastructure::disk_cache::ThumbnailDiskCache;
 use crate::infrastructure::folder_compose::FolderComposer;
 use crate::workers::folder_preview_worker::{FolderPreviewRequest, FolderPreviewTraceCounters};
 use eframe::egui;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+mod timing;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 #[test]
 fn folder_preview_style_switch_reuses_the_cover_but_never_the_other_styles_pixels() {
-    use crate::domain::folder_appearance::{FolderPreviewStyle, FolderPreviewVariant};
     let dir = tempfile::tempdir().unwrap();
     let cover = dir.path().join("image.png");
     image::RgbImage::from_pixel(64, 64, image::Rgb([10, 40, 240]))
@@ -284,97 +285,6 @@ fn folder_preview_worker_replaces_ram_snapshot_after_only_the_thumbnail_changes(
     let missing = results.recv_timeout(TIMEOUT).unwrap();
     assert!(missing.placeholder && missing.retry_after_source_change && missing.image.is_none());
     assert_eq!(trace.take_snapshot().composes, 0);
-    drop(requests);
-    assert!(matches!(
-        results.recv_timeout(TIMEOUT),
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
-    ));
-}
-
-#[test]
-#[ignore = "synthetic 512px timing with real workers and headless egui texture submissions"]
-fn folder_preview_pipeline_timing() {
-    const COUNT: usize = 48;
-    let dir = tempfile::tempdir().unwrap();
-    let cache = Arc::new(ThumbnailDiskCache::new(dir.path().join("cache")).unwrap());
-    let trace = Arc::new(FolderPreviewTraceCounters::default());
-    let ctx = egui::Context::default();
-    let (requests, results) = spawn_folder_preview_workers(
-        &ctx,
-        cache,
-        Some(Arc::new(FolderComposer::try_new().unwrap())),
-        trace.clone(),
-    );
-    let mut batch = Vec::new();
-    for index in 0..COUNT {
-        let folder = dir.path().join(format!("folder-{index}"));
-        std::fs::create_dir(&folder).unwrap();
-        let cover = folder.join("image.png");
-        image::RgbImage::from_fn(512, 512, |x, y| {
-            image::Rgb([x as u8, y as u8, (x ^ y) as u8 ^ index as u8])
-        })
-        .save(&cover)
-        .unwrap();
-        batch.push(FolderPreviewRequest::new(folder, 512, Some(cover)));
-    }
-    for pass in ["cold", "disk", "ram"] {
-        let start = Instant::now();
-        for request in &batch {
-            requests.send(request.clone()).unwrap();
-        }
-        let mut ready = Vec::new();
-        let mut completions = 0;
-        while completions < COUNT {
-            let result = results.recv_timeout(TIMEOUT).unwrap();
-            assert!(!result.retry_after_source_change);
-            completions += usize::from(!result.validation_pending);
-            ready.push(result);
-        }
-        let workers = start.elapsed();
-        assert_eq!(
-            trace.take_snapshot().composes,
-            if pass == "cold" { COUNT as u64 } else { 0 }
-        );
-        let mut ready = ready.into_iter();
-        let mut textures = Vec::new();
-        let mut frames = 0;
-        let mut next = Vec::new();
-        let start = Instant::now();
-        while ready.len() > 0 {
-            let frame = Frame {
-                conservative: true,
-                scrolling: false,
-                playing: false,
-                burst: false,
-                critical: false,
-                file_backlog: false,
-                spare_uploads: 12,
-                spare_time: Duration::from_millis(6),
-            };
-            let (uploaded, _) = frame.drain(|| {
-                let data = ready.next()?;
-                let Some(image) = &data.image else {
-                    return Some(false);
-                };
-                assert_eq!(image.width(), 512);
-                textures.push(ctx.load_texture(
-                    "preview",
-                    image.clone(),
-                    egui::TextureOptions::LINEAR,
-                ));
-                let ram = (pass == "disk").then(|| data.cached_preview().unwrap());
-                next.push(
-                    FolderPreviewRequest::new(data.path, 512, data.cover_path)
-                        .with_cached_preview(ram),
-                );
-                Some(true)
-            });
-            frames += usize::from(uploaded);
-        }
-        assert_eq!(textures.len(), COUNT);
-        eprintln!("pass={pass} items={COUNT} workers_and_validation={workers:?} ready_uploads={:?} upload_frames={frames}", start.elapsed());
-        batch = next;
-    }
     drop(requests);
     assert!(matches!(
         results.recv_timeout(TIMEOUT),

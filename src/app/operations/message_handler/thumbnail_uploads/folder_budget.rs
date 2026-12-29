@@ -19,8 +19,18 @@ impl Frame {
         let short = Duration::from_millis(2);
         let full = Duration::from_millis(8);
         if self.conservative {
-            if self.scrolling || self.critical || self.playing {
+            if self.critical || self.playing {
                 return (1, short);
+            }
+            if self.scrolling {
+                // Reuse idle file slots up to the normal scrolling limit.
+                // Keep the short time budget and yield to outstanding file work.
+                let limit = if self.burst || self.file_backlog || self.spare_time < short {
+                    1
+                } else {
+                    self.spare_uploads.clamp(1, 3)
+                };
+                return (limit, short);
             }
             if self.burst || self.file_backlog {
                 return (2, short);
@@ -124,13 +134,49 @@ mod tests {
     }
 
     #[test]
+    fn folder_preview_scroll_uses_spare_file_slots_within_the_short_budget() {
+        let scroll = Frame {
+            scrolling: true,
+            ..IDLE
+        };
+        let short = Duration::from_millis(2);
+        for spare_uploads in 0..=6 {
+            let frame = Frame {
+                spare_uploads,
+                ..scroll
+            };
+            assert_eq!(frame.limits(), (spare_uploads.clamp(1, 3), short));
+        }
+        for frame in [
+            Frame {
+                burst: true,
+                ..scroll
+            },
+            Frame {
+                file_backlog: true,
+                ..scroll
+            },
+            Frame {
+                playing: true,
+                ..scroll
+            },
+            Frame {
+                critical: true,
+                ..scroll
+            },
+            Frame {
+                spare_time: Duration::ZERO,
+                ..scroll
+            },
+        ] {
+            assert_eq!(frame.limits(), (1, short));
+        }
+    }
+
+    #[test]
     fn folder_preview_only_borrows_spare_time_when_idle() {
         let short = Duration::from_millis(2);
         for frame in [
-            Frame {
-                scrolling: true,
-                ..IDLE
-            },
             Frame {
                 playing: true,
                 ..IDLE

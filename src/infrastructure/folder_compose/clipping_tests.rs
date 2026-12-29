@@ -6,8 +6,12 @@ fn media_does_not_change_the_lower_folder_shell() {
     for output_w in BUCKET_OUTPUT_WIDTHS {
         let layers = composer.layers_for(output_w);
         let mut shell = RgbaImage::new(output_w, layers.canvas_h);
-        let bx = output_w.saturating_sub(layers.back.width()) / 2;
-        imageops::overlay(&mut shell, &layers.back, bx as i64, layers.back_y as i64);
+        let back = composer
+            .back_img
+            .resize(output_w, u32::MAX, imageops::FilterType::CatmullRom)
+            .into_rgba8();
+        let bx = output_w.saturating_sub(back.width()) / 2;
+        imageops::overlay(&mut shell, &back, bx as i64, layers.back_y as i64);
         let fx = output_w.saturating_sub(layers.front.width()) / 2;
         imageops::overlay(&mut shell, &layers.front, fx as i64, layers.front_y as i64);
 
@@ -37,12 +41,7 @@ fn media_does_not_change_the_lower_folder_shell() {
             let gap_w = w - layers.content_margin_left - layers.content_margin_right;
             let scaled_h = (content_h as f32 * gap_w as f32 / content_w as f32).round() as u32;
             let mut reference = RgbaImage::new(w, h);
-            imageops::overlay(
-                &mut reference,
-                &layers.back,
-                bx as i64,
-                layers.back_y as i64,
-            );
+            imageops::overlay(&mut reference, &back, bx as i64, layers.back_y as i64);
             let media = RgbaImage::from_pixel(gap_w, scaled_h, image::Rgba([255, 0, 255, 255]));
             imageops::overlay(
                 &mut reference,

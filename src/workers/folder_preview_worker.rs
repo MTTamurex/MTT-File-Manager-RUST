@@ -320,6 +320,7 @@ pub fn spawn_folder_preview_worker(
                     &path,
                     cover,
                     composer,
+                    appearance.style,
                     &disk_cache,
                     bucket_size,
                     io_priority,
@@ -414,11 +415,14 @@ pub fn spawn_folder_preview_worker(
 }
 
 fn throttle_repaint(ctx: &egui::Context, last_repaint: &mut Instant) {
-    if last_repaint.elapsed().as_millis() >= 33 {
+    // Match interactive file thumbnails. A result just before the deadline
+    // should only wait for the remainder of the interval.
+    let remaining = std::time::Duration::from_millis(16).saturating_sub(last_repaint.elapsed());
+    if remaining.is_zero() {
         ctx.request_repaint();
         *last_repaint = Instant::now();
     } else {
-        ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        crate::ui::app_impl::request_after_delay(ctx, remaining);
     }
 }
 

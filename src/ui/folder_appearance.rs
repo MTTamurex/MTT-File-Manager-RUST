@@ -23,11 +23,15 @@ pub(crate) fn current(ctx: &egui::Context) -> FolderAppearance {
 
 pub(crate) fn remember(ctx: &egui::Context, appearance: impl Into<FolderPreviewVariant>) {
     let appearance = appearance.into();
-    // Workers already hold the original composer from startup.
-    let composer = if appearance == FolderPreviewVariant::default() {
+    // Workers already hold the original composer from startup. Switching the
+    // style can also reuse all the scaled layers of a custom color.
+    let previous = artwork(ctx);
+    let composer = if appearance.color == FolderAppearance::Original {
         None
+    } else if previous.appearance.color == appearance.color && previous.composer.is_some() {
+        previous.composer
     } else {
-        FolderComposer::try_new().map(|base| Arc::new(base.with_variant(appearance)))
+        FolderComposer::try_new().map(|base| Arc::new(base.with_appearance(appearance.color)))
     };
     ctx.data_mut(|data| {
         data.insert_temp(
@@ -49,12 +53,19 @@ impl ImageViewerApp {
     }
 
     pub(crate) fn apply_folder_appearance(&mut self, ctx: &egui::Context) {
+        let color_changed = current(ctx) != self.folder_appearance;
         remember(ctx, self.folder_preview_variant());
         self.cache_manager.folder_preview_requests.invalidate_all();
         self.cache_manager.folder_preview_cache.clear();
         self.cache_manager.clear_folder_preview_inflight_state();
         self.suppress_next_folder_preview_invalidation.clear();
-        self.push_folder_icon(ctx);
+        if color_changed {
+            self.push_folder_icon(ctx);
+        } else if self.icon_pack.is_custom() {
+            // With Open saved at startup, the default empty icon is already
+            // installed but list folders may still need their pack texture.
+            self.sync_pack_folder_icon(ctx);
+        }
         ctx.request_repaint();
     }
 
@@ -85,6 +96,25 @@ impl ImageViewerApp {
 mod tests {
     use super::*;
     use crate::app::navigation_state::ThemeMode;
+
+    #[test]
+    fn folder_preview_style_reuses_layers_for_the_current_color() {
+        use crate::domain::folder_appearance::FolderPreviewStyle;
+        let ctx = egui::Context::default();
+        let open = |color| FolderPreviewVariant {
+            color,
+            style: FolderPreviewStyle::Open,
+        };
+        remember(&ctx, open(FolderAppearance::Original));
+        assert!(artwork(&ctx).composer.is_none());
+        let color = FolderAppearance::Custom([40, 70, 120]);
+        remember(&ctx, color);
+        let classic = artwork(&ctx).composer.unwrap();
+        remember(&ctx, open(color));
+        let current = artwork(&ctx);
+        assert_eq!(current.appearance, open(color));
+        assert!(Arc::ptr_eq(&classic, &current.composer.unwrap()));
+    }
 
     #[test]
     fn folder_choice_is_independent_of_theme_changes() {

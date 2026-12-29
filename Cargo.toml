@@ -37,6 +37,7 @@ unicode-normalization = "0.1"
 dirs = "5.0"
 dashmap = "5.5"
 image = { version = "0.25", features = ["webp", "gif"] }
+fast_image_resize = { version = "6.2", features = ["only_u8x4"] }
 memmap2 = "0.9"
 thiserror = "2.0"
 tempfile = "3.10"
