@@ -75,6 +75,7 @@ fn controls(ui: &mut egui::Ui, grid: &mut GridPreferences, thumbnails: bool, pre
                                 &t!("settings.grid_density_maximum"),
                             ),
                             (ThumbnailLayout::Gallery, &t!("settings.grid_gallery")),
+                            (ThumbnailLayout::Square, &t!("settings.grid_square")),
                         ],
                     );
                 });
@@ -103,11 +104,10 @@ fn choose<T: Copy + Eq, const N: usize>(
         .position(|(value, _)| value == current)
         .unwrap_or_default();
     let labels = choices.map(|(_, label)| label);
-    let min_width = if N == 4 { 400.0 } else { 320.0 };
-    let clicked = if ui.available_width() < min_width {
+    let clicked = if ui.available_width() < 320.0 {
         settings_ui::choice_list(ui, &labels, selected)
     } else {
-        settings_ui::segmented_choice_by_content(ui, &labels, selected)
+        settings_ui::adaptive_choice(ui, &labels, selected)
     };
     if let Some(index) = clicked {
         *current = choices[index].0;
@@ -143,6 +143,10 @@ mod tests {
             .iter()
             .find_map(|shape| match &shape.shape {
                 egui::Shape::Text(text) if text.galley.text() == label => {
+                    assert!(
+                        text.pos.x + text.galley.size().x <= width,
+                        "{label} at {width}"
+                    );
                     Some(text.pos + text.galley.size() * 0.5)
                 }
                 _ => None,
@@ -163,7 +167,7 @@ mod tests {
 
     #[test]
     fn narrow_and_wide_grid_controls_preserve_disabled_preview_choices() {
-        for width in [320.0, 640.0] {
+        for width in [320.0, 420.0, 640.0] {
             let ctx = settings_ui::context_with_icon_font();
             let mut grid = GridPreferences::default();
             click(
@@ -197,6 +201,7 @@ mod tests {
             for (layout, key) in [
                 (ThumbnailLayout::Maximum, "settings.grid_density_maximum"),
                 (ThumbnailLayout::Gallery, "settings.grid_gallery"),
+                (ThumbnailLayout::Square, "settings.grid_square"),
                 (ThumbnailLayout::Compact, "settings.grid_density_compact"),
                 (ThumbnailLayout::Normal, "settings.grid_density_normal"),
             ] {

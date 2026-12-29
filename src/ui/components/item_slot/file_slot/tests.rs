@@ -60,6 +60,21 @@ fn gallery_shows_the_full_landscape_with_its_badge_and_size() {
 }
 
 #[test]
+fn square_crops_the_cached_thumbnail_and_keeps_badges_and_sizes() {
+    for media_badge in [MediaBadge::Icon, MediaBadge::Extension] {
+        check_scrolling(
+            GridPreferences {
+                layout: ThumbnailLayout::Square,
+                media_badge,
+                show_file_sizes: true,
+                ..Default::default()
+            },
+            None,
+        );
+    }
+}
+
+#[test]
 fn type_badge_follows_file_icons_even_when_scrolling_or_using_custom_symbols() {
     let grid = GridPreferences {
         media_badge: MediaBadge::Icon,
@@ -207,9 +222,30 @@ fn check_scrolling(grid: GridPreferences, custom_area: Option<IconArea>) {
             texture_bounds(thumb.id()).is_some(),
             visible && bucket.is_some()
         );
-        if layout.is_gallery() && visible && bucket.is_some() {
-            let image = texture_bounds(thumb.id()).unwrap();
-            assert_eq!(image.size(), egui::vec2(244.0, 122.0));
+        if let Some(image) = texture_bounds(thumb.id()) {
+            let mesh = output
+                .shapes
+                .iter()
+                .find_map(|entry| match &entry.shape {
+                    egui::Shape::Mesh(mesh) if mesh.texture_id == thumb.id() => Some(mesh),
+                    _ => None,
+                })
+                .unwrap();
+            let mut uv = egui::Rect::NOTHING;
+            for vertex in &mesh.vertices {
+                uv.extend_with(vertex.uv);
+            }
+            if grid.layout == ThumbnailLayout::Square {
+                assert_eq!(image.size(), egui::Vec2::splat(122.0));
+                assert_eq!(uv.min, egui::pos2(0.25, 0.0));
+                assert_eq!(uv.max, egui::pos2(0.75, 1.0));
+            } else {
+                assert_eq!(uv.size(), egui::Vec2::splat(1.0));
+                assert_eq!(image.width(), 2.0 * image.height());
+                if layout.is_gallery() {
+                    assert_eq!(image.size(), egui::vec2(244.0, 122.0));
+                }
+            }
             assert!(image.bottom() <= text_bounds(&item.name).unwrap().top());
         }
         let icon_rect = texture_bounds(icon.id());

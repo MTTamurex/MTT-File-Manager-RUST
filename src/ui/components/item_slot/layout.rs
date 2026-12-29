@@ -63,7 +63,7 @@ impl GridLayout {
 
     fn inset(self) -> f32 {
         match self.options.layout {
-            ThumbnailLayout::Normal | ThumbnailLayout::Gallery => 3.0,
+            ThumbnailLayout::Normal | ThumbnailLayout::Gallery | ThumbnailLayout::Square => 3.0,
             ThumbnailLayout::Compact | ThumbnailLayout::Maximum => 2.0,
         }
     }
@@ -98,7 +98,7 @@ impl GridLayout {
         self.thumbnail_size
             - match self.options.layout {
                 ThumbnailLayout::Normal | ThumbnailLayout::Gallery => 10.0,
-                ThumbnailLayout::Compact => 6.0,
+                ThumbnailLayout::Compact | ThumbnailLayout::Square => 6.0,
                 ThumbnailLayout::Maximum => 4.0,
             }
     }
@@ -109,6 +109,18 @@ impl GridLayout {
         }
         let width = self.file_width().min(rect.width()).max(1.0);
         self.position(rect, Vec2::splat(width), 4.0)
+    }
+
+    /// Visible bounds for painting and dragging, and normalized texture coordinates.
+    pub fn file_thumbnail(self, texture: Vec2, slot: Rect) -> (Rect, Rect) {
+        let uv = Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+        if self.options.layout == ThumbnailLayout::Square && texture.min_elem() > 0.0 {
+            // Sample the central square of the cached texture at draw time.
+            let visible = Vec2::splat(texture.min_elem()) / texture;
+            (slot, Rect::from_center_size(uv.center(), visible))
+        } else {
+            (aspect_fit_rect(texture, slot), uv)
+        }
     }
 
     pub fn folder(self, rect: Rect, special: bool) -> (Rect, Rect) {
@@ -225,7 +237,8 @@ mod tests {
                         assert!(file.width() * layout.hover_scale(1.0, true, card) <= zoom - 3.999);
                     }
                     for texture in [egui::vec2(160.0, 90.0), egui::vec2(30.0, 120.0)] {
-                        let fitted = aspect_fit_rect(texture, file);
+                        let (fitted, uv) = layout.file_thumbnail(texture, file);
+                        assert_eq!(uv.size(), Vec2::splat(1.0));
                         assert!(
                             (fitted.width() / fitted.height() - texture.x / texture.y).abs()
                                 < 0.001
@@ -233,6 +246,59 @@ mod tests {
                         assert!(file.expand(0.001).contains_rect(fitted));
                     }
                 }
+            }
+        });
+    }
+
+    #[test]
+    fn square_samples_the_center_without_changing_grid_geometry() {
+        let _ = egui::Context::default().run_ui(Default::default(), |ui| {
+            let options = GridPreferences {
+                show_file_sizes: true,
+                show_folder_sizes: true,
+                ..Default::default()
+            };
+            for zoom in [96.0, 128.5, 256.0, 512.0] {
+                let normal = GridLayout::new(ui, zoom, options, false);
+                let square = GridLayout::new(
+                    ui,
+                    zoom,
+                    GridPreferences {
+                        layout: ThumbnailLayout::Square,
+                        ..options
+                    },
+                    false,
+                );
+                assert!(!square.is_gallery());
+                assert_eq!(square.item_size, normal.item_size);
+                assert_eq!(square.padding, normal.padding);
+                let card = Rect::from_min_size(egui::pos2(8.0, 16.0), square.item_size);
+                let inner = square.content_rect(card);
+                let (slot, name) = square.file(inner);
+                assert_eq!(slot.size(), Vec2::splat(inner.width()));
+                assert_eq!(name, normal.file(normal.content_rect(card)).1);
+                assert!(card.contains_rect(square.size_rect(name)));
+                for special in [false, true] {
+                    assert_eq!(square.folder(inner, special), normal.folder(inner, special));
+                }
+                for texture in [
+                    egui::vec2(1920.0, 1080.0),
+                    egui::vec2(1080.0, 1920.0),
+                    egui::vec2(1440.0, 1080.0),
+                    Vec2::splat(512.0),
+                    egui::vec2(1.0, 1024.0),
+                ] {
+                    let (image, uv) = square.file_thumbnail(texture, slot);
+                    assert_eq!(image, slot);
+                    assert_eq!(uv.center(), egui::pos2(0.5, 0.5));
+                    assert_eq!(uv.size() * texture, Vec2::splat(texture.min_elem()));
+                }
+                let hovered = Rect::from_center_size(
+                    slot.center(),
+                    slot.size() * square.hover_scale(1.0, true, card),
+                );
+                assert!(card.shrink(1.999).contains_rect(hovered));
+                assert!(hovered.bottom() <= name.top());
             }
         });
     }

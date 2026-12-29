@@ -49,7 +49,7 @@ pub(super) fn grid_item_content_contains(
                 && crate::ui::preview_panel::ts_preview::known_media(ui.ctx(), item)
         });
         let visual = if let Some(texture) = texture {
-            let image = aspect_fit_rect(texture.size_vec2(), thumb);
+            let (image, _) = ctx.layout.file_thumbnail(texture.size_vec2(), thumb);
             if media_badge::for_thumbnail(ui, ctx.layout.options.media_badge, item, thumb, image)
                 .is_some_and(|badge| badge.rect.contains(point))
             {

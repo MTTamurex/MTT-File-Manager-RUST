@@ -77,6 +77,7 @@ mod tests {
                     ThumbnailLayout::Compact,
                     ThumbnailLayout::Maximum,
                     ThumbnailLayout::Gallery,
+                    ThumbnailLayout::Square,
                 ] {
                     let grid = GridPreferences {
                         layout,

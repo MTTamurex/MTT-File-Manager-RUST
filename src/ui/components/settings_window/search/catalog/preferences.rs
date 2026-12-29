@@ -161,6 +161,7 @@ pub(super) const APPEARANCE: &[Group] = &[
                     "settings.grid_density_compact",
                     "settings.grid_density_maximum",
                     "settings.grid_gallery",
+                    "settings.grid_square",
                 ],
             ),
             (

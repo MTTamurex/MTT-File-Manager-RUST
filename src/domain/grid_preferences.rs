@@ -16,12 +16,13 @@ pub enum ThumbnailLayout {
     Compact,
     Maximum,
     Gallery,
+    Square,
 }
 
 impl ThumbnailLayout {
     pub(crate) fn spacing(self) -> f32 {
         match self {
-            Self::Normal | Self::Gallery => 8.0,
+            Self::Normal | Self::Gallery | Self::Square => 8.0,
             Self::Compact => 4.0,
             Self::Maximum => 2.0,
         }
@@ -30,7 +31,7 @@ impl ThumbnailLayout {
     /// Use the same logical width for layout and preview resolution requests.
     pub fn folder_width(self, size: f32) -> f32 {
         match self {
-            Self::Normal | Self::Gallery => size * 0.85,
+            Self::Normal | Self::Gallery | Self::Square => size * 0.85,
             Self::Compact => (size * 0.95).min(size - 6.0),
             Self::Maximum => size - 4.0,
         }
@@ -73,6 +74,7 @@ impl GridPreferences {
                 "compact" => ThumbnailLayout::Compact,
                 "maximum" => ThumbnailLayout::Maximum,
                 "gallery" => ThumbnailLayout::Gallery,
+                "square" => ThumbnailLayout::Square,
                 _ => ThumbnailLayout::Normal,
             },
             show_folder_sizes: get("grid_folder_sizes") == Some("true"),
@@ -95,6 +97,7 @@ impl GridPreferences {
             ThumbnailLayout::Compact => "compact",
             ThumbnailLayout::Maximum => "maximum",
             ThumbnailLayout::Gallery => "gallery",
+            ThumbnailLayout::Square => "square",
         };
         [
             ("grid_media_badge", badge.into()),
@@ -155,6 +158,7 @@ mod tests {
                 ThumbnailLayout::Compact,
                 ThumbnailLayout::Maximum,
                 ThumbnailLayout::Gallery,
+                ThumbnailLayout::Square,
             ] {
                 for (show_folder_sizes, show_file_sizes) in
                     [(false, false), (false, true), (true, false), (true, true)]

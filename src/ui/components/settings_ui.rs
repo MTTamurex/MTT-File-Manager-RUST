@@ -120,7 +120,7 @@ pub fn segmented_choice_with_tooltips(
     tooltips: &[&str],
     selected: usize,
 ) -> Option<usize> {
-    show_segments(ui, labels, tooltips, selected, true)
+    show_segments(ui, labels, tooltips, selected, SegmentLayout::Equal)
 }
 
 /// Let a long translated option use more space without widening its neighbors.
@@ -129,7 +129,22 @@ pub(super) fn segmented_choice_by_content(
     labels: &[&str],
     selected: usize,
 ) -> Option<usize> {
-    show_segments(ui, labels, &[], selected, false)
+    show_segments(ui, labels, &[], selected, SegmentLayout::ByContent)
+}
+
+/// Stack the options if their translated labels do not fit on one line.
+pub(super) fn adaptive_choice(
+    ui: &mut egui::Ui,
+    labels: &[&str],
+    selected: usize,
+) -> Option<usize> {
+    show_segments(ui, labels, &[], selected, SegmentLayout::ByContentOrList)
+}
+
+enum SegmentLayout {
+    Equal,
+    ByContent,
+    ByContentOrList,
 }
 
 fn show_segments(
@@ -137,7 +152,7 @@ fn show_segments(
     labels: &[&str],
     tooltips: &[&str],
     selected: usize,
-    equal_widths: bool,
+    layout: SegmentLayout,
 ) -> Option<usize> {
     let dark_mode = ui.visuals().dark_mode;
     let font_id = egui::FontId::proportional(13.0);
@@ -150,7 +165,7 @@ fn show_segments(
             .layout_no_wrap(label.to_string(), font_id.clone(), text_color);
         widths.push(galley.rect.width() + 24.0);
     }
-    if equal_widths {
+    if matches!(layout, SegmentLayout::Equal) {
         let widest = widths.iter().copied().fold(0.0, f32::max);
         widths.fill(widest);
     }
@@ -158,6 +173,9 @@ fn show_segments(
         widths.iter().sum::<f32>() + SEGMENT_PADDING * 2.0,
         SEGMENTED_CHOICE_HEIGHT,
     );
+    if matches!(layout, SegmentLayout::ByContentOrList) && size.x > ui.available_width() {
+        return choice_list(ui, labels, selected);
+    }
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     let mut activated = None;
     let mut focused = None;

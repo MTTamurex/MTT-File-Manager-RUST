@@ -158,11 +158,11 @@ pub(super) fn render_file_slot<O: ItemSlotOperations>(
     };
     ctx.drawn.shows_thumbnail = thumbnail.is_some();
     if let Some(texture) = thumbnail {
-        let draw_rect = layout::aspect_fit_rect(texture.size_vec2(), thumb_rect);
+        let (draw_rect, uv) = ctx.layout.file_thumbnail(texture.size_vec2(), thumb_rect);
         ui.painter().image(
             texture.id(),
             scaled_visual_rect(draw_rect, ctx.hover_scale),
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            uv,
             icon_tint,
         );
         if let Some(badge) = media_badge::for_thumbnail(ui, badge_mode, item, thumb_rect, draw_rect)
