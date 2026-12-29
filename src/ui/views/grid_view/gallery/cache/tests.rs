@@ -1,6 +1,8 @@
 use super::*;
 use eframe::egui::vec2;
 
+mod dual_panel;
+
 const SIZING: Sizing = Sizing {
     width: 320.0,
     gap: 2.0,

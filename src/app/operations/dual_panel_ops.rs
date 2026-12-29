@@ -178,7 +178,7 @@ impl ImageViewerApp {
             return;
         }
         self.context_menu.close();
-        let Some(inactive_snapshot) = self.dual_panel_inactive_state.take() else {
+        let Some(mut inactive_snapshot) = self.dual_panel_inactive_state.take() else {
             log::warn!("[DualPanel] switch_active called but no inactive state");
             return;
         };
@@ -218,16 +218,15 @@ impl ImageViewerApp {
         // to a previous generation while this one is streaming.
         let resume_prefix = inactive_snapshot.resume_prefix_on_focus();
         let pending_version = inactive_snapshot.listing_version_on_focus();
+        // A dedicated final rebuild already captured the panel's settings.
+        let rebuild_for_lock =
+            !inactive_sort && inactive_snapshot.apply_folder_lock(&self.folder_locks);
         inactive_snapshot.apply_to(self);
-        // Re-evaluate the restored panel's folder lock without resetting
-        // saved unlocked view settings from its panel snapshot.
-        // A dedicated final rebuild already captured these settings. Re-sorting
-        // here would invalidate that result merely because focus changed.
-        if !inactive_sort {
-            self.apply_folder_lock_on_tab_restore();
-        }
         self.dual_panel_inactive_state = Some(outgoing_active_snapshot);
-        self.dual_panel_active = self.dual_panel_active.other();
+        self.dual_panel_active = incoming_panel;
+        if rebuild_for_lock {
+            self.sort_items();
+        }
         if resume_prefix {
             // Invalidation resets the 80 ms throttle. Make the prefix eligible
             // on the next frame even if no more batches arrive.

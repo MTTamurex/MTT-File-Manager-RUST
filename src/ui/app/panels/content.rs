@@ -1017,44 +1017,22 @@ fn render_dual_panel(app: &mut ImageViewerApp, ui: &mut egui::Ui) {
         other => panel_tab_action = other,
     }
 
-    let active_rect = match active {
-        ActivePanel::Left => left_rect,
-        ActivePanel::Right => right_rect,
+    let (active_rect, inactive_rect, inactive_tab_strip) = match active {
+        ActivePanel::Left => (left_rect, right_rect, right_tab_strip_rect),
+        ActivePanel::Right => (right_rect, left_rect, left_tab_strip_rect),
     };
 
-    // ── Content areas (below tabs) ──
-    let left_content_rect = egui::Rect::from_min_max(
-        egui::pos2(left_rect.min.x, left_rect.min.y + tab_strip_height),
-        left_rect.max,
+    // Keep the whole area below the tabs available for focus clicks and drops.
+    let below_tabs = |mut rect: egui::Rect| {
+        rect.min.y = (rect.top() + tab_strip_height).min(rect.bottom());
+        rect
+    };
+    let inactive_content_rect = below_tabs(inactive_rect);
+    let (active_viewport, inactive_viewport) = super::dual_panel_viewports(
+        below_tabs(active_rect),
+        inactive_content_rect,
+        focus_border_reserved,
     );
-    let right_content_rect = egui::Rect::from_min_max(
-        egui::pos2(right_rect.min.x, right_rect.min.y + tab_strip_height),
-        right_rect.max,
-    );
-
-    let reserve_active_focus_border = |panel: ActivePanel, rect: egui::Rect| -> egui::Rect {
-        if panel != active {
-            return rect;
-        }
-
-        let min = egui::pos2(
-            (rect.min.x + focus_border_reserved).min(rect.max.x),
-            rect.min.y,
-        );
-        let max = egui::pos2(
-            (rect.max.x - focus_border_reserved).max(min.x),
-            (rect.max.y - focus_border_reserved).max(rect.min.y),
-        );
-        egui::Rect::from_min_max(min, max)
-    };
-
-    let left_content_rect = reserve_active_focus_border(ActivePanel::Left, left_content_rect);
-    let right_content_rect = reserve_active_focus_border(ActivePanel::Right, right_content_rect);
-
-    let (active_content_rect, inactive_content_rect) = match active {
-        ActivePanel::Left => (left_content_rect, right_content_rect),
-        ActivePanel::Right => (right_content_rect, left_content_rect),
-    };
 
     // ── Cross-panel drag target: pre-set before rendering so the active
     //    panel's bridge code doesn't cancel the drag when mouse is over
@@ -1064,10 +1042,6 @@ fn render_dual_panel(app: &mut ImageViewerApp, ui: &mut egui::Ui) {
     if app.is_item_dragging && !file_panel_input_blocked {
         let hover_pos = ui.input(|i| i.pointer.hover_pos());
         if let Some(pos) = hover_pos {
-            let inactive_tab_strip = match active {
-                ActivePanel::Left => right_tab_strip_rect,
-                ActivePanel::Right => left_tab_strip_rect,
-            };
             if inactive_content_rect.contains(pos) || inactive_tab_strip.contains(pos) {
                 // Mouse is over the inactive panel. Store its path even for
                 // virtual views so the active panel defers drop handling to the
@@ -1097,10 +1071,6 @@ fn render_dual_panel(app: &mut ImageViewerApp, ui: &mut egui::Ui) {
             .external_drop_pointer_pos
             .or_else(|| ui.input(|i| i.pointer.hover_pos()));
         if let Some(pos) = external_pointer_pos {
-            let inactive_tab_strip = match active {
-                ActivePanel::Left => right_tab_strip_rect,
-                ActivePanel::Right => left_tab_strip_rect,
-            };
             if inactive_content_rect.contains(pos) || inactive_tab_strip.contains(pos) {
                 app.external_drop_inactive_folder = app
                     .dual_panel_inactive_state
@@ -1120,7 +1090,7 @@ fn render_dual_panel(app: &mut ImageViewerApp, ui: &mut egui::Ui) {
         app.current_pending_thumbnail_upload_byte_limit(),
     ));
     let mut back_from =
-        render_physical_panel_content(app, ui, active, active_content_rect, central_clip, None)
+        render_physical_panel_content(app, ui, active, active_viewport, central_clip, None)
             .map(|_| active);
 
     // During the swap the grid cannot see the active listing. Capture its
@@ -1145,7 +1115,7 @@ fn render_dual_panel(app: &mut ImageViewerApp, ui: &mut egui::Ui) {
             app_with_inactive,
             ui,
             active.other(),
-            inactive_content_rect,
+            inactive_viewport,
             central_clip,
             protected_paths,
         )
@@ -1177,10 +1147,6 @@ fn render_dual_panel(app: &mut ImageViewerApp, ui: &mut egui::Ui) {
         && !file_panel_input_blocked
         && !app.context_menu.is_open
     {
-        let inactive_tab_strip = match active {
-            ActivePanel::Left => right_tab_strip_rect,
-            ActivePanel::Right => left_tab_strip_rect,
-        };
         if back_from == Some(active.other())
             || panel_focus::clicked_in_panel(ui, inactive_content_rect, inactive_tab_strip)
         {

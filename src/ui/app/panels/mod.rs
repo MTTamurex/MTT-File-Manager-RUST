@@ -20,6 +20,23 @@ const RESIZE_HANDLE_WIDTH: f32 = 6.0;
 
 pub(crate) use sidebar_layout::restore_drives_height as restore_sidebar_drives_height;
 
+/// Reserve the focus outline on both sides. Changing a pane's width on focus
+/// would reflow Gallery rows and move the scroll anchor on every switch.
+pub(in crate::ui) fn dual_panel_viewports(
+    active: egui::Rect,
+    inactive: egui::Rect,
+    border: f32,
+) -> (egui::Rect, egui::Rect) {
+    let inset = |rect: egui::Rect| {
+        let x = border.min(rect.width() * 0.5);
+        egui::Rect::from_min_max(
+            rect.min + egui::vec2(x, 0.0),
+            rect.max - egui::vec2(x, border.min(rect.height())),
+        )
+    };
+    (inset(active), inset(inactive))
+}
+
 pub fn render_panels(app: &mut ImageViewerApp, root_ui: &mut egui::Ui, frame: &mut eframe::Frame) {
     let ctx = root_ui.ctx().clone();
     let t_panels_start = std::time::Instant::now();

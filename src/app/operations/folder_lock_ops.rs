@@ -52,13 +52,23 @@ impl PanelSnapshot {
         &mut self,
         locks: &HashMap<String, FolderLock>,
     ) {
-        if !uses_tab_settings_on_startup(&self.path) {
-            return;
+        if uses_tab_settings_on_startup(&self.path) {
+            self.apply_folder_lock(locks);
         }
+    }
+
+    /// Returns whether the visible listing needs a new order or grouping.
+    /// Rebuilding an unchanged projection discards the Gallery's measured ratios.
+    pub(crate) fn apply_folder_lock(&mut self, locks: &HashMap<String, FolderLock>) -> bool {
         let Some((_, lock)) = resolve_folder_lock(locks, &self.path) else {
             self.current_folder_locked = false;
-            return;
+            return false;
         };
+        let rebuild = self.sort_mode != lock.sort_mode
+            || self.sort_descending != lock.sort_descending
+            || self.folders_position != lock.folders_position
+            || self.group_mode != lock.group_mode
+            || self.group_descending != lock.group_descending;
         self.view_mode = lock.view_mode;
         self.sort_mode = lock.sort_mode;
         self.sort_descending = lock.sort_descending;
@@ -66,6 +76,7 @@ impl PanelSnapshot {
         self.group_mode = lock.group_mode;
         self.group_descending = lock.group_descending;
         self.current_folder_locked = true;
+        rebuild
     }
 }
 
@@ -318,6 +329,27 @@ mod tests {
             group_descending: false,
             scope,
         }
+    }
+
+    #[test]
+    fn panel_focus_applies_inherited_changes_and_only_rebuilds_for_order_or_grouping() {
+        const PARENT: &str = r"C:\Folder";
+        let mut panel = crate::tabs::test_panel_snapshot(r"C:\Folder\Child");
+        let mut locks = HashMap::from([(PARENT.into(), lock(FolderLockScope::Descendants))]);
+
+        assert!(!panel.apply_folder_lock(&locks));
+        assert!(panel.current_folder_locked);
+        assert_eq!(panel.view_mode, ViewMode::Grid);
+        locks.get_mut(PARENT).unwrap().sort_mode = SortMode::Date;
+        assert!(panel.apply_folder_lock(&locks));
+        assert_eq!(panel.sort_mode, SortMode::Date);
+        locks.get_mut(PARENT).unwrap().group_mode = GroupMode::Size;
+        assert!(panel.apply_folder_lock(&locks));
+        assert_eq!(panel.group_mode, GroupMode::Size);
+        assert!(!panel.apply_folder_lock(&locks));
+        assert!(!panel.apply_folder_lock(&HashMap::new()));
+        assert!(!panel.current_folder_locked);
+        assert_eq!(panel.sort_mode, SortMode::Date);
     }
 
     #[test]
