@@ -10,7 +10,7 @@ use eframe::egui::{self, emath::GuiRounding};
 /// Declares the icons as (pack SVG name, Remix Icon glyph for the Windows pack).
 macro_rules! settings_icons {
     ($($variant:ident => $name:literal, $glyph:literal;)+) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum SettingsIcon {
             $($variant,)+
         }

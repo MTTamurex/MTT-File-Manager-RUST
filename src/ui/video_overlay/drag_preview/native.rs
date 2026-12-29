@@ -25,6 +25,7 @@ pub(super) const TITLE: &str = "MTT Window Drag Preview";
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Phase {
     Cloaked,
+    Tooltip(u64),
     Handoff,
     Moving { after: f64 },
     Released,
@@ -70,10 +71,13 @@ impl Preview {
     }
 
     pub(super) fn resize(&mut self, size_px: egui::Vec2, scale: f32, radius: f32) -> bool {
-        // Progress can reflow while the pointer is held. Update the region
-        // and let eframe resize the existing viewport with the new layout.
+        // Progress can reflow and a hover card can gain a thumbnail.
+        // Let eframe resize the existing viewport with the new layout.
         if self.scale != scale
-            || !matches!(self.phase, Phase::Handoff | Phase::Moving { .. })
+            || !matches!(
+                self.phase,
+                Phase::Handoff | Phase::Moving { .. } | Phase::Tooltip(_)
+            )
             || !set_region(self.hwnd, size_px, scale, radius)
         {
             return false;

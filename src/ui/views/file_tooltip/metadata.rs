@@ -17,7 +17,7 @@ const MIN_LABEL_WIDTH: f32 = 48.0;
 const MAX_PATH_CHARS: usize = 160;
 
 /// Semantic icon in front of a metadata row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum MetaIcon {
     Modified,
     Created,
@@ -35,6 +35,7 @@ impl MetaIcon {
 }
 
 /// One property: optional icon, secondary label, right-aligned value.
+#[derive(Hash)]
 pub(crate) struct MetaRow {
     icon: Option<MetaIcon>,
     label: String,

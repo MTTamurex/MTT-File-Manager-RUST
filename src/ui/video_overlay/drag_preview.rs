@@ -1,9 +1,9 @@
-//! SetWindowRgn and the main swapchain reach the desktop independently. During
-//! a drag the video can therefore cover the trailing border or expose the
-//! black background ahead of it. Move the entire painted dialog as one HWND.
-//! The original egui window still owns layout, pointer capture and focus.
+//! SetWindowRgn and the main swapchain reach the desktop independently. A
+//! moving cutout can cover a border or expose the black background behind the
+//! video. Move the painted dialog or hover card as one HWND, leaving layout,
+//! pointer capture and focus in egui.
 
-use super::{VideoOverlay, WindowOverlay};
+use super::{DockedVideo, FileTooltip, VideoOverlay, WindowOverlay};
 use eframe::egui::{self, layers::PaintList};
 use native::Phase;
 use std::time::Duration;
@@ -122,23 +122,58 @@ fn move_handle(ctx: &egui::Context, id: egui::Id) -> Option<egui::Response> {
     Some(response)
 }
 
-/// Return the layer whose cutout is covered by the native preview. A cached
-/// viewport still belongs to its original handle during release.
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    Drag(&'a egui::Response),
+    Tooltip { content: u64, origin: egui::Pos2 },
+}
+
+/// Return the layer whose cutout is covered by the native preview.
 pub(super) fn show(
     ctx: &egui::Context,
     owner: HWND,
-    window: Option<&WindowOverlay>,
+    window: Option<WindowOverlay>,
     layers: &[egui::LayerId],
+    video: Option<DockedVideo>,
 ) -> Option<egui::LayerId> {
-    let preview = native::active(owner);
-    let handle = preview.map(|p| p.handle).or_else(|| ctx.dragged_id())?;
     if ctx.embed_viewports() {
         return None;
     }
+    let preview = native::active(owner);
+    // A cached drag viewport belongs to its original handle through release.
+    // A file tooltip follows hover alone and never takes pointer capture.
+    let drag_handle = match preview {
+        Some(p) if matches!(p.phase, Phase::Tooltip(_)) => None,
+        Some(p) => Some(p.handle),
+        None => ctx.dragged_id(),
+    };
+    let Some(handle) = drag_handle else {
+        let video = video?;
+        let tip = ctx.data(|data| data.get_temp::<FileTooltip>(super::video_id()))?;
+        let rect = tip.window.frame.rect;
+        // Once over the video, keep this card on the same surface until it
+        // closes. Recreating it on every crossing skips or doubles a frame.
+        if preview.is_none_or(|p| p.handle != tip.window.layer.id)
+            && !video.rect.intersect(rect).is_positive()
+        {
+            return None;
+        }
+        // Cover the last in-window image while the main frame catches up.
+        // A newly measured card can have an invisible sizing pass first.
+        let origin = tip
+            .previous
+            .filter(|r| preview.is_none() && !video.rect.intersect(*r).is_positive())
+            .map_or(rect.min, |r| r.min);
+        let source = Source::Tooltip {
+            content: tip.content,
+            origin,
+        };
+        return present(ctx, owner, preview, tip.window, source).then_some(tip.window.layer);
+    };
     let response = move_handle(ctx, handle)?;
     let layer = response.layer_id;
-    let (frame, background) = if let Some(window) = window.filter(|w| w.layer == layer) {
-        (window.frame, window.background)
+    let window = if let Some(window) = window.filter(|w| w.layer == layer) {
+        window
     } else {
         if !layers.contains(&layer) {
             return None;
@@ -148,41 +183,49 @@ pub(super) fn show(
         let viewport = ctx.viewport_rect();
         ctx.graphics(|graphics| {
             let frame = super::painted_frame(graphics.get(layer)?, viewport)?;
-            (frame.fill.a() > 0).then(|| (VideoOverlay::new(frame), frame.fill.to_opaque()))
+            (frame.fill.a() > 0).then(|| WindowOverlay {
+                layer,
+                frame: VideoOverlay::new(frame),
+                background: frame.fill.to_opaque(),
+            })
         })?
     };
-    present(ctx, &response, owner, preview, frame, background).then_some(layer)
+    present(ctx, owner, preview, window, Source::Drag(&response)).then_some(layer)
 }
 
 fn present(
     ctx: &egui::Context,
-    response: &egui::Response,
     owner: HWND,
     mut preview: Option<native::Preview>,
-    frame: VideoOverlay,
-    background: egui::Color32,
+    window: WindowOverlay,
+    source: Source<'_>,
 ) -> bool {
-    let dragging = response.dragged();
-    if !dragging && preview.is_none() {
+    let WindowOverlay {
+        layer,
+        frame,
+        background,
+    } = window;
+    let rect = frame.rect;
+    let (handle, phase, moving, origin) = match source {
+        Source::Drag(r) => (r.id, Phase::Handoff, r.dragged(), rect.min),
+        Source::Tooltip { content, origin } => (layer.id, Phase::Tooltip(content), true, origin),
+    };
+    if !moving && preview.is_none() {
         return false;
     }
-    let rect = frame.rect;
     let scale = ctx.pixels_per_point();
     let frame_px = (rect.max * scale).round() - (rect.min * scale).round();
     if let Some(p) = &mut preview {
         if !p.fits(rect.size(), scale)
-            && !(dragging && p.resize(frame_px, scale, frame.corner_radius))
+            && !(moving && p.resize(frame_px, scale, frame.corner_radius))
         {
             return false;
         }
     }
     let id = viewport_id();
-    let Some(position) = native::position(owner, rect.min, scale) else {
+    let Some(position) = native::position(owner, origin, scale) else {
         return false;
     };
-    if preview.is_some_and(|p| !follow_drag(ctx, response, p, position)) {
-        return false;
-    }
     let builder = egui::ViewportBuilder::default()
         .with_title(native::TITLE)
         .with_inner_size(preview.map_or(frame_px, |p| p.size_px) / scale)
@@ -194,10 +237,19 @@ fn present(
         .with_transparent(false)
         .with_drag_and_drop(false)
         .with_visible(false);
-    let layer = response.layer_id;
-    if let Some(preview) = preview {
+    if let Some(mut preview) = preview {
+        let followed = match source {
+            Source::Drag(response) => follow_drag(ctx, response, preview, position),
+            Source::Tooltip { .. } => {
+                preview.handle = handle;
+                native::move_to(preview.hwnd, position) && preview.set_phase(phase)
+            }
+        };
+        if !followed {
+            return false;
+        }
         let resuming = preview.phase == Phase::Cloaked;
-        let replace = dragging && !resuming;
+        let replace = moving && !resuming;
         // Moving needs no new swapchain present. Keep the latest paint list
         // available for an actual redraw (e.g. the window was uncovered).
         let shapes = ctx.graphics_mut(|graphics| {
@@ -211,19 +263,20 @@ fn present(
         ctx.show_viewport_deferred(id, builder, move |ui, _| {
             paint(ui, &shapes, rect, background)
         });
-        if resuming {
-            // The cached viewport already has an image. Refresh it without
-            // waiting for another swap on the thread handling the press.
+        // A fresh tooltip image can include a newly loaded thumbnail, changed
+        // metadata or another step of the opening fade.
+        if resuming || matches!(source, Source::Tooltip { .. }) && preview.phase != phase {
             preview.request_redraw();
+        }
+        if resuming {
             ctx.request_repaint();
         }
         // A fractionally rounded window can grow by a pixel on release.
         // Let the restored frame reach the screen before exposing that strip.
-        return replace || (!dragging && preview.size_px != frame_px);
+        return replace || (!moving && preview.size_px != frame_px);
     }
 
-    // The desktop may still be showing the previous frame when the first
-    // present returns. Keep the original and its cutout for this handoff too.
+    // Keep the paint list available for fallback until the first present succeeds.
     let shapes = ctx.graphics_mut(|g| std::mem::take(g.entry(layer)));
     let builder = builder.with_position(egui::pos2(position.x as f32, position.y as f32) / scale);
     let painted = ctx.show_viewport_immediate(id, builder, |ui, class| {
@@ -232,7 +285,7 @@ fn present(
         }
         let preview = native::prepare(
             owner,
-            response.id,
+            handle,
             position,
             frame_px,
             scale,
@@ -241,10 +294,15 @@ fn present(
         paint(ui, &shapes, rect, background);
         Some(preview)
     });
-    ctx.graphics_mut(|g| *g.entry(layer) = shapes);
-    if painted.is_some_and(|p| p.set_phase(Phase::Handoff)) {
+    if painted.is_some_and(|p| p.set_phase(phase)) {
         ctx.request_repaint();
+        // A dialog keeps its original cutout during handoff. A tooltip
+        // never needs one, including on its first frame over video.
+        if matches!(source, Source::Tooltip { .. }) {
+            return true;
+        }
     }
+    ctx.graphics_mut(|g| *g.entry(layer) = shapes);
     false
 }
 

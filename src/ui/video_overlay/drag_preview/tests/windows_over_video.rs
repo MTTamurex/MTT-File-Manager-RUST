@@ -165,21 +165,8 @@ fn deferred_redraw_shows_current_copy_progress_while_held() {
     let start = rect.center_top() + vec2(0., 22.);
     draw(vec![Event::PointerMoved(start)]);
     draw(vec![button(start, true)]);
-    let redraw = |child: &egui::ViewportOutput| {
-        let mut input = egui::RawInput {
-            viewport_id: viewport_id(),
-            screen_rect: Some(Rect::from_min_size(
-                egui::Pos2::ZERO,
-                child.builder.inner_size.unwrap(),
-            )),
-            ..Default::default()
-        };
-        input.viewports.insert(viewport_id(), Default::default());
-        let paint = child.viewport_ui_cb.as_ref().unwrap();
-        ctx.run_ui(input, |ui| paint(ui))
-    };
     let (_, output) = draw(vec![Event::PointerMoved(start - vec2(32., 0.))]);
-    redraw(&output.viewport_output[&viewport_id()]);
+    redraw(&ctx, &output.viewport_output[&viewport_id()]);
     // Going from preparation to a progress bar changes the panel height.
     progress.copying.store(true, Relaxed);
     progress.total_bytes.store(100, Relaxed);
@@ -193,7 +180,7 @@ fn deferred_redraw_shows_current_copy_progress_while_held() {
         assert!(
             !child.repaint_delay.is_zero() && child.repaint_delay <= Duration::from_millis(100)
         );
-        let image = redraw(child);
+        let image = redraw(&ctx, child);
         let label = format!("{amount}%");
         assert!(image
             .shapes

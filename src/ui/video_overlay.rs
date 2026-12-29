@@ -27,6 +27,7 @@ impl VideoOverlay {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct WindowOverlay {
     layer: egui::LayerId,
     frame: VideoOverlay,
@@ -69,8 +70,51 @@ fn video_id() -> egui::Id {
     egui::Id::new("docked_video")
 }
 
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy)]
+struct FileTooltip {
+    window: WindowOverlay,
+    content: u64,
+    previous: Option<egui::Rect>,
+}
+
+/// File views may paint before the panel has registered the video rectangle.
+#[cfg(target_os = "windows")]
+pub(crate) fn set_file_tooltip(ui: &egui::Ui, frame: egui::Frame, card: &impl std::hash::Hash) {
+    let Some(window) = WindowOverlay::from_body(ui, frame, frame.fill) else {
+        return;
+    };
+    // The popup has its own layer. Include live content and the opening fade,
+    // but leave the pointer position out so a move can reuse the same image.
+    let content = egui::util::hash((
+        window.layer,
+        card,
+        frame.fill,
+        frame.stroke.color,
+        ui.opacity().to_bits(),
+    ));
+    ui.ctx().memory_mut(|memory| {
+        // Area::end records this pass's position after the body returns.
+        let previous = memory
+            .area_rect(window.layer.id)
+            .filter(|_| memory.areas().visible_last_frame(&window.layer));
+        memory.data.insert_temp(
+            video_id(),
+            FileTooltip {
+                window,
+                content,
+                previous,
+            },
+        );
+    });
+}
+
 pub fn begin_frame(ctx: &egui::Context) {
-    ctx.data_mut(|data| data.remove::<DockedVideo>(video_id()));
+    ctx.data_mut(|data| {
+        data.remove::<DockedVideo>(video_id());
+        #[cfg(target_os = "windows")]
+        data.remove::<FileTooltip>(video_id());
+    });
 }
 
 pub fn set_video_rect(ui: &egui::Ui, rect: egui::Rect) {
@@ -135,14 +179,13 @@ fn painted_frame(shapes: &PaintList, viewport: egui::Rect) -> Option<&RectShape>
 pub fn current_rects(
     ctx: &egui::Context,
     window: Option<WindowOverlay>,
-    drag_owner: Option<HWND>,
+    owner: Option<HWND>,
 ) -> Vec<VideoOverlay> {
     let video = ctx.data(|data| data.get_temp::<DockedVideo>(video_id()));
     let mut layers = video.map_or_else(Vec::new, |video| layers_above(ctx, video.layer));
     #[cfg(target_os = "windows")]
     let window = {
-        let moving =
-            drag_owner.and_then(|owner| drag_preview::show(ctx, owner, window.as_ref(), &layers));
+        let moving = owner.and_then(|owner| drag_preview::show(ctx, owner, window, &layers, video));
         if let Some(moving) = moving {
             layers.retain(|layer| *layer != moving);
         }

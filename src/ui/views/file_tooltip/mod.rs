@@ -37,6 +37,7 @@ const PADDING: i8 = 12;
 const GROUP_SPACING: f32 = 10.0;
 
 /// Everything one hover card shows. Optional parts are omitted when empty.
+#[derive(Hash)]
 pub(crate) struct HoverCard<'a> {
     pub name: Cow<'a, str>,
     /// Icon the item already uses in the view; a semantic glyph replaces it
@@ -69,10 +70,13 @@ pub(crate) fn show(ui: &egui::Ui, owner: egui::Id, card: &HoverCard) {
         COMPACT_WIDTH
     };
     let mut tooltip = egui::Tooltip::always_open(ui.ctx().clone(), tooltip_layer, owner, mouse_pos);
-    tooltip.popup = tooltip.popup.frame(card_frame(ui.ctx())).width(width);
+    let frame = card_frame(ui.ctx());
+    tooltip.popup = tooltip.popup.frame(frame).width(width);
     tooltip.show(|ui| {
         ui.set_width(width - f32::from(PADDING) * 2.0);
         body(ui, card);
+        #[cfg(target_os = "windows")]
+        crate::ui::video_overlay::set_file_tooltip(ui, frame, card);
     });
 }
 

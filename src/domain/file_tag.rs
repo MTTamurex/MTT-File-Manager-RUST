@@ -226,7 +226,7 @@ impl TagColor {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FileTag {
     pub id: i64,
     pub name: String,

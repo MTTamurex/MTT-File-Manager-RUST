@@ -12,6 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_POPUP,
 };
 
+mod tooltips;
 mod windows_over_video;
 
 fn button(pos: egui::Pos2, pressed: bool) -> Event {
@@ -184,6 +185,20 @@ fn install_renderer(ctx: &egui::Context) {
             .insert(viewport.ids.this, Default::default());
         let _ = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
     });
+}
+
+fn redraw(ctx: &egui::Context, child: &egui::ViewportOutput) -> egui::FullOutput {
+    let mut input = egui::RawInput {
+        viewport_id: viewport_id(),
+        screen_rect: Some(Rect::from_min_size(
+            egui::Pos2::ZERO,
+            child.builder.inner_size.unwrap(),
+        )),
+        ..Default::default()
+    };
+    input.viewports.insert(viewport_id(), Default::default());
+    let paint = child.viewport_ui_cb.as_ref().unwrap();
+    ctx.run_ui(input, |ui| paint(ui))
 }
 
 #[test]
