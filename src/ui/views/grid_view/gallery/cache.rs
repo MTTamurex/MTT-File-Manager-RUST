@@ -4,7 +4,7 @@ use super::{Gallery, GridLayout, GroupKey, GroupProjection, Sizing};
 use crate::app::ImageViewerApp;
 use crate::domain::file_entry::FileEntry;
 use crate::ui::cache::FxHashSet;
-use crate::ui::views::grid_view::scroll;
+use crate::ui::views::vertical_scroll::VerticalScroll;
 use eframe::egui;
 use std::sync::{Arc, Weak};
 
@@ -170,26 +170,31 @@ impl Anchor {
             }
         }
     }
-
-    fn restore(self, ui: &egui::Ui, app: &mut ImageViewerApp, gallery: &Gallery, old_y: f32) {
-        let viewport = ui.available_height();
-        let shift = self.scroll(gallery, viewport) - old_y;
-        if shift.abs() > 0.01 {
-            app.scroll_offset_y =
-                (app.scroll_offset_y + shift).clamp(0.0, (gallery.height - viewport).max(0.0));
-            app.last_scroll_offset += shift;
-            scroll::shift_visual_scroll(ui, app.generation, shift);
-        }
-    }
 }
 
 impl Gallery {
+    fn restore_anchor(
+        &self,
+        anchor: Option<Anchor>,
+        scroll: &mut VerticalScroll,
+        last_offset: &mut f32,
+        old_y: f32,
+        viewport: f32,
+    ) {
+        let shift = anchor.map_or(0.0, |a| a.scroll(self, viewport) - old_y);
+        let shift = if shift.abs() > 0.01 { shift } else { 0.0 };
+        *last_offset += shift;
+        // Even a stationary anchor can have a shorter listing below it.
+        scroll.shift(shift, (self.height - viewport).max(0.0));
+    }
+
     pub(crate) fn prepare(
         ui: &egui::Ui,
         app: &mut ImageViewerApp,
         layout: GridLayout,
         collapsed: &FxHashSet<GroupKey>,
         skip_folder_media_reads: bool,
+        scroll: &mut VerticalScroll,
     ) -> Option<Arc<Self>> {
         // The UI id separates the two file panels. Keep one listing per panel.
         let id = ui.id().with("grid_gallery");
@@ -220,7 +225,7 @@ impl Gallery {
             _ => None,
         };
         if cache.sizing != Some(sizing) {
-            let y = app.scroll_offset_y;
+            let y = scroll.target();
             let anchor = if regroup {
                 None
             } else {
@@ -228,21 +233,19 @@ impl Gallery {
             };
             cache.sizing = Some(sizing);
             Arc::make_mut(&mut cache.gallery).arrange(sizing, &cache.ratios);
-            if let Some(anchor) = anchor {
-                anchor.restore(ui, app, &cache.gallery, y);
-            }
+            cache
+                .gallery
+                .restore_anchor(anchor, scroll, &mut app.last_scroll_offset, y, viewport);
         }
 
         // Include a wheel jump in this frame's measurements, even when smooth
         // scrolling is off and there will be no interpolation frames.
-        let interpolate = app.uses_scroll_interpolation();
         let max_scroll = (cache.gallery.height - viewport).max(0.0);
-        scroll::apply_scroll_input(
+        scroll.apply_input(
             ui,
-            &mut app.scroll_offset_y,
+            ui.available_rect_before_wrap(),
             max_scroll,
             app.global_search.active,
-            interpolate,
         );
         // Never move the item being clicked, dragged, selected or renamed.
         let pointer_busy = ui.input(|i| i.pointer.any_down() || i.pointer.any_released())
@@ -253,17 +256,19 @@ impl Gallery {
             || app.rectangle_selection_state.is_some()
             || pointer_busy;
         if !interacting {
-            let target = app.scroll_offset_y;
-            let visual =
-                scroll::previous_visual_scroll(ui, app.generation, target, viewport, interpolate);
-            let anchor_y = if target <= 0.0 || target >= max_scroll - 0.5 || focus.is_some() {
+            let target = scroll.target();
+            let (visual, measure) = scroll.measurement_range(ui, viewport);
+            let anchor_y = if target >= measure.start
+                && target + viewport <= measure.end
+                && (target <= 0.0 || target >= max_scroll - 0.5 || focus.is_some())
+            {
                 target
             } else {
                 visual
             };
             let anchor = Anchor::capture(&cache.gallery, anchor_y, viewport, focus);
-            let top = visual.min(target);
-            let span = viewport + (target - visual).abs();
+            let top = measure.start;
+            let span = measure.end - top;
             let pending = if listing.thumbnails {
                 memory::pending_ratios(&app.pending_thumbnails, &app.thumbnail_request_epochs)
             } else {
@@ -275,16 +280,20 @@ impl Gallery {
             if cache.refresh(sizing, top, span, |index| {
                 listing.cached_ratio(app, index, &pending)
             }) {
-                if let Some(anchor) = anchor {
-                    anchor.restore(ui, app, &cache.gallery, anchor_y);
-                }
+                cache.gallery.restore_anchor(
+                    anchor,
+                    scroll,
+                    &mut app.last_scroll_offset,
+                    anchor_y,
+                    viewport,
+                );
                 ui.ctx().request_repaint();
             }
             if listing.thumbnails
                 && !skip_folder_media_reads
                 && !app.navigation_state.is_recycle_bin_view
             {
-                let top = top + (app.scroll_offset_y - target);
+                let top = top + (scroll.target() - target);
                 let margin = sizing.margin(span);
                 let visible = cache.gallery.visible(top, top + span);
                 let near = cache.gallery.visible(top - margin, top + span + margin);

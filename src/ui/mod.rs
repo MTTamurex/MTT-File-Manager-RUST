@@ -48,4 +48,5 @@ pub mod theme;
 pub mod toolbar;
 pub(crate) mod video_overlay;
 pub mod views;
+mod wheel;
 pub mod widgets;

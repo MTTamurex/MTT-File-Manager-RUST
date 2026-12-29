@@ -13,7 +13,6 @@ mod horizontal;
 pub(crate) mod item_renderer;
 pub(crate) mod item_renderer_details;
 mod name_cell;
-mod scroll;
 mod text_layout;
 mod virtualization;
 

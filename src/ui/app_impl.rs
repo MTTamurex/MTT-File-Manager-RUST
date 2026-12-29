@@ -240,7 +240,7 @@ impl ImageViewerApp {
 
 impl eframe::App for ImageViewerApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
-        crate::ui::components::settings_window::cancel_pending_scroll(ctx, input);
+        crate::ui::wheel::cancel_pending_scroll(ctx, input);
         crate::ui::components::copy_progress_panel::filter_held_keys(ctx, input);
     }
 

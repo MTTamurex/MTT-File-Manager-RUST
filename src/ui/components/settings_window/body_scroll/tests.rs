@@ -12,7 +12,7 @@ fn switch_page(
         events,
         ..Default::default()
     };
-    super::super::cancel_pending_scroll(ctx, &mut input);
+    crate::ui::wheel::cancel_pending_scroll(ctx, &mut input);
     let _ = ctx.run_ui(input, |ui| {
         ui.set_max_size(size);
         let body = show(ui, |ui| {

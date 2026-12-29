@@ -1,9 +1,5 @@
 use eframe::egui;
 
-fn scroll_cancel_id(viewport: egui::ViewportId) -> egui::Id {
-    egui::Id::new(("settings_scroll_cancel", viewport))
-}
-
 pub(crate) fn finish_input(ctx: &egui::Context) {
     super::search::close(ctx);
     // Let a menu process choices made before dismissal, then close it too.
@@ -20,29 +16,7 @@ pub(crate) fn finish_input(ctx: &egui::Context) {
 
     crate::ui::held_keys::reserve_on_dismissal(ctx);
     if ctx.input(|input| input.is_scrolling()) {
-        request_scroll_cancel(ctx);
-    }
-}
-
-pub(super) fn request_scroll_cancel(ctx: &egui::Context) {
-    let id = scroll_cancel_id(ctx.viewport_id());
-    ctx.data_mut(|data| data.insert_temp(id, ()));
-}
-
-/// egui carries unprocessed wheel motion across frames. Cancel the old
-/// gesture before it gets combined with the next wheel event.
-pub(crate) fn cancel_pending_scroll(ctx: &egui::Context, input: &mut egui::RawInput) {
-    let id = scroll_cancel_id(input.viewport_id);
-    if ctx.data_mut(|data| data.remove_temp::<()>(id)).is_some() {
-        input.events.insert(
-            0,
-            egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                phase: egui::TouchPhase::Cancel,
-                delta: egui::Vec2::ZERO,
-                modifiers: egui::Modifiers::NONE,
-            },
-        );
+        crate::ui::wheel::request_scroll_cancel(ctx);
     }
 }
 
@@ -230,7 +204,7 @@ mod tests {
                 } else {
                     egui::Vec2::ZERO
                 };
-                cancel_pending_scroll(&ctx, &mut input);
+                crate::ui::wheel::cancel_pending_scroll(&ctx, &mut input);
                 filter_held_keys(&ctx, &mut input);
                 let _ = ctx.run_ui(input, |ui| {
                     assert_eq!(ui.input(|i| i.smooth_scroll_delta()), expected);

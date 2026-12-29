@@ -11,6 +11,7 @@ pub(crate) mod item_sizes;
 pub mod list_view;
 pub mod miller_columns_view;
 pub mod rectangle_selection;
+pub(crate) mod vertical_scroll;
 
 // Re-export for convenience
 pub use column_list_view::*;

@@ -12,6 +12,7 @@ use crate::app::state::ImageViewerApp;
 use crate::infrastructure::io_priority;
 use crate::ui::cache::FxHashSet;
 use crate::ui::views::rectangle_selection::{RectangleSelectionFrame, RectangleSelectionView};
+use crate::ui::views::vertical_scroll::{VerticalScroll, View};
 use crate::ui::views::{grid_view, GridViewContext, GridViewOperations};
 
 mod keyboard;
@@ -147,12 +148,20 @@ impl ImageViewerApp {
             || crate::infrastructure::windows::is_windows_system_path(
                 &self.navigation_state.current_path,
             );
+        let mut scroll = VerticalScroll::new(
+            ui,
+            View::Grid,
+            self.generation,
+            self.scroll_offset_y,
+            self.uses_scroll_interpolation(),
+        );
         let gallery = grid_view::Gallery::prepare(
             ui,
             self,
             layout,
             &collapsed_groups,
             skip_folder_media_reads,
+            &mut scroll,
         );
 
         // Keyboard navigation (ONLY when not renaming and media is NOT focused)
@@ -296,9 +305,7 @@ impl ImageViewerApp {
             .rectangle_selection_state
             .as_ref()
             .filter(|state| state.view == RectangleSelectionView::Grid);
-        let use_opengl_performance_policy = self.uses_opengl_specific_performance_policy();
-        let scroll_interpolation_enabled = self.uses_scroll_interpolation();
-        let low_res_thumbnails_while_scrolling = use_opengl_performance_policy;
+        let low_res_thumbnails_while_scrolling = self.uses_opengl_specific_performance_policy();
         let low_res_folder_previews_while_scrolling =
             self.uses_conservative_folder_preview_policy();
 
@@ -340,7 +347,7 @@ impl ImageViewerApp {
             skip_folder_media_reads,
             pending_ops: &mut self.pending_ops,
             failed_thumbnails: &self.cache_manager.failed_thumbnails,
-            scroll_offset_y: self.scroll_offset_y,
+            scroll,
             mut_scroll_offset_y: &mut self.scroll_offset_y,
             last_input: self.last_input,
             scroll_predictor: &mut self.scroll_predictor,
@@ -369,8 +376,6 @@ impl ImageViewerApp {
             computer_network_indices: &self.navigation_state.computer_view_network_indices,
             frame_time_peak_ms: self.frame_time_peak_ms,
             low_res_thumbnails_while_scrolling,
-            use_opengl_performance_policy,
-            scroll_interpolation_enabled,
             low_res_folder_previews_while_scrolling,
             thumbnail_requests_this_frame: 0,
             folder_preview_requests_this_frame: 0,

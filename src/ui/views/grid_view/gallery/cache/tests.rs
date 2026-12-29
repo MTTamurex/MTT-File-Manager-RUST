@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::views::vertical_scroll::View;
 use eframe::egui::vec2;
 
 mod dual_panel;
@@ -119,18 +120,73 @@ fn a_single_wheel_jump_measures_the_new_rows_in_the_input_frame() {
     };
     let _ = ctx.run_ui(input, |ui| {
         let viewport = ui.available_height();
-        let mut y = 0.0;
+        let mut scroll = VerticalScroll::new(ui, View::Grid, 1, 0.0, false);
         let max = cache.gallery.height - viewport;
-        scroll::apply_scroll_input(ui, &mut y, max, true, false);
-        assert_eq!(y, 0.0);
-        scroll::apply_scroll_input(ui, &mut y, max, false, false);
+        let rect = ui.available_rect_before_wrap();
+        scroll.apply_input(ui, rect, max, true);
+        assert_eq!(scroll.target(), 0.0);
+        scroll.apply_input(ui, rect, max, false);
+        let y = scroll.target();
         assert!(y > 3.0 * viewport);
+        assert_eq!(scroll.measurement_range(ui, viewport).1, y..y + viewport);
         let first = cache.gallery.visible(y, y + viewport).start;
         assert!(cache.refresh(SIZING, y, viewport, |index| {
             (index == first).then_some(2.0)
         }));
         let image = cache.gallery.rects[first].size() - SIZING.trim;
         assert!((image.x / image.y - 2.0).abs() < 0.001);
+    });
+}
+
+#[test]
+fn a_long_burst_measures_only_the_next_screen_and_reflow_preserves_its_position() {
+    let ctx = egui::Context::default();
+    let mut cache = square_items(30_000);
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            vec2(320.0, 250.0),
+        )),
+        events: vec![
+            egui::Event::PointerMoved(egui::pos2(100.0, 100.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: vec2(0.0, -100.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        ..Default::default()
+    };
+    let _ = ctx.run_ui(input, |ui| {
+        let rect = ui.available_rect_before_wrap();
+        let height = rect.height();
+        let mut scroll = VerticalScroll::new(ui, View::Grid, 1, 0.0, true);
+        scroll.apply_input(ui, rect, cache.gallery.height - height, false);
+        let (visual, measure) = scroll.measurement_range(ui, height);
+        assert_eq!(measure, visual..visual + height);
+        assert!(visual > height && measure.end < scroll.target());
+        let anchor = Anchor::capture(&cache.gallery, visual, height, None).unwrap();
+        let first = cache.gallery.visible(visual, visual + height).start;
+        let mut lookups = 0;
+        assert!(cache.refresh(SIZING, measure.start, height, |index| {
+            lookups += 1;
+            (index < first).then_some(2.0)
+        }));
+        assert!(lookups <= 24);
+        let shift = anchor.scroll(&cache.gallery, height) - visual;
+        assert!(shift.abs() > 1.0);
+        let mut last = 0.0;
+        cache
+            .gallery
+            .restore_anchor(Some(anchor), &mut scroll, &mut last, visual, height);
+        assert!((last - shift).abs() < 0.01);
+        let mut target = 0.0;
+        let (painted, moving) =
+            scroll.finish(ui, &mut target, &mut last, &mut std::time::Instant::now());
+        assert!(moving);
+        assert!((painted - visual - shift).abs() < 0.01);
+        assert!((target - 22_000.0 - shift).abs() < 0.01);
     });
 }
 

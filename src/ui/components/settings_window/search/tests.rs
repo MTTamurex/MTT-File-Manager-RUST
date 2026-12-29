@@ -100,7 +100,7 @@ impl Window {
             events,
             ..Default::default()
         };
-        settings_window::cancel_pending_scroll(&ctx, &mut input);
+        crate::ui::wheel::cancel_pending_scroll(&ctx, &mut input);
         held_keys::filter_raw(&ctx, &mut input, false);
         ctx.run_ui(input, |ui| {
             let pending = settings_window::disable_background(ui);

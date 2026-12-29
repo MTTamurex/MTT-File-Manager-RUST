@@ -211,7 +211,7 @@ impl Search {
         });
         if let Some(destination) = chosen {
             if ui.input(|i| i.is_scrolling()) {
-                super::background::request_scroll_cancel(ui.ctx());
+                crate::ui::wheel::request_scroll_cancel(ui.ctx());
             }
             self.clear(ui.ctx());
             *section = destination.section;

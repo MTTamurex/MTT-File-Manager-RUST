@@ -53,7 +53,7 @@ pub(super) fn clipped_focus_target(ui: &egui::Ui, body_size: egui::Vec2) -> Opti
             .rect_contains_pointer(ui.layer_id(), egui::Rect::EVERYTHING)
     {
         ui.input_mut(|input| input.smooth_scroll_delta = egui::Vec2::ZERO);
-        super::background::request_scroll_cancel(ui.ctx());
+        crate::ui::wheel::request_scroll_cancel(ui.ctx());
     }
     if previous.last != last || previous.stop_wheel != stop_wheel {
         ui.data_mut(|data| data.insert_temp(key, ScrollFocus { last, stop_wheel }));

@@ -14,13 +14,13 @@ use crate::ui::views::rectangle_selection::{
     GroupedRectangleMetrics, GroupedRectangleSection, RectangleSelectionFrame,
     RectangleSelectionMetrics, RectangleSelectionState, RectangleSelectionView,
 };
+use crate::ui::views::vertical_scroll::VerticalScroll;
 mod gallery;
 mod hit_testing;
 mod interactions;
 mod item_renderer;
 mod loading;
 mod prefetch;
-mod scroll;
 mod virtualization;
 pub use gallery::Gallery;
 pub(crate) use loading::needs_loading_cleanup;
@@ -174,8 +174,7 @@ pub struct GridViewContext<'a> {
     pub pending_ops: &'a mut PendingOperations,
     /// Paths that failed thumbnail generation (LRU bounded)
     pub failed_thumbnails: &'a lru::LruCache<PathBuf, ()>,
-    /// Scroll offset for manual virtualization
-    pub scroll_offset_y: f32,
+    pub(crate) scroll: VerticalScroll,
     /// Mutable reference to update scroll offset
     pub mut_scroll_offset_y: &'a mut f32,
     pub last_input: crate::app::state::LastInput,
@@ -211,10 +210,6 @@ pub struct GridViewContext<'a> {
     /// Backend-specific LOD: request smaller thumbnails while the grid is moving,
     /// then upgrade visible cells after scrolling stops.
     pub low_res_thumbnails_while_scrolling: bool,
-    /// Enables the OpenGL-specific scroll interpolation when that policy is active.
-    pub use_opengl_performance_policy: bool,
-    /// Enables visual scroll interpolation (user preference, all backends).
-    pub scroll_interpolation_enabled: bool,
     /// Backend-specific LOD for composed folder previews while scrolling.
     pub low_res_folder_previews_while_scrolling: bool,
     /// Per-frame counter to rate-limit thumbnail requests on folder entry
@@ -329,51 +324,34 @@ pub fn render_grid_view(
     // Gallery::prepare already used this frame's wheel input to measure
     // the rows about to enter the viewport.
     if ctx.gallery.is_none() {
-        scroll::apply_scroll_input(
-            ui,
-            ctx.mut_scroll_offset_y,
-            max_scroll,
-            ctx.global_search_active,
-            ctx.scroll_interpolation_enabled,
-        );
+        ctx.scroll
+            .apply_input(ui, viewport_rect, max_scroll, ctx.global_search_active);
     }
     // Resolve the target before calculating the visual position, so a one-shot
     // reveal request is reflected in this frame even without another repaint.
-    if ctx.scroll_to_selected {
-        if let Some(selected_idx) = ctx.selected_item {
-            if selected_idx < count {
-                let bounds = if let Some(gallery) = &ctx.gallery {
-                    gallery
-                        .item_rect(selected_idx)
-                        .map(|rect| (rect.top(), rect.bottom()))
-                } else if grouped {
-                    grouped_item_top(ctx, selected_idx, cols, virtual_cell_h, padding)
-                        .map(|top| (top, top + item_h))
-                } else {
-                    let top = (selected_idx / cols) as f32 * virtual_cell_h + padding;
-                    Some((top, top + item_h))
-                };
-                if let Some((item_top, item_bottom)) = bounds {
-                    let current_target = *ctx.mut_scroll_offset_y;
-
-                    if item_top < current_target {
-                        *ctx.mut_scroll_offset_y = item_top.max(0.0);
-                    } else if item_bottom > current_target + viewport_h {
-                        *ctx.mut_scroll_offset_y =
-                            (item_bottom - viewport_h).clamp(0.0, max_scroll);
-                    }
-                }
-            }
+    if let Some(index) = ctx
+        .selected_item
+        .filter(|&i| ctx.scroll_to_selected && i < count)
+    {
+        let bounds = if let Some(gallery) = &ctx.gallery {
+            gallery
+                .item_rect(index)
+                .map(|rect| rect.top()..rect.bottom())
+        } else if grouped {
+            grouped_item_top(ctx, index, cols, virtual_cell_h, padding).map(|top| top..top + item_h)
+        } else {
+            let top = (index / cols) as f32 * virtual_cell_h + padding;
+            Some(top..top + item_h)
+        };
+        if let Some(bounds) = bounds {
+            ctx.scroll.reveal(bounds, viewport_h, max_scroll);
         }
     }
-    let (current_scroll, scroll_delta) = scroll::compute_visual_scroll(
+    let (current_scroll, is_scrolling) = ctx.scroll.finish(
         ui,
-        *ctx.mut_scroll_offset_y,
-        viewport_h,
-        max_scroll,
-        ctx.generation,
-        ctx.use_opengl_performance_policy,
-        ctx.scroll_interpolation_enabled,
+        ctx.mut_scroll_offset_y,
+        ctx.last_scroll_offset,
+        ctx.last_scroll_time,
     );
     let bg_response = ui.interact(
         viewport_rect,
@@ -423,12 +401,6 @@ pub fn render_grid_view(
     );
     let t_after_scroll = std::time::Instant::now();
 
-    let is_scrolling = super::common::track_thumbnail_scroll(
-        *ctx.mut_scroll_offset_y,
-        scroll_delta,
-        ctx.last_scroll_offset,
-        ctx.last_scroll_time,
-    );
     let thumbnail_work_scrolling = is_scrolling
         || (ctx.low_res_thumbnails_while_scrolling
             && ctx.last_scroll_time.elapsed() < THUMBNAIL_SCROLL_SETTLING_DURATION);

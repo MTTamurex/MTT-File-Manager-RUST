@@ -19,7 +19,7 @@ mod keyboard;
 mod search;
 mod sidebar;
 mod title_bar;
-pub(crate) use background::{cancel_pending_scroll, disable_background, finish_input};
+pub(crate) use background::{disable_background, finish_input};
 #[cfg(test)]
 use keyboard::settings_escape_closes_window;
 use sidebar::render_settings_sidebar;

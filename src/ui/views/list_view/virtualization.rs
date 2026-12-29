@@ -5,7 +5,6 @@ mod rows;
 use eframe::egui::{self, Rect, Sense, Ui};
 
 use super::item_renderer::render_list_item;
-use super::scroll;
 use super::{ColumnWidths, ListViewContext, ListViewOperations};
 use crate::application::grouping::GroupKey;
 use crate::ui::views::group_header::{render_group_header, GROUP_GAP, GROUP_HEADER_HEIGHT};
@@ -14,6 +13,7 @@ use crate::ui::views::rectangle_selection::{
     GroupedRectangleSection, ListRectangleMetrics, RectangleSelectionMetrics,
     RectangleSelectionView,
 };
+use crate::ui::views::vertical_scroll::{VerticalScroll, View};
 
 /// Result of user interactions during rendering
 pub(super) struct InteractionResult {
@@ -60,66 +60,30 @@ pub(super) fn render_virtualized_content(
     let viewport_h = viewport_rect.height();
     let max_scroll = (total_content_height - viewport_h).max(0.0);
 
-    // 1. Handle mouse wheel scroll (Manual Source of Truth)
-    let pointer_over_viewport = ui.ctx().pointer_hover_pos().is_some_and(|pos| {
-        viewport_rect.contains(pos)
-            && ui
-                .ctx()
-                .layer_id_at(pos)
-                .is_none_or(|layer| layer.order == egui::Order::Background)
-    });
-    let consume_scroll = pointer_over_viewport && !ctx.global_search_active;
-    scroll::apply_scroll_input(
+    let mut scroll = VerticalScroll::new(
         ui,
-        ctx.mut_scroll_offset_y,
-        max_scroll,
-        consume_scroll,
+        View::List,
+        ctx.generation,
+        *ctx.mut_scroll_offset_y,
         ctx.scroll_interpolation_enabled,
     );
-
-    // 2. Clamp scroll offset
-    *ctx.mut_scroll_offset_y = ctx.mut_scroll_offset_y.clamp(0.0, max_scroll);
-
-    // 2.5 KEYBOARD SCROLL SYNC: Ensure selected item is visible
-    if ctx.scroll_to_selected {
-        if let Some(selected_idx) = ctx.selected_item {
-            if selected_idx < total_rows {
-                let item_top = if grouped {
-                    grouped_item_top(ctx, selected_idx, row_height)
-                } else {
-                    Some(selected_idx as f32 * row_height)
-                };
-                if let Some(item_top) = item_top {
-                    let item_bottom = item_top + row_height;
-
-                    let current_scroll_check = *ctx.mut_scroll_offset_y;
-
-                    // Scroll up if item is above viewport
-                    if item_top < current_scroll_check {
-                        *ctx.mut_scroll_offset_y = item_top.max(0.0);
-                    }
-                    // Scroll down if item is below viewport
-                    else if item_bottom > current_scroll_check + viewport_h {
-                        *ctx.mut_scroll_offset_y =
-                            (item_bottom - viewport_h).clamp(0.0, max_scroll);
-                    }
-                }
-            }
+    scroll.apply_input(ui, viewport_rect, max_scroll, ctx.global_search_active);
+    if let Some(index) = ctx
+        .selected_item
+        .filter(|&i| ctx.scroll_to_selected && i < total_rows)
+    {
+        let top = if grouped {
+            grouped_item_top(ctx, index, row_height)
+        } else {
+            Some(index as f32 * row_height)
+        };
+        if let Some(top) = top {
+            scroll.reveal(top..top + row_height, viewport_h, max_scroll);
         }
     }
-
-    let target_scroll = *ctx.mut_scroll_offset_y;
-    let (current_scroll, scroll_delta) = scroll::compute_visual_scroll(
+    let (current_scroll, is_scrolling) = scroll.finish(
         ui,
-        target_scroll,
-        viewport_h,
-        max_scroll,
-        ctx.generation,
-        ctx.scroll_interpolation_enabled,
-    );
-    let is_scrolling = crate::ui::views::common::track_thumbnail_scroll(
-        target_scroll,
-        scroll_delta,
+        ctx.mut_scroll_offset_y,
         ctx.last_scroll_offset,
         ctx.last_scroll_time,
     );
