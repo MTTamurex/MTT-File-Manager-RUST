@@ -68,6 +68,7 @@ pub(super) fn show<R>(
 ) -> egui::scroll_area::ScrollAreaOutput<R> {
     egui::ScrollArea::both()
         .id_salt("settings_window_body")
+        .wheel_scroll_multiplier(super::WHEEL_SCROLL_MULTIPLIER)
         .animated(false)
         .auto_shrink([false, false])
         .min_scrolled_width(0.0)

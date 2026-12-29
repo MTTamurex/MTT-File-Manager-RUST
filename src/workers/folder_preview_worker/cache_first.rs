@@ -48,11 +48,8 @@ fn cached_result(
                 snapshot.cover_hash,
             )
         });
-        result.image = Some(FolderPreviewData::prepare_image(
-            &snapshot.pixels,
-            snapshot.width,
-            snapshot.height,
-        )?);
+        let (pixels, width, height) = snapshot.image.rgba();
+        result.image = Some(FolderPreviewData::prepare_image(pixels, width, height)?);
     }
     result.validation_pending = true;
     request.validation_source = result.cache_source.clone();

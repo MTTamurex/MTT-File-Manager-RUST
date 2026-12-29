@@ -6,6 +6,7 @@ use eframe::egui::{self, Color32, Margin, Stroke};
 
 const BACKDROP_ALPHA: u8 = 72;
 const SIDEBAR_WIDTH: f32 = 220.0;
+const WHEEL_SCROLL_MULTIPLIER: egui::Vec2 = egui::vec2(1.0, 1.5);
 const WINDOW_RADIUS: f32 = 10.0;
 
 mod background;

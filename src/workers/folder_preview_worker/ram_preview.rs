@@ -121,6 +121,19 @@ mod tests {
     }
 
     #[test]
+    fn folder_preview_alpha_matches_egui_for_every_channel_and_opacity() {
+        let pixels: Vec<_> = (0..=u16::MAX)
+            .flat_map(|value| {
+                let [channel, alpha] = value.to_le_bytes();
+                [channel, 255 - channel, channel, alpha]
+            })
+            .collect();
+        let image = FolderPreviewData::prepare_image(&pixels, 256, 256).unwrap();
+        let expected = ColorImage::from_rgba_unmultiplied([256, 256], &pixels);
+        assert_eq!(image.as_ref(), &expected);
+    }
+
+    #[test]
     fn folder_preview_preparation_validates_dimensions_and_converts_alpha_once() {
         let pixels = [10, 20, 30, 255, 100, 80, 60, 128, 1, 2, 3, 0];
         let image = FolderPreviewData::prepare_image(&pixels, 3, 1).unwrap();

@@ -25,6 +25,7 @@ pub(super) fn show_with_selection<R>(
         let mut focus = None;
         let output = egui::ScrollArea::vertical()
             .id_salt("settings_window_content")
+            .wheel_scroll_multiplier(super::WHEEL_SCROLL_MULTIPLIER)
             .auto_shrink([false, false])
             .animated(false)
             .show_viewport(ui, |ui, viewport| {
@@ -60,8 +61,34 @@ pub(super) fn show_with_selection<R>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::body_scroll;
     use super::*;
     use crate::ui::components::settings_ui;
+
+    #[test]
+    fn vertical_wheel_step_is_scaled_once_by_the_page_or_the_body() {
+        for (height, page_offset, body_offset) in [(800.0, 6.0, 0.0), (40.0, 0.0, 6.0)] {
+            let ctx = egui::Context::default();
+            let input = egui::RawInput {
+                events: vec![
+                    egui::Event::PointerMoved(egui::pos2(80.0, 80.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        phase: egui::TouchPhase::Move,
+                        delta: egui::vec2(0.0, -4.0),
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| {
+                ui.set_max_size(egui::vec2(360.0, 240.0));
+                let body = body_scroll::show(ui, |ui| show(ui, |ui| ui.add_space(height)));
+                assert_eq!(body.inner.state.offset.y, page_offset);
+                assert_eq!(body.state.offset.y, body_offset);
+            });
+        }
+    }
 
     #[test]
     fn scrollbar_reserves_space_for_controls_at_different_widths_and_scales() {

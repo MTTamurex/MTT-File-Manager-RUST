@@ -60,9 +60,16 @@ pub(crate) fn for_thumbnail(
         }
     };
     let mut right = (image.right() - 2.0).max(thumb.left() + size.x + 2.0);
-    let bottom = image.bottom() - 2.0;
+    let mut bottom = image.bottom() - 2.0;
     if let Some(sync) = sync_badge_rect(thumb, item.sync_status) {
-        if bottom > sync.top() - 2.0 {
+        if mode == MediaBadge::Icon {
+            // Anchor to the image's top right. Leave room for the three tags
+            // on narrow portraits and the sync mark below short panoramas.
+            right = right
+                .max(thumb.left() + 28.0 + size.x)
+                .min(thumb.right() - 2.0);
+            bottom = (image.top() + 2.0 + size.y).min(sync.top() - 2.0);
+        } else if bottom > sync.top() - 2.0 {
             right = right.min(sync.left() - 2.0);
         }
     }
@@ -112,6 +119,30 @@ mod tests {
     use crate::ui::components::item_slot::layout::aspect_fit_rect;
 
     #[test]
+    fn media_icon_follows_the_image_top_right_for_every_sync_symbol() {
+        let _ = egui::Context::default().run_ui(Default::default(), |ui| {
+            let thumb = Rect::from_min_size(egui::pos2(16.0, 20.0), egui::Vec2::splat(128.0));
+            let mut item = FileEntry::from_path("image.jpg".into(), false);
+            for texture in [thumb.size(), egui::vec2(4.0, 3.0), egui::vec2(3.0, 4.0)] {
+                let image = aspect_fit_rect(texture, thumb);
+                for status in [
+                    SyncStatus::CloudOnly,
+                    SyncStatus::Syncing,
+                    SyncStatus::Pinned,
+                    SyncStatus::LocallyAvailable,
+                ] {
+                    item.sync_status = status;
+                    let icon = for_thumbnail(ui, MediaBadge::Icon, &item, thumb, image).unwrap();
+                    assert_eq!(icon.rect.right_top(), image.shrink(2.0).right_top());
+                }
+                item.sync_status = SyncStatus::None;
+                let icon = for_thumbnail(ui, MediaBadge::Icon, &item, thumb, image).unwrap();
+                assert_eq!(icon.rect.right_bottom(), image.shrink(2.0).right_bottom());
+            }
+        });
+    }
+
+    #[test]
     fn media_choices_keep_sync_and_tag_corners_free() {
         let ctx = crate::ui::components::settings_ui::context_with_icon_font();
         let _ = ctx.run_ui(Default::default(), |ui| {
@@ -137,9 +168,11 @@ mod tests {
                     let badge = for_thumbnail(ui, MediaBadge::Extension, &item, thumb, image).unwrap();
                     assert!(matches!(&badge.content, Content::Extension(label) if label.text() == extension));
                     assert_eq!(badge.rect.height(), 18.0);
+                    assert_eq!(badge.rect.bottom(), image.bottom() - 2.0);
+                    assert!(badge.rect.top() > thumb.top() + 18.0);
+                    assert!(icon.rect.left() >= thumb.left() + 28.0);
                     for badge in [icon, badge] {
                         assert!(thumb.contains_rect(badge.rect));
-                        assert!(badge.rect.top() > thumb.top() + 18.0);
                         assert!(!badge.rect.intersects(sync));
                         badge.paint(ui, None);
                     }

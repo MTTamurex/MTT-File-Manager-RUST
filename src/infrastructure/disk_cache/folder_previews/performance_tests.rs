@@ -78,9 +78,10 @@ fn elapsed_batch(
                             let entry = cache.get_latest(&paths[index]).unwrap();
                             let decoded = webp::Decoder::new(&entry.data).decode().unwrap();
                             let rgba = decoded.to_image().to_rgba8();
-                            super::resize_rgba_to_width(rgba.into_raw(), 512, 512, bucket)
+                            SnapshotImage::Rgba(rgba)
+                                .resize_to_width(bucket)
                                 .unwrap()
-                                .0
+                                .into_vec()
                         };
                         std::hint::black_box(pixels);
                     }

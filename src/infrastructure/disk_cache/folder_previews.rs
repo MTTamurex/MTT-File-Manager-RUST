@@ -1,12 +1,12 @@
 use super::{ThumbnailDiskCache, FOLDER_PREVIEW_CACHE_FORMAT_VERSION, FOLDER_PREVIEW_WEBP_QUALITY};
 use crate::domain::folder_appearance::{FolderAppearance, FolderPreviewVariant};
-use crate::infrastructure::folder_compose::resize_rgba;
 use rusqlite::params;
 use std::path::Path;
 
 mod freshness;
 mod snapshot;
 pub(crate) use snapshot::FolderPreviewSnapshot;
+use snapshot::SnapshotImage;
 #[cfg(test)]
 mod performance_tests;
 mod variants;
@@ -14,38 +14,6 @@ mod writer;
 pub use freshness::FolderPreviewSource;
 pub(super) use variants::initialize_variant_table;
 pub use writer::FolderPreviewPixels;
-
-fn resize_rgba_to_width(
-    rgba_data: Vec<u8>,
-    width: u32,
-    height: u32,
-    target_width: u32,
-) -> Option<(Vec<u8>, u32, u32)> {
-    if width == 0 || height == 0 || target_width == 0 {
-        return None;
-    }
-
-    if width <= target_width {
-        return Some((rgba_data, width, height));
-    }
-
-    let expected_len = (width as usize)
-        .checked_mul(height as usize)?
-        .checked_mul(4)?;
-    if rgba_data.len() != expected_len {
-        return None;
-    }
-
-    let scale = f64::from(target_width) / f64::from(width);
-    let target_height = ((f64::from(height) * scale).round() as u32).max(1);
-    let resized = resize_rgba(
-        &rgba_data,
-        [width, height],
-        [target_width, target_height],
-        target_height,
-    )?;
-    Some((resized.into_raw(), target_width, target_height))
-}
 
 impl ThumbnailDiskCache {
     /// Retrieves a cached folder preview (Shell sandwich icon) from SQLite.
@@ -216,14 +184,11 @@ impl ThumbnailDiskCache {
                 return None;
             }
         };
-        let (w, h) = (decoded.width(), decoded.height());
-        if w < bucket_size {
+        if decoded.width() < bucket_size {
             return None;
         }
 
-        let rgba = decoded.to_image().into_rgba8();
-        drop(decoded);
-        let (rgba_data, w, h) = resize_rgba_to_width(rgba.into_raw(), w, h, bucket_size)?;
+        let image = SnapshotImage::from_webp(decoded).resize_to_width(bucket_size)?;
         let stored_cover = stored_cover.filter(|cover| cover.parent() == Some(folder_path));
         if let Some(cover) = expected_cover.or(stored_cover.as_deref()) {
             self.cover_changes
@@ -231,9 +196,7 @@ impl ThumbnailDiskCache {
                 .observe_cached_cover(folder_path, cover, cover_hash);
         }
         Some(FolderPreviewSnapshot {
-            pixels: rgba_data,
-            width: w,
-            height: h,
+            image,
             created_at,
             fingerprint,
             cover_hash,

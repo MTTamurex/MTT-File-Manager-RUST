@@ -3,7 +3,11 @@ use crate::domain::folder_appearance::FolderPreviewVariant;
 use crate::domain::folder_preview_validity::FolderPreviewValidity;
 use crate::domain::thumbnail::{is_valid_rgba_buffer, MAX_FOLDER_PREVIEW_SIDE};
 use crate::infrastructure::disk_cache::{FolderPreviewSource, ThumbnailDiskCache};
-use eframe::egui::ColorImage;
+use eframe::egui::{Color32, ColorImage};
+use fast_image_resize::{
+    images::{Image, ImageRef},
+    MulDiv, PixelType,
+};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -38,10 +42,14 @@ impl FolderPreviewData {
             );
             return None;
         }
-        Some(Arc::new(ColorImage::from_rgba_unmultiplied(
-            [width as usize, height as usize],
-            rgba,
-        )))
+        // Premultiply directly into egui's pixels using the same SIMD support
+        // as composition. Keep the original straight alpha for cache writes.
+        let src = ImageRef::new(width, height, rgba, PixelType::U8x4).ok()?;
+        let mut image = ColorImage::filled([width as usize, height as usize], Color32::TRANSPARENT);
+        let mut dst =
+            Image::from_slice_u8(width, height, image.as_raw_mut(), PixelType::U8x4).ok()?;
+        MulDiv::new().multiply_alpha(&src, &mut dst).ok()?;
+        Some(Arc::new(image))
     }
 
     pub fn is_background_validation(&self) -> bool {
