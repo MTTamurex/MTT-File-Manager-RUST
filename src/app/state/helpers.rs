@@ -698,7 +698,7 @@ impl ImageViewerApp {
         let logical_size = self
             .explorer_preferences
             .grid
-            .density
+            .layout
             .folder_width(self.thumbnail_size.max(crate::ui::theme::THUMBNAIL_MIN));
         let display_size = ((logical_size.max(1.0)) * scale).ceil() as u32;
         // Ensure at least bucket 512 to avoid re-extraction when zooming
@@ -2300,7 +2300,7 @@ impl ImageViewerApp {
 
         let thumbnail_size = self.thumbnail_size.max(crate::ui::theme::THUMBNAIL_MIN);
         let grid = self.explorer_preferences.grid;
-        let padding = grid.density.spacing();
+        let padding = grid.layout.spacing();
         let cols = ((central_width - padding) / (thumbnail_size + padding))
             .floor()
             .max(1.0) as usize;

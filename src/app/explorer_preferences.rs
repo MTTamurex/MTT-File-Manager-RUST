@@ -327,8 +327,7 @@ mod tests {
         );
         let options = ExplorerPreferences {
             grid: GridPreferences {
-                gallery: true,
-                density: crate::domain::grid_preferences::GridDensity::Compact,
+                layout: crate::domain::grid_preferences::ThumbnailLayout::Gallery,
                 media_badge: crate::domain::grid_preferences::MediaBadge::Extension,
                 folder_style: crate::domain::folder_appearance::FolderPreviewStyle::Open,
                 show_folder_sizes: true,

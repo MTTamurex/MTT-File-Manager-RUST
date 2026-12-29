@@ -1,5 +1,5 @@
 use super::*;
-use crate::domain::grid_preferences::{GridDensity, GridPreferences};
+use crate::domain::grid_preferences::{GridPreferences, ThumbnailLayout};
 use crate::domain::icon_area::{IconArea, IconAreas};
 use crate::domain::icon_pack::{IconPack, IconStyle};
 use crate::ui::cache::CacheManager;
@@ -37,7 +37,7 @@ fn scrolling_reuses_the_thumbnail_and_keeps_fallbacks_and_upgrades() {
 fn optional_labels_stay_centered_and_only_badge_real_thumbnails() {
     let grid = GridPreferences {
         media_badge: MediaBadge::Extension,
-        density: GridDensity::Maximum,
+        layout: ThumbnailLayout::Maximum,
         show_file_sizes: true,
         ..Default::default()
     };
@@ -49,7 +49,7 @@ fn gallery_shows_the_full_landscape_with_its_badge_and_size() {
     for media_badge in [MediaBadge::Icon, MediaBadge::Extension] {
         check_scrolling(
             GridPreferences {
-                gallery: true,
+                layout: ThumbnailLayout::Gallery,
                 media_badge,
                 show_file_sizes: true,
                 ..Default::default()
@@ -147,7 +147,7 @@ fn check_scrolling(grid: GridPreferences, custom_area: Option<IconArea>) {
             drawn: Default::default(),
         };
         let mut next = egui::Id::NULL;
-        let card_size = if grid.gallery {
+        let card_size = if layout.is_gallery() {
             egui::vec2(244.0, 122.0) + layout.gallery_trim()
         } else {
             layout.item_size
@@ -207,7 +207,7 @@ fn check_scrolling(grid: GridPreferences, custom_area: Option<IconArea>) {
             texture_bounds(thumb.id()).is_some(),
             visible && bucket.is_some()
         );
-        if grid.gallery && visible && bucket.is_some() {
+        if layout.is_gallery() && visible && bucket.is_some() {
             let image = texture_bounds(thumb.id()).unwrap();
             assert_eq!(image.size(), egui::vec2(244.0, 122.0));
             assert!(image.bottom() <= text_bounds(&item.name).unwrap().top());

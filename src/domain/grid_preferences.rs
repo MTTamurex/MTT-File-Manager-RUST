@@ -10,17 +10,18 @@ pub enum MediaBadge {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum GridDensity {
+pub enum ThumbnailLayout {
     #[default]
     Normal,
     Compact,
     Maximum,
+    Gallery,
 }
 
-impl GridDensity {
+impl ThumbnailLayout {
     pub(crate) fn spacing(self) -> f32 {
         match self {
-            Self::Normal => 8.0,
+            Self::Normal | Self::Gallery => 8.0,
             Self::Compact => 4.0,
             Self::Maximum => 2.0,
         }
@@ -29,7 +30,7 @@ impl GridDensity {
     /// Use the same logical width for layout and preview resolution requests.
     pub fn folder_width(self, size: f32) -> f32 {
         match self {
-            Self::Normal => size * 0.85,
+            Self::Normal | Self::Gallery => size * 0.85,
             Self::Compact => (size * 0.95).min(size - 6.0),
             Self::Maximum => size - 4.0,
         }
@@ -40,8 +41,7 @@ impl GridDensity {
 pub struct GridPreferences {
     pub media_badge: MediaBadge,
     pub folder_style: FolderPreviewStyle,
-    pub gallery: bool,
-    pub density: GridDensity,
+    pub layout: ThumbnailLayout,
     pub show_folder_sizes: bool,
     pub show_file_sizes: bool,
 }
@@ -53,6 +53,12 @@ impl GridPreferences {
 
     pub(crate) fn load(prefs: &HashMap<String, String>) -> Self {
         let get = |key: &str| prefs.get(key).map(String::as_str);
+        // Older settings allowed a density and Gallery to be active together.
+        let layout = match get("grid_layout") {
+            Some(value) => value,
+            None if get("grid_gallery") == Some("true") => "gallery",
+            None => get("grid_density").unwrap_or("normal"),
+        };
         Self {
             media_badge: match get("grid_media_badge") {
                 Some("icon") => MediaBadge::Icon,
@@ -63,18 +69,18 @@ impl GridPreferences {
                 Some("open") => FolderPreviewStyle::Open,
                 _ => FolderPreviewStyle::Classic,
             },
-            gallery: get("grid_gallery") == Some("true"),
-            density: match get("grid_density") {
-                Some("compact") => GridDensity::Compact,
-                Some("maximum") => GridDensity::Maximum,
-                _ => GridDensity::Normal,
+            layout: match layout {
+                "compact" => ThumbnailLayout::Compact,
+                "maximum" => ThumbnailLayout::Maximum,
+                "gallery" => ThumbnailLayout::Gallery,
+                _ => ThumbnailLayout::Normal,
             },
             show_folder_sizes: get("grid_folder_sizes") == Some("true"),
             show_file_sizes: get("grid_file_sizes") == Some("true"),
         }
     }
 
-    pub(crate) fn preferences(self) -> [(&'static str, String); 6] {
+    pub(crate) fn preferences(self) -> [(&'static str, String); 5] {
         let badge = match self.media_badge {
             MediaBadge::Off => "off",
             MediaBadge::Icon => "icon",
@@ -84,16 +90,16 @@ impl GridPreferences {
             FolderPreviewStyle::Classic => "classic",
             FolderPreviewStyle::Open => "open",
         };
-        let density = match self.density {
-            GridDensity::Normal => "normal",
-            GridDensity::Compact => "compact",
-            GridDensity::Maximum => "maximum",
+        let layout = match self.layout {
+            ThumbnailLayout::Normal => "normal",
+            ThumbnailLayout::Compact => "compact",
+            ThumbnailLayout::Maximum => "maximum",
+            ThumbnailLayout::Gallery => "gallery",
         };
         [
             ("grid_media_badge", badge.into()),
             ("folder_preview_style", style.into()),
-            ("grid_gallery", self.gallery.to_string()),
-            ("grid_density", density.into()),
+            ("grid_layout", layout.into()),
             ("grid_folder_sizes", self.show_folder_sizes.to_string()),
             ("grid_file_sizes", self.show_file_sizes.to_string()),
         ]
@@ -114,30 +120,51 @@ mod tests {
             let grid = GridPreferences::load(&prefs);
             assert_eq!(grid.media_badge, MediaBadge::Off);
             assert_eq!(grid.folder_style, FolderPreviewStyle::Classic);
-            assert_eq!(grid.density, GridDensity::Normal);
-            assert!(!grid.gallery);
+            assert_eq!(grid.layout, ThumbnailLayout::Normal);
             assert!(!grid.show_file_sizes && !grid.show_folder_sizes);
+        }
+    }
+
+    #[test]
+    fn legacy_gallery_takes_priority_until_a_layout_is_saved() {
+        for (density, expected) in [
+            ("normal", ThumbnailLayout::Normal),
+            ("compact", ThumbnailLayout::Compact),
+            ("maximum", ThumbnailLayout::Maximum),
+        ] {
+            let mut prefs = HashMap::from([
+                ("grid_gallery".into(), "false".into()),
+                ("grid_density".into(), density.into()),
+            ]);
+            assert_eq!(GridPreferences::load(&prefs).layout, expected);
+            prefs.insert("grid_gallery".into(), "true".into());
+            assert_eq!(
+                GridPreferences::load(&prefs).layout,
+                ThumbnailLayout::Gallery
+            );
+            prefs.insert("grid_layout".into(), density.into());
+            assert_eq!(GridPreferences::load(&prefs).layout, expected);
         }
     }
 
     #[test]
     fn grid_choices_round_trip_independently() {
         for media_badge in [MediaBadge::Off, MediaBadge::Icon, MediaBadge::Extension] {
-            for density in [
-                GridDensity::Normal,
-                GridDensity::Compact,
-                GridDensity::Maximum,
+            for layout in [
+                ThumbnailLayout::Normal,
+                ThumbnailLayout::Compact,
+                ThumbnailLayout::Maximum,
+                ThumbnailLayout::Gallery,
             ] {
-                for (gallery, show_file_sizes) in
+                for (show_folder_sizes, show_file_sizes) in
                     [(false, false), (false, true), (true, false), (true, true)]
                 {
                     let grid = GridPreferences {
                         media_badge,
-                        density,
-                        gallery,
+                        layout,
                         folder_style: FolderPreviewStyle::Open,
                         show_file_sizes,
-                        show_folder_sizes: !show_file_sizes,
+                        show_folder_sizes,
                     };
                     let prefs = grid
                         .preferences()

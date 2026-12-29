@@ -56,7 +56,7 @@ pub(super) fn render_file_slot<O: ItemSlotOperations>(
         // triggers re-extraction. On memory-sensitive backends while scrolling,
         // use bucket 256 first and upgrade after scrolling stops.
         let ppp = ui.ctx().pixels_per_point().max(1.0);
-        let display_request_size_px = if ctx.layout.options.gallery {
+        let display_request_size_px = if ctx.layout.is_gallery() {
             thumb_rect.size().max_elem().round()
         } else {
             ctx.layout.thumbnail_size

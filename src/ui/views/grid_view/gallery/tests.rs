@@ -1,6 +1,6 @@
 use super::*;
 use crate::application::grouping::{GroupSection, NameGroup};
-use crate::domain::grid_preferences::{GridDensity, GridPreferences};
+use crate::domain::grid_preferences::{GridPreferences, ThumbnailLayout};
 use crate::ui::components::item_slot::layout::aspect_fit_rect;
 use crate::ui::views::rectangle_selection::{
     collect_indices_in_rect, RectangleSelectionFrame, RectangleSelectionMetrics,
@@ -30,23 +30,20 @@ fn layout(width: f32, ratios: &[f32]) -> Gallery {
 fn folders_landscapes_and_portraits_fill_the_row_above_their_captions() {
     let _ = egui::Context::default().run_ui(Default::default(), |ui| {
         let ratios = [512.0 / 346.0, 16.0 / 9.0, 9.0 / 16.0];
-        for density in [
-            GridDensity::Normal,
-            GridDensity::Compact,
-            GridDensity::Maximum,
-        ] {
+        for zoom in [128.0, 192.5, 256.0] {
             let grid = GridPreferences {
-                gallery: true,
-                density,
+                layout: ThumbnailLayout::Gallery,
                 show_file_sizes: true,
                 show_folder_sizes: true,
                 ..Default::default()
             };
-            let layout = GridLayout::new(ui, 256.0, grid, false);
+            let layout = GridLayout::new(ui, zoom, grid, false);
             let sizing = Sizing::new(layout, 1080.0);
+            assert_eq!(sizing.gap, ThumbnailLayout::Normal.spacing());
+            assert_eq!(sizing.target, zoom - 6.0);
             let mut gallery = Gallery::project(3, &GroupProjection::default(), &Default::default());
             gallery.arrange(sizing, &ratios);
-            let mut next_x = density.spacing();
+            let mut next_x = sizing.gap;
             for (idx, ratio) in ratios.into_iter().enumerate() {
                 let card = gallery.item_rect(idx).unwrap();
                 let inner = layout.content_rect(card);
@@ -57,7 +54,7 @@ fn folders_landscapes_and_portraits_fill_the_row_above_their_captions() {
                 };
                 let fitted = aspect_fit_rect(vec2(ratio, 1.0), thumb);
                 assert!((card.left() - next_x).abs() < 0.001);
-                assert_eq!(card.top(), density.spacing());
+                assert_eq!(card.top(), sizing.gap);
                 assert!((fitted.height() - sizing.target).abs() < 0.001);
                 assert!((fitted.width() - sizing.target * ratio).abs() < 0.001);
                 assert!(name.top() > fitted.bottom());
@@ -67,7 +64,7 @@ fn folders_landscapes_and_portraits_fill_the_row_above_their_captions() {
                     fitted.size() * layout.hover_scale(1.0, true, card),
                 );
                 assert!(card.shrink(1.999).contains_rect(hovered));
-                next_x = card.right() + density.spacing();
+                next_x = card.right() + sizing.gap;
             }
             assert!(next_x <= sizing.width);
         }

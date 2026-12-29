@@ -54,7 +54,7 @@ mod tests {
     use super::*;
     use crate::app::disk_analysis_model::FileCategory;
     use crate::app::navigation_state::ThemeMode;
-    use crate::domain::grid_preferences::GridPreferences;
+    use crate::domain::grid_preferences::{GridPreferences, ThumbnailLayout};
     use crate::ui::{file_type_colors, theme};
 
     #[test]
@@ -72,9 +72,14 @@ mod tests {
             theme::apply_theme_visuals(&ctx, mode);
             for (name, folder) in [("folder", true), ("clip.mp4", false)] {
                 let item = FileEntry::from_path(name.into(), folder);
-                for gallery in [false, true] {
+                for layout in [
+                    ThumbnailLayout::Normal,
+                    ThumbnailLayout::Compact,
+                    ThumbnailLayout::Maximum,
+                    ThumbnailLayout::Gallery,
+                ] {
                     let grid = GridPreferences {
-                        gallery,
+                        layout,
                         show_file_sizes: true,
                         show_folder_sizes: true,
                         ..Default::default()

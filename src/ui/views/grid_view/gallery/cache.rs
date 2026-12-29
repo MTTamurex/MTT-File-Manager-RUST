@@ -193,7 +193,7 @@ impl Gallery {
     ) -> Option<Arc<Self>> {
         // The UI id separates the two file panels. Keep one listing per panel.
         let id = ui.id().with("grid_gallery");
-        if !layout.options.gallery {
+        if !layout.is_gallery() {
             ui.data_mut(|data| data.remove::<Cache>(id));
             return None;
         }

@@ -1,6 +1,6 @@
 use crate::app::ImageViewerApp;
 use crate::domain::folder_appearance::FolderPreviewStyle;
-use crate::domain::grid_preferences::{GridDensity, GridPreferences, MediaBadge};
+use crate::domain::grid_preferences::{GridPreferences, MediaBadge, ThumbnailLayout};
 use crate::ui::components::settings_ui::{self, Group, SettingRow, SettingsIcon};
 use eframe::egui;
 use rust_i18n::t;
@@ -57,22 +57,24 @@ fn controls(ui: &mut egui::Ui, grid: &mut GridPreferences, thumbnails: bool, pre
                 });
         });
         card.row(|ui| {
-            SettingRow::new(&t!("settings.grid_gallery"))
-                .icon(SettingsIcon::Image)
-                .description(&t!("settings.grid_gallery_hint"))
-                .toggle(ui, &mut grid.gallery);
-        });
-        card.row(|ui| {
-            SettingRow::new(&t!("settings.grid_density"))
+            SettingRow::new(&t!("settings.grid_layout"))
                 .icon(SettingsIcon::Grid)
+                .description(&t!("settings.grid_layout_hint"))
                 .stacked(ui, |ui| {
                     choose(
                         ui,
-                        &mut grid.density,
+                        &mut grid.layout,
                         [
-                            (GridDensity::Normal, &t!("settings.grid_density_normal")),
-                            (GridDensity::Compact, &t!("settings.grid_density_compact")),
-                            (GridDensity::Maximum, &t!("settings.grid_density_maximum")),
+                            (ThumbnailLayout::Normal, &t!("settings.grid_density_normal")),
+                            (
+                                ThumbnailLayout::Compact,
+                                &t!("settings.grid_density_compact"),
+                            ),
+                            (
+                                ThumbnailLayout::Maximum,
+                                &t!("settings.grid_density_maximum"),
+                            ),
+                            (ThumbnailLayout::Gallery, &t!("settings.grid_gallery")),
                         ],
                     );
                 });
@@ -101,7 +103,8 @@ fn choose<T: Copy + Eq, const N: usize>(
         .position(|(value, _)| value == current)
         .unwrap_or_default();
     let labels = choices.map(|(_, label)| label);
-    let clicked = if ui.available_width() < 320.0 {
+    let min_width = if N == 4 { 400.0 } else { 320.0 };
+    let clicked = if ui.available_width() < min_width {
         settings_ui::choice_list(ui, &labels, selected)
     } else {
         settings_ui::segmented_choice_by_content(ui, &labels, selected)
@@ -135,7 +138,7 @@ mod tests {
             )
         };
         let output = frame(Vec::new());
-        let mut pos = output
+        let pos = output
             .shapes
             .iter()
             .find_map(|shape| match &shape.shape {
@@ -145,21 +148,6 @@ mod tests {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("missing grid choice: {label}"));
-        if label == t!("settings.grid_gallery") {
-            pos = output
-                .shapes
-                .iter()
-                .find_map(|shape| match &shape.shape {
-                    egui::Shape::Rect(track)
-                        if track.rect.size() == egui::vec2(40.0, 20.0)
-                            && track.rect.y_range().contains(pos.y) =>
-                    {
-                        Some(track.rect.center())
-                    }
-                    _ => None,
-                })
-                .expect("gallery switch next to the title");
-        }
         for pressed in [true, false] {
             let _ = frame(vec![
                 egui::Event::PointerMoved(pos),
@@ -206,18 +194,17 @@ mod tests {
                 false,
                 &t!("settings.folder_style_classic"),
             );
-            click(
-                &ctx,
-                &mut grid,
-                width,
-                false,
-                &t!("settings.grid_density_maximum"),
-            );
-            click(&ctx, &mut grid, width, false, &t!("settings.grid_gallery"));
-            assert!(grid.gallery);
+            for (layout, key) in [
+                (ThumbnailLayout::Maximum, "settings.grid_density_maximum"),
+                (ThumbnailLayout::Gallery, "settings.grid_gallery"),
+                (ThumbnailLayout::Compact, "settings.grid_density_compact"),
+                (ThumbnailLayout::Normal, "settings.grid_density_normal"),
+            ] {
+                click(&ctx, &mut grid, width, false, &t!(key));
+                assert_eq!(grid.layout, layout);
+            }
             assert_eq!(grid.media_badge, MediaBadge::Extension);
             assert_eq!(grid.folder_style, FolderPreviewStyle::Open);
-            assert_eq!(grid.density, GridDensity::Maximum);
         }
     }
 }

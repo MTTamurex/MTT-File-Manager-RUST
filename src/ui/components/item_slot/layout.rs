@@ -1,4 +1,4 @@
-use crate::domain::grid_preferences::{GridDensity, GridPreferences};
+use crate::domain::grid_preferences::{GridPreferences, ThumbnailLayout};
 use eframe::egui::{self, Rect, Vec2};
 
 pub(crate) const NAME_FONT: f32 = 11.0;
@@ -44,7 +44,7 @@ impl GridLayout {
             options,
             thumbnail_size: zoom,
             item_size,
-            padding: options.density.spacing(),
+            padding: options.layout.spacing(),
             size_font,
             name_height,
             size_height,
@@ -57,10 +57,14 @@ impl GridLayout {
             .max(1.0) as usize
     }
 
+    pub fn is_gallery(self) -> bool {
+        self.options.layout == ThumbnailLayout::Gallery
+    }
+
     fn inset(self) -> f32 {
-        match self.options.density {
-            GridDensity::Normal => 3.0,
-            GridDensity::Compact | GridDensity::Maximum => 2.0,
+        match self.options.layout {
+            ThumbnailLayout::Normal | ThumbnailLayout::Gallery => 3.0,
+            ThumbnailLayout::Compact | ThumbnailLayout::Maximum => 2.0,
         }
     }
 
@@ -92,15 +96,15 @@ impl GridLayout {
 
     fn file_width(self) -> f32 {
         self.thumbnail_size
-            - match self.options.density {
-                GridDensity::Normal => 10.0,
-                GridDensity::Compact => 6.0,
-                GridDensity::Maximum => 4.0,
+            - match self.options.layout {
+                ThumbnailLayout::Normal | ThumbnailLayout::Gallery => 10.0,
+                ThumbnailLayout::Compact => 6.0,
+                ThumbnailLayout::Maximum => 4.0,
             }
     }
 
     pub fn file(self, rect: Rect) -> (Rect, Rect) {
-        if self.options.gallery {
+        if self.is_gallery() {
             return self.gallery_rects(rect);
         }
         let width = self.file_width().min(rect.width()).max(1.0);
@@ -108,12 +112,12 @@ impl GridLayout {
     }
 
     pub fn folder(self, rect: Rect, special: bool) -> (Rect, Rect) {
-        if self.options.gallery {
+        if self.is_gallery() {
             return self.gallery_rects(rect);
         }
         let width = self
             .options
-            .density
+            .layout
             .folder_width(self.thumbnail_size)
             .min(rect.width());
         if special {
@@ -129,7 +133,7 @@ impl GridLayout {
         // the name in a 20pt row. Keep the same baseline at normal density.
         let free = rect.height() - self.size_height - (self.name_height - 2.0) - visual.y;
         let top = rect.top()
-            + (free * 0.5).max(if self.options.density == GridDensity::Normal {
+            + (free * 0.5).max(if self.options.layout == ThumbnailLayout::Normal {
                 2.0
             } else {
                 0.0
@@ -145,7 +149,7 @@ impl GridLayout {
 
     pub fn hover_scale(self, progress: f32, selected: bool, card: Rect) -> f32 {
         let zoom = egui::lerp(1.0..=1.04, progress);
-        if self.options.gallery {
+        if self.is_gallery() {
             let side = (card.size() - self.gallery_trim()).max_elem().max(1.0);
             let room = self.inset() - if selected { 2.0 } else { 1.0 };
             return zoom.min(1.0 + 2.0 * room / side);
@@ -174,12 +178,12 @@ mod tests {
             for zoom in [96.0, 128.5, 256.0, 512.0] {
                 let mut previous = (0.0, 0.0, 0);
                 for density in [
-                    GridDensity::Normal,
-                    GridDensity::Compact,
-                    GridDensity::Maximum,
+                    ThumbnailLayout::Normal,
+                    ThumbnailLayout::Compact,
+                    ThumbnailLayout::Maximum,
                 ] {
                     let options = GridPreferences {
-                        density,
+                        layout: density,
                         ..Default::default()
                     };
                     let normal = GridLayout::new(ui, zoom, options, false);
@@ -213,7 +217,7 @@ mod tests {
                         assert!(image.bottom() <= name.top());
                         assert!(card.contains_rect(layout.size_rect(name)));
                     }
-                    if density == GridDensity::Normal {
+                    if density == ThumbnailLayout::Normal {
                         assert_eq!(file.width(), zoom - 10.0);
                         assert!((folder.width() - zoom * 0.85).abs() < 0.001);
                         assert_eq!(layout.padding, 8.0);
@@ -237,8 +241,7 @@ mod tests {
     fn drive_cards_ignore_grid_options() {
         let _ = egui::Context::default().run_ui(Default::default(), |ui| {
             let options = GridPreferences {
-                gallery: true,
-                density: GridDensity::Maximum,
+                layout: ThumbnailLayout::Gallery,
                 show_file_sizes: true,
                 show_folder_sizes: true,
                 ..Default::default()
@@ -246,7 +249,7 @@ mod tests {
             let drives = GridLayout::new(ui, 128.0, options, true);
             assert_eq!(drives.item_size, super::super::drive_card_size(ui, 128.0));
             assert_eq!(drives.padding, 8.0);
-            assert!(!drives.options.gallery);
+            assert_eq!(drives.options.layout, ThumbnailLayout::Normal);
             assert!(!drives.options.has_size_row());
         });
     }

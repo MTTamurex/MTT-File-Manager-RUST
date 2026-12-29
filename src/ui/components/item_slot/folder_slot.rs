@@ -51,12 +51,12 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
     let (folder_rect, text_rect) = ctx.layout.folder(rect, is_special);
     // Deriving this from screen coordinates could round a fractional width
     // across a bucket boundary as the item moves between columns.
-    let folder_w = if ctx.layout.options.gallery {
+    let folder_w = if ctx.layout.is_gallery() {
         folder_rect.width().round()
     } else {
         ctx.layout
             .options
-            .density
+            .layout
             .folder_width(ctx.layout.thumbnail_size)
     };
     let ppp = ui.ctx().pixels_per_point().max(1.0);
