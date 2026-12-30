@@ -131,6 +131,7 @@ impl SessionPanelTab {
         snapshot.is_recycle_bin_view = self.path == RECYCLE_BIN_VIEW_ID;
         snapshot.navigation = NavigationHistory::new(self.path.clone());
         snapshot.view_mode = ViewMode::from_preference(&self.view_mode);
+        snapshot.temporary_grid_layout = None;
         snapshot.sort_mode = parse_sort_mode(&self.sort_mode);
         snapshot.sort_descending = self.sort_descending;
         snapshot.folders_position = parse_folders_position(&self.folders_position);

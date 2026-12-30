@@ -71,6 +71,7 @@ impl ImageViewerApp {
         active.scroll_offset_x = self.scroll_offset_x;
         active.total_items = self.total_items;
         active.view_mode = self.view_mode;
+        active.temporary_grid_layout = self.temporary_grid_layout;
         active.sort_mode = self.sort_mode;
         active.sort_descending = self.sort_descending;
         active.folders_position = self.folders_position;

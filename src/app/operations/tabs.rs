@@ -136,6 +136,7 @@ impl ImageViewerApp {
             self.scroll_offset_x = active.scroll_offset_x;
             self.total_items = active.total_items;
             self.view_mode = active.view_mode;
+            self.temporary_grid_layout = active.temporary_grid_layout;
             self.multi_selection = std::mem::take(&mut active.multi_selection);
             self.sort_mode = active.sort_mode;
             self.sort_descending = active.sort_descending;

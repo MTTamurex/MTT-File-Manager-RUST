@@ -167,6 +167,7 @@ pub struct PanelSnapshot {
 
     // View preferences
     pub view_mode: ViewMode,
+    pub(crate) temporary_grid_layout: Option<crate::domain::grid_preferences::ThumbnailLayout>,
     pub sort_mode: SortMode,
     pub sort_descending: bool,
     pub folders_position: FoldersPosition,
@@ -296,6 +297,7 @@ impl PanelSnapshot {
         self.active_tag_filter = None;
         self.group_projection = Arc::new(Default::default());
         self.current_folder_locked = false;
+        self.temporary_grid_layout = None;
         self.pending_list_column_autofit = false;
         self.miller_columns = Default::default();
         self.scroll_offset_y = 0.0;
@@ -346,6 +348,7 @@ impl PanelSnapshot {
             selection_anchor: app.selection_anchor,
             rectangle_selection_state: app.rectangle_selection_state.clone(),
             view_mode: app.view_mode,
+            temporary_grid_layout: app.temporary_grid_layout,
             sort_mode: app.sort_mode,
             sort_descending: app.sort_descending,
             folders_position: app.folders_position,
@@ -411,6 +414,7 @@ impl PanelSnapshot {
         app.selection_anchor = self.selection_anchor;
         app.rectangle_selection_state = self.rectangle_selection_state;
         app.view_mode = self.view_mode;
+        app.temporary_grid_layout = self.temporary_grid_layout;
         app.sort_mode = self.sort_mode;
         app.sort_descending = self.sort_descending;
         app.folders_position = self.folders_position;
@@ -491,6 +495,10 @@ impl PanelSnapshot {
             &mut app.rectangle_selection_state,
         );
         std::mem::swap(&mut self.view_mode, &mut app.view_mode);
+        std::mem::swap(
+            &mut self.temporary_grid_layout,
+            &mut app.temporary_grid_layout,
+        );
         std::mem::swap(&mut self.sort_mode, &mut app.sort_mode);
         std::mem::swap(&mut self.sort_descending, &mut app.sort_descending);
         std::mem::swap(&mut self.folders_position, &mut app.folders_position);

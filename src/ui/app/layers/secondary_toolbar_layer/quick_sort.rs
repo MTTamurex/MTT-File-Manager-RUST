@@ -67,6 +67,7 @@ fn other_controls_width(ui: &egui::Ui, actions: f32, media: bool, group: &str) -
     // The sort buttons form a single group; the other three controls are
     // folder position, grouping and grouping direction.
     icons * 28.0
+        + super::grid_button::ARROW_WIDTH
         + separators * separator_width
         + play
         + sort_controls::FOLDERS_POSITION_MENU_WIDTH

@@ -582,6 +582,7 @@ impl ImageViewerApp {
             directory_index,
             // View mode: loaded from SQLite
             view_mode: initial_view_mode,
+            temporary_grid_layout: None,
             // Selection & Preview
             selected_file: None,
             selected_thumbnail: None,

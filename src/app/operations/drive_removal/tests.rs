@@ -57,6 +57,7 @@ fn snapshot(path: &str) -> PanelSnapshot {
         selection_anchor: Some(0),
         rectangle_selection_state: None,
         view_mode: tab.view_mode,
+        temporary_grid_layout: None,
         sort_mode: tab.sort_mode,
         sort_descending: false,
         folders_position: tab.folders_position,

@@ -6,6 +6,8 @@ use rust_i18n::t;
 use std::collections::HashMap;
 use std::path::Path;
 
+mod grid_layout;
+
 pub(crate) fn is_lockable_view_path(path: &str) -> bool {
     !path.is_empty()
         && (path == COMPUTER_VIEW_ID || is_tag_view_path(path) || !is_virtual_path(path))
@@ -70,6 +72,7 @@ impl PanelSnapshot {
             || self.group_mode != lock.group_mode
             || self.group_descending != lock.group_descending;
         self.view_mode = lock.view_mode;
+        self.temporary_grid_layout = None;
         self.sort_mode = lock.sort_mode;
         self.sort_descending = lock.sort_descending;
         self.folders_position = lock.folders_position;
@@ -137,6 +140,7 @@ impl ImageViewerApp {
 
         let lock = FolderLock {
             view_mode: self.view_mode,
+            grid_layout: self.grid_layout_for_lock(),
             sort_mode: self.sort_mode,
             sort_descending: self.sort_descending,
             folders_position: self.folders_position,
@@ -156,6 +160,7 @@ impl ImageViewerApp {
             return false;
         }
         self.folder_locks.insert(path, lock);
+        self.temporary_grid_layout = None;
         self.current_folder_locked = true;
         true
     }
@@ -195,6 +200,7 @@ impl ImageViewerApp {
 
     fn apply_resolved_folder_settings(&mut self, resolved: &ResolvedFolderLock) {
         self.view_mode = resolved.lock.view_mode;
+        self.temporary_grid_layout = None;
         self.sort_mode = resolved.lock.sort_mode;
         self.sort_descending = resolved.lock.sort_descending;
         self.folders_position = resolved.lock.folders_position;
@@ -219,6 +225,7 @@ impl ImageViewerApp {
 
     fn apply_folder_lock_settings(&mut self, rebuild_items: bool) {
         let lock_start = std::time::Instant::now();
+        self.temporary_grid_layout = None;
         let path = self.navigation_state.current_path.clone();
         if !is_lockable_view_path(&path) {
             self.current_folder_locked = false;
@@ -322,6 +329,7 @@ mod tests {
     fn lock(scope: FolderLockScope) -> FolderLock {
         FolderLock {
             view_mode: ViewMode::Grid,
+            grid_layout: None,
             sort_mode: SortMode::Name,
             sort_descending: false,
             folders_position: FoldersPosition::First,

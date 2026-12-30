@@ -302,7 +302,8 @@ impl AppStateDb {
                 folders_position TEXT NOT NULL,
                 group_mode TEXT NOT NULL DEFAULT 'none',
                 group_descending TEXT NOT NULL DEFAULT 'false',
-                scope TEXT NOT NULL DEFAULT 'current_folder'
+                scope TEXT NOT NULL DEFAULT 'current_folder',
+                grid_layout TEXT
             )",
             [],
         )
@@ -321,6 +322,7 @@ impl AppStateDb {
         for (column, definition) in [
             ("group_mode", "TEXT NOT NULL DEFAULT 'none'"),
             ("group_descending", "TEXT NOT NULL DEFAULT 'false'"),
+            ("grid_layout", "TEXT"),
         ] {
             let exists = conn
                 .prepare(&format!("SELECT {column} FROM folder_locks LIMIT 0"))

@@ -57,6 +57,7 @@ impl LegacyPanelDefaults {
         // This PC resolves its own lock at reveal. A copied lock would make
         // setup_computer_view replace the saved pane view with the global one.
         panel.current_folder_locked = false;
+        panel.temporary_grid_layout = None;
         panel.view_mode = self.view_mode;
         panel.apply_startup_folder_lock(locks);
         if !panel.current_folder_locked && (cloned_special_sort || panel.is_computer_view) {

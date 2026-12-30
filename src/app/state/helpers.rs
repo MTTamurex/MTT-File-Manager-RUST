@@ -696,8 +696,7 @@ impl ImageViewerApp {
     pub(crate) fn effective_folder_preview_request_size_px(&self) -> u32 {
         let scale = self.ui_ctx.pixels_per_point().max(1.0);
         let logical_size = self
-            .explorer_preferences
-            .grid
+            .effective_grid_preferences()
             .layout
             .folder_width(self.thumbnail_size.max(crate::ui::theme::THUMBNAIL_MIN));
         let display_size = ((logical_size.max(1.0)) * scale).ceil() as u32;
@@ -2299,7 +2298,7 @@ impl ImageViewerApp {
         central_width = (central_width - 24.0).max(0.0);
 
         let thumbnail_size = self.thumbnail_size.max(crate::ui::theme::THUMBNAIL_MIN);
-        let grid = self.explorer_preferences.grid;
+        let grid = self.effective_grid_preferences();
         let padding = grid.layout.spacing();
         let cols = ((central_width - padding) / (thumbnail_size + padding))
             .floor()

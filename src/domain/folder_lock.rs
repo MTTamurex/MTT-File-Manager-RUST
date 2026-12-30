@@ -1,4 +1,5 @@
 use crate::domain::file_entry::{FoldersPosition, GroupMode, SortMode, ViewMode};
+use crate::domain::grid_preferences::ThumbnailLayout;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FolderLockScope {
@@ -28,6 +29,8 @@ impl FolderLockScope {
 #[derive(Debug, Clone)]
 pub struct FolderLock {
     pub view_mode: ViewMode,
+    /// Older locks have no saved layout and follow the appearance preference.
+    pub grid_layout: Option<ThumbnailLayout>,
     pub sort_mode: SortMode,
     pub sort_descending: bool,
     pub folders_position: FoldersPosition,

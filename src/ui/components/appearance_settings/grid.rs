@@ -4,6 +4,19 @@ use crate::domain::grid_preferences::{GridPreferences, MediaBadge, ThumbnailLayo
 use crate::ui::components::settings_ui::{self, Group, SettingRow, SettingsIcon};
 use eframe::egui;
 use rust_i18n::t;
+use std::borrow::Cow;
+
+pub(crate) fn grid_layout_choices() -> [(ThumbnailLayout, Cow<'static, str>); 4] {
+    [
+        (ThumbnailLayout::Normal, t!("settings.grid_density_normal")),
+        (
+            ThumbnailLayout::Compact,
+            t!("settings.grid_density_compact"),
+        ),
+        (ThumbnailLayout::Gallery, t!("settings.grid_gallery")),
+        (ThumbnailLayout::Square, t!("settings.grid_square")),
+    ]
+}
 
 pub(super) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
     let before = app.explorer_preferences.grid;
@@ -11,6 +24,9 @@ pub(super) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
     controls(ui, grid, app.show_thumbnails, app.show_folder_previews);
     if *grid == before {
         return;
+    }
+    if grid.layout != before.layout {
+        app.temporary_grid_layout = None;
     }
     if grid.folder_style != before.folder_style {
         app.apply_folder_appearance(ui.ctx());
@@ -61,18 +77,13 @@ fn controls(ui: &mut egui::Ui, grid: &mut GridPreferences, thumbnails: bool, pre
                 .icon(SettingsIcon::Grid)
                 .description(&t!("settings.grid_layout_hint"))
                 .stacked(ui, |ui| {
+                    let choices = grid_layout_choices();
                     choose(
                         ui,
                         &mut grid.layout,
-                        [
-                            (ThumbnailLayout::Normal, &t!("settings.grid_density_normal")),
-                            (
-                                ThumbnailLayout::Compact,
-                                &t!("settings.grid_density_compact"),
-                            ),
-                            (ThumbnailLayout::Gallery, &t!("settings.grid_gallery")),
-                            (ThumbnailLayout::Square, &t!("settings.grid_square")),
-                        ],
+                        choices
+                            .each_ref()
+                            .map(|(layout, label)| (*layout, label.as_ref())),
                     );
                 });
         });

@@ -23,6 +23,7 @@ fn entering_an_inherited_lock_shows_its_criteria_without_the_previous_shortcuts(
         group_mode: GroupMode::Type,
         group_descending: false,
         view_mode: ViewMode::Grid,
+        grid_layout: None,
         folders_position: FoldersPosition::First,
     };
     let locks = std::collections::HashMap::from([(r"C:\Folder".into(), lock)]);

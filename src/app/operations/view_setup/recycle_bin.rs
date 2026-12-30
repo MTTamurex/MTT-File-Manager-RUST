@@ -21,6 +21,9 @@ impl ImageViewerApp {
             self.spawn_recycle_bin_fingerprint(false);
         }
         self.active_tag_filter = None;
+        if !self.navigation_state.is_recycle_bin_view {
+            self.temporary_grid_layout = None;
+        }
         self.navigation_state.current_path = RECYCLE_BIN_VIEW_ID.to_string();
         self.navigation_state.is_computer_view = false;
         self.navigation_state.is_recycle_bin_view = true;

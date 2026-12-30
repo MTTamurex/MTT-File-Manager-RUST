@@ -19,6 +19,24 @@ pub enum ThumbnailLayout {
 }
 
 impl ThumbnailLayout {
+    pub(crate) fn from_preference(value: &str) -> Self {
+        match value {
+            "compact" => Self::Compact,
+            "gallery" => Self::Gallery,
+            "square" => Self::Square,
+            _ => Self::Normal,
+        }
+    }
+
+    pub(crate) fn preference_value(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Compact => "compact",
+            Self::Gallery => "gallery",
+            Self::Square => "square",
+        }
+    }
+
     pub(crate) fn spacing(self) -> f32 {
         match self {
             Self::Normal | Self::Square => 8.0,
@@ -82,12 +100,7 @@ impl GridPreferences {
                 Some("open") => FolderPreviewStyle::Open,
                 _ => FolderPreviewStyle::Classic,
             },
-            layout: match layout {
-                "compact" => ThumbnailLayout::Compact,
-                "gallery" => ThumbnailLayout::Gallery,
-                "square" => ThumbnailLayout::Square,
-                _ => ThumbnailLayout::Normal,
-            },
+            layout: ThumbnailLayout::from_preference(layout),
             show_folder_sizes: get("grid_folder_sizes") == Some("true"),
             show_file_sizes: get("grid_file_sizes") == Some("true"),
         }
@@ -103,16 +116,10 @@ impl GridPreferences {
             FolderPreviewStyle::Classic => "classic",
             FolderPreviewStyle::Open => "open",
         };
-        let layout = match self.layout {
-            ThumbnailLayout::Normal => "normal",
-            ThumbnailLayout::Compact => "compact",
-            ThumbnailLayout::Gallery => "gallery",
-            ThumbnailLayout::Square => "square",
-        };
         [
             ("grid_media_badge", badge.into()),
             ("folder_preview_style", style.into()),
-            ("grid_layout", layout.into()),
+            ("grid_layout", self.layout.preference_value().into()),
             ("grid_folder_sizes", self.show_folder_sizes.to_string()),
             ("grid_file_sizes", self.show_file_sizes.to_string()),
         ]

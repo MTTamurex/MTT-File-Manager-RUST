@@ -52,6 +52,7 @@ fn refocusing_a_locked_gallery_does_not_accumulate_scroll_from_measuring_the_sam
     panel.current_folder_locked = true;
     let lock = FolderLock {
         view_mode: panel.view_mode,
+        grid_layout: Some(crate::domain::grid_preferences::ThumbnailLayout::Gallery),
         sort_mode: panel.sort_mode,
         sort_descending: panel.sort_descending,
         folders_position: panel.folders_position,

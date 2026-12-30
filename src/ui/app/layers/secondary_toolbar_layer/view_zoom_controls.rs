@@ -1,3 +1,4 @@
+use super::grid_button;
 use crate::app::ImageViewerApp;
 use crate::domain::file_entry::ViewMode;
 use crate::ui::theme;
@@ -8,7 +9,9 @@ use rust_i18n::t;
 
 pub(super) fn render_view_and_zoom_controls(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
     let locked = app.current_folder_locked;
+    let layout = app.effective_grid_preferences().layout;
     let mut requested_mode = None;
+    let mut requested_layout = None;
 
     ui.scope(|ui| {
         if locked {
@@ -41,17 +44,16 @@ pub(super) fn render_view_and_zoom_controls(ui: &mut egui::Ui, app: &mut ImageVi
             requested_mode = Some(ViewMode::ColumnList);
         }
 
-        if widgets::toggle_icon_button(
+        match grid_button::show(
             ui,
             svg_manager,
-            theme::ICON_GRID,
-            matches!(app.view_mode, ViewMode::Grid),
-            &t!("secondary_toolbar.grid"),
-        )
-        .clicked()
-            && !matches!(app.view_mode, ViewMode::Grid)
-        {
-            requested_mode = Some(ViewMode::Grid);
+            app.view_mode,
+            layout,
+            app.navigation_state.is_computer_view,
+        ) {
+            Some(grid_button::Action::Activate) => requested_mode = Some(ViewMode::Grid),
+            Some(grid_button::Action::Choose(layout)) => requested_layout = Some(layout),
+            None => {}
         }
 
         if widgets::toggle_icon_button(
@@ -68,7 +70,9 @@ pub(super) fn render_view_and_zoom_controls(ui: &mut egui::Ui, app: &mut ImageVi
         }
     });
 
-    if let Some(mode) = requested_mode {
+    if let Some(layout) = requested_layout {
+        app.choose_grid_layout(layout);
+    } else if let Some(mode) = requested_mode {
         app.change_view_mode(mode);
     }
 

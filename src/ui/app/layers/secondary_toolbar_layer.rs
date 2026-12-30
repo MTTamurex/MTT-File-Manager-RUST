@@ -9,6 +9,7 @@ use eframe::egui;
 mod actions;
 use crate::app::column_state::choices as column_options;
 mod criteria_menu;
+mod grid_button;
 mod group_controls;
 mod quick_sort;
 mod sort_controls;
@@ -134,6 +135,7 @@ pub(crate) fn render_secondary_toolbar_layer(app: &mut ImageViewerApp, root_ui: 
                     + sort_controls::FOLDERS_POSITION_MENU_WIDTH
                     + 28.0
                     + 3.0 * 28.0
+                    + grid_button::ARROW_WIDTH
                     + 28.0
                     + if show_media_play_button { 28.0 } else { 0.0 }
                     + separator_count * 8.0

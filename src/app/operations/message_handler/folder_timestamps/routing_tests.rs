@@ -28,6 +28,7 @@ fn snapshot(path: &str) -> PanelSnapshot {
         selection_anchor: None,
         rectangle_selection_state: None,
         view_mode: ViewMode::List,
+        temporary_grid_layout: None,
         sort_mode: SortMode::Name,
         sort_descending: false,
         folders_position: FoldersPosition::First,

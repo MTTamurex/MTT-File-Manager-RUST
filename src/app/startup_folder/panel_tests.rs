@@ -22,6 +22,7 @@ fn miller_lock() -> FolderLock {
     FolderLock {
         scope: FolderLockScope::Descendants,
         view_mode: ViewMode::Miller,
+        grid_layout: None,
         sort_mode: SortMode::Size,
         sort_descending: true,
         folders_position: FoldersPosition::Last,

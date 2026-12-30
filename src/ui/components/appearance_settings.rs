@@ -15,6 +15,8 @@ mod icon_pack_settings;
 mod media_preview_settings;
 mod window_effects;
 
+pub(crate) use grid::grid_layout_choices;
+
 pub fn render_appearance_page(ui: &mut egui::Ui, app: &mut crate::app::ImageViewerApp) -> bool {
     settings_ui::section_header(
         ui,

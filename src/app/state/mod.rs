@@ -398,6 +398,8 @@ pub struct ImageViewerApp {
 
     // View Mode
     pub view_mode: ViewMode,
+    /// Command bar choice for this visit, separate from saved folder locks and Appearance.
+    pub(crate) temporary_grid_layout: Option<crate::domain::grid_preferences::ThumbnailLayout>,
 
     // UI state
     pub drive_state: DriveState,

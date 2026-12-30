@@ -28,6 +28,7 @@ pub(crate) fn snapshot(path: &str) -> PanelSnapshot {
         selection_anchor: None,
         rectangle_selection_state: None,
         view_mode: ViewMode::List,
+        temporary_grid_layout: None,
         sort_mode: SortMode::Name,
         sort_descending: false,
         folders_position: FoldersPosition::First,
@@ -274,6 +275,58 @@ fn folder_timestamps_survive_panel_tab_and_outer_tab_round_trips() {
             );
         }
     }
+}
+
+#[test]
+fn temporary_grid_layout_stays_with_the_open_tab_until_navigation() {
+    use crate::domain::grid_preferences::ThumbnailLayout;
+    use crate::tabs::TabManagerSession;
+
+    let mut manager = TabManager::new_at_path("C:\\");
+    let chosen = Some(ThumbnailLayout::Gallery);
+    manager.active_mut().temporary_grid_layout = chosen;
+    assert!(manager.new_tab_at("D:\\"));
+    assert_eq!(manager.active().temporary_grid_layout, None);
+    manager.switch_to(0);
+    assert_eq!(manager.active().temporary_grid_layout, chosen);
+    let restored = TabManagerSession::from_tab_manager(&manager).into_tab_manager();
+    assert_eq!(restored.active().temporary_grid_layout, None);
+    let tab = manager.active_mut();
+    tab.navigate_to("C:\\");
+    assert_eq!(tab.temporary_grid_layout, chosen);
+    tab.navigate_to("D:\\");
+    assert_eq!(tab.temporary_grid_layout, None);
+    tab.temporary_grid_layout = chosen;
+    assert!(tab.go_back());
+    assert_eq!(tab.temporary_grid_layout, None);
+    tab.temporary_grid_layout = chosen;
+    assert!(tab.go_forward());
+    assert_eq!(tab.temporary_grid_layout, None);
+}
+
+#[test]
+fn grid_layout_choices_are_independent_across_panel_tabs() {
+    use crate::domain::grid_preferences::ThumbnailLayout;
+    let mut left = snapshot("C:\\");
+    left.temporary_grid_layout = Some(ThumbnailLayout::Compact);
+    let mut right = snapshot("D:\\");
+    right.temporary_grid_layout = Some(ThumbnailLayout::Gallery);
+    let mut tabs = DualPanelTabs::new(left, right);
+    tabs.add_tab(ActivePanel::Left, snapshot("E:\\"));
+    assert_eq!(
+        tabs.left.active().unwrap().snapshot.temporary_grid_layout,
+        None
+    );
+    tabs.left.select(0);
+    let left = &mut tabs.left.active_mut().unwrap().snapshot;
+    assert_eq!(left.temporary_grid_layout, Some(ThumbnailLayout::Compact));
+    left.navigation.navigate_to("E:\\".into());
+    left.redirect_to_history_current();
+    assert_eq!(left.temporary_grid_layout, None);
+    assert_eq!(
+        tabs.right.active().unwrap().snapshot.temporary_grid_layout,
+        Some(ThumbnailLayout::Gallery)
+    );
 }
 
 #[test]

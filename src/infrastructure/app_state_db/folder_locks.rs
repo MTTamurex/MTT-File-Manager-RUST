@@ -1,6 +1,7 @@
 use super::{AppStateDb, AppStateWriteError};
 use crate::domain::file_entry::{FoldersPosition, GroupMode, SortMode, ViewMode};
 use crate::domain::folder_lock::{FolderLock, FolderLockScope};
+use crate::domain::grid_preferences::ThumbnailLayout;
 use rusqlite::params;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -35,8 +36,8 @@ impl AppStateDb {
             db.execute(
                 "INSERT OR REPLACE INTO folder_locks
                      (path, view_mode, sort_mode, sort_descending, folders_position,
-                      group_mode, group_descending, scope)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                      group_mode, group_descending, scope, grid_layout)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 params![
                     path,
                     view_mode_str,
@@ -45,7 +46,8 @@ impl AppStateDb {
                     folders_pos_str,
                     group_mode_str,
                     group_desc_str,
-                    scope_str
+                    scope_str,
+                    lock.grid_layout.map(ThumbnailLayout::preference_value),
                 ],
             )?;
             Ok(())
@@ -87,7 +89,7 @@ impl AppStateDb {
         };
         let mut stmt = match db.prepare(
             "SELECT path, view_mode, sort_mode, sort_descending, folders_position,
-                    group_mode, group_descending, scope
+                    group_mode, group_descending, scope, grid_layout
              FROM folder_locks",
         ) {
             Ok(s) => s,
@@ -106,6 +108,7 @@ impl AppStateDb {
                 row.get::<_, String>(5)?,
                 row.get::<_, String>(6)?,
                 row.get::<_, String>(7)?,
+                row.get::<_, Option<String>>(8)?,
             ))
         });
         if let Ok(rows) = rows {
@@ -119,6 +122,7 @@ impl AppStateDb {
                     group_mode_s,
                     group_desc_s,
                     scope_s,
+                    grid_layout_s,
                 ) = row;
                 let view_mode = ViewMode::from_preference(&view_mode_s);
                 let sort_mode = SortMode::from_preference(&sort_mode_s);
@@ -132,6 +136,9 @@ impl AppStateDb {
                     path,
                     FolderLock {
                         view_mode,
+                        grid_layout: grid_layout_s
+                            .as_deref()
+                            .map(ThumbnailLayout::from_preference),
                         sort_mode,
                         sort_descending,
                         folders_position,
@@ -158,6 +165,7 @@ mod tests {
     fn sample_lock() -> FolderLock {
         FolderLock {
             view_mode: ViewMode::Grid,
+            grid_layout: Some(ThumbnailLayout::Gallery),
             sort_mode: SortMode::Name,
             sort_descending: false,
             folders_position: FoldersPosition::First,
@@ -224,6 +232,27 @@ mod tests {
     }
 
     #[test]
+    fn grid_layout_round_trips_for_each_lock_without_changing_other_settings() {
+        let db = AppStateDb::new_in_memory().unwrap();
+        for layout in [
+            ThumbnailLayout::Normal,
+            ThumbnailLayout::Compact,
+            ThumbnailLayout::Gallery,
+            ThumbnailLayout::Square,
+        ] {
+            let mut lock = sample_lock();
+            lock.grid_layout = Some(layout);
+            db.save_folder_lock("C:\\", &lock).unwrap();
+            let locks = db.get_all_folder_locks();
+            let saved = &locks["C:\\"];
+            assert_eq!(saved.grid_layout, Some(layout));
+            assert_eq!(saved.view_mode, ViewMode::Grid);
+            assert_eq!(saved.sort_mode, lock.sort_mode);
+            assert_eq!(saved.group_mode, lock.group_mode);
+        }
+    }
+
+    #[test]
     fn descendant_scope_round_trips() {
         let db = AppStateDb::new_in_memory().unwrap();
         let mut lock = sample_lock();
@@ -238,6 +267,10 @@ mod tests {
         );
         assert_eq!(locks.get("C:\\Locked").unwrap().group_mode, GroupMode::Type);
         assert!(locks.get("C:\\Locked").unwrap().group_descending);
+        assert_eq!(
+            locks["C:\\Locked"].grid_layout,
+            Some(ThumbnailLayout::Gallery)
+        );
     }
 
     #[test]
@@ -274,5 +307,6 @@ mod tests {
             GroupMode::None
         );
         assert!(!locks.get("C:\\OldLock").unwrap().group_descending);
+        assert_eq!(locks["C:\\OldLock"].grid_layout, None);
     }
 }

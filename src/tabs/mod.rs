@@ -115,6 +115,7 @@ pub struct TabState {
     pub total_items: usize,
     /// View mode for this tab.
     pub view_mode: ViewMode,
+    pub(crate) temporary_grid_layout: Option<crate::domain::grid_preferences::ThumbnailLayout>,
     /// Multi-selection set for this tab
     pub multi_selection: FxHashSet<PathBuf>,
     /// Sort mode for this tab
@@ -197,6 +198,7 @@ impl TabState {
             scroll_offset_x: 0.0,
             total_items: 0,
             view_mode: ViewMode::Grid,
+            temporary_grid_layout: None,
             multi_selection: FxHashSet::default(),
             sort_mode: SortMode::Name,
             sort_descending: false,
@@ -264,6 +266,7 @@ impl TabState {
             scroll_offset_x: 0.0,
             total_items: 0,
             view_mode: ViewMode::Grid,
+            temporary_grid_layout: None,
             multi_selection: FxHashSet::default(),
             sort_mode: SortMode::Name,
             sort_descending: false,
@@ -304,6 +307,7 @@ impl TabState {
 
         // Update current path
         self.path = new_path.to_string();
+        self.temporary_grid_layout = None;
         self.current_folder_modified_hint = None;
         self.current_folder_created_hint = None;
         self.path_input = new_path.to_string();
@@ -357,6 +361,7 @@ impl TabState {
 
         self.path = path.clone();
         self.path_input = path.clone();
+        self.temporary_grid_layout = None;
         self.current_folder_modified_hint = None;
         self.current_folder_created_hint = None;
         self.is_computer_view = path == COMPUTER_VIEW_ID;
@@ -394,6 +399,7 @@ impl TabState {
 
     fn sync_from_history(&mut self) {
         if let Some(path) = self.navigation.current_path() {
+            self.temporary_grid_layout = None;
             self.current_folder_modified_hint = None;
             self.current_folder_created_hint = None;
             self.path_input = path.clone();

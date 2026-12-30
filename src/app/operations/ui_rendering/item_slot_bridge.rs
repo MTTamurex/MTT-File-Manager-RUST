@@ -52,7 +52,7 @@ impl ImageViewerApp {
             let layout = crate::ui::components::item_slot::layout::GridLayout::new(
                 ui,
                 self.thumbnail_size,
-                self.explorer_preferences.grid,
+                self.effective_grid_preferences(),
                 self.navigation_state.is_computer_view,
             );
             let size_label = crate::ui::views::item_sizes::ItemSizes {
