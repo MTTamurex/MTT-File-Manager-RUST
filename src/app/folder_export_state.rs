@@ -2,7 +2,7 @@ use crate::app::ImageViewerApp;
 use crate::application::folder_export::{worker::Job, *};
 use crate::domain::{
     file_entry::SortMode,
-    list_columns::{ColumnId, ColumnScope},
+    list_columns::{ColumnId, ColumnScope, MediaColumn},
 };
 use std::path::PathBuf;
 
@@ -61,6 +61,7 @@ fn column_label(app: &ImageViewerApp, field: Field) -> String {
         Field::Column(ColumnId::Size) => "export_listing.size",
         Field::Column(ColumnId::Type) => "export_listing.type",
         Field::Column(ColumnId::Status) => "column_headers.status",
+        Field::Column(ColumnId::Media(field)) => return field.label(),
         Field::Column(ColumnId::Tags) => "column_headers.app_tags",
         Field::Column(id) => {
             return app
@@ -104,12 +105,18 @@ impl FolderExportState {
             Field::Column(ColumnId::Size),
             Field::Column(ColumnId::Tags),
             Field::RelativePath,
-        ] {
+        ]
+        .into_iter()
+        .chain(
+            MediaColumn::for_scope(ColumnScope::Files)
+                .map(|field| Field::Column(ColumnId::Media(field))),
+        ) {
             if !columns.iter().any(|column| column.field == field) {
                 columns.push(column(app, field, field == Field::Column(ColumnId::Name)));
             }
         }
-        let sort = match app.sort_mode {
+        let (sort, descending) = app.effective_sort();
+        let sort = match sort {
             SortMode::DriveTotalSpace | SortMode::DriveFreeSpace | SortMode::DriveLetter => {
                 SortMode::Name
             }
@@ -128,7 +135,7 @@ impl FolderExportState {
                 tree: true,
                 columns,
                 sort,
-                descending: app.sort_descending,
+                descending,
                 folders: app.folders_position,
                 date_format: crate::domain::date_format::date_format(),
                 tags: app.tag_assignments_normalized.clone(),

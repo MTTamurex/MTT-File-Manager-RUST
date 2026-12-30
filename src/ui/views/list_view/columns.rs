@@ -36,7 +36,7 @@ fn project(
     layout
         .columns
         .iter()
-        .filter(|column| column.visible && (column.id != ColumnId::Status || cloud))
+        .filter(|column| column.is_visible() && (column.id != ColumnId::Status || cloud))
         .map(|column| {
             let width = width(column.id).max(super::fit_panel::min_width(column.id));
             let cell = ColumnCell {
@@ -142,6 +142,7 @@ pub(super) fn label(ctx: &ListViewContext, id: ColumnId) -> String {
         ColumnId::Size => t!("list_view.size_col").to_string(),
         ColumnId::TotalSpace => t!("list_view.total_space").to_string(),
         ColumnId::FreeSpace => t!("list_view.free_space").to_string(),
+        ColumnId::Media(field) => field.label(),
         ColumnId::Tags => t!("column_headers.app_tags").to_string(),
         ColumnId::OriginalLocation => t!("column_headers.original_location").to_string(),
         ColumnId::Location => t!("column_headers.location").to_string(),
@@ -173,6 +174,48 @@ pub(super) fn sort_mode(id: ColumnId) -> Option<SortMode> {
 mod tests {
     use super::*;
     use crate::domain::list_columns::ColumnLayout;
+
+    #[test]
+    fn quick_sort_properties_reach_the_header_and_cells_with_the_same_sort_identity() {
+        use crate::app::column_state::choices::quick_sort;
+        use crate::domain::list_columns::{ColumnPreferences, PropertyId};
+        use crate::infrastructure::windows::column_properties::PropertyColumn;
+
+        let id = ColumnId::Property(PropertyId { fmtid: 1, pid: 7 });
+        let catalog = [PropertyColumn {
+            id,
+            canonical_name: "System.Media.Duration".into(),
+            label: "Length".into(),
+        }];
+        let mut prefs = ColumnPreferences::default();
+        prefs.files.set_visible(ColumnId::Type, false);
+        let buttons = [
+            SortMode::Type,
+            SortMode::Column(id),
+            SortMode::Column(ColumnId::Tags),
+        ];
+        let headers = |prefs: &ColumnPreferences| {
+            project(&prefs.files, false, |_| 120.0)
+                .into_iter()
+                .filter_map(|cell| sort_mode(cell.id))
+                .collect::<Vec<_>>()
+        };
+        let manual = headers(&prefs);
+        quick_sort::sync_details(&mut prefs, &catalog, &buttons);
+        assert_eq!(
+            headers(&prefs),
+            [
+                SortMode::Name,
+                SortMode::Date,
+                SortMode::Size,
+                buttons[1],
+                buttons[2]
+            ]
+        );
+        quick_sort::sync_details(&mut prefs, &catalog, &[]);
+        assert_eq!(headers(&prefs), manual);
+    }
+
     #[test]
     fn geometry_follows_visible_order_including_a_moved_name_column() {
         let mut layout = ColumnLayout::defaults(ColumnScope::Files);

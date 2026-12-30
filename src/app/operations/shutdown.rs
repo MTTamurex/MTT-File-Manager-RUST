@@ -114,6 +114,7 @@ impl ImageViewerApp {
         drop(old_icon_res_rx);
         // Async metadata worker
         self.metadata_loading.shutdown();
+        self.columns.shutdown_dimensions();
 
         // Async live-file-size worker
         disconnect!(

@@ -35,3 +35,7 @@ fn cache() -> &'static StatusCache {
 pub(super) fn cached_status(path: &Path, ctx: &egui::Context) -> SyncStatus {
     cache().cached(path, ctx).unwrap_or(SyncStatus::None)
 }
+
+pub(crate) fn google_drive_status_on_worker(path: &Path) -> Option<SyncStatus> {
+    cache().read_on_worker(path)
+}

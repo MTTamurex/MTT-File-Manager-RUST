@@ -70,6 +70,7 @@ pub(super) struct StartupPreferences {
     pub(super) saved_tab_session: Option<crate::tabs::TabManagerSession>,
     pub(super) minimize_to_tray: bool,
     pub(super) explorer_preferences: crate::app::explorer_preferences::ExplorerPreferences,
+    pub(super) quick_sort: crate::app::quick_sort::QuickSortPreferences,
     pub(super) column_preferences: crate::domain::list_columns::ColumnPreferences,
     pub(super) startup_location: crate::app::startup_location::StartupLocation,
     pub(super) startup_custom_path: String,
@@ -557,6 +558,7 @@ impl StartupPreferences {
             explorer_preferences: crate::app::explorer_preferences::ExplorerPreferences::load(
                 &prefs,
             ),
+            quick_sort: crate::app::quick_sort::QuickSortPreferences::load(&prefs),
             cleanup_age_hours,
             cleanup_delete_mode,
             cleanup_history,

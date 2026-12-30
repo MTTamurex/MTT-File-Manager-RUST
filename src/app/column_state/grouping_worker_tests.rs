@@ -2,6 +2,48 @@ use super::*;
 use crate::domain::file_tag::{normalize_tag_path_key, TagColor};
 
 #[test]
+fn no_tags_or_windows_duration_gives_no_group_but_a_real_value_still_groups() {
+    use crate::domain::list_columns::PropertyId;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file.txt");
+    std::fs::write(&path, b"text").unwrap();
+    let mut request = GroupRequest {
+        signature: 1,
+        items: Arc::new(vec![FileEntry::from_path(path, false)]),
+        column: ColumnId::Tags,
+        media: Default::default(),
+        tags: Default::default(),
+        definitions: Default::default(),
+        cancelled: Default::default(),
+        ctx: Default::default(),
+    };
+    let duration = ColumnId::Property(PropertyId {
+        fmtid: 0x64440490_4c8b_11d1_8b70_080036b11a03,
+        pid: 3,
+    });
+    for column in [ColumnId::Tags, duration] {
+        request.column = column;
+        let groups = run(&request).unwrap();
+        assert_eq!(groups.missing_column, Some(column));
+        assert!(groups
+            .project(&request.items, column, false)
+            .sections
+            .is_empty());
+    }
+    request.column =
+        ColumnId::Property(crate::infrastructure::windows::column_properties::DATE_CREATED);
+    let groups = run(&request).unwrap();
+    assert_eq!(groups.missing_column, None);
+    assert_eq!(
+        groups
+            .project(&request.items, request.column, false)
+            .sections
+            .len(),
+        1
+    );
+}
+
+#[test]
 fn grouping_covers_the_complete_listing_not_just_the_visible_metadata_cache() {
     let template = FileEntry::from_path("file.txt".into(), false);
     let items: Vec<_> = (0..9000)
@@ -21,6 +63,7 @@ fn grouping_covers_the_complete_listing_not_just_the_visible_metadata_cache() {
         signature: 1,
         items: Arc::new(items),
         column: ColumnId::Tags,
+        media: Default::default(),
         tags: Arc::new(tags),
         definitions: rustc_hash::FxHashMap::from_iter([(
             1,

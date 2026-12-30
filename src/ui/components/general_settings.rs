@@ -5,6 +5,8 @@ use crate::ui::components::settings_ui::{self, Group, SettingRow, SettingsIcon};
 use eframe::egui;
 use rust_i18n::t;
 
+mod quick_sort;
+
 pub struct GeneralSettingsOutput {
     pub language_changed: bool,
     pub startup_date_changed: bool,
@@ -62,6 +64,15 @@ pub fn render_general_settings_section(
             if render_command_bar_row(ui, &mut app.explorer_preferences) {
                 ui.ctx().request_repaint();
                 app.save_command_bar_preference();
+            }
+        });
+        card.row(|ui| {
+            let scope = crate::app::column_state::choices::scope(app);
+            if quick_sort::render(ui, &mut app.quick_sort, &app.columns, scope) {
+                app.columns.sync_quick_sort(&app.quick_sort.buttons);
+                app.quick_sort_dirty = true;
+                app.save_preferences();
+                ui.ctx().request_repaint();
             }
         });
         minimize_to_tray_changed = card.row(|ui| {

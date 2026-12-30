@@ -1,6 +1,7 @@
-//! Complete-list categorization, including Explorer's native category ordering, off the UI thread.
+//! Off-thread categorization, including Explorer's native category ordering.
+use super::media::{Cell, Listing};
 use crate::application::grouping::{
-    columns::{alphabetic_category, date_category, size_category, ColumnGroups},
+    columns::{alphabetic_category, date_category, missing, size_category, ColumnGroups},
     GroupKey,
 };
 use crate::domain::{file_entry::FileEntry, file_tag::FileTag, list_columns::ColumnId};
@@ -28,6 +29,7 @@ pub(super) struct GroupRequest {
     pub signature: u64,
     pub items: Arc<Vec<FileEntry>>,
     pub column: ColumnId,
+    pub media: super::media::Cache,
     pub tags: Arc<rustc_hash::FxHashMap<String, Vec<i64>>>,
     pub definitions: rustc_hash::FxHashMap<i64, FileTag>,
     pub cancelled: Arc<AtomicBool>,
@@ -51,7 +53,15 @@ fn text_key(column: ColumnId, text: String) -> Option<(GroupKey, CategoryOrder)>
     })
 }
 
+#[cfg(test)]
 pub(super) fn run(request: &GroupRequest) -> Option<ColumnGroups> {
+    run_with_progress(request, |_| {})
+}
+
+pub(super) fn run_with_progress(
+    request: &GroupRequest,
+    mut publish: impl FnMut(ColumnGroups),
+) -> Option<ColumnGroups> {
     let _com = if matches!(request.column, ColumnId::Property(_)) {
         let scope = ComScope::sta();
         if !scope.is_initialized() {
@@ -63,6 +73,50 @@ pub(super) fn run(request: &GroupRequest) -> Option<ColumnGroups> {
     };
     let mut folders =
         LruCache::<PathBuf, Option<FolderGrouping>>::new(std::num::NonZeroUsize::new(32).unwrap());
+    if let ColumnId::Media(field) = request.column {
+        let classify = |listing: &Listing, partial: bool| {
+            let mut result = ColumnGroups {
+                partial,
+                deferred: !partial && listing.deferred,
+                ..Default::default()
+            };
+            let mut categories = HashMap::new();
+            let mut labels = HashMap::new();
+            let absent = missing(request.column);
+            for (item, cell) in request.items.iter().zip(&listing.cells) {
+                if request.cancelled.load(AtomicOrdering::Acquire) {
+                    return None;
+                }
+                let key = match cell {
+                    Cell::Pending => continue,
+                    Cell::Missing if partial => &absent,
+                    Cell::Missing => continue,
+                    Cell::Size(size) => labels.entry(*size).or_insert_with(|| {
+                        // Equal pixel counts can describe different aspect ratios.
+                        let label = field.text(*size);
+                        let key = column_key(request.column, label.clone(), label);
+                        categories
+                            .insert(key.clone(), CategoryOrder::Pixels(field.sort_key(*size)));
+                        key
+                    }),
+                };
+                result.assignments.insert(item.path.clone(), key.clone());
+            }
+            if !partial && !result.deferred && result.assignments.is_empty() {
+                result.missing_column = Some(request.column);
+            }
+            result.order = order_categories(categories, &folders);
+            Some(result)
+        };
+        let listing = request
+            .media
+            .scan(&request.items, &request.cancelled, |listing| {
+                if let Some(groups) = classify(listing, true) {
+                    publish(groups);
+                }
+            })?;
+        return classify(&listing, false);
+    }
     let schema = match request.column {
         ColumnId::Property(id) => PropertyGrouping::new(id).ok(),
         _ => None,
@@ -76,13 +130,19 @@ pub(super) fn run(request: &GroupRequest) -> Option<ColumnGroups> {
         }
         let classified = match request.column {
             ColumnId::Property(id) => {
-                if matches!(
-                    PropertyReader::check_safe(&item.path),
-                    Err(PropertyReadError::Deferred)
-                ) {
-                    result.deferred = true;
+                // A Shell categorizer can supply a localized category for a
+                // missing value. Verify the property before accepting its label.
+                let value = match PropertyReader::open(&item.path) {
+                    Ok(reader) => reader.read(id),
+                    Err(PropertyReadError::Deferred) => {
+                        result.deferred = true;
+                        continue;
+                    }
+                    Err(PropertyReadError::Unavailable) => continue,
+                };
+                let Some(value) = value else {
                     continue;
-                }
+                };
                 let parent = item.path.parent().unwrap_or(std::path::Path::new(""));
                 if !folders.contains(parent) {
                     folders.put(parent.to_owned(), FolderGrouping::open(parent, id).ok());
@@ -108,17 +168,9 @@ pub(super) fn run(request: &GroupRequest) -> Option<ColumnGroups> {
                         },
                     ))
                 } else {
-                    let value = match PropertyReader::open(&item.path) {
-                        Ok(reader) => reader.read(id),
-                        Err(PropertyReadError::Deferred) => {
-                            result.deferred = true;
-                            None
-                        }
-                        Err(PropertyReadError::Unavailable) => None,
-                    };
-                    value.and_then(|value| {
-                        let group = schema.as_ref()?.classify(&value)?;
-                        match group {
+                    schema
+                        .as_ref()
+                        .and_then(|schema| match schema.classify(&value)? {
                             SchemaGroup::Range { index, label } => Some((
                                 column_key(request.column, format!("range:{index}"), label),
                                 CategoryOrder::Range(index),
@@ -134,8 +186,7 @@ pub(super) fn run(request: &GroupRequest) -> Option<ColumnGroups> {
                             }
                             SchemaGroup::Text(text) => text_key(request.column, text)
                                 .map(|(key, _)| (key, CategoryOrder::Typed(value))),
-                        }
-                    })
+                        })
                 }
             }
             ColumnId::Tags => {
@@ -170,6 +221,9 @@ pub(super) fn run(request: &GroupRequest) -> Option<ColumnGroups> {
     }
     if request.cancelled.load(AtomicOrdering::Acquire) {
         return None;
+    }
+    if result.assignments.is_empty() && !result.deferred {
+        result.missing_column = Some(request.column);
     }
     result.order = order_categories(categories, &folders);
     (!request.cancelled.load(AtomicOrdering::Acquire)).then_some(result)

@@ -27,6 +27,7 @@ impl ImageViewerApp {
         self.navigation_state.path_input = RECYCLE_BIN_VIEW_ID.to_string();
 
         // Restore unlocked defaults for settings that folder_lock may have overridden.
+        self.sort_mode = self.sort_mode_normal;
         self.sort_descending = self.sort_descending_normal;
         self.folders_position = self.folders_position_normal;
         self.view_mode = self.view_mode_normal;

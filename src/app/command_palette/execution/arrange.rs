@@ -18,7 +18,7 @@ pub(super) fn execute(app: &mut ImageViewerApp, command: Command, ctx: &egui::Co
         Command::SortDate => app.change_sort_mode(SortMode::Date),
         Command::SortSize => app.change_sort_mode(SortMode::Size),
         Command::SortType => app.change_sort_mode(SortMode::Type),
-        Command::ReverseSort => app.change_sort_direction(!app.sort_descending),
+        Command::ReverseSort => app.change_sort_direction(!app.effective_sort().1),
         Command::GroupNone => app.change_group_mode(GroupMode::None),
         Command::GroupName => app.change_group_mode(GroupMode::Name),
         Command::GroupDate => app.change_group_mode(GroupMode::Date),

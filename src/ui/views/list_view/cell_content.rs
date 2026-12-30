@@ -63,6 +63,11 @@ pub(super) fn text(
                 .collect::<Vec<_>>()
                 .join("; ")
         }
+        ColumnId::Media(field) => ctx
+            .columns
+            .cached_dimensions(item)
+            .map(|size| field.text(size))
+            .unwrap_or_default(),
         ColumnId::Property(property) => {
             if enqueue {
                 ctx.columns.value(ui.ctx(), item, ctx.generation, property)
@@ -89,14 +94,11 @@ pub(super) fn render(
     ctx: &mut ListViewContext,
     color: Color32,
 ) {
-    ctx.columns.request_values(
+    ctx.columns.request_cells(
         ui.ctx(),
         item,
         ctx.generation,
-        widths.cells.iter().filter_map(|cell| match cell.id {
-            ColumnId::Property(property) => Some(property),
-            _ => None,
-        }),
+        widths.cells.iter().map(|cell| cell.id),
     );
     for cell in &widths.cells {
         if cell.id == ColumnId::Name {

@@ -22,6 +22,8 @@ mod provider_state;
 mod status_cache;
 mod timeout_ops;
 
+pub(crate) use google_drive_status::google_drive_status_on_worker;
+
 // Base worker count for timeout-protected OneDrive I/O.
 const ONEDRIVE_IO_BASE_WORKERS: usize = 4;
 // Temporary overflow workers to avoid starvation when base workers are stuck.

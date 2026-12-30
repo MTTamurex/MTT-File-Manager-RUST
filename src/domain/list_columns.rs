@@ -22,6 +22,48 @@ pub enum ColumnId {
     Property(PropertyId),
     /// Folder of a folder-search result, relative to the searched folder.
     Location,
+    /// Original pixel dimensions shared by images and videos.
+    Media(MediaColumn),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MediaColumn {
+    Resolution,
+    Width,
+    Height,
+}
+
+impl MediaColumn {
+    pub(crate) fn for_scope(scope: ColumnScope) -> impl Iterator<Item = Self> {
+        [Self::Resolution, Self::Width, Self::Height]
+            .into_iter()
+            .filter(move |_| scope != ColumnScope::Computer)
+    }
+
+    pub(crate) fn label(self) -> String {
+        match self {
+            Self::Resolution => rust_i18n::t!("column_headers.media_resolution"),
+            Self::Width => rust_i18n::t!("column_headers.media_width"),
+            Self::Height => rust_i18n::t!("column_headers.media_height"),
+        }
+        .into_owned()
+    }
+
+    pub(crate) fn sort_key(self, [width, height]: [u32; 2]) -> u64 {
+        match self {
+            Self::Resolution => u64::from(width) * u64::from(height),
+            Self::Width => u64::from(width),
+            Self::Height => u64::from(height),
+        }
+    }
+
+    pub(crate) fn text(self, [width, height]: [u32; 2]) -> String {
+        match self {
+            Self::Resolution => format!("{width} × {height}"),
+            Self::Width => width.to_string(),
+            Self::Height => height.to_string(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -49,8 +91,18 @@ impl ColumnScope {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ColumnSetting {
     pub id: ColumnId,
+    /// The user's choice in Details, independent of the quick sort buttons.
     pub visible: bool,
     pub width: f32,
+    /// Derived from the saved buttons and the current Windows property catalog.
+    #[serde(skip)]
+    pub(crate) quick_sort_position: Option<usize>,
+}
+
+impl ColumnSetting {
+    pub(crate) fn is_visible(&self) -> bool {
+        self.visible || self.quick_sort_position.is_some()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -74,6 +126,7 @@ impl ColumnLayout {
                     id,
                     visible: true,
                     width: if id == Name { 300.0 } else { 160.0 },
+                    quick_sort_position: None,
                 })
                 .collect(),
         }
@@ -89,6 +142,7 @@ impl ColumnLayout {
                     id: ColumnId::Name,
                     visible: true,
                     width: 300.0,
+                    quick_sort_position: None,
                 },
             );
         }
@@ -104,22 +158,36 @@ impl ColumnLayout {
         }
     }
 
+    fn setting_mut(&mut self, id: ColumnId) -> &mut ColumnSetting {
+        if let Some(index) = self.columns.iter().position(|column| column.id == id) {
+            return &mut self.columns[index];
+        }
+        self.columns.push_mut(ColumnSetting {
+            id,
+            visible: false,
+            width: 160.0,
+            quick_sort_position: None,
+        })
+    }
+
     pub fn set_visible(&mut self, id: ColumnId, visible: bool) {
-        if let Some(column) = self.columns.iter_mut().find(|column| column.id == id) {
-            column.visible = visible || id == ColumnId::Name;
-        } else {
-            self.columns.push(ColumnSetting {
-                id,
-                visible: visible || id == ColumnId::Name,
-                width: 160.0,
-            });
+        self.setting_mut(id).visible = visible || id == ColumnId::Name;
+    }
+
+    /// Linking a button must not change a column's manual visibility, width or position.
+    pub(crate) fn link_quick_sort(&mut self, ids: impl Iterator<Item = ColumnId>) {
+        for column in &mut self.columns {
+            column.quick_sort_position = None;
+        }
+        for (position, id) in ids.enumerate() {
+            self.setting_mut(id).quick_sort_position = Some(position);
         }
     }
 
     pub fn is_visible(&self, id: ColumnId) -> bool {
         self.columns
             .iter()
-            .any(|column| column.id == id && column.visible)
+            .any(|column| column.id == id && column.is_visible())
     }
 
     pub fn move_before(&mut self, source: ColumnId, target: Option<ColumnId>) {
@@ -234,7 +302,8 @@ mod tests {
                 ColumnSetting {
                     id: ColumnId::Size,
                     visible: true,
-                    width: f32::NAN
+                    width: f32::NAN,
+                    quick_sort_position: None,
                 };
                 2
             ],

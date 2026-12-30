@@ -1,15 +1,18 @@
 //! Full-list property sorting, isolated from the bounded visible-cell cache.
-use super::sorting_worker::{run, SortRequest, SortResult};
+mod miller;
+
+#[cfg(test)]
+use super::sorting_worker::run;
+use super::sorting_worker::{run_with_progress, SortRequest, SortResult};
+use super::updates::{publish, Update};
 use crate::app::ImageViewerApp;
 use crate::domain::file_entry::{FileEntry, SortMode};
 use crate::domain::list_columns::ColumnId;
 use crossbeam_channel::{bounded, Receiver, Sender};
 use eframe::egui;
 use lru::LruCache;
-use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -17,7 +20,7 @@ use std::sync::{
 
 struct SortJob {
     cancelled: Arc<AtomicBool>,
-    ranks: Option<HashMap<PathBuf, usize>>,
+    result: Option<SortResult>,
     applied: [std::sync::Weak<Vec<FileEntry>>; 2],
     retry_at: Option<std::time::Instant>,
 }
@@ -30,10 +33,11 @@ impl Drop for SortJob {
 
 pub(super) struct ColumnSorting {
     sender: Option<Sender<SortRequest>>,
-    receiver: Receiver<(u64, SortResult)>,
+    receiver: Receiver<Update<SortResult>>,
     jobs: LruCache<u64, SortJob>,
     fingerprints: LruCache<usize, (Arc<Vec<FileEntry>>, u64)>,
     current: [Option<u64>; 2],
+    ancestors: [miller::Ancestors; 2],
 }
 
 impl ColumnSorting {
@@ -52,12 +56,22 @@ impl ColumnSorting {
     fn poll(&mut self) {
         loop {
             match self.receiver.try_recv() {
-                Ok((signature, result)) => {
+                Ok(Update {
+                    signature,
+                    cancelled,
+                    value: result,
+                }) => {
                     if let Some(job) = self.jobs.get_mut(&signature) {
-                        job.ranks = Some(result.ranks);
+                        if !Arc::ptr_eq(&job.cancelled, &cancelled) {
+                            continue;
+                        }
+                        // A new snapshot must reach both panes, even when their
+                        // visible item Arc did not change since the last batch.
+                        job.applied = Default::default();
                         job.retry_at = result
                             .deferred
                             .then_some(std::time::Instant::now() + super::RETRY_DELAY);
+                        job.result = Some(result);
                     }
                 }
                 Err(crossbeam_channel::TryRecvError::Empty) => break,
@@ -86,7 +100,7 @@ impl ColumnSorting {
         let Some(job) = self.jobs.get_mut(&signature) else {
             return false;
         };
-        let Some(ranks) = &job.ranks else {
+        let Some(result) = &job.result else {
             return false;
         };
         if job.applied[pane]
@@ -95,9 +109,30 @@ impl ColumnSorting {
         {
             return false;
         }
-        super::rank_order::apply(Arc::make_mut(items).as_mut_slice(), ranks);
+        super::rank_order::apply(Arc::make_mut(items).as_mut_slice(), &result.ranks);
         job.applied[pane] = Arc::downgrade(items);
         true
+    }
+
+    fn effective_order(
+        &self,
+        pane: usize,
+        items: &Arc<Vec<FileEntry>>,
+        mode: SortMode,
+        descending: bool,
+    ) -> (SortMode, bool) {
+        // A result can be ready for one pane while the other is still dragging
+        // or has already navigated to a different listing.
+        if let SortMode::Column(column) = mode {
+            let missing = self.current[pane]
+                .and_then(|signature| self.jobs.peek(&signature))
+                .filter(|job| job.applied[pane].as_ptr() == Arc::as_ptr(items))
+                .and_then(|job| job.result.as_ref()?.missing_column);
+            if missing == Some(column) {
+                return (SortMode::Name, false);
+            }
+        }
+        (mode, descending)
     }
 
     pub(super) fn pending(&self, pane: usize) -> bool {
@@ -105,33 +140,40 @@ impl ColumnSorting {
             && self.current[pane].is_some_and(|signature| {
                 self.jobs
                     .peek(&signature)
-                    .is_some_and(|job| job.ranks.is_none())
+                    .is_some_and(|job| job.result.as_ref().is_none_or(|result| result.partial))
             })
     }
 
     pub(super) fn new() -> Self {
         let (sender, requests) = bounded::<SortRequest>(2);
         let (results, receiver) = bounded(4);
-        let started = crate::spawn_named("column-sort", move || {
-            while let Ok(request) = requests.recv() {
-                // A failed COM initialization still completes the job with deterministic name order.
-                let ranks = run(&request).unwrap_or_default();
-                if !request.cancelled.load(Ordering::Relaxed) {
-                    if results.send((request.signature, ranks)).is_err() {
+        let mut started = false;
+        for index in 0..2 {
+            let requests = requests.clone();
+            let results = results.clone();
+            started |= crate::spawn_named(&format!("column-sort-{index}"), move || {
+                while let Ok(request) = requests.recv() {
+                    if !publish(
+                        &results,
+                        request.signature,
+                        &request.cancelled,
+                        &request.ctx,
+                        |send| run_with_progress(&request, send),
+                    ) {
                         break;
                     }
-                    request.ctx.request_repaint();
                 }
-            }
-        })
-        .map_err(|error| log::error!("Could not start the column sorting worker: {error}"))
-        .is_ok();
+            })
+            .map_err(|error| log::error!("Could not start the column sorting worker: {error}"))
+            .is_ok();
+        }
         Self {
             sender: started.then_some(sender),
             receiver,
             jobs: LruCache::new(NonZeroUsize::new(4).unwrap()),
             fingerprints: LruCache::new(NonZeroUsize::new(4).unwrap()),
             current: [None, None],
+            ancestors: Default::default(),
         }
     }
 
@@ -146,6 +188,7 @@ impl ColumnSorting {
             item.path.hash(&mut hash);
             item.name.hash(&mut hash);
             item.is_dir.hash(&mut hash);
+            (item.sync_status as u8).hash(&mut hash);
             item.modified.hash(&mut hash);
             item.size.hash(&mut hash);
             item.created.hash(&mut hash);
@@ -162,14 +205,21 @@ impl ColumnSorting {
 }
 
 impl ImageViewerApp {
+    /// Navigation, tab snapshots and locks keep the requested column. Only the
+    /// published listing and operations on it use the local alternative.
+    pub(crate) fn effective_sort(&self) -> (SortMode, bool) {
+        self.columns.sorting.effective_order(
+            self.column_pane(),
+            &self.items,
+            self.sort_mode,
+            self.sort_descending,
+        )
+    }
+
     pub(crate) fn refresh_column_sort(&mut self, ctx: &egui::Context) {
         self.columns.poll();
-        let pane = usize::from(
-            matches!(
-                self.dual_panel_active,
-                crate::app::dual_panel::ActivePanel::Right
-            ) ^ self.in_inactive_panel_context,
-        );
+        let pane = self.column_pane();
+        let busy = self.column_interaction_active();
         if !self.dual_panel_enabled {
             self.columns.set_display_source(1 - pane, None);
         }
@@ -182,6 +232,14 @@ impl ImageViewerApp {
         state.poll();
         if !self.dual_panel_enabled {
             state.set_current(1 - pane, None);
+            state.ancestors[1 - pane].clear();
+        }
+        if self.view_mode != crate::domain::file_entry::ViewMode::Miller
+            || !matches!(self.sort_mode, SortMode::Column(ColumnId::Media(_)))
+            || self.is_loading_folder
+            || self.folder_load_error.is_some()
+        {
+            state.ancestors[pane].clear();
         }
         let SortMode::Column(column) = self.sort_mode else {
             state.set_current(pane, None);
@@ -202,6 +260,9 @@ impl ImageViewerApp {
         column.hash(&mut hash);
         self.sort_descending.hash(&mut hash);
         (self.folders_position as u8).hash(&mut hash);
+        if matches!(column, ColumnId::Media(_)) {
+            self.columns.media_revision.hash(&mut hash);
+        }
         if column == ColumnId::Tags {
             self.tag_assignments_epoch.hash(&mut hash);
             for id in self.sorted_tag_ids.iter() {
@@ -228,6 +289,7 @@ impl ImageViewerApp {
                 signature,
                 items: self.all_items.clone(),
                 column,
+                media: self.columns.media.clone(),
                 descending: self.sort_descending,
                 folders: self.folders_position,
                 tags: self.tag_assignments_normalized.clone(),
@@ -253,7 +315,7 @@ impl ImageViewerApp {
                     signature,
                     SortJob {
                         cancelled,
-                        ranks: None,
+                        result: None,
                         applied: [std::sync::Weak::new(), std::sync::Weak::new()],
                         retry_at: None,
                     },
@@ -268,11 +330,6 @@ impl ImageViewerApp {
             .selection_anchor
             .and_then(|index| self.items.get(index))
             .map(|item| item.path.clone());
-        let busy = self.rectangle_selection_state.is_some()
-            || self.is_item_dragging
-            || self.external_drop_active
-            || self.renaming_state.is_some()
-            || self.context_menu.is_open;
         if !state.apply_ready(signature, pane, &mut self.items, busy) {
             return;
         }
@@ -281,6 +338,10 @@ impl ImageViewerApp {
             anchor.and_then(|path| self.items.iter().position(|item| item.path == path));
         self.rebuild_computer_view_indices();
         self.rebuild_group_projection();
+        if self.effective_sort().0 != self.sort_mode {
+            // The toolbar has already rendered this frame.
+            ctx.request_repaint();
+        }
     }
 }
 

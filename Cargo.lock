@@ -3750,6 +3750,7 @@ dependencies = [
  "flate2",
  "fontdb",
  "image",
+ "imagesize",
  "kamadak-exif",
  "libmpv2",
  "log",

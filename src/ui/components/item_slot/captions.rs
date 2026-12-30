@@ -75,7 +75,6 @@ mod tests {
                 for layout in [
                     ThumbnailLayout::Normal,
                     ThumbnailLayout::Compact,
-                    ThumbnailLayout::Maximum,
                     ThumbnailLayout::Gallery,
                     ThumbnailLayout::Square,
                 ] {

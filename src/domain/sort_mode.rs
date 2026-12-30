@@ -17,19 +17,20 @@ impl SortMode {
         }
     }
     pub fn from_preference(value: &str) -> Self {
-        match value {
+        Self::try_from_preference(value).unwrap_or(Self::Name)
+    }
+
+    pub(crate) fn try_from_preference(value: &str) -> Option<Self> {
+        Some(match value {
+            "name" => Self::Name,
             "date" => Self::Date,
             "size" => Self::Size,
             "type" => Self::Type,
             "drive_total" => Self::DriveTotalSpace,
             "drive_free" => Self::DriveFreeSpace,
             "drive_letter" => Self::DriveLetter,
-            _ => value
-                .strip_prefix("column:")
-                .and_then(|id| serde_json::from_str(id).ok())
-                .map(Self::Column)
-                .unwrap_or(Self::Name),
-        }
+            _ => Self::Column(serde_json::from_str(value.strip_prefix("column:")?).ok()?),
+        })
     }
 }
 

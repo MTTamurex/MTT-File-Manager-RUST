@@ -1,6 +1,22 @@
 use super::*;
 
 #[test]
+fn header_menu_shows_linked_columns_once_and_keeps_the_manual_ones_after_removal() {
+    use crate::domain::list_columns::PropertyId;
+    let scope = ColumnScope::Files;
+    let id = ColumnId::Property(PropertyId { fmtid: 1, pid: 7 });
+    let mut layout = ColumnLayout::defaults(scope);
+    layout.set_visible(ColumnId::Tags, true);
+    let manual = menu_ids(&layout, scope, false);
+    layout.link_quick_sort([id, ColumnId::Tags].into_iter());
+    let linked = menu_ids(&layout, scope, false);
+    assert_eq!(linked.len(), manual.len() + 1);
+    assert_eq!(linked.last(), Some(&id));
+    layout.link_quick_sort(std::iter::empty());
+    assert_eq!(menu_ids(&layout, scope, false), manual);
+}
+
+#[test]
 fn menu_groups_active_columns_without_changing_the_saved_layout() {
     use crate::domain::list_columns::ColumnScope;
     for scope in [
@@ -115,7 +131,7 @@ fn picker_uses_compact_width_and_keeps_the_scrollbar_at_the_content_right_edge()
                         "picker must not expand to unrelated viewport width"
                     );
                     let right = ui.available_rect_before_wrap().right();
-                    let output = choices_scroll(ui, |ui| {
+                    let output = catalog_picker::scroll().show(ui, |ui| {
                         for _ in 0..100 {
                             ui.checkbox(&mut false, "Example property");
                         }
@@ -141,10 +157,10 @@ fn long_property_labels_and_search_text_do_not_expand_the_picker_or_displace_its
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                 let available = ui.available_width();
                 let search_response =
-                    ui.add(egui::TextEdit::singleline(&mut search).desired_width(f32::INFINITY));
+                    catalog_picker::search(ui, &mut search, "Search", true, false);
                 assert!((search_response.rect.width() - available).abs() < 2.0);
                 let right = ui.available_rect_before_wrap().right();
-                let output = choices_scroll(ui, |ui| {
+                let output = catalog_picker::scroll().show(ui, |ui| {
                     for _ in 0..30 {
                         ui.checkbox(
                             &mut false,

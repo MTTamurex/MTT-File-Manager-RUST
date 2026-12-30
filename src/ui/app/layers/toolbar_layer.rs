@@ -93,6 +93,7 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                 sidebar_mode: prefs.sidebar_mode,
                 dual_panel: app.dual_panel_enabled,
             });
+            let (sort_mode, sort_descending) = app.effective_sort();
             let action = render_toolbar(
                 ui,
                 &app.navigation_state.current_path,
@@ -122,8 +123,8 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                 can_go_forward,
                 can_go_up,
                 app.view_mode,
-                app.sort_mode,
-                app.sort_descending,
+                sort_mode,
+                sort_descending,
                 &mut app.thumbnail_size,
                 app.show_preview_panel,
                 app.explorer_preferences.autohide_preview_panel,
@@ -191,7 +192,7 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                         app.change_sort_mode(mode);
                     }
                     ToolbarAction::ToggleSortDescending => {
-                        app.change_sort_direction(!app.sort_descending);
+                        app.change_sort_direction(!sort_descending);
                     }
                     ToolbarAction::SubmitSearch => app.submit_local_search(),
                     ToolbarAction::DropItemsTo(folder) => app.drop_dragged_items_into(&folder),

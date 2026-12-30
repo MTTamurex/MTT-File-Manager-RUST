@@ -143,7 +143,7 @@ impl CommandContext {
             can_toggle_hidden: !nav.is_computer_view && !nav.is_recycle_bin_view,
             is_computer_view: nav.is_computer_view,
             is_recycle_bin_view: nav.is_recycle_bin_view,
-            grouped: app.group_mode != GroupMode::None,
+            grouped: app.effective_group_mode() != GroupMode::None,
             has_items: !app.items.is_empty(),
             has_selection,
             can_preview_selected: app.can_open_selected_preview(),

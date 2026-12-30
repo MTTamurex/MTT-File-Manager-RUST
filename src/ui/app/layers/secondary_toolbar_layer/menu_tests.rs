@@ -1,5 +1,86 @@
 use eframe::egui;
 
+#[test]
+fn entering_an_inherited_lock_shows_its_criteria_without_the_previous_shortcuts() {
+    use crate::app::quick_sort::QuickSortPreferences;
+    use crate::domain::{
+        file_entry::{FoldersPosition, GroupMode, SortMode, ViewMode},
+        folder_lock::{FolderLock, FolderLockScope},
+        list_columns::{ColumnId, MediaColumn},
+    };
+    let resolution = ColumnId::Media(MediaColumn::Resolution);
+    let prefs = QuickSortPreferences {
+        enabled: true,
+        buttons: vec![SortMode::Name, SortMode::Column(resolution)],
+    };
+    let mut panel = crate::tabs::test_panel_snapshot(r"C:\Folder\Child");
+    panel.sort_mode = SortMode::Column(resolution);
+    panel.group_mode = GroupMode::Column(resolution);
+    let lock = FolderLock {
+        scope: FolderLockScope::Descendants,
+        sort_mode: SortMode::Date,
+        sort_descending: true,
+        group_mode: GroupMode::Type,
+        group_descending: false,
+        view_mode: ViewMode::Grid,
+        folders_position: FoldersPosition::First,
+    };
+    let locks = std::collections::HashMap::from([(r"C:\Folder".into(), lock)]);
+    assert!(panel.apply_folder_lock(&locks));
+    assert!(prefs
+        .buttons_for(panel.view_mode, panel.current_folder_locked)
+        .is_empty());
+    let sort = super::column_options::sort_label(panel.sort_mode, &[]);
+    let group = super::column_options::group_label(panel.group_mode, &[]);
+    let ctx = egui::Context::default();
+    let output = ctx.run_ui(Default::default(), |ui| {
+        ui.horizontal(|ui| {
+            super::sort_controls::locked_label(
+                ui,
+                sort.clone(),
+                Some(panel.sort_descending),
+                140.0,
+            );
+            super::sort_controls::locked_label(
+                ui,
+                group.clone(),
+                Some(panel.group_descending),
+                180.0,
+            );
+        });
+    });
+    let labels: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|shape| {
+            if let egui::Shape::Text(text) = &shape.shape {
+                Some(text.galley.text())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            format!(
+                "↓ {}",
+                super::column_options::sort_label(SortMode::Date, &[])
+            ),
+            format!(
+                "↑ {}",
+                super::column_options::group_label(GroupMode::Type, &[])
+            ),
+        ]
+    );
+    panel.path = r"C:\Other".into();
+    panel.apply_folder_lock(&locks);
+    assert_eq!(
+        prefs.buttons_for(panel.view_mode, panel.current_folder_locked),
+        prefs.buttons
+    );
+}
+
 fn has_scrollbar(output: &egui::FullOutput) -> bool {
     output
         .platform_output

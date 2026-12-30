@@ -1,6 +1,53 @@
 use super::*;
 
 #[test]
+fn media_cells_share_one_request_and_ignore_obsolete_results() {
+    use crate::domain::list_columns::MediaColumn;
+    let mut fixture = Fixture::new();
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("image.png");
+    image::RgbImage::new(81, 72).save(&path).unwrap();
+    let item = FileEntry::from_path(path, false);
+    let columns = [
+        MediaColumn::Resolution,
+        MediaColumn::Width,
+        MediaColumn::Height,
+    ]
+    .map(ColumnId::Media);
+    fixture
+        .state
+        .request_cells(&ctx, &item, 1, [ColumnId::Name, ColumnId::Date]);
+    assert!(fixture.requests.is_empty());
+    fixture.state.request_cells(&ctx, &item, 1, columns);
+    let first = fixture.requests.try_recv().unwrap();
+    assert!(first.keys.is_empty());
+    fixture.state.request_cells(&ctx, &item, 2, columns);
+    assert!(fixture.requests.is_empty());
+    drop(first);
+    fixture.state.request_cells(&ctx, &item, 2, columns);
+    let obsolete = fixture.requests.try_recv().unwrap();
+    fixture.state.invalidate_dimensions(&item.path);
+    obsolete.dimensions.unwrap().run();
+    assert_eq!(fixture.state.cached_dimensions(&item), None);
+    assert_eq!(fixture.state.media_revision, 1);
+    fixture.state.request_cells(&ctx, &item, 2, columns);
+    let revision = fixture.state.content_revision;
+    fixture
+        .requests
+        .try_recv()
+        .unwrap()
+        .dimensions
+        .unwrap()
+        .run();
+    fixture.state.poll();
+    assert!(fixture.state.content_revision > revision);
+    assert_eq!(fixture.state.cached_dimensions(&item), Some([81, 72]));
+    fixture.state.request_cells(&ctx, &item, 3, columns);
+    assert!(fixture.requests.is_empty());
+}
+
+#[test]
 fn enabled_properties_are_queued_once_in_a_single_file_request() {
     let mut fixture = Fixture::new();
     let item = FileEntry::from_path("file.txt".into(), false);

@@ -9,11 +9,18 @@ use eframe::egui;
 mod actions;
 use crate::app::column_state::choices as column_options;
 mod group_controls;
+mod quick_sort;
 mod sort_controls;
 mod view_zoom_controls;
 
+const ITEM_GAP: f32 = 12.0;
+
 #[cfg(test)]
 mod menu_tests;
+
+fn criteria_menu_height(ui: &egui::Ui) -> f32 {
+    (ui.ctx().content_rect().height() * 0.6).min(360.0)
+}
 
 fn menu_popup_style(style: &mut egui::Style) {
     theme::stable_menu_rows(style);
@@ -21,6 +28,7 @@ fn menu_popup_style(style: &mut egui::Style) {
     // Reserve a lane only when the ComboBox actually needs to scroll.
     let scroll = &mut style.spacing.scroll;
     scroll.floating_allocated_width = scroll.bar_width + 4.0;
+    scroll.dormant_handle_opacity = 0.4;
 }
 
 fn command_bar_panel(ui: &mut egui::Ui, prefs: &ExplorerPreferences) -> Option<egui::Panel> {
@@ -103,6 +111,14 @@ pub(crate) fn render_secondary_toolbar_layer(app: &mut ImageViewerApp, root_ui: 
                     7.0
                 };
                 let show_media_play_button = app.should_show_secondary_toolbar_media_play_button();
+                let group_text = group_controls::selected_text(app);
+                let quick = quick_sort::prepare(
+                    ui,
+                    app,
+                    action_button_count,
+                    show_media_play_button,
+                    &group_text,
+                );
                 let separator_count = if show_media_play_button { 5.0 } else { 4.0 };
                 let total_item_count =
                     action_button_count + if show_media_play_button { 14.0 } else { 12.0 };
@@ -110,7 +126,7 @@ pub(crate) fn render_secondary_toolbar_layer(app: &mut ImageViewerApp, root_ui: 
                 // Includes action buttons, sort controls, the folder-position menu,
                 // lock, view buttons, the global-search button, and an optional
                 // standalone media-player button for selected audio/video files.
-                let content_width = action_button_count * 28.0
+                let dropdown_content_width = action_button_count * 28.0
                     + 30.0
                     + 110.0
                     + 180.0
@@ -120,7 +136,10 @@ pub(crate) fn render_secondary_toolbar_layer(app: &mut ImageViewerApp, root_ui: 
                     + 28.0
                     + if show_media_play_button { 28.0 } else { 0.0 }
                     + separator_count * 8.0
-                    + gap_count * 12.0;
+                    + gap_count * ITEM_GAP;
+                let content_width = quick
+                    .as_ref()
+                    .map_or(dropdown_content_width, |bar| bar.row_width);
                 let reserved_left_width = sidebar_button.rect.right() - row_left + toggle_gap;
                 let total_available = ui.available_width() + reserved_left_width;
                 let command_group_left_shift = 56.0;
@@ -131,11 +150,12 @@ pub(crate) fn render_secondary_toolbar_layer(app: &mut ImageViewerApp, root_ui: 
                     .max(0.0);
                 ui.add_space(left_pad);
 
-                ui.spacing_mut().item_spacing = egui::vec2(12.0, 0.0);
+                ui.spacing_mut().item_spacing = egui::vec2(ITEM_GAP, 0.0);
 
                 let action = actions::render_action_buttons(ui, app);
                 ui.separator();
-                sort_controls::render_sort_controls(ui, app);
+                sort_controls::render_sort_controls(ui, app, quick);
+                group_controls::render(ui, app, group_text);
                 ui.separator();
                 render_lock_button(ui, app);
                 ui.separator();

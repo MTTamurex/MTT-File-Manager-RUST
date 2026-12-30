@@ -62,6 +62,17 @@ pub(super) const GENERAL: &[Group] = &[
             ("settings.show_quick_access_sidebar", &[]),
             ("settings.show_recycle_bin", &[]),
             ("settings.hide_command_bar", &[]),
+            (
+                "settings.quick_sort",
+                &[
+                    "settings.quick_sort_description",
+                    "settings.quick_sort_customize",
+                    "settings.quick_sort_hint",
+                    "settings.quick_sort_add",
+                    "settings.quick_sort_choose",
+                    "settings.quick_sort_search",
+                ],
+            ),
             ("settings.minimize_to_tray", &[]),
             ("settings.always_on_top", &[]),
             (
@@ -159,7 +170,6 @@ pub(super) const APPEARANCE: &[Group] = &[
                     "settings.grid_density",
                     "settings.grid_density_normal",
                     "settings.grid_density_compact",
-                    "settings.grid_density_maximum",
                     "settings.grid_gallery",
                     "settings.grid_square",
                 ],

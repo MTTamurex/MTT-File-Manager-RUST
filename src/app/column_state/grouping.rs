@@ -1,6 +1,7 @@
 //! Navigation-scoped, asynchronous full-list grouping and interaction-safe publication.
 use super::{
-    grouping_worker::{run, GroupRequest},
+    grouping_worker::{run_with_progress, GroupRequest},
+    updates::{publish, Update},
     ColumnState,
 };
 use crate::{
@@ -63,7 +64,7 @@ impl Drop for GroupJob {
 
 pub(super) struct ColumnGrouping {
     sender: Option<Sender<GroupRequest>>,
-    receiver: Receiver<(u64, ColumnGroups)>,
+    receiver: Receiver<Update<ColumnGroups>>,
     jobs: HashMap<u64, GroupJob>,
     current: HashMap<GroupOwner, u64>,
 }
@@ -72,21 +73,25 @@ impl ColumnGrouping {
     pub(super) fn new() -> Self {
         let (sender, requests) = bounded::<GroupRequest>(2);
         let (results, receiver) = bounded(4);
-        let started = crate::spawn_named("column-groups", move || {
-            while let Ok(request) = requests.recv() {
-                if request.cancelled.load(Ordering::Acquire) {
-                    continue;
-                }
-                let grouped = run(&request).unwrap_or_default();
-                if !request.cancelled.load(Ordering::Acquire) {
-                    if results.send((request.signature, grouped)).is_err() {
+        let mut started = false;
+        for index in 0..2 {
+            let requests = requests.clone();
+            let results = results.clone();
+            started |= crate::spawn_named(&format!("column-groups-{index}"), move || {
+                while let Ok(request) = requests.recv() {
+                    if !publish(
+                        &results,
+                        request.signature,
+                        &request.cancelled,
+                        &request.ctx,
+                        |send| run_with_progress(&request, send),
+                    ) {
                         break;
                     }
-                    request.ctx.request_repaint();
                 }
-            }
-        })
-        .is_ok();
+            })
+            .is_ok();
+        }
         Self {
             sender: started.then_some(sender),
             receiver,
@@ -97,6 +102,28 @@ impl ColumnGrouping {
 
     fn set_current(&mut self, pane: usize, signature: Option<u64>) -> bool {
         self.set_owner(GroupOwner::Main(pane), signature)
+    }
+
+    fn effective_mode(
+        &self,
+        pane: usize,
+        projection: &Arc<GroupProjection>,
+        mode: GroupMode,
+    ) -> GroupMode {
+        if let GroupMode::Column(column) = mode {
+            let owner = GroupOwner::Main(pane);
+            let missing = self
+                .current
+                .get(&owner)
+                .and_then(|signature| self.jobs.get(signature))
+                .and_then(|job| job.published.get(&owner))
+                .filter(|published| published.projection.as_ptr() == Arc::as_ptr(projection))
+                .and_then(|published| published.groups.missing_column);
+            if missing == Some(column) {
+                return GroupMode::None;
+            }
+        }
+        mode
     }
 
     fn set_owner(&mut self, owner: GroupOwner, signature: Option<u64>) -> bool {
@@ -128,13 +155,20 @@ impl ColumnGrouping {
     fn poll(&mut self) {
         loop {
             match self.receiver.try_recv() {
-                Ok((signature, result)) => {
+                Ok(Update {
+                    signature,
+                    cancelled,
+                    value: result,
+                }) => {
                     if let Some(job) = self.jobs.get_mut(&signature) {
+                        if !Arc::ptr_eq(&job.cancelled, &cancelled) {
+                            continue;
+                        }
                         job.retry_at = result
                             .deferred
                             .then_some(Instant::now() + super::RETRY_DELAY);
+                        job.in_flight = result.partial;
                         job.latest = Some(Arc::new(result));
-                        job.in_flight = false;
                     }
                 }
                 Err(crossbeam_channel::TryRecvError::Empty) => break,

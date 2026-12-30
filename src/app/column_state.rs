@@ -5,11 +5,14 @@ mod display_worker;
 pub(crate) mod folder_widths;
 mod grouping;
 mod grouping_worker;
+mod media;
 mod rank_order;
 mod sorting;
 mod sorting_worker;
+mod updates;
 
-use crate::domain::list_columns::{ColumnPreferences, PropertyId};
+use crate::domain::file_entry::{FileEntry, SortMode};
+use crate::domain::list_columns::{ColumnId, ColumnPreferences, PropertyId};
 use crate::infrastructure::windows::column_properties::{
     self, PropertyColumn, PropertyDisplayValue,
 };
@@ -26,6 +29,33 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 const RETRY_DELAY: Duration = Duration::from_secs(5);
+
+impl crate::app::ImageViewerApp {
+    /// Both panels use the same app state when rendering. Follow the physical
+    /// pane across focus changes for all column work, including Miller parents.
+    fn column_pane(&self) -> usize {
+        usize::from(
+            matches!(
+                self.dual_panel_active,
+                crate::app::dual_panel::ActivePanel::Right
+            ) ^ self.in_inactive_panel_context,
+        )
+    }
+
+    fn column_interaction_active(&self) -> bool {
+        let media = matches!(self.sort_mode, SortMode::Column(ColumnId::Media(_)))
+            || matches!(
+                self.group_mode,
+                crate::domain::file_entry::GroupMode::Column(ColumnId::Media(_))
+            );
+        (media && updates::media_input_active(&self.ui_ctx, self.last_scroll_time.elapsed()))
+            || self.rectangle_selection_state.is_some()
+            || self.is_item_dragging
+            || self.external_drop_active
+            || self.renaming_state.is_some()
+            || self.context_menu.is_open
+    }
+}
 
 struct CachedValue {
     value: PropertyDisplayValue,
@@ -87,6 +117,8 @@ pub struct ColumnState {
     values: LruCache<ValueKey, CachedValue>,
     pending: HashMap<ValueKey, Arc<AtomicBool>>,
     display_sources: display_source::DisplaySources,
+    media: media::Cache,
+    media_revision: u64,
     sorting: sorting::ColumnSorting,
     grouping: grouping::ColumnGrouping,
 }
@@ -96,7 +128,14 @@ impl ColumnState {
         self.sorting.pending(pane)
     }
 
-    pub fn new(preferences: ColumnPreferences) -> Self {
+    pub(crate) fn new(
+        mut preferences: ColumnPreferences,
+        buttons: &[SortMode],
+        ctx: egui::Context,
+        disk_cache: Arc<crate::infrastructure::disk_cache::ThumbnailDiskCache>,
+    ) -> Self {
+        // Tags and location columns are available before the Windows worker finishes.
+        choices::quick_sort::sync_details(&mut preferences, &[], buttons);
         let (sender, receiver) = display_worker::start();
         let (catalog_sender, catalog_receiver) = bounded(1);
         let started = crate::spawn_named("column-catalog", move || {
@@ -107,6 +146,7 @@ impl ColumnState {
                 Err(())
             };
             let _ = catalog_sender.send(catalog);
+            ctx.request_repaint();
         })
         .is_ok();
         Self {
@@ -125,28 +165,39 @@ impl ColumnState {
             values: LruCache::new(NonZeroUsize::new(8192).unwrap()),
             pending: HashMap::new(),
             display_sources: Default::default(),
+            media: media::Cache::with_disk(disk_cache),
+            media_revision: 0,
             sorting: sorting::ColumnSorting::new(),
             grouping: grouping::ColumnGrouping::new(),
         }
     }
 
-    pub fn poll(&mut self) {
-        if !self.catalog_loaded && !self.catalog_failed {
-            match self.catalog_receiver.try_recv() {
-                Ok(catalog) => {
-                    self.content_revision = self.content_revision.wrapping_add(1);
-                    self.catalog_loaded = true;
-                    match catalog {
-                        Ok(catalog) => self.catalog = catalog,
-                        Err(()) => self.catalog_failed = true,
-                    }
-                }
-                Err(crossbeam_channel::TryRecvError::Disconnected) => {
-                    self.catalog_loaded = true;
-                    self.catalog_failed = true;
-                }
-                Err(crossbeam_channel::TryRecvError::Empty) => {}
+    pub(crate) fn sync_quick_sort(&mut self, buttons: &[SortMode]) {
+        choices::quick_sort::sync_details(&mut self.preferences, &self.catalog, buttons);
+    }
+
+    /// Publish the catalog before the toolbar so the menus and both panes see the same columns.
+    pub(crate) fn poll_catalog(&mut self, buttons: &[SortMode]) {
+        if self.catalog_loaded || self.catalog_failed {
+            return;
+        }
+        match self.catalog_receiver.try_recv() {
+            Ok(Ok(catalog)) => {
+                self.catalog = catalog;
+                self.sync_quick_sort(buttons);
             }
+            Ok(Err(())) | Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                self.catalog_failed = true;
+            }
+            Err(crossbeam_channel::TryRecvError::Empty) => return,
+        }
+        self.catalog_loaded = true;
+        self.content_revision = self.content_revision.wrapping_add(1);
+    }
+
+    pub fn poll(&mut self) {
+        if self.media.take_changes() {
+            self.content_revision = self.content_revision.wrapping_add(1);
         }
         loop {
             match self.receiver.try_recv() {
@@ -203,18 +254,49 @@ impl ColumnState {
         String::new()
     }
 
-    /// Queue a single file with all its enabled properties, instead of reopening it per cell.
-    pub(crate) fn request_values(
+    pub(crate) fn invalidate_dimensions(&mut self, path: &std::path::Path) {
+        if self.media.invalidate(path) {
+            self.media_revision = self.media_revision.wrapping_add(1);
+            self.content_revision = self.content_revision.wrapping_add(1);
+        }
+    }
+
+    pub(crate) fn cached_dimensions(&self, item: &FileEntry) -> Option<[u32; 2]> {
+        self.media.peek(item)
+    }
+
+    fn request_values(
         &mut self,
         ctx: &egui::Context,
-        item: &crate::domain::file_entry::FileEntry,
+        item: &FileEntry,
         generation: usize,
         properties: impl IntoIterator<Item = PropertyId>,
+    ) {
+        self.request_cells(
+            ctx,
+            item,
+            generation,
+            properties.into_iter().map(ColumnId::Property),
+        );
+    }
+
+    /// Queue a single file with all its enabled properties, instead of reopening it per cell.
+    pub(crate) fn request_cells(
+        &mut self,
+        ctx: &egui::Context,
+        item: &FileEntry,
+        generation: usize,
+        columns: impl IntoIterator<Item = ColumnId>,
     ) {
         let now = Instant::now();
         let mut keys = Vec::new();
         let mut seen = HashSet::new();
-        for property in properties {
+        let mut needs_dimensions = false;
+        for column in columns {
+            let ColumnId::Property(property) = column else {
+                needs_dimensions |= matches!(column, ColumnId::Media(_));
+                continue;
+            };
             if !seen.insert(property) {
                 continue;
             }
@@ -243,12 +325,16 @@ impl ColumnState {
             }
             keys.push(key);
         }
-        if keys.is_empty() {
+        let dimensions = needs_dimensions
+            .then(|| self.media.request(item, ctx))
+            .flatten();
+        if keys.is_empty() && dimensions.is_none() {
             return;
         }
         if let Some(sender) = &self.sender {
             let request = display_worker::DisplayRequest {
                 keys,
+                dimensions,
                 ctx: ctx.clone(),
                 cancelled: self.display_sources.current.clone(),
             };
@@ -288,3 +374,7 @@ impl ColumnState {
 #[cfg(test)]
 #[path = "column_state/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "column_state/media_tests.rs"]
+mod media_tests;

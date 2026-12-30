@@ -72,7 +72,12 @@ fn next_check(age: Option<Duration>, queued: bool) -> Duration {
 
 struct Request {
     path: PathBuf,
-    ctx: egui::Context,
+    target: Target,
+}
+
+enum Target {
+    Badge(egui::Context),
+    Reader(Sender<Option<SyncStatus>>),
 }
 
 pub(super) struct StatusCache {
@@ -106,12 +111,21 @@ impl StatusCache {
                 while let Ok(request) = receiver.recv() {
                     shared.lock().busy_since = Some(Instant::now());
                     let status = query(&request.path);
-                    let changed = {
+                    let repaint = {
                         let mut state = shared.lock();
                         state.busy_since = None;
                         if std::mem::take(&mut state.stall_reported) {
                             log::info!("[CloudStatus] {thread_name} worker answered again");
                         }
+                        // A one-off read (e.g. a folder export) must not consume
+                        // a pending badge update or suppress its UI notification.
+                        let ctx = match request.target {
+                            Target::Reader(reply) => {
+                                let _ = reply.try_send(status);
+                                continue;
+                            }
+                            Target::Badge(ctx) => ctx,
+                        };
                         let changed =
                             answer_changes_badge(state.entries.peek(&request.path), status);
                         state.entries.put(
@@ -122,11 +136,11 @@ impl StatusCache {
                             },
                         );
                         state.pending.remove(&request.path);
-                        changed
+                        changed.then_some(ctx)
                     };
                     // An unchanged badge waits for the next frame due anyway.
-                    if changed {
-                        request.ctx.request_repaint();
+                    if let Some(ctx) = repaint {
+                        ctx.request_repaint();
                     }
                 }
             });
@@ -165,7 +179,7 @@ impl StatusCache {
         if stale && !state.pending.contains(path) {
             let request = Request {
                 path: path.to_path_buf(),
-                ctx: ctx.clone(),
+                target: Target::Badge(ctx.clone()),
             };
             if self.sender.try_send(request).is_ok() {
                 state.pending.insert(path.to_path_buf());
@@ -175,6 +189,30 @@ impl StatusCache {
         // than every second.
         ctx.request_repaint_after(next_check(age, state.pending.contains(path)));
         status
+    }
+
+    /// Workers without a badge (e.g. Miller parents) can ask the same COM
+    /// thread for a status before opening a file. Never wait on the UI thread.
+    pub(super) fn read_on_worker(&self, path: &Path) -> Option<SyncStatus> {
+        {
+            let state = self.state.lock();
+            if is_stalled(state.busy_since, Instant::now()) {
+                return None;
+            }
+            if let Some(entry) = state.entries.peek(path) {
+                if !is_due(entry.checked_at.elapsed()) {
+                    return entry.status;
+                }
+            }
+        }
+        let (reply, result) = bounded(1);
+        self.sender
+            .try_send(Request {
+                path: path.to_owned(),
+                target: Target::Reader(reply),
+            })
+            .ok()?;
+        result.recv_timeout(RETRY_INTERVAL).ok().flatten()
     }
 }
 
@@ -188,6 +226,26 @@ mod tests {
         assert!(!is_stalled(None, now));
         assert!(!is_stalled(Some(now), now + STALL_LIMIT / 2));
         assert!(is_stalled(Some(now), now + STALL_LIMIT));
+    }
+
+    #[test]
+    fn metadata_reads_use_the_provider_worker_and_preserve_the_badge_cache() {
+        let cache = StatusCache::spawn("status-reader-test", |_| {
+            |_: &Path| Some(SyncStatus::CloudOnly)
+        });
+        let path = Path::new("image.png");
+        assert_eq!(cache.read_on_worker(path), Some(SyncStatus::CloudOnly));
+        let mut state = cache.state.lock();
+        assert!(state.entries.is_empty());
+        state.entries.put(
+            path.to_owned(),
+            CachedStatus {
+                status: Some(SyncStatus::Pinned),
+                checked_at: Instant::now(),
+            },
+        );
+        drop(state);
+        assert_eq!(cache.read_on_worker(path), Some(SyncStatus::Pinned));
     }
 
     #[test]

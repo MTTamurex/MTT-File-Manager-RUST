@@ -53,7 +53,7 @@ static PERCEIVED_TYPE_CACHE: OnceLock<Mutex<HashMap<String, PerceivedType>>> = O
 /// Avoids to_lowercase(), format!(), and Mutex lock for the most frequent extensions.
 /// Returns None for uncommon extensions → falls through to cached Windows API.
 #[inline]
-fn get_perceived_type_fast(ext: &str) -> Option<PerceivedType> {
+pub(super) fn get_perceived_type_fast(ext: &str) -> Option<PerceivedType> {
     let bytes = ext.as_bytes();
     // Handle optional leading dot
     let bytes = if bytes.first() == Some(&b'.') {

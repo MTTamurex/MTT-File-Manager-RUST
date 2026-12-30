@@ -638,6 +638,7 @@ impl eframe::App for ImageViewerApp {
             }
         }
 
+        self.columns.poll_catalog(&self.quick_sort.buttons);
         diagnostic_frame.checkpoint("frame_async_results");
         use crate::ui::components::drag_move_confirmation_modal::mtt as drag_modal;
         let drag_keyboard = drag_modal::pending(self).map(|_| drag_modal::take_keyboard(ctx));

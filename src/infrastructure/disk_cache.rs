@@ -24,6 +24,7 @@ mod compatibility_tests;
 mod cover_changes;
 pub(crate) use cover_changes::ThumbnailExtraction;
 mod gc;
+pub(crate) mod media_dimensions;
 mod sizes;
 mod thumbnail_freshness;
 pub(crate) use thumbnail_freshness::ThumbnailSource;
@@ -354,6 +355,7 @@ impl ThumbnailDiskCache {
     }
 
     fn run_migrations(conn: &Connection, cache_dir: &Path) {
+        media_dimensions::create_table(conn);
         // Create table (with path for GC)
         conn.execute(
             "CREATE TABLE IF NOT EXISTS thumbnails (

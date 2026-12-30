@@ -11,6 +11,7 @@ struct Entry {
     descend: bool,
     cells: Vec<String>,
     sort_value: Option<PropertyValue>,
+    media_key: Option<u64>,
     tags: String,
     extension: String,
     size: Option<u64>,
@@ -64,6 +65,18 @@ fn read_entry(
         recycle_bin: None,
     };
     let tag_text = tags(options, &file.path);
+    let dimensions = std::cell::LazyCell::new(|| {
+        if directory {
+            return None;
+        }
+        crate::infrastructure::windows::metadata::dimensions::read(&file.path)
+            .ok()
+            .flatten()
+    });
+    let media_key = match options.sort {
+        SortMode::Column(ColumnId::Media(field)) => dimensions.map(|size| field.sort_key(size)),
+        _ => None,
+    };
     let needs_properties = options.columns.iter().any(|column| {
         column.enabled && matches!(column.field, Field::Column(ColumnId::Property(_)))
     }) || matches!(options.sort, SortMode::Column(ColumnId::Property(_)));
@@ -93,6 +106,9 @@ fn read_entry(
             }
             Field::Column(ColumnId::Size) => size.map(|size| size.to_string()).unwrap_or_default(),
             Field::Column(ColumnId::Type) => get_file_type_string(&file),
+            Field::Column(ColumnId::Media(field)) => {
+                dimensions.map(|size| field.text(size)).unwrap_or_default()
+            }
             Field::Column(ColumnId::Tags) => tag_text.clone(),
             Field::Column(ColumnId::Status) => {
                 use crate::domain::file_entry::SyncStatus;
@@ -129,6 +145,7 @@ fn read_entry(
         descend,
         cells,
         sort_value,
+        media_key,
         tags: tag_text,
         extension,
         size,
@@ -160,6 +177,9 @@ fn sort(entries: &mut [Entry], options: &Options) {
                 SortMode::Column(ColumnId::Property(_)) => {
                     a.sort_value.is_none().cmp(&b.sort_value.is_none())
                 }
+                SortMode::Column(ColumnId::Media(_)) => {
+                    a.media_key.is_none().cmp(&b.media_key.is_none())
+                }
                 SortMode::Column(ColumnId::Tags) => a.tags.is_empty().cmp(&b.tags.is_empty()),
                 _ => Ordering::Equal,
             };
@@ -172,6 +192,7 @@ fn sort(entries: &mut [Entry], options: &Options) {
                 }
                 SortMode::Size | SortMode::Column(ColumnId::Size) => a.size.cmp(&b.size),
                 SortMode::Type | SortMode::Column(ColumnId::Type) => a.extension.cmp(&b.extension),
+                SortMode::Column(ColumnId::Media(_)) => a.media_key.cmp(&b.media_key),
                 SortMode::Column(ColumnId::Property(_)) => match (&a.sort_value, &b.sort_value) {
                     (Some(a), Some(b)) => a.compare(b),
                     (None, Some(_)) => Ordering::Less,
@@ -183,7 +204,7 @@ fn sort(entries: &mut [Entry], options: &Options) {
             };
             let custom = matches!(
                 options.sort,
-                SortMode::Column(ColumnId::Property(_) | ColumnId::Tags)
+                SortMode::Column(ColumnId::Property(_) | ColumnId::Tags | ColumnId::Media(_))
             );
             let names = || {
                 natord::compare_ignore_case(&a.file.name, &b.file.name)

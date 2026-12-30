@@ -30,6 +30,8 @@ impl Fixture {
                 values: LruCache::new(NonZeroUsize::new(2).unwrap()),
                 pending: HashMap::new(),
                 display_sources: Default::default(),
+                media: Default::default(),
+                media_revision: 0,
                 sorting: sorting::ColumnSorting::new(),
                 grouping: grouping::ColumnGrouping::new(),
             },
@@ -99,9 +101,78 @@ fn absent_properties_do_not_create_a_retry_loop() {
 fn a_disconnected_catalog_does_not_leave_the_picker_loading_forever() {
     let mut fixture = Fixture::new();
     drop(fixture.catalog);
-    fixture.state.poll();
+    fixture.state.poll_catalog(&[]);
     assert!(fixture.state.catalog_loaded);
     assert!(fixture.state.catalog_failed);
+}
+
+#[test]
+fn saved_buttons_link_when_the_catalog_arrives_and_removal_restores_each_layout() {
+    use crate::app::init_preferences::StartupPreferences;
+    use crate::app::quick_sort::QuickSortPreferences;
+    use crate::domain::file_entry::GroupMode;
+    use crate::domain::list_columns::{ColumnId, ColumnScope};
+    use crate::infrastructure::app_state_db::AppStateDb;
+
+    let id = ColumnId::Property(PropertyId {
+        fmtid: u128::MAX,
+        pid: 7,
+    });
+    let catalog = vec![PropertyColumn {
+        id,
+        canonical_name: "System.Media.Duration".into(),
+        label: "Length".into(),
+    }];
+    let quick = QuickSortPreferences {
+        enabled: false,
+        buttons: vec![SortMode::Column(id), SortMode::Column(ColumnId::Tags)],
+    };
+    let mut columns = ColumnPreferences::default();
+    columns.files.set_visible(ColumnId::Tags, true);
+    columns.files.set_visible(id, false);
+    columns.files.move_before(id, Some(ColumnId::Name));
+    columns.files.columns[0].width = 246.0;
+    columns.search_results.set_visible(id, true);
+    choices::quick_sort::sync_details(&mut columns, &catalog, &quick.buttons);
+    assert!(columns.files.is_visible(id));
+    assert!(columns.search_results.is_visible(ColumnId::Tags));
+
+    let db = AppStateDb::new_in_memory().unwrap();
+    db.set_preference("list_columns", &serde_json::to_string(&columns).unwrap())
+        .unwrap();
+    for (key, value) in quick.preferences() {
+        db.set_preference(key, &value).unwrap();
+    }
+    let restored = StartupPreferences::load(&db);
+    let mut fixture = Fixture::new();
+    let state = &mut fixture.state;
+    state.preferences = restored.column_preferences;
+    let buttons = &restored.quick_sort.buttons;
+    state.sync_quick_sort(buttons);
+    state.poll_catalog(buttons);
+    assert!(!state.preferences.files.is_visible(id));
+    assert!(state.preferences.search_results.is_visible(ColumnId::Tags));
+    fixture.catalog.send(Ok(catalog)).unwrap();
+    state.poll_catalog(buttons);
+    assert_eq!(state.preferences, columns);
+    let offered = |state: &ColumnState, scope| {
+        choices::group_options(scope, &state.preferences, &state.catalog)
+            .contains(&(GroupMode::Column(id), "Length".into()))
+    };
+    assert!(offered(state, ColumnScope::Files));
+    assert!(offered(state, ColumnScope::SearchResults));
+
+    state.sync_quick_sort(&[]);
+    assert!(!state.preferences.files.is_visible(id));
+    assert!(state.preferences.files.is_visible(ColumnId::Tags));
+    assert!(state.preferences.search_results.is_visible(id));
+    assert!(!state.preferences.search_results.is_visible(ColumnId::Tags));
+    assert!(!offered(state, ColumnScope::Files));
+    assert!(offered(state, ColumnScope::SearchResults));
+    state.sync_quick_sort(buttons);
+    assert_eq!(state.preferences, columns);
+    assert_eq!(state.preferences.files.columns[0].id, id);
+    assert_eq!(state.preferences.files.columns[0].width, 246.0);
 }
 
 #[test]

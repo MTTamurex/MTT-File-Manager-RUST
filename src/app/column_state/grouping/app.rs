@@ -3,6 +3,17 @@ use super::*;
 use std::hash::{Hash, Hasher};
 
 impl ImageViewerApp {
+    pub(crate) fn effective_group_mode(&self) -> GroupMode {
+        if self.navigation_state.is_computer_view {
+            return GroupMode::None;
+        }
+        self.columns.grouping.effective_mode(
+            self.column_pane(),
+            &self.group_projection,
+            self.group_mode,
+        )
+    }
+
     pub(crate) fn column_group_signature(&mut self, column: ColumnId) -> u64 {
         let path = self.navigation_state.current_path.clone();
         let fingerprint = self.columns.sorting.fingerprint(&self.all_items);
@@ -24,6 +35,9 @@ impl ImageViewerApp {
         rust_i18n::locale().to_string().hash(&mut hash);
         (crate::domain::date_format::date_format() as u8).hash(&mut hash);
         crate::application::grouping::local_grouping_day().hash(&mut hash);
+        if matches!(column, ColumnId::Media(_)) {
+            self.columns.media_revision.hash(&mut hash);
+        }
         if column == ColumnId::Tags {
             self.tag_assignments_epoch.hash(&mut hash);
             for id in self.sorted_tag_ids.iter() {
@@ -38,12 +52,7 @@ impl ImageViewerApp {
     }
 
     pub(crate) fn refresh_column_grouping(&mut self, ctx: &egui::Context) {
-        let pane = usize::from(
-            matches!(
-                self.dual_panel_active,
-                crate::app::dual_panel::ActivePanel::Right
-            ) ^ self.in_inactive_panel_context,
-        );
+        let pane = self.column_pane();
         self.columns.grouping.poll();
         if !self.dual_panel_enabled {
             self.columns.grouping.set_current(1 - pane, None);
@@ -70,6 +79,7 @@ impl ImageViewerApp {
             return;
         }
         let signature = self.column_group_signature(column);
+        let busy = self.column_interaction_active();
         let state = &mut self.columns.grouping;
         let changed = state.set_current(pane, Some(signature));
         if state.needs_request(signature, Instant::now(), ctx) {
@@ -79,6 +89,7 @@ impl ImageViewerApp {
                     signature,
                     items: self.all_items.clone(),
                     column,
+                    media: self.columns.media.clone(),
                     tags: self.tag_assignments_normalized.clone(),
                     definitions: self.tag_definitions.clone(),
                     cancelled: cancelled.clone(),
@@ -91,14 +102,12 @@ impl ImageViewerApp {
                 }
             }
         }
-        let busy = self.rectangle_selection_state.is_some()
-            || self.is_item_dragging
-            || self.external_drop_active
-            || self.renaming_state.is_some()
-            || self.context_menu.is_open;
         let publish = state.publish_ready(signature, pane, busy, &self.group_projection);
         if !busy && (changed || publish) {
             self.rebuild_group_projection();
+            if self.effective_group_mode() != self.group_mode {
+                ctx.request_repaint();
+            }
         }
     }
 }

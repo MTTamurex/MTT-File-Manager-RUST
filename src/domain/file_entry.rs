@@ -321,7 +321,7 @@ pub fn get_file_type_string(entry: &FileEntry) -> String {
 }
 
 /// Sort mode
-#[derive(PartialEq, Clone, Copy, Debug)]
+#[derive(PartialEq, Eq, Hash, Clone, Copy, Debug)]
 pub enum SortMode {
     Name,
     Date,

@@ -1194,6 +1194,7 @@ fn render_single_panel_content(
     use crate::domain::file_entry::ViewMode;
 
     let file_panel_input_blocked = app.file_panel_input_blocked_by_drag_move_confirmation();
+    app.reconcile_column_criteria();
     app.refresh_column_sort(ui.ctx());
     app.refresh_column_grouping(ui.ctx());
 

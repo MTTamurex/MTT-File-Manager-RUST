@@ -64,7 +64,7 @@ impl GridLayout {
     fn inset(self) -> f32 {
         match self.options.layout {
             ThumbnailLayout::Normal | ThumbnailLayout::Gallery | ThumbnailLayout::Square => 3.0,
-            ThumbnailLayout::Compact | ThumbnailLayout::Maximum => 2.0,
+            ThumbnailLayout::Compact => 2.0,
         }
     }
 
@@ -99,7 +99,6 @@ impl GridLayout {
             - match self.options.layout {
                 ThumbnailLayout::Normal | ThumbnailLayout::Gallery => 10.0,
                 ThumbnailLayout::Compact | ThumbnailLayout::Square => 6.0,
-                ThumbnailLayout::Maximum => 4.0,
             }
     }
 
@@ -189,11 +188,7 @@ mod tests {
         let _ = egui::Context::default().run_ui(Default::default(), |ui| {
             for zoom in [96.0, 128.5, 256.0, 512.0] {
                 let mut previous = (0.0, 0.0, 0);
-                for density in [
-                    ThumbnailLayout::Normal,
-                    ThumbnailLayout::Compact,
-                    ThumbnailLayout::Maximum,
-                ] {
+                for density in [ThumbnailLayout::Normal, ThumbnailLayout::Compact] {
                     let options = GridPreferences {
                         layout: density,
                         ..Default::default()

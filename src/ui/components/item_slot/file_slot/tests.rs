@@ -37,7 +37,7 @@ fn scrolling_reuses_the_thumbnail_and_keeps_fallbacks_and_upgrades() {
 fn optional_labels_stay_centered_and_only_badge_real_thumbnails() {
     let grid = GridPreferences {
         media_badge: MediaBadge::Extension,
-        layout: ThumbnailLayout::Maximum,
+        layout: ThumbnailLayout::Compact,
         show_file_sizes: true,
         ..Default::default()
     };

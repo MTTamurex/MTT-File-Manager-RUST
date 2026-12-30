@@ -84,7 +84,7 @@ fn matches_title_group_category_description_and_nested_choices_in_any_order() {
         ("pt-BR", "graficos   dedicada", "settings.video_gpu_title"),
         ("pt-BR", "tema escuro", "settings.themes"),
         ("pt-BR", "galeria", "settings.grid_layout"),
-        ("pt-BR", "densidade maxima", "settings.grid_layout"),
+        ("pt-BR", "densidade compacta", "settings.grid_layout"),
         ("pt-BR", "quadrada", "settings.grid_layout"),
         ("en", "gallery layout", "settings.grid_layout"),
         ("en", "square thumbnails", "settings.grid_layout"),

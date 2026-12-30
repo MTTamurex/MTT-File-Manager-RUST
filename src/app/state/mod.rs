@@ -364,6 +364,7 @@ pub struct ImageViewerApp {
     pub show_quick_access: bool, // Show Quick Access
     pub minimize_to_tray: bool,
     pub explorer_preferences: crate::app::explorer_preferences::ExplorerPreferences,
+    pub(crate) quick_sort: crate::app::quick_sort::QuickSortPreferences,
     pub startup_location: crate::app::startup_location::StartupLocation,
     pub startup_custom_path: String,
     pub tab_preferences: crate::app::tab_preferences::TabPreferences,
@@ -851,6 +852,7 @@ pub struct ImageViewerApp {
     // and flush no more than once per second.
     pub preferences_dirty: bool,
     pub(crate) command_bar_visibility_dirty: bool,
+    pub(crate) quick_sort_dirty: bool,
     pub(crate) window_effects_dirty: bool,
     pub(crate) reuse_open_tabs_dirty: bool,
     pub(crate) global_search_engine_dirty: bool,

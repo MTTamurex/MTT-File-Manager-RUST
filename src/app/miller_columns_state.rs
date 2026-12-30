@@ -156,6 +156,10 @@ impl MillerColumnsState {
         self.listings.get(dir).cloned()
     }
 
+    pub(super) fn listing_mut(&mut self, dir: &Path) -> Option<&mut Arc<Vec<FileEntry>>> {
+        self.listings.get_mut(dir)
+    }
+
     pub fn is_loading(&self, dir: &Path) -> bool {
         self.loading.contains_key(dir)
     }

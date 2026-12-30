@@ -3,12 +3,7 @@ use super::*;
 
 impl ImageViewerApp {
     pub(crate) fn clear_miller_column_groups(&mut self) {
-        let pane = usize::from(
-            matches!(
-                self.dual_panel_active,
-                crate::app::dual_panel::ActivePanel::Right
-            ) ^ self.in_inactive_panel_context,
-        );
+        let pane = self.column_pane();
         self.columns
             .grouping
             .retain_ancestors(pane, &HashSet::new());
@@ -24,12 +19,7 @@ impl ImageViewerApp {
             self.clear_miller_column_groups();
             return None;
         };
-        let pane = usize::from(
-            matches!(
-                self.dual_panel_active,
-                crate::app::dual_panel::ActivePanel::Right
-            ) ^ self.in_inactive_panel_context,
-        );
+        let pane = self.column_pane();
         let listings: Vec<_> = listings.collect();
         let keep = directories
             .iter()
@@ -38,11 +28,7 @@ impl ImageViewerApp {
             .map(|(path, _)| path.clone())
             .collect();
         self.columns.grouping.retain_ancestors(pane, &keep);
-        let busy = self.rectangle_selection_state.is_some()
-            || self.is_item_dragging
-            || self.external_drop_active
-            || self.renaming_state.is_some()
-            || self.context_menu.is_open;
+        let busy = self.column_interaction_active();
         let mut projections = Vec::with_capacity(directories.len());
         for (directory, items) in directories.iter().zip(listings) {
             let Some(items) = items else {
@@ -62,14 +48,14 @@ impl ImageViewerApp {
                 fingerprint,
             );
             let owner = GroupOwner::Ancestor(pane, directory.clone());
-            let cached = self
-                .miller_columns
-                .grouping
-                .metadata_groups(directory, signature);
             let state = &mut self.columns.grouping;
             state.set_owner(owner.clone(), Some(signature));
             if let std::collections::hash_map::Entry::Vacant(entry) = state.jobs.entry(signature) {
-                if let Some(cached) = cached {
+                if let Some(cached) = self
+                    .miller_columns
+                    .grouping
+                    .restore_metadata_groups(directory, signature)
+                {
                     let mut job = GroupJob::new(Arc::new(AtomicBool::new(false)));
                     job.in_flight = false;
                     job.retry_at = cached.deferred.then_some(Instant::now());
@@ -84,6 +70,7 @@ impl ImageViewerApp {
                         signature,
                         items: items.clone(),
                         column,
+                        media: self.columns.media.clone(),
                         tags: self.tag_assignments_normalized.clone(),
                         definitions: self.tag_definitions.clone(),
                         cancelled: cancelled.clone(),

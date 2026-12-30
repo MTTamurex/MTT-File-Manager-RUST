@@ -1,6 +1,6 @@
 use super::*;
 
-fn state() -> (ColumnGrouping, Sender<(u64, ColumnGroups)>) {
+fn state() -> (ColumnGrouping, Sender<Update<ColumnGroups>>) {
     let (results, receiver) = bounded(4);
     let (sender, _requests) = bounded(2);
     (
@@ -23,6 +23,34 @@ fn job(result: Option<ColumnGroups>) -> GroupJob {
 
 fn published(state: &ColumnGrouping, pane: usize) -> &Arc<ColumnGroups> {
     &state.jobs[&1].published[&GroupOwner::Main(pane)].groups
+}
+
+#[test]
+fn ungrouped_fallback_follows_the_published_projection_and_never_an_old_folder() {
+    let (mut state, _results) = state();
+    let column = ColumnId::Tags;
+    let mode = GroupMode::Column(column);
+    let projection = Arc::new(GroupProjection::default());
+    state.set_current(0, Some(1));
+    state.set_current(1, Some(1));
+    state.jobs.insert(
+        1,
+        job(Some(ColumnGroups {
+            missing_column: Some(column),
+            ..Default::default()
+        })),
+    );
+    assert!(!state.publish_ready(1, 0, true, &projection));
+    assert_eq!(state.effective_mode(0, &projection, mode), mode);
+    assert!(state.publish_ready(1, 0, false, &projection));
+    state.remember_projection(1, 0, &projection);
+    assert_eq!(state.effective_mode(0, &projection, mode), GroupMode::None);
+    assert_eq!(state.effective_mode(1, &projection, mode), mode);
+    let other = GroupMode::Column(ColumnId::Location);
+    assert_eq!(state.effective_mode(0, &projection, other), other);
+    assert_eq!(state.effective_mode(0, &Arc::default(), mode), mode);
+    state.set_current(0, Some(2));
+    assert_eq!(state.effective_mode(0, &projection, mode), mode);
 }
 
 #[test]
@@ -53,18 +81,62 @@ fn changing_one_pane_only_cancels_groups_no_longer_used_by_either_pane() {
 }
 
 #[test]
+fn a_partial_grouping_stays_in_flight_and_is_replaced_only_by_its_own_job() {
+    let (mut state, tx) = state();
+    state.set_current(0, Some(1));
+    state.jobs.insert(1, job(None));
+    let token = state.jobs[&1].cancelled.clone();
+    let projection = Arc::default();
+    let send = |cancelled, partial| {
+        tx.send(Update {
+            signature: 1,
+            cancelled,
+            value: ColumnGroups {
+                partial,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    };
+    send(token.clone(), true);
+    state.poll();
+    assert!(!state.needs_request(1, Instant::now(), &egui::Context::default()));
+    assert!(state.jobs[&1].in_flight);
+    assert!(state.publish_ready(1, 0, false, &projection));
+    state.remember_projection(1, 0, &projection);
+    assert!(published(&state, 0).partial);
+    send(Arc::default(), false);
+    state.poll();
+    assert!(state.jobs[&1].in_flight);
+    send(token, false);
+    state.poll();
+    assert!(!state.jobs[&1].in_flight);
+    assert!(!state.publish_ready(1, 0, true, &projection));
+    assert!(published(&state, 0).partial);
+    assert!(state.publish_ready(1, 0, false, &projection));
+    assert!(!published(&state, 0).partial);
+}
+
+#[test]
 fn cancelled_results_are_ignored_and_deferred_reads_schedule_a_retry() {
     let (mut state, results) = state();
     state.jobs.insert(2, job(None));
-    results.send((1, ColumnGroups::default())).unwrap();
     results
-        .send((
-            2,
-            ColumnGroups {
+        .send(Update {
+            signature: 1,
+            cancelled: Default::default(),
+            value: ColumnGroups::default(),
+        })
+        .unwrap();
+    results
+        .send(Update {
+            signature: 2,
+            cancelled: state.jobs[&2].cancelled.clone(),
+            value: ColumnGroups {
                 deferred: true,
                 ..Default::default()
             },
-        ))
+        })
         .unwrap();
     state.poll();
     assert!(!state.jobs.contains_key(&1));
@@ -113,7 +185,13 @@ fn retrying_deferred_properties_preserves_the_published_groups_until_replacement
     assert!(!state.needs_request(1, Instant::now(), &ctx));
     assert!(Arc::ptr_eq(&previous, published(&state, 0)));
     assert!(!state.publish_ready(1, 0, false, &projection));
-    results.send((1, ColumnGroups::default())).unwrap();
+    results
+        .send(Update {
+            signature: 1,
+            cancelled: state.jobs[&1].cancelled.clone(),
+            value: ColumnGroups::default(),
+        })
+        .unwrap();
     state.poll();
     assert!(!state.publish_ready(1, 0, true, &projection));
     assert!(Arc::ptr_eq(&previous, published(&state, 0)));

@@ -4,6 +4,7 @@ pub mod auto_tag_settings;
 pub mod backend_settings;
 pub mod batch_rename_modal;
 pub mod breadcrumb;
+pub(crate) mod catalog_picker;
 pub mod cleanup_modal;
 pub(crate) mod cleanup_modal_frame;
 pub(crate) mod cleanup_modal_review;

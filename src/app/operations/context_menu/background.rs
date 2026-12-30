@@ -1,7 +1,9 @@
 //! App-owned background menu actions, independent of Windows Explorer's view.
+use crate::app::column_state::choices::sort_choices;
 use crate::app::ImageViewerApp;
 use crate::application::context_menu::ContextMenuItem;
 use crate::domain::file_entry::{SortMode, ViewMode};
+use crate::domain::list_columns::ColumnId;
 use rust_i18n::t;
 
 pub(super) fn is_owned_shell_item(verb: Option<&str>, text: &str) -> bool {
@@ -26,12 +28,13 @@ pub(super) fn is_owned_shell_item(verb: Option<&str>, text: &str) -> bool {
 }
 
 pub(crate) fn view_items(app: &ImageViewerApp) -> Vec<ContextMenuItem> {
+    let (sort, descending) = app.effective_sort();
     vec![
         view_menu(app.view_mode, app.current_folder_locked),
         sort_menu(
             sort_choices(app),
-            app.sort_mode,
-            app.sort_descending,
+            sort,
+            descending,
             app.current_folder_locked,
         ),
     ]
@@ -118,49 +121,6 @@ pub(super) fn folder_items(app: &ImageViewerApp) -> Vec<ContextMenuItem> {
     ]
 }
 
-fn sort_choices(app: &ImageViewerApp) -> Vec<(SortMode, String)> {
-    let mut choices = vec![(
-        SortMode::Name,
-        t!("secondary_toolbar.sort_name").to_string(),
-    )];
-    choices.extend(base_sort_choices(app.navigation_state.is_computer_view));
-    choices.extend(
-        crate::app::column_state::choices::for_app(app)
-            .into_iter()
-            .map(|(id, label)| (SortMode::Column(id), label)),
-    );
-    choices
-}
-
-fn base_sort_choices(computer: bool) -> Vec<(SortMode, String)> {
-    let modes = if computer {
-        vec![
-            (
-                SortMode::DriveTotalSpace,
-                t!("secondary_toolbar.sort_total_space"),
-            ),
-            (
-                SortMode::DriveFreeSpace,
-                t!("secondary_toolbar.sort_free_space"),
-            ),
-            (
-                SortMode::DriveLetter,
-                t!("secondary_toolbar.sort_drive_letter"),
-            ),
-        ]
-    } else {
-        vec![
-            (SortMode::Date, t!("secondary_toolbar.sort_date")),
-            (SortMode::Size, t!("secondary_toolbar.sort_size")),
-            (SortMode::Type, t!("secondary_toolbar.sort_type")),
-        ]
-    };
-    modes
-        .into_iter()
-        .map(|(mode, label)| (mode, label.to_string()))
-        .collect()
-}
-
 fn sort_value(mode: SortMode) -> String {
     match mode {
         SortMode::Name => "name".into(),
@@ -214,31 +174,61 @@ pub(crate) fn handle_view_command(app: &mut ImageViewerApp, command: &str) -> bo
 }
 
 impl ImageViewerApp {
+    /// Column headers and quick buttons start a new criterion in ascending order.
+    pub(crate) fn click_sort_criterion(&mut self, mode: SortMode) {
+        let (current, descending) = self.effective_sort();
+        self.apply_sort_choice(mode, current == mode && !descending);
+    }
+
     pub(crate) fn change_sort_mode(&mut self, mode: SortMode) {
+        self.apply_sort_choice(mode, self.effective_sort().1);
+    }
+
+    fn apply_sort_choice(&mut self, mode: SortMode, descending: bool) {
         if self.current_folder_locked {
             return;
         }
         self.sort_mode = mode;
+        self.sort_descending = descending;
         if self.navigation_state.is_computer_view {
             self.sort_mode_computer = mode;
         } else {
             self.sort_mode_normal = mode;
+            self.sort_descending_normal = descending;
         }
-        self.sort_items();
-        self.save_preferences();
+        self.finish_sort_change();
     }
 
     pub(crate) fn change_sort_direction(&mut self, descending: bool) {
         if self.current_folder_locked {
             return;
         }
+        let (current, _) = self.effective_sort();
+        if current != self.sort_mode {
+            // Reversing a displayed Name order is an explicit choice of Name.
+            self.apply_sort_choice(current, descending);
+            return;
+        }
         self.sort_descending = descending;
         self.sort_descending_normal = descending;
-        self.sort_items();
+        self.finish_sort_change();
+    }
+
+    fn finish_sort_change(&mut self) {
+        if matches!(self.sort_mode, SortMode::Column(ColumnId::Media(_))) {
+            // Preserve the visible order until the worker publishes its first
+            // batch. A synchronous name sort here would also clone the listing.
+            self.ui_ctx.request_repaint();
+        } else {
+            self.sort_items();
+        }
         self.save_preferences();
     }
 
     pub(crate) fn change_group_mode(&mut self, mode: crate::domain::file_entry::GroupMode) {
+        if self.current_folder_locked || self.navigation_state.is_computer_view {
+            return;
+        }
         self.group_mode = mode;
         self.group_mode_normal = mode;
         self.rebuild_group_projection();
@@ -248,6 +238,11 @@ impl ImageViewerApp {
     }
 
     pub(crate) fn change_group_direction(&mut self, descending: bool) {
+        if self.current_folder_locked
+            || self.effective_group_mode() == crate::domain::file_entry::GroupMode::None
+        {
+            return;
+        }
         self.group_descending = descending;
         self.group_descending_normal = descending;
         self.rebuild_group_projection();
@@ -258,7 +253,7 @@ impl ImageViewerApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::list_columns::{ColumnId, PropertyId};
+    use crate::domain::list_columns::PropertyId;
 
     #[test]
     fn sort_commands_roundtrip_including_shell_properties() {
@@ -281,28 +276,6 @@ mod tests {
         }
         assert_eq!(parse_sort("invalid"), None);
         assert_eq!(parse_sort("column:invalid"), None);
-    }
-
-    #[test]
-    fn drive_and_file_sort_choices_match_their_scope() {
-        assert_eq!(
-            base_sort_choices(true)
-                .iter()
-                .map(|(mode, _)| *mode)
-                .collect::<Vec<_>>(),
-            [
-                SortMode::DriveTotalSpace,
-                SortMode::DriveFreeSpace,
-                SortMode::DriveLetter
-            ]
-        );
-        assert_eq!(
-            base_sort_choices(false)
-                .iter()
-                .map(|(mode, _)| *mode)
-                .collect::<Vec<_>>(),
-            [SortMode::Date, SortMode::Size, SortMode::Type]
-        );
     }
 
     #[test]
@@ -340,8 +313,13 @@ mod tests {
 
     #[test]
     fn sorting_checks_the_current_criterion_and_direction_without_enabling_locked_children() {
+        use crate::app::column_state::choices::{sort_label, FILE_SORT_MODES};
         for locked in [false, true] {
-            let menu = sort_menu(base_sort_choices(false), SortMode::Size, true, locked);
+            let choices = FILE_SORT_MODES
+                .into_iter()
+                .map(|mode| (mode, sort_label(mode, &[])))
+                .collect();
+            let menu = sort_menu(choices, SortMode::Size, true, locked);
             assert_eq!(menu.is_enabled, !locked);
             let checked: Vec<_> = menu
                 .sub_items

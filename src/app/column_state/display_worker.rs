@@ -15,6 +15,7 @@ const WORKERS: usize = 4;
 
 pub(super) struct DisplayRequest {
     pub keys: Vec<ValueKey>,
+    pub dimensions: Option<super::media::Load>,
     pub ctx: egui::Context,
     pub cancelled: Arc<AtomicBool>,
 }
@@ -51,6 +52,13 @@ fn read_request(
 ) -> bool {
     if request.cancelled.load(Ordering::Acquire) {
         return true;
+    }
+    if let Some(load) = request.dimensions {
+        load.run();
+        request.ctx.request_repaint();
+        if request.cancelled.load(Ordering::Acquire) {
+            return true;
+        }
     }
     let Some(first) = request.keys.first() else {
         return true;

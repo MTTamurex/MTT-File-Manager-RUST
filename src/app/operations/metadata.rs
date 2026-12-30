@@ -78,6 +78,7 @@ impl ImageViewerApp {
     /// Cloud completions and watcher events invalidate only the affected file.
     /// The panel issues a fresh request if that file is still selected.
     pub(super) fn invalidate_metadata_for_path(&mut self, path: &Path) {
+        self.columns.invalidate_dimensions(path);
         self.metadata_cache.pop(path);
         if has_ts_extension(path) {
             ts_preview::invalidate(&self.ui_ctx, path);

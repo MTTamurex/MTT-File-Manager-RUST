@@ -3,6 +3,7 @@ use std::time::Duration;
 
 pub mod audio;
 pub mod audio_sniffing;
+pub(crate) mod dimensions;
 pub mod image;
 pub mod property_keys;
 pub mod utils;

@@ -1,4 +1,4 @@
-//! Project complete worker classifications onto the current filtered/sorted item indices.
+//! Project worker classifications onto the current filtered/sorted item indices.
 use super::{GroupKey, GroupProjection, GroupSection};
 use crate::domain::{file_entry::FileEntry, list_columns::ColumnId};
 use std::{collections::HashMap, path::PathBuf};
@@ -7,7 +7,11 @@ use std::{collections::HashMap, path::PathBuf};
 pub struct ColumnGroups {
     pub assignments: HashMap<PathBuf, GroupKey>,
     pub order: HashMap<GroupKey, usize>,
+    /// During a scan, unassigned rows are still waiting for dimensions.
+    pub partial: bool,
     pub deferred: bool,
+    /// Absent while any reads are pending, even if there are no assignments yet.
+    pub missing_column: Option<ColumnId>,
 }
 
 pub fn missing(column: ColumnId) -> GroupKey {
@@ -44,18 +48,34 @@ impl ColumnGroups {
         column: ColumnId,
         descending: bool,
     ) -> GroupProjection {
+        // A missing section only distinguishes items in a mixed listing.
+        if self.assignments.is_empty() {
+            return GroupProjection::default();
+        }
         let missing = missing(column);
+        let pending = self.partial.then(|| GroupKey::Column {
+            column,
+            identity: "pending".into(),
+            label: rust_i18n::t!("grouping.reading_dimensions").into_owned(),
+        });
+        let unassigned = pending.as_ref().unwrap_or(&missing);
         let mut positions = HashMap::new();
         let mut sections: Vec<(GroupKey, Vec<usize>)> = Vec::new();
         for (index, item) in items.iter().enumerate() {
-            let key = self.assignments.get(&item.path).unwrap_or(&missing);
-            let position = *positions.entry(key.clone()).or_insert_with(|| {
+            let key = self.assignments.get(&item.path).unwrap_or(unassigned);
+            let position = *positions.entry(key).or_insert_with(|| {
                 sections.push((key.clone(), Vec::new()));
                 sections.len() - 1
             });
             sections[position].1.push(index);
         }
         sections.sort_by(|(a, _), (b, _)| {
+            if let Some(pending) = &pending {
+                let order = (a == pending).cmp(&(b == pending));
+                if !order.is_eq() {
+                    return order;
+                }
+            }
             match (a == &missing, b == &missing) {
                 (true, false) => return std::cmp::Ordering::Greater,
                 (false, true) => return std::cmp::Ordering::Less,
@@ -104,7 +124,9 @@ mod tests {
                 (b.path.clone(), second.clone()),
             ]),
             order: HashMap::from([(first.clone(), 0), (second.clone(), 1)]),
+            partial: false,
             deferred: false,
+            missing_column: None,
         };
         let items = [c, b, a];
         for descending in [false, true] {

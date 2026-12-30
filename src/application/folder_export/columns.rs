@@ -42,6 +42,7 @@ impl ColumnGroup {
                 Self::General
             }
             Field::Column(ColumnId::Date) => Self::Dates,
+            Field::Column(ColumnId::Media(_)) => Self::Media,
             Field::Column(ColumnId::Tags) => Self::TagsAttributes,
             Field::Column(ColumnId::Location | ColumnId::OriginalLocation) => Self::Paths,
             Field::Column(ColumnId::TotalSpace | ColumnId::FreeSpace) => Self::General,

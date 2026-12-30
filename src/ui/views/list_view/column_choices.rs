@@ -1,5 +1,5 @@
 //! Scope-aware catalog aliases and searchable choices, independent of the picker UI.
-use crate::domain::list_columns::{ColumnId, ColumnLayout, ColumnScope};
+use crate::domain::list_columns::{ColumnId, ColumnLayout, ColumnScope, MediaColumn};
 use crate::infrastructure::windows::column_properties::PropertyColumn;
 use std::collections::HashSet;
 
@@ -50,6 +50,11 @@ pub(super) fn choices(
         })
         .collect();
     let mut seen: HashSet<_> = result.iter().map(|(id, _, _)| *id).collect();
+    for id in MediaColumn::for_scope(scope).map(ColumnId::Media) {
+        if seen.insert(id) {
+            result.push((id, label(id), String::new()));
+        }
+    }
     for id in [
         ColumnId::Tags,
         ColumnId::OriginalLocation,
@@ -78,7 +83,7 @@ pub(super) fn choices(
     let active: HashSet<_> = layout
         .columns
         .iter()
-        .filter(|column| column.visible)
+        .filter(|column| column.is_visible())
         .map(|column| column.id)
         .collect();
     result.sort_by_key(|(id, _, _)| !active.contains(id));

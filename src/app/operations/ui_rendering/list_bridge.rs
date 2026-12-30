@@ -343,8 +343,7 @@ impl ImageViewerApp {
         let group_projection = self.group_projection.clone();
         let selected_item = self.selected_item;
         let selected_file = self.selected_file.clone();
-        let sort_mode = self.sort_mode;
-        let sort_descending = self.sort_descending;
+        let (sort_mode, sort_descending) = self.effective_sort();
         let renaming_state = self.renaming_state.clone();
         let focus_rename = self.focus_rename;
         let folder_icon_texture = self.cache_manager.folder_icon_texture.clone();
@@ -560,8 +559,6 @@ impl ImageViewerApp {
         let t_after_core_render = Instant::now();
 
         // Extract values from context before dropping it (releases borrows on self).
-        let sort_mode = ctx.sort_mode;
-        let sort_descending = ctx.sort_descending;
         let renaming_state = ctx.renaming_state.take();
         if let Some(location) = &ctx.folder_width_location {
             ctx.columns
@@ -570,9 +567,8 @@ impl ImageViewerApp {
         }
         drop(ctx);
 
-        // Update state
-        self.sort_mode = sort_mode;
-        self.sort_descending = sort_descending;
+        // Header clicks are handled by SortChange. The displayed order may
+        // be local to this listing and must not overwrite the requested mode.
         self.renaming_state = renaming_state;
         // Always consume focus_rename after one frame (cursor selection applied once)
         self.focus_rename = false;
@@ -728,21 +724,7 @@ impl ImageViewerApp {
                     self.open_item_context_menu(ui.ctx(), idx);
                 }
                 Some(list_view::ListViewAction::SortChange(mode)) => {
-                    // Toggle direction if same mode, otherwise switch mode
-                    if self.sort_mode == mode {
-                        self.sort_descending = !self.sort_descending;
-                    } else {
-                        self.sort_mode = mode;
-                        self.sort_descending = false;
-                    }
-                    if self.navigation_state.is_computer_view {
-                        self.sort_mode_computer = self.sort_mode;
-                    } else if !self.current_folder_locked {
-                        self.sort_mode_normal = self.sort_mode;
-                        self.sort_descending_normal = self.sort_descending;
-                    }
-                    self.sort_items();
-                    self.save_preferences();
+                    self.click_sort_criterion(mode);
                 }
                 Some(list_view::ListViewAction::ToggleGroup(key)) if !is_renaming => {
                     self.toggle_group_collapsed(key);

@@ -1,5 +1,7 @@
+use super::{column_options, quick_sort};
 use crate::app::ImageViewerApp;
-use crate::domain::file_entry::{FoldersPosition, SortMode};
+use crate::domain::file_entry::FoldersPosition;
+use crate::domain::list_columns::ColumnLayout;
 use crate::ui::theme;
 use eframe::egui;
 use rust_i18n::t;
@@ -11,10 +13,20 @@ pub(super) const FOLDERS_POSITION_MENU_WIDTH: f32 =
 /// height, and grows that row downward when the text is taller: the dropdown
 /// then sits below the bar's centre line. A minimum equal to the dropdown's
 /// own height keeps it centred.
-pub(super) fn center_dropdown(ui: &mut egui::Ui) {
+pub(super) fn criteria_dropdown(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    layout: &ColumnLayout,
+) -> egui::ComboBox {
     let height =
         ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
     ui.spacing_mut().interact_size.y = height.max(ui.spacing().icon_width);
+    // egui reuses the last popup height as the next scroll area's limit.
+    // A menu first opened with five rows would otherwise clip the sixth.
+    let extra = column_options::additional_columns(layout).count();
+    egui::ComboBox::from_id_salt((id, extra, height.to_bits()))
+        .popup_style(super::menu_popup_style.into())
+        .height(super::criteria_menu_height(ui))
 }
 
 /// Frameless arrow that reverses an order, for sorting and for grouping.
@@ -42,27 +54,56 @@ pub(super) fn direction_button(ui: &mut egui::Ui, symbol: &str, tooltip: &str) -
     .inner
 }
 
-pub(super) fn render_sort_controls(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
-    let locked = app.current_folder_locked;
-    let sort_symbol = if app.sort_descending {
-        "\u{2193}"
+pub(super) fn render_sort_controls(
+    ui: &mut egui::Ui,
+    app: &mut ImageViewerApp,
+    quick: Option<quick_sort::Bar>,
+) {
+    if let Some(bar) = quick {
+        let clicked = bar.show(ui, app.current_folder_locked);
+        // The regular selector occupies two UI scopes. Keep the IDs after it stable.
+        ui.skip_ahead_auto_ids(1);
+        if let Some(mode) = clicked.filter(|_| !app.current_folder_locked) {
+            app.click_sort_criterion(mode);
+        }
     } else {
-        "\u{2191}"
+        render_dropdown(ui, app);
+    }
+    render_folders_position_menu(ui, app);
+}
+
+/// A lock can refer to a column that has since been removed from the global
+/// buttons. Show the actual criterion without opening a menu or adding a button.
+pub(super) fn locked_label(ui: &mut egui::Ui, label: String, descending: Option<bool>, width: f32) {
+    let text = match descending {
+        Some(true) => format!("↓ {label}"),
+        Some(false) => format!("↑ {label}"),
+        None => label,
     };
+    ui.scope(|ui| {
+        ui.set_max_width(width);
+        let text = egui::RichText::new(text).text_style(egui::TextStyle::Button);
+        ui.add(egui::Label::new(text).selectable(false).truncate());
+    });
+}
+
+fn render_dropdown(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
+    let (current, descending) = app.effective_sort();
+    let selected = column_options::sort_label(current, &app.columns.catalog);
+    if app.current_folder_locked {
+        locked_label(ui, selected, Some(descending), 140.0);
+        ui.skip_ahead_auto_ids(1);
+        return;
+    }
+    let sort_symbol = if descending { "↓" } else { "↑" };
 
     ui.scope(|ui| {
-        if locked {
-            ui.disable();
-        }
         if direction_button(ui, sort_symbol, &t!("secondary_toolbar.reverse_order")).clicked() {
-            app.change_sort_direction(!app.sort_descending);
+            app.change_sort_direction(!descending);
         }
     });
 
     ui.scope(|ui| {
-        if locked {
-            ui.disable();
-        }
         let hover_color = if ui.visuals().dark_mode {
             theme::color_dark_hover()
         } else {
@@ -90,121 +131,18 @@ pub(super) fn render_sort_controls(ui: &mut egui::Ui, app: &mut ImageViewerApp) 
         ui.visuals_mut().widgets.active.bg_stroke = egui::Stroke::NONE;
 
         ui.visuals_mut().override_text_color = Some(fg_color);
-        center_dropdown(ui);
-
-        egui::ComboBox::from_id_salt("sort_mode_secondary")
-            .popup_style(super::menu_popup_style.into())
-            .selected_text(match app.sort_mode {
-                SortMode::Name => t!("secondary_toolbar.sort_name"),
-                SortMode::Date => t!("secondary_toolbar.sort_date"),
-                SortMode::Size => t!("secondary_toolbar.sort_size"),
-                SortMode::Type => t!("secondary_toolbar.sort_type"),
-                SortMode::DriveTotalSpace => t!("secondary_toolbar.sort_total_space"),
-                SortMode::DriveFreeSpace => t!("secondary_toolbar.sort_free_space"),
-                SortMode::DriveLetter => t!("secondary_toolbar.sort_drive_letter"),
-                SortMode::Column(crate::domain::list_columns::ColumnId::Tags) => {
-                    t!("column_headers.app_tags")
-                }
-                SortMode::Column(crate::domain::list_columns::ColumnId::OriginalLocation) => {
-                    t!("column_headers.original_location")
-                }
-                SortMode::Column(crate::domain::list_columns::ColumnId::Location) => {
-                    t!("column_headers.location")
-                }
-                SortMode::Column(id) => app
-                    .columns
-                    .catalog
-                    .iter()
-                    .find(|column| column.id == id)
-                    .map(|column| column.label.clone().into())
-                    .unwrap_or_else(|| t!("column_headers.custom_sort")),
-            })
+        let scope = column_options::scope(app);
+        let layout = app.columns.preferences.layout(scope);
+        criteria_dropdown(ui, ("sort_mode_secondary", scope), layout)
+            .selected_text(selected)
             .show_ui(ui, |ui| {
-                if ui
-                    .selectable_value(
-                        &mut SortMode::Name,
-                        app.sort_mode,
-                        t!("secondary_toolbar.sort_name"),
-                    )
-                    .clicked()
-                {
-                    app.change_sort_mode(SortMode::Name);
-                }
-
-                if app.navigation_state.is_computer_view {
-                    if ui
-                        .selectable_value(
-                            &mut SortMode::DriveTotalSpace,
-                            app.sort_mode,
-                            t!("secondary_toolbar.sort_total_space"),
-                        )
-                        .clicked()
-                    {
-                        app.change_sort_mode(SortMode::DriveTotalSpace);
-                    }
-                    if ui
-                        .selectable_value(
-                            &mut SortMode::DriveFreeSpace,
-                            app.sort_mode,
-                            t!("secondary_toolbar.sort_free_space"),
-                        )
-                        .clicked()
-                    {
-                        app.change_sort_mode(SortMode::DriveFreeSpace);
-                    }
-                    if ui
-                        .selectable_value(
-                            &mut SortMode::DriveLetter,
-                            app.sort_mode,
-                            t!("secondary_toolbar.sort_drive_letter"),
-                        )
-                        .clicked()
-                    {
-                        app.change_sort_mode(SortMode::DriveLetter);
-                    }
-                } else {
-                    if ui
-                        .selectable_value(
-                            &mut SortMode::Date,
-                            app.sort_mode,
-                            t!("secondary_toolbar.sort_date"),
-                        )
-                        .clicked()
-                    {
-                        app.change_sort_mode(SortMode::Date);
-                    }
-                    if ui
-                        .selectable_value(
-                            &mut SortMode::Size,
-                            app.sort_mode,
-                            t!("secondary_toolbar.sort_size"),
-                        )
-                        .clicked()
-                    {
-                        app.change_sort_mode(SortMode::Size);
-                    }
-                    if ui
-                        .selectable_value(
-                            &mut SortMode::Type,
-                            app.sort_mode,
-                            t!("secondary_toolbar.sort_type"),
-                        )
-                        .clicked()
-                    {
-                        app.change_sort_mode(SortMode::Type);
-                    }
-                }
-                for (id, label) in super::column_options::for_app(app) {
-                    let mode = SortMode::Column(id);
-                    if ui.selectable_label(app.sort_mode == mode, label).clicked() {
+                for (mode, label) in column_options::sort_choices(app) {
+                    if ui.selectable_label(current == mode, label).clicked() {
                         app.change_sort_mode(mode);
                     }
                 }
             });
     });
-
-    render_folders_position_menu(ui, app);
-    super::group_controls::render(ui, app);
 }
 
 fn render_folders_position_menu(ui: &mut egui::Ui, app: &mut ImageViewerApp) {

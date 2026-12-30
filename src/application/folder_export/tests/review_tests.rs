@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn exported_dimensions_match_the_pixel_order_even_with_a_hidden_sort_column() {
+    use crate::domain::list_columns::MediaColumn;
+    let dir = tempfile::tempdir().unwrap();
+    for (name, w, h) in [("wide.png", 60, 8), ("square.png", 32, 32)] {
+        image::RgbImage::new(w, h)
+            .save(dir.path().join(name))
+            .unwrap();
+    }
+    fs::write(dir.path().join("file.txt"), "").unwrap();
+    let mut options = options(dir.path());
+    options.sort = SortMode::Column(ColumnId::Media(MediaColumn::Resolution));
+    let (listing, _) = output(&options);
+    assert_eq!(listing.rows[0].name, "wide.png");
+    assert_eq!(listing.rows[2].name, "file.txt");
+    options.descending = true;
+    for field in [
+        MediaColumn::Resolution,
+        MediaColumn::Width,
+        MediaColumn::Height,
+    ] {
+        let field = Field::Column(ColumnId::Media(field));
+        options.columns.push(ExportColumn {
+            field,
+            label: "Media".into(),
+            enabled: true,
+            group: ColumnGroup::classify(field, None),
+        });
+    }
+    let (listing, _) = output(&options);
+    assert_eq!(listing.rows[0].name, "square.png");
+    assert_eq!(listing.rows[1].cells[2..], ["60 × 8", "60", "8"]);
+    assert_eq!(listing.rows[2].cells[2..], ["", "", ""]);
+}
+
+#[test]
 fn cached_sizes_match_windows_paths_case_insensitively() {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("folder");

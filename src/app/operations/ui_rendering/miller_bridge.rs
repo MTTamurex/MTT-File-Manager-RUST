@@ -35,6 +35,7 @@ impl ImageViewerApp {
             || self.navigation_state.current_path.is_empty()
             || is_virtual_path(&self.navigation_state.current_path)
         {
+            self.refresh_miller_media_sort(ui.ctx(), &[]);
             self.clear_miller_column_groups();
             if self
                 .rectangle_selection_state
@@ -92,6 +93,7 @@ impl ImageViewerApp {
 
         let chain = ancestor_chain(&current_path);
         if chain.len() <= 1 {
+            self.refresh_miller_media_sort(ui.ctx(), &[]);
             self.clear_miller_column_groups();
             // Drive root: nothing to the left, but Miller remains name-only.
             self.render_list_view_compact(ui);
@@ -116,6 +118,7 @@ impl ImageViewerApp {
         for dir in chain.iter().take(focused_index) {
             self.miller_columns.ensure(dir);
         }
+        self.refresh_miller_media_sort(ui.ctx(), &chain[..focused_index]);
 
         // Track focus changes so the strip scrolls to reveal the focused
         // column after navigation.

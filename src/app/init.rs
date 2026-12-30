@@ -270,6 +270,7 @@ impl ImageViewerApp {
             mut saved_tab_session,
             minimize_to_tray,
             explorer_preferences,
+            quick_sort,
             column_preferences,
             startup_location,
             startup_custom_path,
@@ -920,6 +921,7 @@ impl ImageViewerApp {
             // PREFERENCES DEBOUNCE
             preferences_dirty: false,
             command_bar_visibility_dirty: false,
+            quick_sort_dirty: false,
             window_effects_dirty: false,
             reuse_open_tabs_dirty: false,
             global_search_engine_dirty: false,
@@ -1021,7 +1023,13 @@ impl ImageViewerApp {
 
             // MILLER'S COLUMNS (ancestor-column listing cache)
             miller_columns: crate::app::miller_columns_state::MillerColumnsState::new(),
-            columns: crate::app::column_state::ColumnState::new(column_preferences),
+            columns: crate::app::column_state::ColumnState::new(
+                column_preferences,
+                &quick_sort.buttons,
+                ctx.clone(),
+                disk_cache.clone(),
+            ),
+            quick_sort,
 
             scroll_request: crate::app::state::ScrollRequest::None,
 

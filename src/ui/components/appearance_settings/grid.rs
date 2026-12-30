@@ -70,10 +70,6 @@ fn controls(ui: &mut egui::Ui, grid: &mut GridPreferences, thumbnails: bool, pre
                                 ThumbnailLayout::Compact,
                                 &t!("settings.grid_density_compact"),
                             ),
-                            (
-                                ThumbnailLayout::Maximum,
-                                &t!("settings.grid_density_maximum"),
-                            ),
                             (ThumbnailLayout::Gallery, &t!("settings.grid_gallery")),
                             (ThumbnailLayout::Square, &t!("settings.grid_square")),
                         ],
@@ -199,7 +195,6 @@ mod tests {
                 &t!("settings.folder_style_classic"),
             );
             for (layout, key) in [
-                (ThumbnailLayout::Maximum, "settings.grid_density_maximum"),
                 (ThumbnailLayout::Gallery, "settings.grid_gallery"),
                 (ThumbnailLayout::Square, "settings.grid_square"),
                 (ThumbnailLayout::Compact, "settings.grid_density_compact"),

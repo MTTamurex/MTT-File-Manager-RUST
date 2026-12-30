@@ -305,7 +305,8 @@ fn promote_extract_all_shell_item(
 
 fn grouping_menu_item(app: &ImageViewerApp) -> crate::application::context_menu::ContextMenuItem {
     grouping::menu(
-        app.group_mode,
+        crate::app::column_state::choices::group_choices(app),
+        app.effective_group_mode(),
         app.group_descending,
         !app.current_folder_locked && !app.navigation_state.is_computer_view,
     )

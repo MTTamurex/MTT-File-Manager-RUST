@@ -176,6 +176,9 @@ impl ImageViewerApp {
         }
         // A different window may have changed this preference since startup.
         // Only an explicit selection in this window should write the key.
+        if self.quick_sort_dirty {
+            snapshot.extend(self.quick_sort.preferences());
+        }
         if self.reuse_open_tabs_dirty {
             snapshot.push((
                 "reuse_open_tabs",
@@ -199,6 +202,7 @@ impl ImageViewerApp {
         self.preferences_dirty = false;
         self.window_effects_dirty = false;
         self.command_bar_visibility_dirty = false;
+        self.quick_sort_dirty = false;
         self.submitted_shortcuts.clone_from(&self.shortcuts);
         self.upload_budget_persist_pending = false;
         self.reuse_open_tabs_dirty = false;

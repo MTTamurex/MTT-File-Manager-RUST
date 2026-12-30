@@ -14,7 +14,6 @@ pub enum ThumbnailLayout {
     #[default]
     Normal,
     Compact,
-    Maximum,
     Gallery,
     Square,
 }
@@ -24,7 +23,6 @@ impl ThumbnailLayout {
         match self {
             Self::Normal | Self::Gallery | Self::Square => 8.0,
             Self::Compact => 4.0,
-            Self::Maximum => 2.0,
         }
     }
 
@@ -33,7 +31,6 @@ impl ThumbnailLayout {
         match self {
             Self::Normal | Self::Gallery | Self::Square => size * 0.85,
             Self::Compact => (size * 0.95).min(size - 6.0),
-            Self::Maximum => size - 4.0,
         }
     }
 }
@@ -72,7 +69,6 @@ impl GridPreferences {
             },
             layout: match layout {
                 "compact" => ThumbnailLayout::Compact,
-                "maximum" => ThumbnailLayout::Maximum,
                 "gallery" => ThumbnailLayout::Gallery,
                 "square" => ThumbnailLayout::Square,
                 _ => ThumbnailLayout::Normal,
@@ -95,7 +91,6 @@ impl GridPreferences {
         let layout = match self.layout {
             ThumbnailLayout::Normal => "normal",
             ThumbnailLayout::Compact => "compact",
-            ThumbnailLayout::Maximum => "maximum",
             ThumbnailLayout::Gallery => "gallery",
             ThumbnailLayout::Square => "square",
         };
@@ -133,7 +128,7 @@ mod tests {
         for (density, expected) in [
             ("normal", ThumbnailLayout::Normal),
             ("compact", ThumbnailLayout::Compact),
-            ("maximum", ThumbnailLayout::Maximum),
+            ("maximum", ThumbnailLayout::Normal),
         ] {
             let mut prefs = HashMap::from([
                 ("grid_gallery".into(), "false".into()),
@@ -156,7 +151,6 @@ mod tests {
             for layout in [
                 ThumbnailLayout::Normal,
                 ThumbnailLayout::Compact,
-                ThumbnailLayout::Maximum,
                 ThumbnailLayout::Gallery,
                 ThumbnailLayout::Square,
             ] {

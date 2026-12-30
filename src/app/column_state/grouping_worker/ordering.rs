@@ -6,6 +6,7 @@ use std::{collections::HashMap, path::PathBuf};
 
 pub(super) enum CategoryOrder {
     Native { parent: PathBuf, id: u32 },
+    Pixels(u64),
     Range(u32),
     Typed(PropertyValue),
     Other,
@@ -49,6 +50,11 @@ pub(super) fn order_categories(
         .all(|(key, _, _)| matches!(key, GroupKey::Size(_)));
     ordered.sort_by(|(a, a_order, a_label), (b, b_order, b_label)| {
         match (a_order, b_order) {
+            (CategoryOrder::Pixels(a), CategoryOrder::Pixels(b)) => {
+                return a
+                    .cmp(b)
+                    .then_with(|| natord::compare_ignore_case(a_label, b_label))
+            }
             (CategoryOrder::Range(a), CategoryOrder::Range(b)) if ranges_only => return a.cmp(b),
             (CategoryOrder::Typed(a), CategoryOrder::Typed(b)) if typed_only => {
                 return a.compare(b)

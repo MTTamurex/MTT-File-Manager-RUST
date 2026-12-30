@@ -40,11 +40,19 @@ impl ColumnGroupingCache {
         fingerprint
     }
 
-    pub fn metadata_groups(&self, directory: &Path, signature: u64) -> Option<Arc<ColumnGroups>> {
-        self.1
-            .get(directory)
-            .filter(|cached| cached.signature == signature)
-            .map(|cached| cached.groups.clone())
+    /// Call only when there is no live job. A partial projection belongs to
+    /// the worker that produced it and cannot be resumed from a tab snapshot.
+    pub fn restore_metadata_groups(
+        &mut self,
+        directory: &Path,
+        signature: u64,
+    ) -> Option<Arc<ColumnGroups>> {
+        let cached = self.1.get(directory)?;
+        if cached.groups.partial {
+            self.1.remove(directory);
+            return None;
+        }
+        (cached.signature == signature).then(|| cached.groups.clone())
     }
 
     pub fn metadata_projection(
@@ -129,6 +137,30 @@ mod tests {
     }
 
     #[test]
+    fn an_incomplete_projection_is_not_restored_after_switching_tabs() {
+        let mut cache = ColumnGroupingCache::default();
+        let directory = Path::new("folder");
+        let items = Arc::new(vec![FileEntry::from_path("image.png".into(), false)]);
+        let groups = Arc::new(ColumnGroups {
+            partial: true,
+            ..Default::default()
+        });
+        let column = ColumnId::Media(crate::domain::list_columns::MediaColumn::Width);
+        let first =
+            cache.metadata_projection(directory, 1, items.clone(), column, false, Some(groups));
+        let mut restored = cache.clone();
+        assert!(restored.restore_metadata_groups(directory, 1).is_none());
+        assert!(!Arc::ptr_eq(
+            &first,
+            &restored.metadata_projection(directory, 1, items.clone(), column, false, None)
+        ));
+        assert!(Arc::ptr_eq(
+            &first,
+            &cache.metadata_projection(directory, 1, items, column, false, None)
+        ));
+    }
+
+    #[test]
     fn metadata_groups_survive_tab_clones_reverse_without_reloading_and_invalidate_by_source() {
         let mut cache = ColumnGroupingCache::default();
         let directory = Path::new(r"C:\Example");
@@ -158,10 +190,10 @@ mod tests {
         assert!(!Arc::ptr_eq(&first, &reversed));
         assert!(Arc::ptr_eq(
             &groups,
-            &cloned.metadata_groups(directory, 1).unwrap()
+            &cloned.restore_metadata_groups(directory, 1).unwrap()
         ));
-        assert!(cloned.metadata_groups(directory, 2).is_none());
+        assert!(cloned.restore_metadata_groups(directory, 2).is_none());
         cloned.invalidate(directory);
-        assert!(cloned.metadata_groups(directory, 1).is_none());
+        assert!(cloned.restore_metadata_groups(directory, 1).is_none());
     }
 }

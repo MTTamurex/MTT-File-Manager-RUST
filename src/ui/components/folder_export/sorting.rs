@@ -41,8 +41,9 @@ pub(super) fn render(ui: &mut egui::Ui, state: &mut FolderExportState) {
                     ui.selectable_value(&mut state.options.sort, mode, label);
                 }
                 for column in &state.options.columns {
-                    if let Field::Column(id @ (ColumnId::Property(_) | ColumnId::Tags)) =
-                        column.field
+                    if let Field::Column(
+                        id @ (ColumnId::Property(_) | ColumnId::Tags | ColumnId::Media(_)),
+                    ) = column.field
                     {
                         ui.selectable_value(
                             &mut state.options.sort,
