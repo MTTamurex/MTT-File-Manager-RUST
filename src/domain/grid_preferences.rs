@@ -26,12 +26,26 @@ impl ThumbnailLayout {
         }
     }
 
+    pub(crate) fn file_margin(self) -> f32 {
+        match self {
+            Self::Normal | Self::Gallery => 10.0,
+            Self::Compact | Self::Square => 6.0,
+        }
+    }
+
+    /// Fixed space above the captions, independent of the loaded textures.
+    pub(crate) fn preview_area_height(self, size: f32) -> f32 {
+        if self == Self::Compact {
+            // Match the 512 × 346 folder artwork at its Normal display width.
+            self.folder_width(size) * (346.0 / 512.0) + self.file_margin()
+        } else {
+            size
+        }
+    }
+
     /// Use the same logical width for layout and preview resolution requests.
     pub fn folder_width(self, size: f32) -> f32 {
-        match self {
-            Self::Normal | Self::Gallery | Self::Square => size * 0.85,
-            Self::Compact => (size * 0.95).min(size - 6.0),
-        }
+        size * 0.85
     }
 }
 

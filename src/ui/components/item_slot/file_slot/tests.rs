@@ -34,7 +34,7 @@ fn scrolling_reuses_the_thumbnail_and_keeps_fallbacks_and_upgrades() {
 }
 
 #[test]
-fn optional_labels_stay_centered_and_only_badge_real_thumbnails() {
+fn compact_shows_the_full_portrait_with_its_badge_and_size() {
     let grid = GridPreferences {
         media_badge: MediaBadge::Extension,
         layout: ThumbnailLayout::Compact,
@@ -88,7 +88,12 @@ fn type_badge_follows_file_icons_even_when_scrolling_or_using_custom_symbols() {
 fn check_scrolling(grid: GridPreferences, custom_area: Option<IconArea>) {
     let ctx = egui::Context::default();
     let item = FileEntry::from_path("clip.mp4".into(), false);
-    let image = egui::ColorImage::filled([2, 1], egui::Color32::WHITE);
+    let dimensions = if grid.layout == ThumbnailLayout::Compact {
+        [9, 16]
+    } else {
+        [2, 1]
+    };
+    let image = egui::ColorImage::filled(dimensions, egui::Color32::WHITE);
     let thumb = ctx.load_texture("thumbnail", image, Default::default());
     let shell_icon = ctx.load_texture(
         "shell_icon",
@@ -241,7 +246,13 @@ fn check_scrolling(grid: GridPreferences, custom_area: Option<IconArea>) {
                 assert_eq!(uv.max, egui::pos2(0.75, 1.0));
             } else {
                 assert_eq!(uv.size(), egui::Vec2::splat(1.0));
-                assert_eq!(image.width(), 2.0 * image.height());
+                let ratio = dimensions[0] as f32 / dimensions[1] as f32;
+                assert!((image.width() / image.height() - ratio).abs() < 0.001);
+                if grid.layout == ThumbnailLayout::Compact {
+                    let (bounds, _) = layout.file(layout.content_rect(card));
+                    assert!((image.height() - bounds.height()).abs() < 0.001);
+                    assert!(image.center().distance(bounds.center()) < 0.001);
+                }
                 if layout.is_gallery() {
                     assert_eq!(image.size(), egui::vec2(244.0, 122.0));
                 }

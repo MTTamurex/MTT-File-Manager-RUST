@@ -11,6 +11,7 @@ pub(crate) struct GridLayout {
     pub item_size: Vec2,
     pub padding: f32,
     pub size_font: f32,
+    file_preview_size: Vec2,
     name_height: f32,
     size_height: f32,
 }
@@ -35,10 +36,11 @@ impl GridLayout {
         } else {
             0.0
         };
+        let preview = egui::vec2(zoom, options.layout.preview_area_height(zoom));
         let item_size = if computer {
             super::drive_card_size(ui, zoom)
         } else {
-            egui::vec2(zoom, zoom + name_height + size_height)
+            egui::vec2(zoom, preview.y + name_height + size_height)
         };
         Self {
             options,
@@ -46,6 +48,7 @@ impl GridLayout {
             item_size,
             padding: options.layout.spacing(),
             size_font,
+            file_preview_size: preview - Vec2::splat(options.layout.file_margin()),
             name_height,
             size_height,
         }
@@ -94,20 +97,13 @@ impl GridLayout {
         (image, name)
     }
 
-    fn file_width(self) -> f32 {
-        self.thumbnail_size
-            - match self.options.layout {
-                ThumbnailLayout::Normal | ThumbnailLayout::Gallery => 10.0,
-                ThumbnailLayout::Compact | ThumbnailLayout::Square => 6.0,
-            }
-    }
-
     pub fn file(self, rect: Rect) -> (Rect, Rect) {
         if self.is_gallery() {
             return self.gallery_rects(rect);
         }
-        let width = self.file_width().min(rect.width()).max(1.0);
-        self.position(rect, Vec2::splat(width), 4.0)
+        let width = self.file_preview_size.x.min(rect.width()).max(1.0);
+        let height = self.file_preview_size.y.min(width);
+        self.position(rect, egui::vec2(width, height), 4.0)
     }
 
     /// Visible bounds for painting and dragging, and normalized texture coordinates.
@@ -133,9 +129,11 @@ impl GridLayout {
             .min(rect.width());
         if special {
             // Native shell icons are square, unlike composed covers.
-            self.position(rect, Vec2::splat(width), 4.0)
+            let side = width.min(self.file_preview_size.y);
+            self.position(rect, Vec2::splat(side), 4.0)
         } else {
-            self.position(rect, egui::vec2(width, width * 0.85), 6.0)
+            let height = (width * 0.85).min(self.file_preview_size.y);
+            self.position(rect, egui::vec2(width, height), 6.0)
         }
     }
 
@@ -167,7 +165,7 @@ impl GridLayout {
         }
         // Denser cells leave less space between the image and the selection stroke.
         let available = self.thumbnail_size - if selected { 4.0 } else { 2.0 };
-        zoom.min(available / self.file_width())
+        zoom.min(available / self.file_preview_size.x)
     }
 }
 
@@ -184,16 +182,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn densities_increase_preview_area_and_keep_both_text_rows_inside_the_card() {
+    fn normal_and_compact_keep_both_text_rows_inside_the_card() {
         let _ = egui::Context::default().run_ui(Default::default(), |ui| {
-            for zoom in [96.0, 128.5, 256.0, 512.0] {
-                let mut previous = (0.0, 0.0, 0);
+            for zoom in [96.0, 128.5, 256.0, 280.0, 512.0] {
                 for density in [ThumbnailLayout::Normal, ThumbnailLayout::Compact] {
                     let options = GridPreferences {
                         layout: density,
                         ..Default::default()
                     };
-                    let normal = GridLayout::new(ui, zoom, options, false);
+                    let without_sizes = GridLayout::new(ui, zoom, options, false);
                     let layout = GridLayout::new(
                         ui,
                         zoom,
@@ -207,13 +204,10 @@ mod tests {
                     let rect = layout.content_rect(card);
                     let (file, name) = layout.file(rect);
                     let (folder, _) = layout.folder(rect, false);
-                    assert!(file.width() > previous.0 && folder.width() > previous.1);
-                    assert!(layout.columns(1024.0) >= previous.2);
-                    previous = (file.width(), folder.width(), layout.columns(1024.0));
-                    assert_eq!(name.top(), zoom);
+                    assert!((folder.width() - zoom * 0.85).abs() < 0.001);
                     assert_eq!(
                         layout.size_rect(name).height(),
-                        layout.item_size.y - normal.item_size.y
+                        layout.item_size.y - without_sizes.item_size.y
                     );
                     for (image, name) in [
                         layout.file(rect),
@@ -225,20 +219,73 @@ mod tests {
                         assert!(card.contains_rect(layout.size_rect(name)));
                     }
                     if density == ThumbnailLayout::Normal {
-                        assert_eq!(file.width(), zoom - 10.0);
-                        assert!((folder.width() - zoom * 0.85).abs() < 0.001);
+                        assert_eq!(name.top(), zoom);
+                        assert_eq!(file.size(), Vec2::splat(zoom - 10.0));
                         assert_eq!(layout.padding, 8.0);
                     } else {
+                        assert_eq!(file.width(), zoom - 6.0);
+                        assert_eq!(layout.padding, 4.0);
                         assert!(file.width() * layout.hover_scale(1.0, true, card) <= zoom - 3.999);
                     }
-                    for texture in [egui::vec2(160.0, 90.0), egui::vec2(30.0, 120.0)] {
+                    for texture in [
+                        egui::vec2(16.0, 9.0),
+                        egui::vec2(9.0, 16.0),
+                        egui::vec2(4.0, 3.0),
+                        Vec2::splat(1.0),
+                        egui::vec2(1.0, 4.0),
+                    ] {
                         let (fitted, uv) = layout.file_thumbnail(texture, file);
                         assert_eq!(uv.size(), Vec2::splat(1.0));
+                        assert!(fitted.center().distance(file.center()) < 0.001);
+                        assert!((file.size() - fitted.size()).min_elem().abs() < 0.001);
                         assert!(
                             (fitted.width() / fitted.height() - texture.x / texture.y).abs()
                                 < 0.001
                         );
                         assert!(file.expand(0.001).contains_rect(fitted));
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn compact_fits_the_normal_folder_artwork_and_aligns_captions() {
+        let _ = egui::Context::default().run_ui(Default::default(), |ui| {
+            let artwork = egui::vec2(512.0, 346.0);
+            for zoom in [96.0, 128.5, 256.0, 280.0, 512.0] {
+                for show_folder_sizes in [false, true] {
+                    let options = GridPreferences {
+                        show_folder_sizes,
+                        ..Default::default()
+                    };
+                    let normal = GridLayout::new(ui, zoom, options, false);
+                    let compact = GridLayout::new(
+                        ui,
+                        zoom,
+                        GridPreferences {
+                            layout: ThumbnailLayout::Compact,
+                            ..options
+                        },
+                        false,
+                    );
+                    assert_eq!(compact.item_size.x, normal.item_size.x);
+                    assert!(compact.item_size.y < normal.item_size.y);
+                    assert!(compact.columns(1024.0) >= normal.columns(1024.0));
+                    let card = Rect::from_min_size(egui::Pos2::ZERO, compact.item_size);
+                    let rect = compact.content_rect(card);
+                    let (folder, name) = compact.folder(rect, false);
+                    let image = aspect_fit_rect(artwork, folder);
+                    assert!((image.width() - zoom * 0.85).abs() < 0.001);
+                    assert!(image.top() <= 4.001);
+                    assert!(name.top() - image.bottom() <= 2.001);
+                    for (slot, caption) in [compact.file(rect), compact.folder(rect, true)] {
+                        assert_eq!(caption, name);
+                        assert!((slot.height() - image.height()).abs() < 0.001);
+                        let scale = compact.hover_scale(1.0, true, card);
+                        let hovered = Rect::from_center_size(slot.center(), slot.size() * scale);
+                        assert!(card.shrink(1.999).contains_rect(hovered));
+                        assert!(hovered.bottom() <= caption.top());
                     }
                 }
             }

@@ -1029,7 +1029,7 @@ settings:
   folder_style_open: "Open folder"
   grid_requires_previews: "Turn on “Show folder previews” to choose a style."
   grid_layout: "Thumbnail layout"
-  grid_layout_hint: "Compact reduces spacing. Gallery aligns thumbnails by height without cropping. Square fills each tile with a centered crop."
+  grid_layout_hint: "Compact fits whole thumbnails into shorter, fixed-height rows. Gallery aligns thumbnails by height without cropping. Square fills each tile with a centered crop."
   grid_gallery: "Gallery"
   grid_square: "Square"
   grid_density: "Thumbnail density"

@@ -1029,7 +1029,7 @@ settings:
   folder_style_open: "Pasta aberta"
   grid_requires_previews: "Ative “Mostrar prévias nas pastas” para escolher o estilo."
   grid_layout: "Layout das miniaturas"
-  grid_layout_hint: "Compacta reduz o espaçamento. Galeria alinha as miniaturas pela altura, sem cortes. Quadrada preenche cada célula com um recorte central."
+  grid_layout_hint: "Compacta exibe as miniaturas inteiras em linhas mais baixas, de altura fixa. Galeria alinha as miniaturas pela altura, sem cortes. Quadrada preenche cada célula com um recorte central."
   grid_gallery: "Galeria"
   grid_square: "Quadrada"
   grid_density: "Densidade das miniaturas"

@@ -2306,8 +2306,10 @@ impl ImageViewerApp {
             .max(1.0) as usize;
 
         let central_height = (screen.height() - 72.0).max(0.0);
-        let row_height =
-            thumbnail_size + 20.0 + padding + if grid.has_size_row() { 16.0 } else { 0.0 };
+        let row_height = grid.layout.preview_area_height(thumbnail_size)
+            + 20.0
+            + padding
+            + if grid.has_size_row() { 16.0 } else { 0.0 };
         let rows = (central_height / row_height).ceil().max(1.0) as usize;
 
         cols.saturating_mul(rows.saturating_add(2))
