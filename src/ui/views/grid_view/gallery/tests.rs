@@ -39,11 +39,12 @@ fn folders_landscapes_and_portraits_fill_the_row_above_their_captions() {
             };
             let layout = GridLayout::new(ui, zoom, grid, false);
             let sizing = Sizing::new(layout, 1080.0);
-            assert_eq!(sizing.gap, ThumbnailLayout::Normal.spacing());
+            assert_eq!(sizing.gap, 1.0);
             assert_eq!(sizing.target, zoom - 6.0);
             let mut gallery = Gallery::project(3, &GroupProjection::default(), &Default::default());
             gallery.arrange(sizing, &ratios);
             let mut next_x = sizing.gap;
+            let mut previous_hover = Rect::NOTHING;
             for (idx, ratio) in ratios.into_iter().enumerate() {
                 let card = gallery.item_rect(idx).unwrap();
                 let inner = layout.content_rect(card);
@@ -53,20 +54,57 @@ fn folders_landscapes_and_portraits_fill_the_row_above_their_captions() {
                     layout.file(inner)
                 };
                 let fitted = aspect_fit_rect(vec2(ratio, 1.0), thumb);
-                assert!((card.left() - next_x).abs() < 0.001);
+                assert!((fitted.left() - next_x).abs() < 0.001);
                 assert_eq!(card.top(), sizing.gap);
                 assert!((fitted.height() - sizing.target).abs() < 0.001);
                 assert!((fitted.width() - sizing.target * ratio).abs() < 0.001);
                 assert!(name.top() > fitted.bottom());
+                assert!(name.left() > fitted.left() && name.right() < fitted.right());
                 assert!(card.contains_rect(layout.size_rect(name)));
-                let hovered = Rect::from_center_size(
-                    fitted.center(),
-                    fitted.size() * layout.hover_scale(1.0, true, card),
-                );
-                assert!(card.shrink(1.999).contains_rect(hovered));
-                next_x = card.right() + sizing.gap;
+                let selected = idx == 1;
+                assert_eq!(layout.hover_scale(0.0, selected, card), 1.0);
+                let scale = layout.hover_scale(1.0, selected, card);
+                assert!(scale > 1.0);
+                let hovered = Rect::from_center_size(fitted.center(), fitted.size() * scale);
+                assert!(hovered.left() >= previous_hover.right() - 0.001);
+                assert!(hovered.bottom() <= name.top());
+                previous_hover = hovered;
+                next_x = fitted.right() + sizing.gap;
             }
             assert!(next_x <= sizing.width);
+        }
+    });
+}
+
+#[test]
+fn gallery_keeps_one_point_between_cards_and_clear_of_the_captions() {
+    let _ = egui::Context::default().run_ui(Default::default(), |ui| {
+        for show_file_sizes in [false, true] {
+            let grid = GridPreferences {
+                layout: ThumbnailLayout::Gallery,
+                show_file_sizes,
+                ..Default::default()
+            };
+            for zoom in [96.0, 128.5, 256.0, 512.0] {
+                let layout = GridLayout::new(ui, zoom, grid, false);
+                let sizing = Sizing::new(layout, 3.0 * zoom + 4.0);
+                let mut gallery =
+                    Gallery::project(7, &GroupProjection::default(), &Default::default());
+                gallery.arrange(sizing, &[1.0; 7]);
+                let slot = |i| layout.file(layout.content_rect(gallery.item_rect(i).unwrap()));
+                let (first, name) = slot(0);
+                let second = slot(1).0;
+                let next_row = slot(3).0;
+                assert_eq!(first.left(), 1.0);
+                assert_eq!(second.left() - first.right(), 1.0);
+                assert_eq!(slot(2).0.right(), sizing.width - 1.0);
+                assert_eq!(name.top() - first.bottom(), 1.0);
+                assert_eq!(next_row.top() - layout.size_rect(name).bottom(), 1.0);
+                let gap = Rect::from_min_max(first.right_top(), second.left_bottom());
+                assert!(gallery.hits(gap).is_empty());
+                assert_eq!(gallery.hits(first), [0].into_iter().collect());
+                assert_eq!(gallery.destination(Some(0), Key::ArrowDown, 500.0), Some(3));
+            }
         }
     });
 }

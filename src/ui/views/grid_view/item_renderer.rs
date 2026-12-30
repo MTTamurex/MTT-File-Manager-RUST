@@ -151,6 +151,30 @@ pub(super) fn render_grid_item(
     let is_hovered_visual = allow_hover && response.hovered() && !is_selected;
     let is_focused = ctx.selected_item == Some(index);
 
+    let show_tooltip = crate::ui::views::file_tooltip::tooltip_ready(
+        ui.ctx(),
+        response.id,
+        &item.path,
+        response.hovered()
+            && ctx.hover_preview
+            && !ctx.is_item_dragging
+            && !rectangle_select_active,
+    );
+    let (rename_name_rect, drawn) = render_item_slot_for_grid(
+        ui,
+        inner_rect,
+        index,
+        thumbnail_priority_index,
+        item,
+        ctx,
+        is_scrolling,
+        allow_thumbnail_requests,
+        show_tooltip,
+        hover_scale,
+        size_label.as_deref(),
+    );
+
+    // Gallery thumbnails reach the card edges, so paint the outlines over them.
     // This PC cards sit 3 points inside the cell: keep the ring concentric.
     let rounding = if ctx.is_computer_view {
         crate::ui::components::item_slot::DRIVE_CARD_RADIUS + 3.0
@@ -199,29 +223,6 @@ pub(super) fn render_grid_item(
         );
     }
 
-    let show_tooltip = crate::ui::views::file_tooltip::tooltip_ready(
-        ui.ctx(),
-        response.id,
-        &item.path,
-        response.hovered()
-            && ctx.hover_preview
-            && !ctx.is_item_dragging
-            && !rectangle_select_active,
-    );
-    let (rename_name_rect, drawn) = render_item_slot_for_grid(
-        ui,
-        inner_rect,
-        index,
-        thumbnail_priority_index,
-        item,
-        ctx,
-        is_scrolling,
-        allow_thumbnail_requests,
-        show_tooltip,
-        hover_scale,
-        size_label.as_deref(),
-    );
-    // Hover zoom can reach the inset border; paint it above the item content.
     crate::ui::clipboard_feedback::paint(ui, rect, &item.path);
     // The card goes on the tooltip layer; it runs after the slot so it knows
     // whether the slot already shows the thumbnail.

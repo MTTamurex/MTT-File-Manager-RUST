@@ -21,8 +21,9 @@ pub enum ThumbnailLayout {
 impl ThumbnailLayout {
     pub(crate) fn spacing(self) -> f32 {
         match self {
-            Self::Normal | Self::Gallery | Self::Square => 8.0,
+            Self::Normal | Self::Square => 8.0,
             Self::Compact => 4.0,
+            Self::Gallery => 1.0,
         }
     }
 

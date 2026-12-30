@@ -45,12 +45,11 @@ struct Sizing {
 
 impl Sizing {
     fn new(layout: GridLayout, width: f32) -> Self {
-        let trim = layout.gallery_trim();
         Self {
             width,
             gap: layout.padding,
-            trim,
-            target: layout.thumbnail_size - trim.x,
+            trim: layout.gallery_trim(),
+            target: layout.gallery_target_height(),
         }
     }
 }

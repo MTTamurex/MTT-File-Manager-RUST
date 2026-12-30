@@ -72,7 +72,11 @@ impl GridLayout {
     }
 
     pub fn content_rect(self, card: Rect) -> Rect {
-        card.shrink(self.inset())
+        if self.is_gallery() {
+            card
+        } else {
+            card.shrink(self.inset())
+        }
     }
 
     pub fn size_rect(self, name: Rect) -> Rect {
@@ -82,18 +86,23 @@ impl GridLayout {
         )
     }
 
-    /// Space outside the image: selection insets and the shared caption rows.
+    /// Keep the original zoom reference independent of the gap between images.
+    pub fn gallery_target_height(self) -> f32 {
+        self.thumbnail_size - 2.0 * self.inset()
+    }
+
+    /// Gallery images fill the card width. Only the captions need extra space.
     pub fn gallery_trim(self) -> Vec2 {
-        Vec2::splat(2.0 * self.inset()) + egui::vec2(0.0, self.name_height + self.size_height)
+        egui::vec2(0.0, self.padding + self.name_height + self.size_height)
     }
 
     fn gallery_rects(self, rect: Rect) -> (Rect, Rect) {
         let mut image = rect;
-        image.max.y -= self.name_height + self.size_height;
-        let name = Rect::from_min_size(
-            image.left_bottom() + egui::vec2(0.0, self.inset()),
-            egui::vec2(rect.width(), self.name_height),
-        );
+        image.max.y -= self.gallery_trim().y;
+        let inset = self.inset().min(rect.width() * 0.5);
+        let mut name = rect.shrink2(egui::vec2(inset, 0.0));
+        name.min.y = image.bottom() + self.padding;
+        name.max.y -= self.size_height;
         (image, name)
     }
 
@@ -157,13 +166,13 @@ impl GridLayout {
     }
 
     pub fn hover_scale(self, progress: f32, selected: bool, card: Rect) -> f32 {
-        let zoom = egui::lerp(1.0..=1.04, progress);
         if self.is_gallery() {
+            // Neighbouring hover animations can overlap in time. Each gets half the gap.
             let side = (card.size() - self.gallery_trim()).max_elem().max(1.0);
-            let room = self.inset() - if selected { 2.0 } else { 1.0 };
-            return zoom.min(1.0 + 2.0 * room / side);
+            return 1.0 + progress * (self.padding / side).min(0.04);
         }
         // Denser cells leave less space between the image and the selection stroke.
+        let zoom = egui::lerp(1.0..=1.04, progress);
         let available = self.thumbnail_size - if selected { 4.0 } else { 2.0 };
         zoom.min(available / self.file_preview_size.x)
     }
