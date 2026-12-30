@@ -12,8 +12,14 @@ fn media_does_not_change_the_lower_folder_shell() {
             .into_rgba8();
         let bx = output_w.saturating_sub(back.width()) / 2;
         imageops::overlay(&mut shell, &back, bx as i64, layers.back_y as i64);
-        let fx = output_w.saturating_sub(layers.front.width()) / 2;
-        imageops::overlay(&mut shell, &layers.front, fx as i64, layers.front_y as i64);
+        // Compare Classic with the original artwork before any edge pixels
+        // are moved between the two cached layers.
+        let front = composer
+            .front_img
+            .resize(output_w, u32::MAX, imageops::FilterType::CatmullRom)
+            .into_rgba8();
+        let fx = output_w.saturating_sub(front.width()) / 2;
+        imageops::overlay(&mut shell, &front, fx as i64, layers.front_y as i64);
 
         for (content_w, content_h) in [(32, 128), (64, 64), (128, 72), (128, 16)] {
             let media = [255, 0, 255, 255].repeat(content_w * content_h);
@@ -49,12 +55,7 @@ fn media_does_not_change_the_lower_folder_shell() {
                 layers.content_margin_left as i64,
                 y as i64,
             );
-            imageops::overlay(
-                &mut reference,
-                &layers.front,
-                fx as i64,
-                layers.front_y as i64,
-            );
+            imageops::overlay(&mut reference, &front, fx as i64, layers.front_y as i64);
             for y in 0..layers.front_y + layers.front.height() / 2 {
                 for x in 0..w {
                     assert_eq!(composed.get_pixel(x, y), reference.get_pixel(x, y));

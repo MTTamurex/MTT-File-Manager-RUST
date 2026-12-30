@@ -1,15 +1,12 @@
 use super::badges::{render_sync_badge, render_tag_badge};
 use super::*;
 
-/// Paints a texture centered within `container`, preserving aspect ratio.
-fn paint_texture_centered(
+fn paint_texture(
     ui: &egui::Ui,
     tex_id: egui::TextureId,
-    tex_size: egui::Vec2,
-    container: egui::Rect,
+    draw_rect: egui::Rect,
     tint: egui::Color32,
 ) {
-    let draw_rect = layout::aspect_fit_rect(tex_size, container);
     ui.painter().image(
         tex_id,
         draw_rect,
@@ -59,8 +56,8 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
             .layout
             .folder_width(ctx.layout.thumbnail_size)
     };
-    let ppp = ui.ctx().pixels_per_point().max(1.0);
-    let display_effective_px = (folder_w.max(1.0) * ppp).ceil() as u32;
+    let ppp = ui.pixels_per_point();
+    let display_effective_px = (folder_w.max(1.0) * ppp.max(1.0)).ceil() as u32;
     let display_preview_bucket =
         crate::workers::thumbnail::processing::get_bucket_size(display_effective_px);
     let scroll_lod = ctx.low_res_folder_previews_while_scrolling && ctx.is_scrolling;
@@ -106,11 +103,10 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
                 .or_else(|| ctx.icon_loader.folder_icon().cloned())
         });
         if let Some(icon) = &icon {
-            paint_texture_centered(
+            paint_texture(
                 ui,
                 icon.id(),
-                icon.size_vec2(),
-                visual_folder_rect,
+                layout::aspect_fit_rect(icon.size_vec2(), visual_folder_rect),
                 icon_tint,
             );
         }
@@ -150,9 +146,12 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
 
         // The card shows the plain folder icon, never the composed preview.
         ctx.drawn.icon = ctx.icon_loader.folder_icon().cloned();
+        let paint_folder = |id, size| {
+            let bounds = layout::folder_artwork_rect(size, visual_folder_rect, ppp);
+            paint_texture(ui, id, bounds, icon_tint);
+        };
         if let Some(tex) = native_preview {
-            // If we have the native preview, draw maintaining aspect ratio and centering
-            paint_texture_centered(ui, tex.id(), tex.size_vec2(), visual_folder_rect, icon_tint);
+            paint_folder(tex.id(), ctx.icon_loader.folder_preview_layout_size(tex));
             ctx.drawn.shows_thumbnail = true;
         } else {
             // If no native preview
@@ -166,13 +165,7 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
                 // Virtual paths (recycle bin, ZIP) or system folders (C:\Windows tree):
                 // Use system folder icon directly, no preview composition.
                 if let Some(sys_icon) = ctx.icon_loader.folder_icon() {
-                    paint_texture_centered(
-                        ui,
-                        sys_icon.id(),
-                        sys_icon.size_vec2(),
-                        visual_folder_rect,
-                        icon_tint,
-                    );
+                    paint_folder(sys_icon.id(), sys_icon.size());
                 } else if is_virtual_path {
                     // Extra fallback for virtual paths: try item-specific icon
                     if let Some(icon) =
@@ -211,13 +204,7 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
 
                 // While preview is missing/loading: show the shared generic folder icon.
                 if let Some(sys_icon) = ctx.icon_loader.folder_icon() {
-                    paint_texture_centered(
-                        ui,
-                        sys_icon.id(),
-                        sys_icon.size_vec2(),
-                        visual_folder_rect,
-                        icon_tint,
-                    );
+                    paint_folder(sys_icon.id(), sys_icon.size());
                 }
             }
         }
@@ -275,4 +262,70 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
             }
         }
     }
+}
+
+#[test]
+fn open_previews_match_the_plain_folder_across_columns_zoom_and_scroll_resolutions() {
+    use crate::domain::folder_appearance::FolderPreviewStyle;
+    use crate::domain::grid_preferences::{GridPreferences, ThumbnailLayout};
+    use crate::infrastructure::folder_compose::FolderComposer;
+    use egui::{pos2, vec2, Rect};
+    use layout::{folder_artwork_rect, GridLayout};
+
+    let ctx = egui::Context::default();
+    let mut icons = IconLoader::new();
+    let (pixels, w, h) = FolderComposer::try_new().unwrap().compose_empty();
+    icons.set_folder_icon(&ctx, &pixels, w, h);
+    let plain = icons.folder_icon().unwrap().size();
+    let previews = [[128, 87], [256, 173], [512, 346]].map(|size| {
+        let image = egui::ColorImage::filled(size, egui::Color32::WHITE);
+        ctx.load_texture("preview", image, egui::TextureOptions::LINEAR)
+    });
+    let _ = ctx.run_ui(Default::default(), |ui| {
+        for layout in [
+            ThumbnailLayout::Normal,
+            ThumbnailLayout::Compact,
+            ThumbnailLayout::Gallery,
+            ThumbnailLayout::Square,
+        ] {
+            let options = GridPreferences {
+                layout,
+                folder_style: FolderPreviewStyle::Open,
+                ..Default::default()
+            };
+            for zoom in [96.0, 104.0, 128.5, 150.0, 168.0, 256.0, 512.0] {
+                let grid = GridLayout::new(ui, zoom, options, false);
+                let size = if grid.is_gallery() {
+                    vec2(zoom * w as f32 / h as f32, zoom) + grid.gallery_trim()
+                } else {
+                    grid.item_size
+                };
+                let slot = |column: f32| {
+                    let x = 13.25 + column * (size.x + grid.padding);
+                    let card = Rect::from_min_size(pos2(x, 8.75), size);
+                    scaled_visual_rect(grid.folder(grid.content_rect(card), false).0, 1.0)
+                };
+                for ppp in [1.0, 1.25, 1.5, 2.0] {
+                    let pixels = |rect: Rect| {
+                        (rect.max.to_vec2() * ppp).round() - (rect.min.to_vec2() * ppp).round()
+                    };
+                    let reference = folder_artwork_rect(plain, slot(0.0), ppp);
+                    for preview in &previews {
+                        let artwork = icons.folder_preview_layout_size(preview);
+                        let current = folder_artwork_rect(artwork, slot(0.0), ppp);
+                        assert_eq!(reference, current);
+                        for col in [1.0, 4.0, 9.0] {
+                            let next = folder_artwork_rect(artwork, slot(col), ppp);
+                            assert_eq!(
+                                pixels(reference),
+                                pixels(next),
+                                "{layout:?} at zoom {zoom} and scale {ppp}, column {col}"
+                            );
+                            assert_eq!(reference.top(), next.top());
+                        }
+                    }
+                }
+            }
+        }
+    });
 }

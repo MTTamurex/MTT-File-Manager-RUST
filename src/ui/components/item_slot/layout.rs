@@ -1,5 +1,5 @@
 use crate::domain::grid_preferences::{GridPreferences, ThumbnailLayout};
-use eframe::egui::{self, Rect, Vec2};
+use eframe::egui::{self, emath::GuiRounding, Rect, Vec2};
 
 pub(crate) const NAME_FONT: f32 = 11.0;
 
@@ -184,6 +184,16 @@ pub(crate) fn aspect_fit_rect(texture: Vec2, container: Rect) -> Rect {
     }
     let scale = (container.width() / texture.x).min(container.height() / texture.y);
     Rect::from_center_size(container.center(), texture * scale)
+}
+
+/// Round the size independently of the column's pixel offset. Rounding the
+/// two edges separately can make neighbouring folders differ by one pixel.
+pub(crate) fn folder_artwork_rect([w, h]: [usize; 2], slot: Rect, ppp: f32) -> Rect {
+    let fitted = aspect_fit_rect(egui::vec2(w as f32, h as f32), slot);
+    // Remove coordinate subtraction noise before rounding half-pixel ties.
+    let size = fitted.size().round_ui().round_to_pixels(ppp);
+    let origin = (slot.center() - size * 0.5).round_to_pixels(ppp);
+    Rect::from_min_size(origin, size)
 }
 
 #[cfg(test)]

@@ -25,14 +25,15 @@ impl FolderPreviewVariant {
     pub(crate) const OPEN_CUSTOM_BASE: i64 = 1 << 62;
 
     pub(crate) fn cache_version(self, format: i64) -> i64 {
-        let version = self.color.cache_version(format);
-        match self.style {
-            FolderPreviewStyle::Classic => version,
-            // Negative values belong to the existing single classic custom-color slot.
-            FolderPreviewStyle::Open if version < 0 => {
-                Self::OPEN_CUSTOM_BASE | (version & i64::MAX)
-            }
-            FolderPreviewStyle::Open => (1 << 61) | version,
+        let version = match self.style {
+            FolderPreviewStyle::Classic => return self.color.cache_version(format),
+            // Only Open needs new pixels for the shared folder outline.
+            FolderPreviewStyle::Open => self.color.cache_version(format + 1),
+        };
+        if version < 0 {
+            Self::OPEN_CUSTOM_BASE | (version & i64::MAX)
+        } else {
+            (1 << 61) | version
         }
     }
 }
@@ -181,6 +182,24 @@ mod tests {
                 FolderAppearance::from_preference(invalid),
                 FolderAppearance::Original
             );
+        }
+    }
+
+    #[test]
+    fn shared_outline_replaces_only_the_open_artwork_in_the_cache() {
+        for color in FolderAppearance::ALL {
+            let classic = color.cache_version(4);
+            let old_open = if classic < 0 {
+                FolderPreviewVariant::OPEN_CUSTOM_BASE | (classic & i64::MAX)
+            } else {
+                (1 << 61) | classic
+            };
+            let open = FolderPreviewVariant {
+                color,
+                style: FolderPreviewStyle::Open,
+            };
+            assert_eq!(FolderPreviewVariant::from(color).cache_version(4), classic);
+            assert_ne!(open.cache_version(4), old_open);
         }
     }
 

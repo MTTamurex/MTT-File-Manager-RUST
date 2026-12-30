@@ -3,7 +3,7 @@ use crate::domain::file_entry::FileEntry;
 use crate::ui::components::item_slot::{
     badges::sync_badge_rect,
     display_name_for_item,
-    layout::{aspect_fit_rect, NAME_FONT},
+    layout::{folder_artwork_rect, NAME_FONT},
     media_badge,
 };
 use eframe::egui::{self, Color32, Pos2, Rect};
@@ -38,7 +38,10 @@ pub(super) fn grid_item_content_contains(
         } else {
             ctx.folder_preview_cache
                 .peek(&item.path)
-                .map(|texture| aspect_fit_rect(texture.size_vec2(), thumb))
+                .map(|texture| {
+                    let size = ctx.item_icon_loader.folder_preview_layout_size(texture);
+                    folder_artwork_rect(size, thumb, ui.pixels_per_point())
+                })
                 .unwrap_or(thumb)
         };
         (thumb, name, visual)

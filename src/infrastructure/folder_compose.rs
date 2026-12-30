@@ -134,7 +134,7 @@ impl FolderComposer {
         let back = back_img
             .resize(output_w, u32::MAX, imageops::FilterType::CatmullRom)
             .into_rgba8();
-        let front = front_img
+        let mut front = front_img
             .resize(output_w, u32::MAX, imageops::FilterType::CatmullRom)
             .into_rgba8();
 
@@ -144,6 +144,7 @@ impl FolderComposer {
         let mut background = RgbaImage::new(output_w, canvas_h);
         let bx = output_w.saturating_sub(back.width()) / 2;
         imageops::overlay(&mut background, &back, i64::from(bx), i64::from(back_y));
+        open::share_outline(&mut background, &mut front, front_y);
 
         let content_margin_left = scale_margin(CONTENT_MARGIN_LEFT, output_w);
         let content_margin_right = scale_margin(CONTENT_MARGIN_RIGHT, output_w);

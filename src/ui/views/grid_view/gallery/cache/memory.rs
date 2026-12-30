@@ -61,7 +61,8 @@ impl Listing {
             }
             if self.previews {
                 if let Some(preview) = app.cache_manager.folder_preview_cache.peek(&item.path) {
-                    return Some(aspect(preview.size()));
+                    let size = app.item_icon_loader.folder_preview_layout_size(preview);
+                    return Some(aspect(size));
                 }
                 if item.folder_cover.is_some() {
                     // A square icon pack can temporarily replace an evicted

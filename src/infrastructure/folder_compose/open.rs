@@ -1,5 +1,19 @@
 use super::{resize_rgba, FolderCompositionLayers};
-use image::{imageops, RgbaImage};
+use image::{imageops, Pixel, RgbaImage};
+
+/// The flap also contributes to the antialiased sides and bottom. Move those
+/// pixels into the shared background once per size, leaving the opaque body
+/// free for the cover. Classic must not blend the same edge a second time.
+pub(super) fn share_outline(background: &mut RgbaImage, front: &mut RgbaImage, front_y: u32) {
+    let front_x = (background.width() - front.width()) / 2;
+    for (x, y, flap) in front.enumerate_pixels_mut() {
+        let back = background.get_pixel_mut(front_x + x, front_y + y);
+        if back[3] < 255 && flap[3] != 0 {
+            back.blend(flap);
+            flap[3] = 0;
+        }
+    }
+}
 
 /// Fit the entire cover below the tab, leaving the colored shell visible as a frame.
 pub(super) fn paint(
@@ -25,6 +39,36 @@ pub(super) fn paint(
 mod tests {
     use super::super::*;
     use crate::domain::folder_appearance::FolderAppearance;
+
+    #[test]
+    fn open_preview_has_the_same_silhouette_as_the_plain_folder_at_every_size() {
+        let composer = FolderComposer::try_new()
+            .unwrap()
+            .with_appearance(FolderAppearance::DarkSlateBlue);
+        let cover = [16, 90, 180, 255].repeat(16 * 9);
+        for size in BUCKET_OUTPUT_WIDTHS {
+            let (plain, w, h) = composer.compose_empty_for_size(size);
+            let (open, ow, oh) = composer
+                .compose_preview(&cover, [16, 9], size, FolderPreviewStyle::Open)
+                .unwrap();
+            assert_eq!((ow, oh), (w, h));
+            let plain = plain.as_chunks::<4>().0;
+            let open = open.as_chunks::<4>().0;
+            for (index, (a, b)) in plain.iter().zip(open).enumerate() {
+                // Blending the sheet over opaque pixels can round alpha to 254.
+                // Compare the entire RGBA contour, including both lower corners.
+                if a[3].min(b[3]) < 254 {
+                    assert_eq!(
+                        a,
+                        b,
+                        "different outline at ({}, {}) in {w}x{h}",
+                        index % w as usize,
+                        index / w as usize,
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn open_preview_preserves_both_ends_of_the_cover_and_the_empty_icon() {

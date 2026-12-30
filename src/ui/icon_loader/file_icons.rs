@@ -76,6 +76,12 @@ impl IconLoader {
         self.native_folder_icon_texture.as_ref()
     }
 
+    /// A scroll preview rounds 128 × 86.5 to 128 × 87. Lay it out like the
+    /// plain composed folder, even when an icon pack supplies square icons.
+    pub(crate) fn folder_preview_layout_size(&self, preview: &egui::TextureHandle) -> [usize; 2] {
+        self.native_folder_icon().unwrap_or(preview).size()
+    }
+
     /// Gets or loads a Windows shell icon for a file path with default size (Large).
     pub fn get_or_load_icon(
         &mut self,
