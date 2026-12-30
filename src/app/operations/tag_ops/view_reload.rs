@@ -38,7 +38,7 @@ impl ImageViewerApp {
         );
         self.bump_folder_load_generation();
         self.invalidate_active_items_rebuild();
-        self.navigation_state.current_path = view_path.clone();
+        self.set_navigation_view_path(view_path.clone());
         self.navigation_state.path_input = self.tag_view_display_name(tag_id);
         self.navigation_state.is_computer_view = false;
         self.navigation_state.is_recycle_bin_view = false;

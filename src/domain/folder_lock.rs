@@ -5,28 +5,34 @@ use crate::domain::grid_preferences::ThumbnailLayout;
 pub enum FolderLockScope {
     CurrentFolder,
     Descendants,
+    /// Editable preferences for this folder only, overriding an ancestor's lock.
+    Editable,
 }
 
 impl FolderLockScope {
+    pub fn is_locked(self) -> bool {
+        self != Self::Editable
+    }
+
     pub fn preference_value(self) -> &'static str {
         match self {
             Self::CurrentFolder => "current_folder",
             Self::Descendants => "descendants",
+            Self::Editable => "editable",
         }
     }
 
     pub fn from_preference(value: &str) -> Self {
         match value {
             "descendants" => Self::Descendants,
+            "editable" => Self::Editable,
             _ => Self::CurrentFolder,
         }
     }
 }
 
-/// Per-folder view preferences that are "locked" (pinned) by the user.
-/// When a folder is locked, navigating to it applies these settings and
-/// disables the UI controls so the view cannot be accidentally changed.
-#[derive(Debug, Clone)]
+/// Saved folder view. Its scope determines inheritance and whether edits are allowed.
+#[derive(Debug, Clone, PartialEq)]
 pub struct FolderLock {
     pub view_mode: ViewMode,
     /// Older locks have no saved layout and follow the appearance preference.

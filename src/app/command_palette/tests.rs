@@ -319,6 +319,8 @@ fn recycle_bin_and_existing_locks_disable_redundant_commands() {
     assert_eq!(disabled_reason(Command::DeletePermanently, &context), None);
 
     assert!(disabled_reason(Command::UnlockFolder, &context).is_some());
+    context.view_locked = true;
+    assert_eq!(disabled_reason(Command::UnlockFolder, &context), None);
     context.local_lock = Some(FolderLockScope::CurrentFolder);
     assert!(disabled_reason(Command::LockFolder, &context).is_some());
     assert_eq!(disabled_reason(Command::LockFolderTree, &context), None);

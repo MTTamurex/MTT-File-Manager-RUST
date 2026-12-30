@@ -148,21 +148,12 @@ impl ImageViewerApp {
             return false;
         }
 
-        let view_mode = self.new_tab_view_mode();
-        let sort_mode = self.sort_mode;
-        let sort_descending = self.sort_descending;
-        let folders_position = self.folders_position;
+        let view = self.new_tab_view();
         self.sync_to_tab();
         if !self.tab_manager.new_tab_at(path) {
             return false;
         }
-        {
-            let active = self.tab_manager.active_mut();
-            active.view_mode = view_mode;
-            active.sort_mode = sort_mode;
-            active.sort_descending = sort_descending;
-            active.folders_position = folders_position;
-        }
+        view.apply_to(self.tab_manager.active_mut());
         self.sync_from_tab();
         self.sync_to_tab();
         self.update_video_visibility();

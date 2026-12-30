@@ -24,7 +24,13 @@ pub(super) fn shared_listing_needs_reload(
 impl ImageViewerApp {
     pub(crate) fn new_panel_tab_snapshot(&mut self, path: &str) -> PanelSnapshot {
         let mut snapshot = PanelSnapshot::from_app(self);
-        snapshot.view_mode = self.new_tab_view_mode();
+        let view = self.new_tab_view();
+        snapshot.view_mode = view.view_mode;
+        snapshot.sort_mode = view.sort_mode;
+        snapshot.sort_descending = view.sort_descending;
+        snapshot.folders_position = view.folders_position;
+        snapshot.group_mode = view.group_mode;
+        snapshot.group_descending = view.group_descending;
         snapshot.temporary_grid_layout = None;
         // The source lock does not describe this new destination. Its own lock
         // will be resolved by restore_panel_tab_snapshot when activated.

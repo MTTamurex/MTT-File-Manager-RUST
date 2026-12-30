@@ -225,7 +225,7 @@ impl ImageViewerApp {
                 app.navigation_state
                     .navigation
                     .navigate_to(parent_path.clone());
-                app.navigation_state.current_path = parent_path.clone();
+                app.set_navigation_view_path(parent_path.clone());
                 app.navigation_state.path_input = parent_path;
                 app.navigation_state.is_computer_view = false;
                 app.navigation_state.is_recycle_bin_view = false;

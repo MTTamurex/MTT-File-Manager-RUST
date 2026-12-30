@@ -286,9 +286,9 @@ fn render_folders_position_menu(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
             });
         if selected != current_position {
             app.folders_position = selected;
-            app.folders_position_normal = selected;
-            app.sort_items();
-            app.save_preferences();
+            if app.save_view_change(|app| app.folders_position_normal = selected) {
+                app.sort_items();
+            }
         }
     });
 }

@@ -20,7 +20,7 @@ impl ImageViewerApp {
             self.release_thumbnail_pipeline_for_inactive_view("computer-view", true);
         }
 
-        self.navigation_state.current_path = COMPUTER_VIEW_ID.to_string();
+        self.set_navigation_view_path(COMPUTER_VIEW_ID.to_string());
         self.navigation_state.is_computer_view = true;
         self.navigation_state.is_recycle_bin_view = false;
         self.navigation_state.path_input = COMPUTER_VIEW_ID.to_string();

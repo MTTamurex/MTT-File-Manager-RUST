@@ -2,10 +2,10 @@ use crate::app::dual_panel::PanelSnapshot;
 use crate::app::state::ImageViewerApp;
 use crate::domain::folder_lock::{FolderLock, FolderLockScope};
 use crate::domain::special_paths::{is_tag_view_path, is_virtual_path, COMPUTER_VIEW_ID};
-use rust_i18n::t;
 use std::collections::HashMap;
 use std::path::Path;
 
+mod changes;
 mod grid_layout;
 
 pub(crate) fn is_lockable_view_path(path: &str) -> bool {
@@ -36,6 +36,15 @@ fn resolve_folder_lock<'a>(
         return Some((source_path.as_str(), lock));
     }
 
+    inherited_folder_lock(folder_locks, path)
+}
+
+/// Look past a local override, including an editable one. Only tree locks
+/// participate, so the children of an exception still inherit normally.
+fn inherited_folder_lock<'a>(
+    folder_locks: &'a HashMap<String, FolderLock>,
+    path: &str,
+) -> Option<(&'a str, &'a FolderLock)> {
     if is_virtual_path(path) {
         return None;
     }
@@ -78,7 +87,7 @@ impl PanelSnapshot {
         self.folders_position = lock.folders_position;
         self.group_mode = lock.group_mode;
         self.group_descending = lock.group_descending;
-        self.current_folder_locked = true;
+        self.current_folder_locked = lock.scope.is_locked();
         rebuild
     }
 }
@@ -90,7 +99,7 @@ fn restored_group_view_mode(
     fallback_view_mode: crate::domain::file_entry::ViewMode,
 ) -> (crate::domain::file_entry::ViewMode, bool) {
     if let Some((_, lock)) = resolve_folder_lock(folder_locks, path) {
-        (lock.view_mode, true)
+        (lock.view_mode, lock.scope.is_locked())
     } else {
         (
             saved_view_mode
@@ -129,84 +138,35 @@ impl ImageViewerApp {
         )
     }
 
-    /// Capture and persist the current view settings for the selected scope.
-    pub fn set_current_folder_lock(&mut self, scope: FolderLockScope) -> bool {
-        let path = self.navigation_state.current_path.clone();
-        if !is_lockable_view_path(&path)
-            || (scope == FolderLockScope::Descendants && is_virtual_path(&path))
-        {
-            return false;
-        }
+    pub(crate) fn inherited_lock_source(&self) -> Option<&str> {
+        inherited_folder_lock(&self.folder_locks, &self.navigation_state.current_path)
+            .map(|(source, _)| source)
+    }
 
-        let lock = FolderLock {
-            view_mode: self.view_mode,
-            grid_layout: self.grid_layout_for_lock(),
-            sort_mode: self.sort_mode,
-            sort_descending: self.sort_descending,
-            folders_position: self.folders_position,
-            group_mode: self.group_mode,
-            group_descending: self.group_descending,
-            scope,
-        };
-        if let Err(error) = self.app_state_db.save_folder_lock(&path, &lock) {
-            log::error!("[FOLDER-LOCK] Failed to save lock for {path:?}: {error}");
-            self.notifications.error(
-                t!(
-                    "secondary_toolbar.lock_change_failed",
-                    error = error.to_string()
-                )
-                .to_string(),
-            );
-            return false;
+    pub(crate) fn editable_folder_view(&self) -> Option<&FolderLock> {
+        self.folder_locks
+            .get(&self.navigation_state.current_path)
+            .filter(|view| view.scope == FolderLockScope::Editable)
+    }
+
+    /// Dual panes carry their view mode across ordinary navigation. Check the
+    /// outgoing path before replacing it so an editable override stays local.
+    pub(super) fn set_navigation_view_path(&mut self, path: String) {
+        if self.dual_panel_enabled && self.editable_folder_view().is_some() {
+            self.view_mode = self.view_mode_normal;
         }
-        self.folder_locks.insert(path, lock);
+        self.navigation_state.current_path = path;
+    }
+
+    fn apply_resolved_folder_settings(&mut self, view: &FolderLock) {
+        self.view_mode = view.view_mode;
         self.temporary_grid_layout = None;
-        self.current_folder_locked = true;
-        true
-    }
-
-    /// Remove only the lock defined directly on the current folder.
-    pub fn remove_current_folder_lock(&mut self) -> bool {
-        let path = self.navigation_state.current_path.clone();
-        if !self.folder_locks.contains_key(&path) {
-            return false;
-        }
-
-        if let Err(error) = self.app_state_db.remove_folder_lock(&path) {
-            log::error!("[FOLDER-LOCK] Failed to remove lock for {path:?}: {error}");
-            self.notifications.error(
-                t!(
-                    "secondary_toolbar.lock_change_failed",
-                    error = error.to_string()
-                )
-                .to_string(),
-            );
-            return false;
-        }
-
-        self.folder_locks.remove(&path);
-        if let Some(resolved) = self.current_folder_lock_resolution() {
-            self.apply_resolved_folder_lock(&resolved);
-        } else {
-            self.current_folder_locked = false;
-        }
-        true
-    }
-
-    fn apply_resolved_folder_lock(&mut self, resolved: &ResolvedFolderLock) {
-        self.apply_resolved_folder_settings(resolved);
-        self.sort_items();
-    }
-
-    fn apply_resolved_folder_settings(&mut self, resolved: &ResolvedFolderLock) {
-        self.view_mode = resolved.lock.view_mode;
-        self.temporary_grid_layout = None;
-        self.sort_mode = resolved.lock.sort_mode;
-        self.sort_descending = resolved.lock.sort_descending;
-        self.folders_position = resolved.lock.folders_position;
-        self.group_mode = resolved.lock.group_mode;
-        self.group_descending = resolved.lock.group_descending;
-        self.current_folder_locked = true;
+        self.sort_mode = view.sort_mode;
+        self.sort_descending = view.sort_descending;
+        self.folders_position = view.folders_position;
+        self.group_mode = view.group_mode;
+        self.group_descending = view.group_descending;
+        self.current_folder_locked = view.scope.is_locked();
     }
 
     /// Called after navigating to a new folder.
@@ -242,7 +202,7 @@ impl ImageViewerApp {
                 resolved.lock.folders_position,
                 resolved.lock.scope,
             );
-            self.apply_resolved_folder_settings(&resolved);
+            self.apply_resolved_folder_settings(&resolved.lock);
         } else {
             log::debug!(
                 "[FOLDER-LOCK] No lock for {:?} (known locks: {})",
@@ -287,9 +247,8 @@ impl ImageViewerApp {
     /// Like `apply_folder_lock_if_present`, but does **not** reset view/sort
     /// settings to the global "normal" defaults when no lock exists.
     ///
-    /// Used when restoring a tab: the tab's own stored sort/view preferences
-    /// must be preserved for unlocked folders. Only a lock override (if one
-    /// exists for the current path) should win over the tab's saved state.
+    /// A saved folder view (locked or editable) wins over a tab's older snapshot.
+    /// Ordinary folders keep their tab's own sort/view preferences.
     pub fn apply_folder_lock_on_tab_restore(&mut self) {
         let path = self.navigation_state.current_path.clone();
         if !is_lockable_view_path(&path) {
@@ -307,7 +266,8 @@ impl ImageViewerApp {
                 resolved.lock.folders_position,
                 resolved.lock.scope,
             );
-            self.apply_resolved_folder_lock(&resolved);
+            self.apply_resolved_folder_settings(&resolved.lock);
+            self.sort_items();
         } else {
             log::debug!(
                 "[FOLDER-LOCK] No lock for {:?} on tab restore - preserving tab sort/view settings",
@@ -326,7 +286,7 @@ mod tests {
     use super::*;
     use crate::domain::file_entry::{FoldersPosition, GroupMode, SortMode, ViewMode};
 
-    fn lock(scope: FolderLockScope) -> FolderLock {
+    pub(super) fn lock(scope: FolderLockScope) -> FolderLock {
         FolderLock {
             view_mode: ViewMode::Grid,
             grid_layout: None,

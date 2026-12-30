@@ -154,17 +154,14 @@ impl ImageViewerApp {
     }
 
     fn append_main_tab(&mut self, destination: &Path) -> Option<usize> {
-        let view_mode = self.new_tab_view_mode();
+        let view = self.new_tab_view();
         let index = self
             .tab_manager
             .new_background_tab_at(&destination.to_string_lossy())?;
         let modified = self.resolve_destination_folder_modified_hint(destination);
         let created = self.resolve_destination_folder_created_hint(destination);
         let tab = &mut self.tab_manager.tabs[index];
-        tab.view_mode = view_mode;
-        tab.sort_mode = self.sort_mode;
-        tab.sort_descending = self.sort_descending;
-        tab.folders_position = self.folders_position;
+        view.apply_to(tab);
         tab.current_folder_modified_hint = modified;
         tab.current_folder_created_hint = created;
         Some(index)

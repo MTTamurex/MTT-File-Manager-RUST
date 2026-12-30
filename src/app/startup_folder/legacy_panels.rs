@@ -41,7 +41,9 @@ impl LegacyPanelDefaults {
             None if is_valid_startup_folder_path(&path) => (path, None),
             _ => (COMPUTER_VIEW_ID.to_owned(), None),
         };
-        let cloned_special_sort = panel.current_folder_locked || panel.is_computer_view;
+        let cloned_special_sort = panel.current_folder_locked
+            || panel.is_computer_view
+            || locks.contains_key(&panel.path);
         panel.is_computer_view = path == COMPUTER_VIEW_ID;
         panel.is_recycle_bin_view = false;
         panel.active_tag_filter = tag;
@@ -59,8 +61,7 @@ impl LegacyPanelDefaults {
         panel.current_folder_locked = false;
         panel.temporary_grid_layout = None;
         panel.view_mode = self.view_mode;
-        panel.apply_startup_folder_lock(locks);
-        if !panel.current_folder_locked && (cloned_special_sort || panel.is_computer_view) {
+        if cloned_special_sort || panel.is_computer_view {
             panel.sort_mode = if panel.is_computer_view {
                 self.sort_mode_computer
             } else {
@@ -71,6 +72,7 @@ impl LegacyPanelDefaults {
             panel.group_mode = self.group_mode;
             panel.group_descending = self.group_descending;
         }
+        panel.apply_startup_folder_lock(locks);
     }
 }
 

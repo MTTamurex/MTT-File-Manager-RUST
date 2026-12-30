@@ -1,9 +1,6 @@
 use crate::app::explorer_preferences::ExplorerPreferences;
-use crate::app::operations::folder_lock_ops::is_lockable_view_path;
 use crate::app::ImageViewerApp;
-use crate::domain::folder_lock::FolderLockScope;
-use crate::domain::special_paths::is_virtual_path;
-use crate::ui::{theme, toolbar::layout_buttons, widgets};
+use crate::ui::{theme, toolbar::layout_buttons};
 use eframe::egui;
 
 mod actions;
@@ -11,6 +8,7 @@ use crate::app::column_state::choices as column_options;
 mod criteria_menu;
 mod grid_button;
 mod group_controls;
+mod lock_button;
 mod quick_sort;
 mod sort_controls;
 mod view_zoom_controls;
@@ -160,118 +158,12 @@ pub(crate) fn render_secondary_toolbar_layer(app: &mut ImageViewerApp, root_ui: 
                 sort_controls::render_sort_controls(ui, app, quick);
                 group_controls::render(ui, app, group_text);
                 ui.separator();
-                render_lock_button(ui, app);
+                lock_button::show(ui, app);
                 ui.separator();
                 view_zoom_controls::render_view_and_zoom_controls(ui, app);
                 actions::execute_action(action, app);
             });
         });
-}
-
-/// Render the folder lock toggle button (padlock icon).
-fn render_lock_button(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
-    let is_locked = app.current_folder_locked;
-    let path = app.navigation_state.current_path.clone();
-    let is_lockable = is_lockable_view_path(&path);
-
-    if !is_lockable {
-        // Disabled state — render a grayed-out lock icon with no interaction
-        ui.scope(|ui| {
-            ui.disable();
-            let _ = widgets::toggle_icon_button(
-                ui,
-                &mut app.svg_icon_manager,
-                "lock_open",
-                false,
-                &rust_i18n::t!("secondary_toolbar.lock_unavailable"),
-            );
-        });
-        return;
-    }
-
-    let resolved = app.current_folder_lock_resolution();
-    let is_inherited = resolved
-        .as_ref()
-        .is_some_and(|resolved| resolved.source_path != path);
-    let icon_name = if is_locked { "lock" } else { "lock_open" };
-    let tooltip = if let Some(resolved) = resolved.as_ref().filter(|_| is_inherited) {
-        rust_i18n::t!(
-            "secondary_toolbar.lock_inherited_from",
-            path = resolved.source_path.as_str()
-        )
-        .to_string()
-    } else if is_locked {
-        rust_i18n::t!("secondary_toolbar.locked").to_string()
-    } else {
-        rust_i18n::t!("secondary_toolbar.lock_folder").to_string()
-    };
-
-    let response = widgets::toggle_icon_button(
-        ui,
-        &mut app.svg_icon_manager,
-        icon_name,
-        is_locked,
-        &tooltip,
-    );
-    let popup_id = ui.make_persistent_id("folder_lock_menu");
-
-    let mut action = None;
-    egui::Popup::menu(&response)
-        .id(popup_id)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
-        .show(|ui| {
-            ui.set_min_width(260.0);
-            if let Some(resolved) = resolved.as_ref().filter(|_| is_inherited) {
-                ui.label(rust_i18n::t!(
-                    "secondary_toolbar.lock_inherited_from",
-                    path = resolved.source_path.as_str()
-                ));
-                ui.small(rust_i18n::t!("secondary_toolbar.lock_inherited_hint"));
-                return;
-            }
-
-            let local_scope = resolved.as_ref().map(|resolved| resolved.lock.scope);
-            if ui
-                .selectable_label(
-                    local_scope == Some(FolderLockScope::CurrentFolder),
-                    rust_i18n::t!("secondary_toolbar.lock_current_folder"),
-                )
-                .clicked()
-            {
-                action = Some(Some(FolderLockScope::CurrentFolder));
-            }
-
-            if !is_virtual_path(&path)
-                && ui
-                    .selectable_label(
-                        local_scope == Some(FolderLockScope::Descendants),
-                        rust_i18n::t!("secondary_toolbar.lock_with_descendants"),
-                    )
-                    .clicked()
-            {
-                action = Some(Some(FolderLockScope::Descendants));
-            }
-
-            if local_scope.is_some() {
-                ui.separator();
-                if ui
-                    .button(rust_i18n::t!("secondary_toolbar.unlock_folder"))
-                    .clicked()
-                {
-                    action = Some(None);
-                }
-            }
-        });
-
-    let changed = match action {
-        Some(Some(scope)) => app.set_current_folder_lock(scope),
-        Some(None) => app.remove_current_folder_lock(),
-        None => false,
-    };
-    if changed {
-        app.filter_items();
-        app.sort_items();
-    }
 }
 
 #[cfg(test)]

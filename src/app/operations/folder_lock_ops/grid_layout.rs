@@ -22,7 +22,7 @@ impl ImageViewerApp {
             resolve_folder_lock(&self.folder_locks, &self.navigation_state.current_path)
                 .map(|(_, lock)| lock)
         } else {
-            None
+            self.editable_folder_view()
         };
         for_visit(
             self.explorer_preferences.grid,
@@ -40,9 +40,14 @@ impl ImageViewerApp {
         if self.current_folder_locked || self.navigation_state.is_computer_view {
             return;
         }
+        let local = self.editable_folder_view().is_some();
         self.temporary_grid_layout =
-            (layout != self.explorer_preferences.grid.layout).then_some(layout);
-        self.change_view_mode(ViewMode::Grid);
+            (local || layout != self.explorer_preferences.grid.layout).then_some(layout);
+        if self.view_mode != ViewMode::Grid {
+            self.change_view_mode(ViewMode::Grid);
+        } else if local {
+            self.save_view_change(|_| {});
+        }
         self.ui_ctx.request_repaint();
     }
 }
@@ -98,6 +103,11 @@ mod tests {
         );
         db.save_folder_lock(child, &local).unwrap();
         assert_eq!(restored(child).layout, ThumbnailLayout::Normal);
+        assert_eq!(restored(r"C:\Folder\Child\Subfolder"), chosen);
+        local.scope = FolderLockScope::Editable;
+        local.grid_layout = Some(ThumbnailLayout::Square);
+        db.save_folder_lock(child, &local).unwrap();
+        assert_eq!(restored(child).layout, ThumbnailLayout::Square);
         assert_eq!(restored(r"C:\Folder\Child\Subfolder"), chosen);
         db.remove_folder_lock(child).unwrap();
         assert_eq!(restored(child), chosen);

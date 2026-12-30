@@ -59,7 +59,7 @@ pub(crate) fn disabled_reason(command: Command, context: &CommandContext) -> Opt
         LockFolderTree => unavailable(
             !context.can_lock_tree || context.local_lock == Some(FolderLockScope::Descendants),
         ),
-        UnlockFolder => unavailable(context.local_lock.is_none()),
+        UnlockFolder => unavailable(!context.view_locked),
         RestoreFromRecycleBin | EmptyRecycleBin | RepairRecycleBin
             if !context.is_recycle_bin_view =>
         {

@@ -190,13 +190,16 @@ impl ImageViewerApp {
         }
         self.sort_mode = mode;
         self.sort_descending = descending;
-        if self.navigation_state.is_computer_view {
-            self.sort_mode_computer = mode;
-        } else {
-            self.sort_mode_normal = mode;
-            self.sort_descending_normal = descending;
+        if self.save_view_change(|app| {
+            if app.navigation_state.is_computer_view {
+                app.sort_mode_computer = mode;
+            } else {
+                app.sort_mode_normal = mode;
+                app.sort_descending_normal = descending;
+            }
+        }) {
+            self.finish_sort_change();
         }
-        self.finish_sort_change();
     }
 
     pub(crate) fn change_sort_direction(&mut self, descending: bool) {
@@ -210,8 +213,9 @@ impl ImageViewerApp {
             return;
         }
         self.sort_descending = descending;
-        self.sort_descending_normal = descending;
-        self.finish_sort_change();
+        if self.save_view_change(|app| app.sort_descending_normal = descending) {
+            self.finish_sort_change();
+        }
     }
 
     fn finish_sort_change(&mut self) {
@@ -222,7 +226,6 @@ impl ImageViewerApp {
         } else {
             self.sort_items();
         }
-        self.save_preferences();
     }
 
     pub(crate) fn change_group_mode(&mut self, mode: crate::domain::file_entry::GroupMode) {
@@ -230,11 +233,11 @@ impl ImageViewerApp {
             return;
         }
         self.group_mode = mode;
-        self.group_mode_normal = mode;
-        self.rebuild_group_projection();
-        self.scroll_offset_y = 0.0;
-        self.scroll_offset_x = 0.0;
-        self.save_preferences();
+        if self.save_view_change(|app| app.group_mode_normal = mode) {
+            self.rebuild_group_projection();
+            self.scroll_offset_y = 0.0;
+            self.scroll_offset_x = 0.0;
+        }
     }
 
     pub(crate) fn change_group_direction(&mut self, descending: bool) {
@@ -244,9 +247,9 @@ impl ImageViewerApp {
             return;
         }
         self.group_descending = descending;
-        self.group_descending_normal = descending;
-        self.rebuild_group_projection();
-        self.save_preferences();
+        if self.save_view_change(|app| app.group_descending_normal = descending) {
+            self.rebuild_group_projection();
+        }
     }
 }
 

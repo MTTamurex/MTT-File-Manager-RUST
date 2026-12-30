@@ -110,9 +110,12 @@ impl CommandContext {
         // Recycled items are physical $R files: only Restore and delete may touch them.
         let outside_recycle_bin = !nav.is_recycle_bin_view;
         let lockable = crate::app::operations::folder_lock_ops::is_lockable_view_path(current);
-        let lock_inherited = app
-            .current_folder_lock_resolution()
-            .is_some_and(|resolved| resolved.source_path != current);
+        let local_lock = app
+            .folder_locks
+            .get(current)
+            .map(|view| view.scope)
+            .filter(|scope| scope.is_locked());
+        let lock_inherited = app.current_folder_locked && local_lock.is_none();
         Self {
             can_add_tab: tabs.can_add_tab(),
             tab_pinned: tabs.active().pinned,
@@ -139,7 +142,7 @@ impl CommandContext {
             can_lock_tree: lockable
                 && !lock_inherited
                 && !crate::domain::special_paths::is_virtual_path(current),
-            local_lock: app.folder_locks.get(current).map(|lock| lock.scope),
+            local_lock,
             can_toggle_hidden: !nav.is_computer_view && !nav.is_recycle_bin_view,
             is_computer_view: nav.is_computer_view,
             is_recycle_bin_view: nav.is_recycle_bin_view,

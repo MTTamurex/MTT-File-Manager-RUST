@@ -154,16 +154,11 @@ impl ImageViewerApp {
         let path = self.resolve_group_path(&saved.path);
         let mut tab = TabState::new_at_path(0, &path);
         tab.appearance = saved.appearance.clone();
-        tab.sort_mode = self.sort_mode;
-        tab.sort_descending = self.sort_descending;
-        tab.folders_position = self.folders_position;
+        self.new_tab_view().apply_to(&mut tab);
         tab.show_preview_panel = self.show_preview_panel;
         tab.collapse_tags = self.collapse_tags;
-        tab.group_mode = self.group_mode;
-        tab.group_descending = self.group_descending;
-        let fallback_view_mode = self.new_tab_view_mode();
         tab.view_mode = self
-            .group_restore_view_mode(&path, saved.view_mode.as_deref(), fallback_view_mode)
+            .group_restore_view_mode(&path, saved.view_mode.as_deref(), tab.view_mode)
             .0;
         if let Some(resolved) = self.folder_lock_resolution_for_path(&path) {
             tab.sort_mode = resolved.lock.sort_mode;
@@ -229,24 +224,14 @@ impl ImageViewerApp {
             .map(|path| self.resolve_group_path(path))
             .collect();
         self.sync_to_tab();
-        let view_mode = self.new_tab_view_mode();
-        let sort_mode = self.sort_mode;
-        let sort_descending = self.sort_descending;
-        let folders_position = self.folders_position;
-        let group_mode = self.group_mode;
-        let group_descending = self.group_descending;
+        let view = self.new_tab_view();
         let show_preview_panel = self.show_preview_panel;
         let collapse_tags = self.collapse_tags;
         let mut tabs: Vec<_> = paths
             .iter()
             .map(|path| {
                 let mut tab = TabState::new_at_path(0, path);
-                tab.view_mode = view_mode;
-                tab.sort_mode = sort_mode;
-                tab.sort_descending = sort_descending;
-                tab.folders_position = folders_position;
-                tab.group_mode = group_mode;
-                tab.group_descending = group_descending;
+                view.apply_to(&mut tab);
                 tab.show_preview_panel = show_preview_panel;
                 tab.collapse_tags = collapse_tags;
                 tab

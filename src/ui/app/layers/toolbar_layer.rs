@@ -154,26 +154,13 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                     ToolbarAction::NavigateToComputer => app.navigate_to_computer(),
                     ToolbarAction::NavigateToRecycleBin => app.navigate_to_recycle_bin(),
                     ToolbarAction::ToggleViewMode => {
-                        let leaving_miller = matches!(app.view_mode, ViewMode::Miller);
-                        app.view_mode = match app.view_mode {
+                        let mode = match app.view_mode {
                             ViewMode::Grid => ViewMode::ColumnList,
                             ViewMode::ColumnList => ViewMode::List,
                             ViewMode::List => ViewMode::Miller,
                             ViewMode::Miller => ViewMode::Grid,
                         };
-                        app.watch_current_folder();
-                        app.cancel_unused_sizes_after_view_change();
-                        let selection_is_outside_current_folder =
-                            app.selected_file.as_ref().is_some_and(|selected| {
-                                !app.items.iter().any(|item| item.path == selected.path)
-                            });
-                        if leaving_miller && selection_is_outside_current_folder {
-                            app.clear_file_view_selection();
-                        }
-                        if !app.current_folder_locked {
-                            app.view_mode_normal = app.view_mode;
-                        }
-                        app.save_preferences();
+                        app.change_view_mode(mode);
                         debug_log!(
                             "[VIEW-MODE] Toolbar toggle -> {:?} (tab={})",
                             app.view_mode,

@@ -164,7 +164,7 @@ impl ImageViewerApp {
             crate::infrastructure::windows::drives::is_drive_root_path(&destination_path)
                 .then(|| destination_path.clone());
 
-        self.navigation_state.current_path = normalized_path.clone();
+        self.set_navigation_view_path(normalized_path.clone());
         self.navigation_state.path_input = normalized_path.clone();
         self.navigation_state.is_computer_view = false;
         self.navigation_state.is_recycle_bin_view = false; // Reset when navigating to any folder
@@ -296,7 +296,7 @@ impl ImageViewerApp {
                     self.cache_manager.invalidate_folder_preview(&previous_path);
                 }
 
-                self.navigation_state.current_path = path.clone();
+                self.set_navigation_view_path(path);
                 self.loaded_path.clear(); // Clear to allow reload
                 self.navigation_state.path_input = self.navigation_state.current_path.clone();
                 self.navigation_state.is_computer_view = false;
@@ -377,7 +377,7 @@ impl ImageViewerApp {
                     self.cache_manager.invalidate_folder_preview(&previous_path);
                 }
 
-                self.navigation_state.current_path = path.clone();
+                self.set_navigation_view_path(path);
                 self.loaded_path.clear(); // Clear to allow reload
                 self.navigation_state.path_input = self.navigation_state.current_path.clone();
                 self.navigation_state.is_computer_view = false;

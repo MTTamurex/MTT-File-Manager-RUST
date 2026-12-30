@@ -168,6 +168,32 @@ fn legacy_computer_fallback_drops_the_source_lock_before_view_setup() {
 }
 
 #[test]
+fn legacy_panel_restores_editable_settings_without_copying_them_to_the_next_folder() {
+    let path = r"\\server\share\Folder";
+    let mut view = miller_lock();
+    view.scope = FolderLockScope::Editable;
+    let locks = HashMap::from([(path.into(), view)]);
+    let mut panel = test_panel_snapshot(COMPUTER_VIEW_ID);
+    panel.is_computer_view = true;
+    defaults().restore(&mut panel, path.into(), |_| false, &locks);
+    assert!(!panel.current_folder_locked);
+    assert_eq!(panel.view_mode, ViewMode::Miller);
+    assert_eq!(panel.sort_mode, SortMode::Size);
+    assert_eq!(panel.group_mode, GroupMode::Date);
+
+    defaults().restore(
+        &mut panel,
+        r"\\server\share\Other".into(),
+        |_| false,
+        &locks,
+    );
+    assert!(!panel.current_folder_locked);
+    assert_eq!(panel.view_mode, defaults().view_mode);
+    assert_eq!(panel.sort_mode, defaults().sort_mode);
+    assert_eq!(panel.group_mode, defaults().group_mode);
+}
+
+#[test]
 fn legacy_destination_replaces_locked_or_computer_sort_with_its_own_settings() {
     let root = r"\\server\share\Documents";
     let locks = HashMap::from([(root.into(), miller_lock())]);

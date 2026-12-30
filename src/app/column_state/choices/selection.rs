@@ -66,12 +66,14 @@ impl ImageViewerApp {
         // Normal preferences are shared. A different pane or a special view
         // must not replace an unrelated or still visible file preference.
         let files = &self.columns.preferences.files;
+        let local_view = self.editable_folder_view().is_some();
         if sort_changed {
             if scope == ColumnScope::Computer {
                 if self.sort_mode_computer == self.sort_mode {
                     self.sort_mode_computer = sort;
                 }
-            } else if self.sort_mode_normal == self.sort_mode
+            } else if !local_view
+                && self.sort_mode_normal == self.sort_mode
                 && matches!(self.sort_mode, SortMode::Column(id) if !files.is_visible(id))
             {
                 self.sort_mode_normal = sort;
@@ -81,7 +83,8 @@ impl ImageViewerApp {
             self.sort_descending = false;
         }
         if group_changed {
-            if self.group_mode_normal == self.group_mode
+            if !local_view
+                && self.group_mode_normal == self.group_mode
                 && matches!(self.group_mode, GroupMode::Column(id) if !files.is_visible(id))
             {
                 self.group_mode_normal = group;

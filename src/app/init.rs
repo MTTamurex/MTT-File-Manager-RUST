@@ -1102,7 +1102,7 @@ impl ImageViewerApp {
         if !folder_or_tag {
             app.apply_folder_lock_if_present();
         } else if saved_tab_session.is_some() {
-            // As in sync_from_tab, only a current lock overrides the restored tab's settings.
+            // As in sync_from_tab, a saved folder view overrides the restored tab's settings.
             app.apply_folder_lock_on_tab_restore();
         } else {
             app.apply_folder_settings_for_navigation();
@@ -1118,7 +1118,7 @@ impl ImageViewerApp {
         // versions that only saved one inactive path.
         let legacy_focus = app.tab_manager.active().legacy_panel_focus();
         if app.tab_manager.active().dual_panel_enabled {
-            if !folder_or_tag || !app.current_folder_locked {
+            if !folder_or_tag || app.current_folder_lock_resolution().is_none() {
                 app.view_mode = app.tab_manager.active().view_mode;
             }
             app.dual_panel_active = app.tab_manager.active().dual_panel_active;
