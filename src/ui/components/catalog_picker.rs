@@ -1,6 +1,8 @@
-//! Shared layout for the Details column and Quick Sort criteria pickers.
+//! Shared layout for the Details column and sort criteria pickers.
 use eframe::egui;
 use rust_i18n::t;
+
+pub(crate) mod criteria;
 
 pub(crate) fn window(
     ctx: &egui::Context,

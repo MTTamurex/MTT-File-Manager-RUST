@@ -1,33 +1,16 @@
+use super::criteria_menu::{self, Action};
 use super::{column_options, quick_sort};
 use crate::app::ImageViewerApp;
-use crate::domain::file_entry::FoldersPosition;
-use crate::domain::list_columns::ColumnLayout;
+use crate::domain::file_entry::{FoldersPosition, SortMode, ViewMode};
+use crate::domain::list_columns::{ColumnPreferences, ColumnScope};
+use crate::infrastructure::windows::column_properties::PropertyColumn;
+use crate::ui::components::catalog_picker::criteria::GridPicker;
 use crate::ui::theme;
 use eframe::egui;
 use rust_i18n::t;
 
 pub(super) const FOLDERS_POSITION_MENU_WIDTH: f32 =
     theme::ICON_SIZE_LG + theme::PADDING_SM * 2.0 + 12.0;
-
-/// egui puts a dropdown in its own row, as tall as the minimum control
-/// height, and grows that row downward when the text is taller: the dropdown
-/// then sits below the bar's centre line. A minimum equal to the dropdown's
-/// own height keeps it centred.
-pub(super) fn criteria_dropdown(
-    ui: &mut egui::Ui,
-    id: impl std::hash::Hash + std::fmt::Debug,
-    layout: &ColumnLayout,
-) -> egui::ComboBox {
-    let height =
-        ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
-    ui.spacing_mut().interact_size.y = height.max(ui.spacing().icon_width);
-    // egui reuses the last popup height as the next scroll area's limit.
-    // A menu first opened with five rows would otherwise clip the sixth.
-    let extra = column_options::additional_columns(layout).count();
-    egui::ComboBox::from_id_salt((id, extra, height.to_bits()))
-        .popup_style(super::menu_popup_style.into())
-        .height(super::criteria_menu_height(ui))
-}
 
 /// Frameless arrow that reverses an order, for sorting and for grouping.
 pub(super) fn direction_button(ui: &mut egui::Ui, symbol: &str, tooltip: &str) -> egui::Response {
@@ -89,8 +72,8 @@ pub(super) fn locked_label(ui: &mut egui::Ui, label: String, descending: Option<
 
 fn render_dropdown(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
     let (current, descending) = app.effective_sort();
-    let selected = column_options::sort_label(current, &app.columns.catalog);
     if app.current_folder_locked {
+        let selected = column_options::sort_label(current, &app.columns.catalog);
         locked_label(ui, selected, Some(descending), 140.0);
         ui.skip_ahead_auto_ids(1);
         return;
@@ -132,18 +115,57 @@ fn render_dropdown(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
 
         ui.visuals_mut().override_text_color = Some(fg_color);
         let scope = column_options::scope(app);
-        let layout = app.columns.preferences.layout(scope);
-        criteria_dropdown(ui, ("sort_mode_secondary", scope), layout)
-            .selected_text(selected)
-            .show_ui(ui, |ui| {
-                for (mode, label) in column_options::sort_choices(app) {
-                    if ui.selectable_label(current == mode, label).clicked() {
-                        app.change_sort_mode(mode);
-                    }
-                }
-            });
+        match dropdown(
+            ui,
+            current,
+            app.view_mode,
+            scope,
+            &app.columns.preferences,
+            &app.columns.catalog,
+        ) {
+            Some(Action::Select(mode)) => app.change_sort_mode(mode),
+            Some(Action::Remove(id)) => criteria_menu::remove(app, id),
+            None => {}
+        }
     });
 }
+
+fn dropdown(
+    ui: &mut egui::Ui,
+    current: SortMode,
+    view: ViewMode,
+    scope: ColumnScope,
+    columns: &ColumnPreferences,
+    catalog: &[PropertyColumn],
+) -> Option<Action<SortMode>> {
+    let grid = view == ViewMode::Grid;
+    let layout = columns.layout(scope);
+    criteria_menu::combo_box(ui, ("sort_mode_secondary", scope, grid), layout)
+        .selected_text(column_options::sort_label(current, catalog))
+        .show_ui(ui, |ui| {
+            let choices = column_options::sort_options(scope, columns, catalog);
+            let picked = criteria_menu::rows(ui, current, choices, |mode| match mode {
+                SortMode::Column(id) => Some(id),
+                _ => None,
+            });
+            if grid {
+                ui.separator();
+                if ui
+                    .selectable_label(false, t!("settings.quick_sort_add"))
+                    .clicked()
+                {
+                    ui.close();
+                    GridPicker::request(ui.ctx(), scope);
+                }
+            }
+            picked
+        })
+        .inner
+        .flatten()
+}
+
+#[cfg(test)]
+mod tests;
 
 fn render_folders_position_menu(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
     let locked = app.current_folder_locked;

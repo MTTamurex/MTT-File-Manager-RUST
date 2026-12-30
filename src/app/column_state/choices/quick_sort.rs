@@ -72,31 +72,78 @@ pub(crate) fn sync_details(
     }
 }
 
-/// Keep saved buttons in their chosen order, followed by the active pane's
-/// extra Details columns in header order. Do not pin a column by displaying it.
+/// Hide the manual column only in this layout. Return whether the shared
+/// buttons also need saving, even if their Windows catalog is still loading.
+pub(crate) fn remove_criterion(
+    mode: SortMode,
+    scope: ColumnScope,
+    preferences: &mut ColumnPreferences,
+    catalog: &[PropertyColumn],
+    buttons: &mut Vec<SortMode>,
+) -> bool {
+    if let SortMode::Column(id) = mode {
+        preferences.layout_mut(scope).set_visible(id, false);
+    }
+    let Some(index) = buttons.iter().position(|&button| button == mode) else {
+        return false;
+    };
+    buttons.remove(index);
+    sync_details(preferences, catalog, buttons);
+    true
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Criterion {
+    pub mode: SortMode,
+    /// Only saved buttons can be reordered independently of the Details header.
+    pub saved_index: Option<usize>,
+}
+
+/// Both the toolbar and its editor show saved buttons first, then the active
+/// pane's extra Details columns in header order. Displaying a column never pins it.
+pub(crate) fn criteria<'a>(
+    scope: ColumnScope,
+    preferences: &'a ColumnPreferences,
+    catalog: &'a [PropertyColumn],
+    buttons: &'a [SortMode],
+) -> impl Iterator<Item = Criterion> + 'a {
+    let configured = buttons
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(move |&(_, mode)| available(mode, scope, catalog))
+        .map(|(index, mode)| Criterion {
+            mode,
+            saved_index: Some(index),
+        });
+    let details = super::additional_columns(preferences.layout(scope))
+        .filter(|column| column.visible)
+        .map(|column| Criterion {
+            mode: SortMode::Column(column.id),
+            saved_index: None,
+        });
+    let mut seen = FxHashSet::default();
+    configured
+        .chain(details)
+        .filter(move |criterion| seen.insert(criterion.mode))
+}
+
 pub(crate) fn button_choices(
     scope: ColumnScope,
     preferences: &ColumnPreferences,
     catalog: &[PropertyColumn],
     buttons: &[SortMode],
 ) -> Vec<(SortMode, String)> {
-    let mut configured = buttons
-        .iter()
-        .copied()
-        .filter(|&mode| available(mode, scope, catalog))
-        .peekable();
-    // Without any applicable buttons, the dropdown already offers all columns.
-    if configured.peek().is_none() {
+    let mut choices = criteria(scope, preferences, catalog, buttons).peekable();
+    // With no applicable saved buttons, the toolbar uses the dropdown.
+    if choices
+        .peek()
+        .is_none_or(|first| first.saved_index.is_none())
+    {
         return Vec::new();
     }
-    let details = super::additional_columns(preferences.layout(scope))
-        .filter(|column| column.visible)
-        .map(|column| SortMode::Column(column.id));
-    let mut seen = FxHashSet::default();
-    configured
-        .chain(details)
-        .filter(|mode| seen.insert(*mode))
-        .map(|mode| (mode, sort_label(mode, catalog)))
+    choices
+        .map(|choice| (choice.mode, sort_label(choice.mode, catalog)))
         .collect()
 }
 
@@ -137,10 +184,12 @@ pub(crate) fn candidates<'a>(
                 || candidate.canonical.to_lowercase().contains(&query)
         })
         .collect();
-    // Checked criteria follow the saved button order. Keep the remaining
+    // Checked criteria follow the editor order. Keep the remaining
     // choices in catalog order, including when filtering by canonical name.
-    let positions: FxHashMap<_, _> = buttons.iter().copied().zip(0..).collect();
-    results.sort_by_key(|choice| positions.get(&choice.mode).copied().unwrap_or(usize::MAX));
+    if !buttons.is_empty() {
+        let positions: FxHashMap<_, _> = buttons.iter().copied().zip(0..).collect();
+        results.sort_by_key(|choice| positions.get(&choice.mode).copied().unwrap_or(usize::MAX));
+    }
     results
 }
 

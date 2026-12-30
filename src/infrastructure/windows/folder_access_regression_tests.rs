@@ -1,21 +1,29 @@
 use super::*;
+use crate::app::state::FolderLoadError;
+use std::fs::File;
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
 use windows::core::{PCWSTR, PWSTR};
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Security::Authorization::*;
 use windows::Win32::Security::{ACL, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID};
-use windows::Win32::Storage::FileSystem::FILE_LIST_DIRECTORY;
+use windows::Win32::Storage::FileSystem::{
+    FILE_ACCESS_RIGHTS, FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+    READ_CONTROL, SYNCHRONIZE, WRITE_DAC,
+};
 
 struct RestoreAcl {
-    name: Vec<u16>,
+    directory: File,
     _descriptor: LocalAllocation,
     acl: *mut ACL,
 }
 
 impl Drop for RestoreAcl {
     fn drop(&mut self) {
-        // Restore before TempDir cleanup, including when an assertion panics.
+        // Keep WRITE_DAC even if the test prevents reopening the directory.
         unsafe {
-            let _ = SetNamedSecurityInfoW(
-                PCWSTR(self.name.as_ptr()),
+            let status = SetSecurityInfo(
+                HANDLE(self.directory.as_raw_handle()),
                 SE_FILE_OBJECT,
                 DACL_SECURITY_INFORMATION,
                 None,
@@ -23,32 +31,42 @@ impl Drop for RestoreAcl {
                 Some(self.acl),
                 None,
             );
+            assert_eq!(status.0, 0, "temporary directory ACL must be restored");
         }
     }
 }
 
 fn deny_listing(path: &Path, sid_text: &str) -> RestoreAcl {
-    let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    deny_rights(path, sid_text, FILE_LIST_DIRECTORY)
+}
+
+fn deny_rights(path: &Path, sid_text: &str, rights: FILE_ACCESS_RIGHTS) -> RestoreAcl {
+    let directory = File::options()
+        .access_mode((READ_CONTROL | WRITE_DAC).0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(path)
+        .unwrap();
+    let handle = HANDLE(directory.as_raw_handle());
     let sid_wide: Vec<u16> = sid_text.encode_utf16().chain(Some(0)).collect();
     unsafe {
         let mut acl = std::ptr::null_mut();
         let mut descriptor = PSECURITY_DESCRIPTOR::default();
         assert_eq!(
-            GetNamedSecurityInfoW(
-                PCWSTR(name.as_ptr()),
+            GetSecurityInfo(
+                handle,
                 SE_FILE_OBJECT,
                 DACL_SECURITY_INFORMATION,
                 None,
                 None,
                 Some(&mut acl),
                 None,
-                &mut descriptor,
+                Some(&mut descriptor),
             )
             .0,
             0
         );
         let restore = RestoreAcl {
-            name,
+            directory,
             _descriptor: LocalAllocation(descriptor.0),
             acl,
         };
@@ -56,7 +74,7 @@ fn deny_listing(path: &Path, sid_text: &str) -> RestoreAcl {
         ConvertStringSidToSidW(PCWSTR(sid_wide.as_ptr()), &mut sid).unwrap();
         let _sid = LocalAllocation(sid.0);
         let deny = EXPLICIT_ACCESS_W {
-            grfAccessPermissions: FILE_LIST_DIRECTORY.0,
+            grfAccessPermissions: rights.0,
             grfAccessMode: DENY_ACCESS,
             Trustee: TRUSTEE_W {
                 TrusteeForm: TRUSTEE_IS_SID,
@@ -73,8 +91,8 @@ fn deny_listing(path: &Path, sid_text: &str) -> RestoreAcl {
         );
         let _denied_acl = LocalAllocation(denied_acl.cast());
         assert_eq!(
-            SetNamedSecurityInfoW(
-                PCWSTR(restore.name.as_ptr()),
+            SetSecurityInfo(
+                handle,
                 SE_FILE_OBJECT,
                 DACL_SECURITY_INFORMATION,
                 None,
@@ -88,6 +106,48 @@ fn deny_listing(path: &Path, sid_text: &str) -> RestoreAcl {
 
         restore
     }
+}
+
+#[test]
+fn grant_target_is_verified_without_listing_or_synchronize_rights() {
+    use crate::infrastructure::windows::relative_file::test_junction;
+
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("folder");
+    let link = temp.path().join("alias");
+    std::fs::create_dir(&folder).unwrap();
+    test_junction(&link, &folder).unwrap();
+    let expected = GrantTarget::identify(&folder).unwrap();
+    let restore = deny_rights(
+        &folder,
+        &current_user_sid().unwrap(),
+        FILE_LIST_DIRECTORY | SYNCHRONIZE,
+    );
+    assert_eq!(verify_access(&folder), Err(AccessError::Failed(5)));
+    for path in [&folder, &link] {
+        let error = FolderLoadError::access_denied(path.clone());
+        assert!(error.grant_target.as_ref() == Some(&expected));
+        assert!(GrantTarget::identify(path).unwrap() == expected);
+    }
+    assert_eq!(verify_access(&folder), Err(AccessError::Failed(5)));
+    drop(restore);
+    assert_eq!(verify_access(&folder), Ok(()));
+}
+
+#[test]
+fn grant_stays_disabled_when_directory_attributes_are_inaccessible() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    let sid = current_user_sid().unwrap();
+    let _parent = deny_listing(temp.path(), &sid);
+    let _folder = deny_rights(
+        &folder,
+        &sid,
+        FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+    );
+    let error = FolderLoadError::access_denied(folder);
+    assert!(error.grant_target.is_none());
 }
 
 #[test]

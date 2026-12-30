@@ -1,8 +1,10 @@
 use super::*;
-use crate::app::column_state::choices::FILE_SORT_MODES;
-use crate::domain::list_columns::{ColumnId, MediaColumn, PropertyId};
+use crate::app::column_state::choices::{quick_sort, FILE_SORT_MODES};
+use crate::domain::file_entry::SortMode;
+use crate::domain::list_columns::{ColumnId, ColumnPreferences, MediaColumn, PropertyId};
 use crate::ui::components::{settings_ui, settings_window};
 use egui::accesskit::{Role, Toggled};
+use rust_i18n::t;
 
 fn text(output: &egui::FullOutput, expected: &str) -> Option<egui::Pos2> {
     output.shapes.iter().find_map(|shape| match &shape.shape {
@@ -17,6 +19,7 @@ fn text(output: &egui::FullOutput, expected: &str) -> Option<egui::Pos2> {
 struct Picker {
     ctx: egui::Context,
     buttons: Vec<SortMode>,
+    columns: ColumnPreferences,
     catalog: Vec<PropertyColumn>,
     changed: bool,
 }
@@ -29,6 +32,7 @@ impl Picker {
         let mut picker = Self {
             ctx,
             buttons: FILE_SORT_MODES.to_vec(),
+            columns: ColumnPreferences::default(),
             catalog: Vec::new(),
             changed: false,
         };
@@ -57,14 +61,29 @@ impl Picker {
                     ))
                     .show(ui.ctx(), |ui| {
                         assert!(!ui.checkbox(&mut false, "Other setting").changed());
-                        self.changed |= show(
+                        let criteria: Vec<_> = quick_sort::criteria(
+                            ColumnScope::Files,
+                            &self.columns,
+                            &self.catalog,
+                            &self.buttons,
+                        )
+                        .collect();
+                        if let Some(edit) = show(
                             ui,
-                            &mut self.buttons,
+                            &criteria,
                             ColumnScope::Files,
                             &self.catalog,
                             true,
                             false,
-                        );
+                        ) {
+                            edit.apply(
+                                ColumnScope::Files,
+                                &mut self.columns,
+                                &self.catalog,
+                                &mut self.buttons,
+                            );
+                            self.changed = true;
+                        }
                     });
             },
         )
@@ -116,6 +135,26 @@ impl Picker {
             .filter(|(_, n)| n.role() == Role::CheckBox && n.label() == Some(label));
         assert_eq!(matches.next().unwrap().1.toggled(), Some(expected));
         assert!(matches.next().is_none());
+    }
+}
+
+#[test]
+fn details_criteria_are_checked_once_and_can_be_removed_from_the_picker() {
+    let field = MediaColumn::Resolution;
+    let id = ColumnId::Media(field);
+    for saved in [false, true] {
+        let mut picker = Picker::new();
+        picker.columns.files.set_visible(id, true);
+        if saved {
+            picker.buttons.push(SortMode::Column(id));
+            quick_sort::sync_details(&mut picker.columns, &[], &picker.buttons);
+        }
+        picker.open();
+        picker.check_state(&field.label(), Toggled::True);
+        assert!(picker.click(&field.label()));
+        picker.check_state(&field.label(), Toggled::False);
+        assert_eq!(picker.buttons, FILE_SORT_MODES);
+        assert!(!picker.columns.files.is_visible(id));
     }
 }
 

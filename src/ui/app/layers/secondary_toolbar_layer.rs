@@ -8,6 +8,7 @@ use eframe::egui;
 
 mod actions;
 use crate::app::column_state::choices as column_options;
+mod criteria_menu;
 mod group_controls;
 mod quick_sort;
 mod sort_controls;

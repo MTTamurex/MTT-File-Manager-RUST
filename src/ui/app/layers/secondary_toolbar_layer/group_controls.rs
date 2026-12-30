@@ -1,4 +1,5 @@
 use super::column_options;
+use super::criteria_menu::{self, Action};
 use crate::app::ImageViewerApp;
 use crate::domain::file_entry::GroupMode;
 use crate::domain::list_columns::ColumnLayout;
@@ -27,10 +28,12 @@ pub(super) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp, selected: Stri
             ui.disable();
         }
         let layout = app.columns.preferences.layout(column_options::scope(app));
-        if let Some(mode) = dropdown(ui, selected, current, layout, || {
+        match dropdown(ui, selected, current, layout, || {
             column_options::group_choices(app)
         }) {
-            app.change_group_mode(mode);
+            Some(Action::Select(mode)) => app.change_group_mode(mode),
+            Some(Action::Remove(id)) => criteria_menu::remove(app, id),
+            None => {}
         }
         let reversible = current != GroupMode::None;
         let direction = if reversible && app.group_descending {
@@ -53,25 +56,24 @@ pub(super) fn render(ui: &mut egui::Ui, app: &mut ImageViewerApp, selected: Stri
     });
 }
 
-fn dropdown(
+pub(super) fn dropdown(
     ui: &mut egui::Ui,
     selected: String,
     current: GroupMode,
     layout: &ColumnLayout,
     choices: impl FnOnce() -> Vec<(GroupMode, String)>,
-) -> Option<GroupMode> {
-    let mut picked = None;
-    super::sort_controls::criteria_dropdown(ui, "group_mode_secondary", layout)
+) -> Option<Action<GroupMode>> {
+    criteria_menu::combo_box(ui, "group_mode_secondary", layout)
         .width(MIN_WIDTH)
         .selected_text(selected)
         .show_ui(ui, |ui| {
-            for (mode, label) in choices() {
-                if ui.selectable_label(current == mode, label).clicked() {
-                    picked = Some(mode);
-                }
-            }
-        });
-    picked
+            criteria_menu::rows(ui, current, choices(), |mode| match mode {
+                GroupMode::Column(id) => Some(id),
+                _ => None,
+            })
+        })
+        .inner
+        .flatten()
 }
 
 #[cfg(test)]

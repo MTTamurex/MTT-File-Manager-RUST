@@ -101,8 +101,9 @@ impl ImageViewerApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::column_state::choices::quick_sort::sync_details;
+    use crate::app::column_state::choices::quick_sort::{remove_criterion, sync_details};
     use crate::domain::list_columns::{MediaColumn, PropertyId};
+    use crate::infrastructure::windows::column_properties::PropertyColumn;
 
     #[test]
     fn removing_the_last_link_resets_only_the_affected_control_in_unlocked_panes() {
@@ -145,5 +146,30 @@ mod tests {
             |buttons: &[SortMode]| resolve(&prefs, ColumnScope::Files, buttons, false, sort, group);
         assert_eq!(modes(&[sort]), (sort, group));
         assert_eq!(modes(&[]), (SortMode::Name, GroupMode::None));
+    }
+
+    #[test]
+    fn removing_a_pending_property_clears_both_active_modes_and_survives_catalog_loading() {
+        let id = ColumnId::Property(PropertyId { fmtid: 1, pid: 7 });
+        let sort = SortMode::Column(id);
+        let group = GroupMode::Column(id);
+        let mut columns = ColumnPreferences::default();
+        columns.files.set_visible(id, true);
+        let mut buttons = vec![SortMode::Name, sort, SortMode::Date];
+        let scope = ColumnScope::Files;
+        let buttons_changed = remove_criterion(sort, scope, &mut columns, &[], &mut buttons);
+        assert!(buttons_changed);
+        assert_eq!(buttons, [SortMode::Name, SortMode::Date]);
+        assert_eq!(
+            resolve(&columns, scope, &buttons, false, sort, group),
+            (SortMode::Name, GroupMode::None)
+        );
+        let catalog = [PropertyColumn {
+            id,
+            canonical_name: "System.Media.Duration".into(),
+            label: "Length".into(),
+        }];
+        sync_details(&mut columns, &catalog, &buttons);
+        assert!(!columns.files.is_visible(id));
     }
 }

@@ -643,7 +643,13 @@ impl eframe::App for ImageViewerApp {
         use crate::ui::components::drag_move_confirmation_modal::mtt as drag_modal;
         let drag_keyboard = drag_modal::pending(self).map(|_| drag_modal::take_keyboard(ctx));
         // 5. Input: Keyboard shortcuts (resize borders handled by native subclass)
-        if !is_in_size_move {
+        let grid_picker = crate::ui::components::catalog_picker::criteria::GridPicker::pending(
+            ctx,
+            self.view_mode,
+            self.current_folder_locked,
+            crate::app::column_state::choices::scope(self),
+        );
+        if !is_in_size_move && grid_picker.is_none() {
             app::input::handle_input(self, ctx);
         }
 
@@ -658,13 +664,17 @@ impl eframe::App for ImageViewerApp {
         // Defer execution until the underlying UI has finished rendering.
         let palette_blocks_frame = self.command_palette.active;
         let folder_dialog_blocks_frame = self.folder_with_selection.is_some();
-        let dialog_blocks_frame = folder_dialog_blocks_frame || self.tab_dialog.is_some();
+        let dialog_blocks_frame =
+            folder_dialog_blocks_frame || self.tab_dialog.is_some() || grid_picker.is_some();
         let palette_command = if palette_blocks_frame || dialog_blocks_frame {
             let command = if folder_dialog_blocks_frame {
                 crate::ui::components::folder_with_selection::render(self, ctx);
                 None
             } else if self.tab_dialog.is_some() {
                 crate::ui::tab_bar::dialogs::render(self, ctx);
+                None
+            } else if let Some(picker) = grid_picker {
+                picker.render(self, ctx);
                 None
             } else {
                 crate::ui::command_palette::render(self, ctx)

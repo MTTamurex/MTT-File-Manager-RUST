@@ -149,7 +149,7 @@ pub(crate) fn sort_choices(app: &ImageViewerApp) -> Vec<(SortMode, String)> {
     sort_options(scope(app), &app.columns.preferences, &app.columns.catalog)
 }
 
-fn sort_options(
+pub(crate) fn sort_options(
     scope: ColumnScope,
     preferences: &ColumnPreferences,
     catalog: &[PropertyColumn],

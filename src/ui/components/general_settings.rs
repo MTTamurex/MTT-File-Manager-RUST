@@ -66,15 +66,7 @@ pub fn render_general_settings_section(
                 app.save_command_bar_preference();
             }
         });
-        card.row(|ui| {
-            let scope = crate::app::column_state::choices::scope(app);
-            if quick_sort::render(ui, &mut app.quick_sort, &app.columns, scope) {
-                app.columns.sync_quick_sort(&app.quick_sort.buttons);
-                app.quick_sort_dirty = true;
-                app.save_preferences();
-                ui.ctx().request_repaint();
-            }
-        });
+        card.row(|ui| quick_sort::render(ui, app));
         minimize_to_tray_changed = card.row(|ui| {
             SettingRow::new(&t!("settings.minimize_to_tray"))
                 .icon(SettingsIcon::Minimize)

@@ -117,7 +117,10 @@ fn reopening_group_by_shows_and_selects_a_new_quick_sort_property() {
                 );
             }
         }
-        assert_eq!(click(&columns, label), Some(GroupMode::Column(duration)));
+        assert_eq!(
+            click(&columns, label),
+            Some(Action::Select(GroupMode::Column(duration)))
+        );
         assert!(!egui::Popup::is_any_open(&ctx));
     }
 }
