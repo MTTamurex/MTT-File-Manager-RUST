@@ -77,7 +77,7 @@ impl ImageViewerApp {
     fn capture_folder_view(&self, scope: FolderLockScope) -> FolderLock {
         FolderLock {
             view_mode: self.view_mode,
-            grid_layout: self.grid_layout_for_lock(),
+            grid_layout: self.current_grid_layout(),
             sort_mode: self.sort_mode,
             sort_descending: self.sort_descending,
             folders_position: self.folders_position,

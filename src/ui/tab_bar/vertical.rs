@@ -1,7 +1,7 @@
 //! Fixed header and scrollable workspace rows. Docking is handled by the main window.
 use super::{tab_content, tabs_renderer, MainTabs, Presentation, TabBackgrounds, TabBarAction};
 use crate::ui::components::settings_ui::{self, SettingsIcon};
-use crate::ui::theme;
+use crate::ui::{sidebar, theme};
 use eframe::egui::{self, vec2, Color32, Rect, Sense};
 use rust_i18n::t;
 
@@ -52,12 +52,38 @@ pub(super) fn paint_row(
     }
 }
 
+fn paint_header_title(ui: &egui::Ui, rect: Rect) {
+    const ICON_GAP: f32 = 6.0;
+    let color = ui.visuals().text_color();
+    settings_ui::paint_icon(
+        ui.painter(),
+        SettingsIcon::Tabs,
+        rect.left_center() + vec2(sidebar::ICON_SIZE / 2.0, 0.0),
+        sidebar::ICON_SIZE,
+        color,
+    );
+    let text = rect.with_min_x(rect.left() + sidebar::ICON_SIZE + ICON_GAP);
+    // At high zoom the dock can shrink below its usual minimum width.
+    if text.width() < sidebar::header::FONT.size {
+        return;
+    }
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        t!("command_palette.tabs").into_owned(),
+        sidebar::header::FONT,
+        color,
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(text.width());
+    let title = ui.painter().layout_job(job);
+    let bounds = egui::Align2::LEFT_CENTER.anchor_size(text.left_center(), title.size());
+    ui.painter().galley(bounds.min, title, color);
+}
+
 fn header(ui: &mut egui::Ui, compact: bool, overlay: bool) -> TabBarAction {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+    let (rect, _) = sidebar::header::allocate(ui, Sense::hover());
     let toggle_center = if compact {
         rect.center()
     } else {
-        rect.right_center() - vec2(15.0, 0.0)
+        rect.right_center() - vec2(22.0, 0.0)
     };
     let toggle = Rect::from_center_size(toggle_center, egui::Vec2::splat(28.0));
     let mut action = TabBarAction::None;
@@ -72,21 +98,20 @@ fn header(ui: &mut egui::Ui, compact: bool, overlay: bool) -> TabBarAction {
             action = TabBarAction::FindTab;
         }
         let title = rect
-            .with_min_x(rect.left() + 6.0)
+            .with_min_x(rect.left() + 15.0)
             .with_max_x(find.left() - 2.0);
-        tab_content::label(
-            ui,
-            title,
-            &t!("command_palette.tabs"),
-            theme::text_color(ui.ctx()),
-        );
+        paint_header_title(ui, title);
     }
     let (icon, label) = if compact || overlay {
         (SettingsIcon::ChevronRight, t!("context_menu.expand"))
     } else {
         (SettingsIcon::ChevronLeft, t!("context_menu.collapse"))
     };
-    let button = ui.interact(toggle, ui.id().with("toggle"), Sense::click());
+    let button = ui.interact(
+        toggle,
+        egui::Id::new("vertical_tabs_toggle"),
+        Sense::click(),
+    );
     let color = paint_row(ui, &button, false, false);
     for x in [-3.0, 3.0] {
         settings_ui::paint_icon(
@@ -153,8 +178,12 @@ pub(crate) fn render_vertical_tabs(
     compact: bool,
     overlay: bool,
 ) -> TabBarAction {
+    let mut action = header(parent, compact, overlay);
     let margin = if compact { 5.0 } else { 7.0 };
-    let area = parent.max_rect().shrink2(vec2(margin, 6.0));
+    let area = parent
+        .available_rect_before_wrap()
+        .shrink2(vec2(margin, 0.0))
+        .with_max_y(parent.max_rect().bottom() - 6.0);
     // The same ID keeps the scroll position when switching between a Panel and an Area.
     let mut ui = parent.new_child(
         egui::UiBuilder::new()
@@ -164,7 +193,6 @@ pub(crate) fn render_vertical_tabs(
     );
     ui.shrink_clip_rect(parent.max_rect());
     ui.spacing_mut().item_spacing.y = GAP;
-    let mut action = header(&mut ui, compact, overlay);
     let mode = if compact {
         Presentation::Compact
     } else {

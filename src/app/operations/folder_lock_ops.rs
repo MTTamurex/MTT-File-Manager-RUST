@@ -262,8 +262,20 @@ impl ImageViewerApp {
                 resolved.lock.folders_position,
                 resolved.lock.scope,
             );
+            let order_changed = self.sort_mode != resolved.lock.sort_mode
+                || self.sort_descending != resolved.lock.sort_descending
+                || self.folders_position != resolved.lock.folders_position
+                || self.group_mode != resolved.lock.group_mode
+                || self.group_descending != resolved.lock.group_descending;
             self.apply_resolved_folder_settings(&resolved.lock);
-            self.sort_items();
+            // Sorting replaces the projection that identifies a gallery's
+            // measured rows, even when the order would be identical.
+            if order_changed
+                || self.current_grid_layout()
+                    != Some(crate::domain::grid_preferences::ThumbnailLayout::Gallery)
+            {
+                self.sort_items();
+            }
         } else {
             log::debug!(
                 "[FOLDER-LOCK] No lock for {:?} on tab restore - preserving tab sort/view settings",

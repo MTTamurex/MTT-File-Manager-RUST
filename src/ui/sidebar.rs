@@ -14,6 +14,7 @@ pub(crate) mod compact;
 mod drive_rename;
 mod drive_tooltip;
 mod folder_groups;
+pub(crate) mod header;
 pub(crate) mod item_drop;
 #[cfg(test)]
 mod middle_click_tests;
@@ -171,11 +172,7 @@ pub fn render_sidebar_this_pc(
     ctx: &mut SidebarContext,
 ) -> Option<SidebarAction> {
     let mut action = None;
-    ui.add_space(10.0);
-
-    // "This PC" header with native icon
-    let (header_rect, header_response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::click());
+    let (header_rect, header_response) = header::allocate(ui, Sense::click());
 
     // Align header_rect with sidebar edges
     let mut header_rect_full = header_rect;
@@ -231,7 +228,7 @@ pub fn render_sidebar_this_pc(
             Pos2::new(cursor_x, header_rect_full.center().y),
             egui::Align2::LEFT_CENTER,
             t!("nav.computer"),
-            egui::FontId::proportional(12.0),
+            header::FONT,
             if is_selected {
                 crate::ui::theme::selection_text_color(ui.ctx())
             } else {
@@ -252,9 +249,7 @@ pub fn render_sidebar_this_pc(
         action = Some(SidebarAction::OpenComputerContextMenu);
     }
 
-    ui.add_space(4.0);
     ui.separator();
-
     action
 }
 

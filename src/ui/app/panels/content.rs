@@ -1192,6 +1192,7 @@ fn render_single_panel_content(
     app.reconcile_column_criteria();
     app.refresh_column_sort(ui.ctx());
     app.refresh_column_grouping(ui.ctx());
+    app.refresh_search_reveal();
 
     if loading_state::show_initial_loading(
         app.is_loading_folder,

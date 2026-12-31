@@ -227,6 +227,8 @@ impl ImageViewerApp {
         // preserved for unlocked folders (the full apply_folder_lock_if_present
         // would reset them to global "normal" defaults, discarding tab state).
         self.apply_folder_lock_on_tab_restore();
+        self.reveal_restored_gallery_selection();
+        self.with_inactive_panel(Self::reveal_restored_gallery_selection);
 
         // Restoration may have cleared a missing selection even when there is
         // no thumbnail work to prepare. Reconcile the owner's preview as well.

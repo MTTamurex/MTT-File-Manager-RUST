@@ -225,7 +225,7 @@ fn expanded_and_compact_target_the_same_tabs_and_preserve_workspace_state() {
             f.click(new_tab, PointerButton::Primary),
             TabBarAction::NewTab
         ));
-        let toggle = pos2(if compact && !overlay { 23.0 } else { 162.0 }, 22.0);
+        let toggle = pos2(if compact && !overlay { 23.0 } else { 162.0 }, 26.0);
         assert!(matches!(
             f.click(toggle, PointerButton::Primary),
             TabBarAction::ToggleCompact
@@ -275,7 +275,7 @@ fn tab_menu_and_finder_work_without_selecting_the_target() {
         f.frame(vec![]);
         if !compact {
             assert!(matches!(
-                f.click(pos2(132.0, 22.0), PointerButton::Primary),
+                f.click(pos2(132.0, 26.0), PointerButton::Primary),
                 TabBarAction::FindTab
             ));
         }
@@ -359,13 +359,18 @@ fn active_tab_scrolls_into_view_and_long_labels_stay_clear_of_controls() {
         for tab in &mut f.manager.tabs {
             tab.appearance.name = "Long tab title ".repeat(8);
         }
+        f.frame(vec![]);
+        let top = f.row(0).top();
         for index in [0, MAX_TABS - 1, 8] {
             f.manager.switch_to(index);
             for _ in 0..4 {
                 f.frame(vec![]);
             }
             let row = f.row(index);
-            assert!(row.top() >= 41.0 && row.bottom() <= f.height, "{row:?}");
+            assert!(
+                row.top() >= top - 1.0 && row.bottom() <= f.height,
+                "{row:?}"
+            );
             let title = f
                 .output
                 .shapes

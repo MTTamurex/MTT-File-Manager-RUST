@@ -167,6 +167,7 @@ impl ImageViewerApp {
         }
 
         self.apply_folder_lock_on_tab_restore();
+        self.reveal_restored_gallery_selection();
         self.watch_current_folder();
 
         if needs_listing || restored_path_needs_reload {

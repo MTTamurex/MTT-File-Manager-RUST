@@ -8,6 +8,8 @@ use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod headers;
+
 fn content_height(
     pinned_count: usize,
     tag_count: usize,

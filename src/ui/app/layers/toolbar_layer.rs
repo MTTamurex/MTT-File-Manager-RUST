@@ -38,7 +38,7 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
         .show(root_ui, |ui| {
             use crate::domain::file_entry::{is_archive_extension, ViewMode};
             use crate::domain::special_paths::{
-                COMPUTER_VIEW_ID, RECYCLE_BIN_VIEW_ID, TAG_VIEW_PREFIX,
+                is_search_view_path, COMPUTER_VIEW_ID, RECYCLE_BIN_VIEW_ID, TAG_VIEW_PREFIX,
             };
             use crate::ui::toolbar::{
                 layout_buttons::LayoutButtons, render_toolbar, AddressBar, ToolbarAction,
@@ -86,7 +86,8 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
             let can_go_back = app.can_go_back();
             let can_go_forward = app.can_go_forward();
             let can_go_up = app.can_go_up();
-            let had_search_query = !app.search_query.is_empty();
+            let had_local_filter = !app.search_query.trim().is_empty()
+                && !is_search_view_path(&app.navigation_state.current_path);
             let computer_icon =
                 app.computer_icon_in(ui.ctx(), crate::domain::icon_area::IconArea::Buttons);
             let tab = app.tab_manager.active();
@@ -188,16 +189,15 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                         app.toggle_local_search_subfolders();
                     }
                     ToolbarAction::Search(query) => {
-                        app.filter_items();
                         app.on_local_search_changed();
                         // Resolve the selection in the restored listing before asking
                         // the view to reveal it at its new position.
                         if should_reveal_search_selection(
-                            had_search_query,
+                            had_local_filter,
                             &query,
                             app.selected_item,
                         ) {
-                            app.scroll_to_selected = true;
+                            app.reveal_local_search_selection();
                         }
                     }
                     ToolbarAction::Navigate(path) => app.navigate_to(&path),
@@ -289,11 +289,11 @@ fn filter_address_enter_repeats(ctx: &egui::Context, editing: bool, held: &mut b
 }
 
 fn should_reveal_search_selection(
-    had_search_query: bool,
+    had_local_filter: bool,
     query: &str,
     selected_item: Option<usize>,
 ) -> bool {
-    had_search_query && query.is_empty() && selected_item.is_some()
+    had_local_filter && query.trim().is_empty() && selected_item.is_some()
 }
 
 #[cfg(test)]
@@ -332,6 +332,7 @@ mod tests {
     fn clearing_local_search_reveals_selection_at_its_restored_index() {
         for index in [0, 80, 999] {
             assert!(should_reveal_search_selection(true, "", Some(index)));
+            assert!(should_reveal_search_selection(true, "  ", Some(index)));
         }
     }
 

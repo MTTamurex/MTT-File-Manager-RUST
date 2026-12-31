@@ -1,17 +1,35 @@
-//! The toolbar search with "include subfolders" on: results of the whole
-//! folder tree in a virtual "search results in <folder>" view.
+//! The toolbar filters the current listing or searches a whole folder tree
+//! in a virtual "search results in <folder>" view.
 
+use crate::app::dual_panel::ActivePanel;
 use crate::app::state::ImageViewerApp;
+use crate::app::subtree_search_state::{RestoredResult, SearchReveal};
+use crate::domain::file_entry::{GroupMode, SortMode};
+use crate::domain::file_tag::normalize_tag_path_key;
 use crate::domain::special_paths::{
     is_virtual_path, search_base_from_view_path, search_id_from_view_path, search_view_path,
 };
 use rust_i18n::t;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Typing pause before a folder search starts.
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
+
+// A recursive search can contain a namesake in a subfolder. Only a direct
+// child can be selected when the original folder is loaded again.
+fn restored_search_path(base: &str, result: &Path) -> Option<PathBuf> {
+    let folder = super::folder_loading::tab_listing_path(base);
+    let parent = result.parent()?;
+    if parent != folder.as_ref()
+        && normalize_tag_path_key(parent) != normalize_tag_path_key(&folder)
+    {
+        return None;
+    }
+    Some(folder.join(result.file_name()?))
+}
 
 impl ImageViewerApp {
     /// "Search results in <folder>" for a search view path.
@@ -33,24 +51,90 @@ impl ImageViewerApp {
 
     /// Reacts to an edit of the toolbar search text.
     pub(crate) fn on_local_search_changed(&mut self) {
-        if !self.local_search_include_subfolders {
+        self.subtree_search.restored = None;
+        let empty = self.search_query.trim().is_empty();
+        if empty {
+            self.subtree_search.due = None;
+            if let Some(base) = search_base_from_view_path(&self.navigation_state.current_path) {
+                // Navigation clears the selection and changes the generation.
+                // Bind the request to the reopened folder before its rows arrive.
+                let target = self
+                    .selected_file
+                    .as_ref()
+                    .filter(|item| self.multi_selection.contains(item.path()))
+                    .and_then(|item| restored_search_path(base, item.path()));
+                self.leave_search_view();
+                if let Some(path) = target {
+                    self.subtree_search.restored = Some(RestoredResult {
+                        owner: self.search_owner(),
+                        path,
+                        projection: None,
+                    });
+                }
+                return;
+            }
+        }
+
+        self.filter_items();
+        if empty || !self.local_search_include_subfolders {
             return;
         }
         let in_search_view =
             search_id_from_view_path(&self.navigation_state.current_path).is_some();
-        if self.search_query.trim().is_empty() {
-            self.subtree_search.due = None;
-            if in_search_view {
-                self.leave_search_view();
-            }
-            return;
-        }
         if !in_search_view && is_virtual_path(&self.navigation_state.current_path) {
             // This PC, Recycle Bin and tag views keep the plain filter.
             return;
         }
         self.subtree_search.due = Some(Instant::now() + SEARCH_DEBOUNCE);
         self.ui_ctx.request_repaint_after(SEARCH_DEBOUNCE);
+    }
+
+    fn search_owner(&self) -> (usize, ActivePanel, usize) {
+        (
+            self.tab_manager.active().id,
+            self.dual_panel_active,
+            self.generation,
+        )
+    }
+
+    fn search_listing_pending(&self) -> bool {
+        self.is_loading_folder || self.items_rebuild_in_flight || self.pending_items_rebuild
+    }
+
+    pub(crate) fn reveal_local_search_selection(&mut self) {
+        self.scroll_to_selected = true;
+        if self.search_listing_pending()
+            || matches!(self.sort_mode, SortMode::Column(_) | SortMode::Size)
+            || matches!(self.group_mode, GroupMode::Column(_))
+        {
+            if let Some(item) = &self.selected_file {
+                self.subtree_search.restored = Some(RestoredResult {
+                    owner: self.search_owner(),
+                    path: item.path.clone(),
+                    projection: Some(Arc::downgrade(&self.group_projection)),
+                });
+            }
+        }
+    }
+
+    pub(crate) fn refresh_search_reveal(&mut self) {
+        if self.in_inactive_panel_context || self.subtree_search.restored.is_none() {
+            return;
+        }
+        match self.subtree_search.next_reveal(
+            self.search_owner(),
+            self.selected_file.as_ref().map(|item| item.path()),
+            self.search_listing_pending(),
+            &self.group_projection,
+        ) {
+            Some(SearchReveal::Select(path)) => {
+                if !self.select_item_by_path(&path) {
+                    self.subtree_search.restored = None;
+                }
+            }
+            Some(SearchReveal::Scroll) => self.scroll_to_selected = true,
+            None => {}
+        }
     }
 
     /// Enter in the search box searches without waiting for the debounce.
@@ -62,6 +146,7 @@ impl ImageViewerApp {
 
     /// Starts a debounced search once it is due. Called every frame.
     pub(crate) fn poll_subtree_search(&mut self) {
+        self.subtree_search.cancel_reveal_on_input(&self.ui_ctx);
         let Some(due) = self.subtree_search.due else {
             return;
         };
@@ -184,6 +269,30 @@ impl ImageViewerApp {
                 global_search: self.global_search.sender.clone(),
                 ui_ctx: self.ui_ctx.clone(),
             },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clearing_recursive_search_only_restores_a_result_listed_in_the_original_folder() {
+        let base = r"C:\Folder";
+        let result = Path::new(r"C:\Folder\File.txt");
+        assert_eq!(restored_search_path(base, result).as_deref(), Some(result));
+        assert_eq!(
+            restored_search_path(base, Path::new(r"\\?\C:\folder\File.txt")).as_deref(),
+            Some(result)
+        );
+        assert_eq!(
+            restored_search_path(base, Path::new(r"C:\Folder\Subfolder\File.txt")),
+            None
+        );
+        assert_eq!(
+            restored_search_path("C:", Path::new(r"C:\File.txt")),
+            Some(r"C:\File.txt".into())
         );
     }
 }

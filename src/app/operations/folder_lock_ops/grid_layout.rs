@@ -31,9 +31,18 @@ impl ImageViewerApp {
         )
     }
 
-    pub(super) fn grid_layout_for_lock(&self) -> Option<ThumbnailLayout> {
+    pub(super) fn current_grid_layout(&self) -> Option<ThumbnailLayout> {
         (self.view_mode == ViewMode::Grid && !self.navigation_state.is_computer_view)
             .then(|| self.effective_grid_preferences().layout)
+    }
+
+    /// A gallery's saved pixel offset can describe different rows on return.
+    pub(in crate::app::operations) fn reveal_restored_gallery_selection(&mut self) {
+        if self.selected_item.is_some()
+            && self.current_grid_layout() == Some(ThumbnailLayout::Gallery)
+        {
+            self.scroll_to_selected = true;
+        }
     }
 
     pub(crate) fn choose_grid_layout(&mut self, layout: ThumbnailLayout) {

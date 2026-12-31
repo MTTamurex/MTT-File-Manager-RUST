@@ -9,6 +9,8 @@ use eframe::egui;
 use std::sync::{Arc, Weak};
 
 mod hints;
+mod history;
+mod measurements;
 mod memory;
 #[cfg(test)]
 mod tests;
@@ -29,7 +31,9 @@ struct Cache {
     collapsed: FxHashSet<GroupKey>,
     sizing: Option<Sizing>,
     ratios: Vec<f32>,
+    history: Vec<history::Saved>,
     hints: hints::Hints,
+    pending: measurements::Pending,
     gallery: Arc<Gallery>,
 }
 
@@ -50,19 +54,10 @@ impl Cache {
         let reset =
             self.listing != Some(listing) || self.projection.as_ptr() != Arc::as_ptr(projection);
         if reset {
+            self.switch_ratios(listing, projection, items);
             self.listing = Some(listing);
             self.projection = Arc::downgrade(projection);
             self.hints = hints::Hints::new(if listing.thumbnails { listing.count } else { 0 });
-            self.ratios = items
-                .iter()
-                .map(|item| {
-                    if item.is_dir && !item.is_archive() {
-                        listing.folder_ratio
-                    } else {
-                        1.0
-                    }
-                })
-                .collect();
         }
         if !reset && self.collapsed == *collapsed {
             return false;
@@ -70,37 +65,6 @@ impl Cache {
         self.collapsed.clone_from(collapsed);
         self.gallery = Arc::new(Gallery::project(listing.count, projection, collapsed));
         self.sizing = None;
-        true
-    }
-
-    fn refresh(
-        &mut self,
-        sizing: Sizing,
-        scroll: f32,
-        viewport: f32,
-        mut lookup: impl FnMut(usize) -> Option<f32>,
-    ) -> bool {
-        let margin = sizing.margin(viewport);
-        let positions = self
-            .gallery
-            .visible(scroll - margin, scroll + viewport + margin);
-        let mut changed = positions.end..positions.end;
-        for pos in positions {
-            let index = self.gallery.index(pos);
-            let Some(ratio) = self.hints.resolve(index, lookup(index)) else {
-                continue;
-            };
-            // A bucket upgrade can round either dimension by one pixel.
-            if (self.ratios[index] - ratio).abs() > 0.005 * ratio {
-                self.ratios[index] = ratio;
-                changed.start = changed.start.min(pos);
-                changed.end = pos + 1;
-            }
-        }
-        if changed.is_empty() {
-            return false;
-        }
-        Arc::make_mut(&mut self.gallery).reflow(sizing, &self.ratios, changed);
         true
     }
 }
@@ -125,15 +89,19 @@ impl Anchor {
         viewport: f32,
         focus: Option<usize>,
     ) -> Option<Self> {
-        // A keyboard reveal can finish before the thumbnails above it arrive.
-        // Keep a fully visible focus in view without recalling offscreen items.
+        // A restored or clicked item needs the same protection as a keyboard
+        // selection. Never pull it back after the user scrolls it out of view.
         if let Some(index) = focus {
             if let Some(position) = gallery
                 .visible(scroll, scroll + viewport)
                 .find(|&pos| gallery.index(pos) == index)
             {
                 let rect = gallery.rects[position];
-                if rect.top() >= scroll && rect.bottom() <= scroll + viewport {
+                let fully_visible =
+                    rect.top() >= scroll - 0.5 && rect.bottom() <= scroll + viewport + 0.5;
+                let fills_viewport =
+                    rect.top() <= scroll + 0.5 && rect.bottom() >= scroll + viewport - 0.5;
+                if fully_visible || fills_viewport {
                     return Some(Self::Focus {
                         position,
                         inset: rect.top() - scroll,
@@ -161,8 +129,11 @@ impl Anchor {
             Self::Bottom => max,
             Self::Focus { position, inset } => {
                 let rect = gallery.rects[position];
-                let room = (viewport - rect.height()).max(0.0);
-                (rect.top() - inset.min(room)).clamp(0.0, max)
+                // For a card taller than the viewport, preserve the visible
+                // portion instead of snapping to the top of the card.
+                let room = viewport - rect.height();
+                let inset = inset.clamp(room.min(0.0), room.max(0.0));
+                (rect.top() - inset).clamp(0.0, max)
             }
             Self::Item { position, offset } => {
                 let rect = gallery.rects[position];
@@ -173,6 +144,21 @@ impl Anchor {
 }
 
 impl Gallery {
+    fn reveal_requested(
+        &self,
+        requested: &mut bool,
+        focus: Option<usize>,
+        scroll: &mut VerticalScroll,
+        viewport: f32,
+    ) {
+        if std::mem::take(requested) {
+            if let Some(rect) = focus.and_then(|index| self.item_rect(index)) {
+                let max_scroll = (self.height - viewport).max(0.0);
+                scroll.reveal_now(rect.top()..rect.bottom(), viewport, max_scroll);
+            }
+        }
+    }
+
     fn restore_anchor(
         &self,
         anchor: Option<Anchor>,
@@ -196,10 +182,11 @@ impl Gallery {
         skip_folder_media_reads: bool,
         scroll: &mut VerticalScroll,
     ) -> Option<Arc<Self>> {
-        // The UI id separates the two file panels. Keep one listing per panel.
+        // The UI id separates the two file panels. Only the current listing
+        // needs rectangles, group geometry and in-flight thumbnail lookups.
         let id = ui.id().with("grid_gallery");
         if !layout.is_gallery() {
-            ui.data_mut(|data| data.remove::<Cache>(id));
+            ui.data_mut(|data| data.get_temp_mut_or_default::<Cache>(id).hide());
             return None;
         }
         let mut cache = ui
@@ -220,10 +207,7 @@ impl Gallery {
         let sizing = Sizing::new(layout, ui.available_width());
         let regroup = cache.project(listing, &app.items, &app.group_projection, collapsed);
         let viewport = ui.available_height();
-        let focus = match app.last_input {
-            crate::app::state::LastInput::Keyboard => app.selected_item,
-            _ => None,
-        };
+        let focus = app.selected_item;
         if cache.sizing != Some(sizing) {
             let y = scroll.target();
             let anchor = if regroup {
@@ -232,24 +216,29 @@ impl Gallery {
                 Anchor::capture(&cache.gallery, y, viewport, focus)
             };
             cache.sizing = Some(sizing);
+            cache.pending = Default::default();
             Arc::make_mut(&mut cache.gallery).arrange(sizing, &cache.ratios);
             cache
                 .gallery
                 .restore_anchor(anchor, scroll, &mut app.last_scroll_offset, y, viewport);
         }
 
-        // Include a wheel jump in this frame's measurements, even when smooth
-        // scrolling is off and there will be no interpolation frames.
-        let max_scroll = (cache.gallery.height - viewport).max(0.0);
+        // A tab change or cleared filter can restore a different item at the old
+        // offset. Anchor the selected item before the first thumbnail measurement.
+        cache
+            .gallery
+            .reveal_requested(&mut app.scroll_to_selected, focus, scroll, viewport);
+        let previous = scroll.visual();
         scroll.apply_input(
             ui,
             ui.available_rect_before_wrap(),
-            max_scroll,
+            (cache.gallery.height - viewport).max(0.0),
             app.global_search.active,
         );
         // Never move the item being clicked, dragged, selected or renamed.
-        let pointer_busy = ui.input(|i| i.pointer.any_down() || i.pointer.any_released())
-            && ui.ctx().dragged_id() != Some(ui.id().with("scrollbar"));
+        let dragging_scrollbar = ui.ctx().dragged_id() == Some(ui.id().with("scrollbar"));
+        let pointer_busy =
+            ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) && !dragging_scrollbar;
         let interacting = app.is_item_dragging
             || app.external_drop_active
             || app.renaming_state.is_some()
@@ -258,18 +247,9 @@ impl Gallery {
         if !interacting {
             let target = scroll.target();
             let (visual, measure) = scroll.measurement_range(ui, viewport);
-            let anchor_y = if target >= measure.start
-                && target + viewport <= measure.end
-                && (target <= 0.0 || target >= max_scroll - 0.5 || focus.is_some())
-            {
-                target
-            } else {
-                visual
-            };
-            let anchor = Anchor::capture(&cache.gallery, anchor_y, viewport, focus);
             let top = measure.start;
             let span = measure.end - top;
-            let pending = if listing.thumbnails {
+            let uploads = if listing.thumbnails {
                 memory::pending_ratios(&app.pending_thumbnails, &app.thumbnail_request_epochs)
             } else {
                 Default::default()
@@ -277,14 +257,31 @@ impl Gallery {
             cache
                 .hints
                 .receive(&app.items, &app.thumbnail_request_epochs);
-            if cache.refresh(sizing, top, span, |index| {
-                listing.cached_ratio(app, index, &pending)
+            cache.measure(sizing, top, span, |index| {
+                listing.cached_ratio(app, index, &uploads)
+            });
+            let below = cache.changes_below(previous.max(visual) + viewport);
+            let immediate = regroup
+                || (!dragging_scrollbar && (below || (visual - previous).abs() >= viewport));
+            let moving = dragging_scrollbar || target != previous;
+            if cache.pending.ready(ui, immediate, moving, || {
+                cache.gallery.visible(visual, visual + viewport).any(|pos| {
+                    let path = &app.items[cache.gallery.index(pos)].path;
+                    app.cache_manager.loading_set.contains(path)
+                        || app.cache_manager.folder_preview_loading.contains(path)
+                })
             }) {
+                let anchor = if below {
+                    None
+                } else {
+                    Anchor::capture(&cache.gallery, visual, viewport, focus)
+                };
+                cache.apply_measurements(sizing);
                 cache.gallery.restore_anchor(
                     anchor,
                     scroll,
                     &mut app.last_scroll_offset,
-                    anchor_y,
+                    visual,
                     viewport,
                 );
                 ui.ctx().request_repaint();

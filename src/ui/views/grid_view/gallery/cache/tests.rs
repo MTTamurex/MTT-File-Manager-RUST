@@ -3,6 +3,7 @@ use crate::ui::views::vertical_scroll::View;
 use eframe::egui::vec2;
 
 mod dual_panel;
+mod stability;
 
 const SIZING: Sizing = Sizing {
     width: 320.0,
@@ -20,6 +21,19 @@ fn square_items(count: usize) -> Cache {
         sizing: Some(SIZING),
         gallery: Arc::new(gallery),
         ..Default::default()
+    }
+}
+
+impl Cache {
+    fn refresh(
+        &mut self,
+        sizing: Sizing,
+        scroll: f32,
+        viewport: f32,
+        lookup: impl FnMut(usize) -> Option<f32>,
+    ) -> bool {
+        self.measure(sizing, scroll, viewport, lookup);
+        self.apply_measurements(sizing)
     }
 }
 

@@ -78,6 +78,10 @@ impl VerticalScroll {
         self.motion.target
     }
 
+    pub(super) fn visual(&self) -> f32 {
+        self.motion.visual
+    }
+
     pub(super) fn apply_input(
         &mut self,
         ui: &egui::Ui,
@@ -143,6 +147,13 @@ impl VerticalScroll {
         if self.fresh || (m.target - m.visual).abs() > height * JUMP_VIEWPORTS {
             m.settle();
         }
+    }
+
+    /// Restoring a listing invalidates the previous screen's animation. Measure
+    /// the selected row at its destination even for a short scroll.
+    pub(super) fn reveal_now(&mut self, item: Range<f32>, height: f32, max_scroll: f32) {
+        self.reveal(item, height, max_scroll);
+        self.motion.settle();
     }
 
     /// Reflow above the viewport moves both ends of the animation equally.
