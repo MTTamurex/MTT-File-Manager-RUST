@@ -32,6 +32,8 @@ mod undo_deletes;
 mod undo_moves;
 mod undo_renames;
 
+pub(crate) use native_delete::try_recycle_file;
+
 use crate::infrastructure::copy_engine::OperationText;
 use crate::infrastructure::diagnostic_logger::{diag_error, field_label};
 use crate::infrastructure::security::{

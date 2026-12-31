@@ -1,4 +1,4 @@
-//! Full copy-window layout, shared by the application and geometry regression tests.
+//! Operation window shared by the file manager and the image viewer.
 use super::presentation::{Heading, Icon};
 use crate::app::copy_panel_state::CopyPanelState;
 use crate::infrastructure::copy_engine::CopyOperation;
@@ -10,7 +10,7 @@ use std::sync::Arc;
 const WINDOW_ID: &str = "mtt_copy_progress_panel";
 pub(super) mod controls;
 
-pub(super) fn has_focus(ctx: &egui::Context) -> bool {
+pub(crate) fn has_focus(ctx: &egui::Context) -> bool {
     ctx.memory(|m| m.focused())
         .and_then(|id| ctx.read_response(id))
         .is_some_and(|button| button.layer_id.id == egui::Id::new(WINDOW_ID))
@@ -69,7 +69,6 @@ fn decisions(
     (waiting, reveal)
 }
 
-#[cfg(test)]
 pub(crate) fn show(
     ctx: &egui::Context,
     jobs: &[(u64, Arc<CopyOperation>)],

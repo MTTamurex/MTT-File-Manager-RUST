@@ -17,6 +17,14 @@ impl super::DedicatedImageViewerApp {
     pub(super) fn render_header(&mut self, root_ui: &mut egui::Ui) {
         let ctx = root_ui.ctx().clone();
         let colors = theme::settings_colors(&ctx);
+        // egui clips the panel before laying out its contents. Size both lines
+        // up front, including on the frame when the system fonts arrive.
+        let body = egui::TextStyle::Body.resolve(root_ui.style());
+        let name_font = egui::FontId::new(body.size + 1.5, body.family.clone());
+        let path_font = egui::FontId::new((body.size - 1.0).max(9.0), body.family);
+        let height = root_ui.fonts_mut(|fonts| {
+            (fonts.row_height(&name_font) + 1.0 + fonts.row_height(&path_font)).max(BUTTON_SIZE)
+        });
         let frame = egui::Frame::new()
             .fill(theme::effects::bar(&ctx, colors.card))
             .inner_margin(egui::Margin {
@@ -27,14 +35,9 @@ impl super::DedicatedImageViewerApp {
             });
         let mut action = None;
         egui::Panel::top("image_viewer_header")
+            .exact_size(height + frame.total_margin().sum().y)
             .frame(frame)
             .show(root_ui, |ui| {
-                let body = egui::TextStyle::Body.resolve(ui.style());
-                let name_font = egui::FontId::new(body.size + 1.5, body.family.clone());
-                let path_font = egui::FontId::new((body.size - 1.0).max(9.0), body.family);
-                let name_height = ui.fonts_mut(|fonts| fonts.row_height(&name_font));
-                let path_height = ui.fonts_mut(|fonts| fonts.row_height(&path_font));
-                let height = (name_height + 1.0 + path_height).max(BUTTON_SIZE);
                 let (row, _) = ui.allocate_exact_size(
                     egui::vec2(ui.available_width(), height),
                     egui::Sense::hover(),

@@ -14,13 +14,13 @@ mod window;
 mod work;
 
 pub(crate) use presentation::filter_held_keys;
-pub(crate) use window::owns_tab;
 #[cfg(test)]
 pub(crate) use window::show as show_for_test;
+pub(crate) use window::{has_focus, owns_tab};
 
 use crate::app::copy_panel_state::{
     selection::{Snapshot, Sources},
-    TransferMetrics,
+    CopyPanelState, TransferMetrics,
 };
 use crate::app::ImageViewerApp;
 use crate::infrastructure::copy_engine::{CopyOperation, CopyRuntime, OutcomeKind};
@@ -33,26 +33,55 @@ use work::TransferWork;
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
+fn panel_jobs(
+    ctx: &egui::Context,
+    runtime: &CopyRuntime,
+    panel: &mut CopyPanelState,
+    dismiss_transfers: bool,
+    dismiss_deletions: bool,
+) -> Vec<(u64, std::sync::Arc<CopyOperation>)> {
+    let mut jobs = runtime.jobs();
+    dismiss_successful_transfers(runtime, &mut jobs, dismiss_transfers, dismiss_deletions);
+    panel
+        .metrics
+        .retain(|id, _| jobs.iter().any(|(job, _)| job == id));
+    if jobs.is_empty() {
+        panel.restore();
+        panel.revealed_decision = None;
+        panel.search_error_count = 0;
+        panel.search_errors_open = false;
+    } else if jobs.iter().any(|(_, job)| job.outcome().is_none()) {
+        ctx.request_repaint_after(PROGRESS_INTERVAL);
+    }
+    jobs
+}
+
+/// The standalone viewer has no directory listing or search overlay.
+pub(crate) fn render_viewer_deletions(
+    ctx: &egui::Context,
+    runtime: &CopyRuntime,
+    panel: &mut CopyPanelState,
+    auto_dismiss: bool,
+) {
+    let jobs = panel_jobs(ctx, runtime, panel, false, auto_dismiss);
+    for id in window::show(ctx, &jobs, panel) {
+        runtime.dismiss(id);
+        ctx.request_repaint();
+    }
+}
+
 /// Returns whether the dashboard owns the global search overlay this frame.
 pub fn render(app: &mut ImageViewerApp, ctx: &egui::Context) -> bool {
     let _stage =
         crate::infrastructure::diagnostic_logger::navigation_trace::Stage::new("copy_dashboard");
-    let mut jobs = app.file_operation_state.copy_runtime.jobs();
-    dismiss_successful_transfers(
+    let jobs = panel_jobs(
+        ctx,
         &app.file_operation_state.copy_runtime,
-        &mut jobs,
+        &mut app.file_operation_state.copy_panel,
         app.explorer_preferences.auto_dismiss_successful_transfers,
         app.explorer_preferences.auto_dismiss_successful_deletions,
     );
-    app.file_operation_state
-        .copy_panel
-        .metrics
-        .retain(|id, _| jobs.iter().any(|(job, _)| job == id));
     if jobs.is_empty() {
-        app.file_operation_state.copy_panel.restore();
-        app.file_operation_state.copy_panel.revealed_decision = None;
-        app.file_operation_state.copy_panel.search_error_count = 0;
-        app.file_operation_state.copy_panel.search_errors_open = false;
         return false;
     }
     // Keep counters and graph sampling current even while the panel is hidden.
@@ -72,9 +101,6 @@ pub fn render(app: &mut ImageViewerApp, ctx: &egui::Context) -> bool {
         if operation.deletion.is_none() {
             sample(operation, metrics, operation.progress.active_elapsed());
         }
-    }
-    if jobs.iter().any(|(_, job)| job.outcome().is_none()) {
-        ctx.request_repaint_after(PROGRESS_INTERVAL);
     }
     let panel = &mut app.file_operation_state.copy_panel;
     if app.pending_tag_cascade.is_some()

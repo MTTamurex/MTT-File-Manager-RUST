@@ -3,11 +3,29 @@ use super::{sanitize_operation_paths, FileOperationRequest, FileOperationResult}
 use crate::infrastructure::copy_engine::{CopyRuntime, OperationText, Outcome, OutcomeKind};
 use crate::infrastructure::delete_engine::{confirmation, permanent};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{atomic::Ordering, mpsc::Sender, Arc};
 mod empty_recycle_bin;
 mod recycling;
 mod refresh;
+
+/// A standalone viewer has no manager event loop. Only an unhandled request
+/// may use Shell; cancellation or failure must never trigger another delete.
+pub(crate) fn try_recycle_file(
+    path: &Path,
+    hwnd: windows::Win32::Foundation::HWND,
+    runtime: &Arc<CopyRuntime>,
+) -> Option<bool> {
+    let request = FileOperationRequest::delete(vec![path.to_owned()], hwnd);
+    let (sender, results) = std::sync::mpsc::channel();
+    if !try_handle(&request, &sender, runtime) {
+        return None;
+    }
+    Some(results.try_iter().any(|event| {
+        matches!(event, FileOperationResult::DeleteCompleted { deleted_paths, .. }
+            if deleted_paths.iter().any(|removed| removed == path))
+    }))
+}
 
 pub(super) fn try_handle(
     request: &FileOperationRequest,

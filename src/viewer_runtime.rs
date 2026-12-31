@@ -24,10 +24,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub(crate) mod backend;
+mod deletion;
 mod icons;
 mod renderer;
 #[cfg(target_os = "windows")]
 mod window;
+pub(crate) use deletion::saved_delete_preferences;
 pub use icons::{apply_saved_icon_style, poll_saved_icon_style};
 pub use renderer::run_viewer_native;
 

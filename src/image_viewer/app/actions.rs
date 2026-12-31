@@ -9,14 +9,9 @@ pub(in crate::image_viewer) struct CopyImageOutcome {
     result: Result<ImageClipboardWriteResult, String>,
 }
 
-pub(in crate::image_viewer) struct DeleteImageOutcome {
-    path: PathBuf,
-    deleted: bool,
-}
-
 impl super::DedicatedImageViewerApp {
     pub(super) fn start_copy_current_image(&mut self, ctx: &egui::Context) {
-        if self.copy_in_progress || self.delete_in_progress || !self.has_current_texture() {
+        if self.copy_in_progress || self.deletion.in_progress() || !self.has_current_texture() {
             return;
         }
         let Some(path) = self.current_path().cloned() else {
@@ -146,78 +141,7 @@ impl super::DedicatedImageViewerApp {
         }
     }
 
-    pub(super) fn start_delete_current_image(&mut self, ctx: &egui::Context) {
-        if self.delete_in_progress
-            || self.copy_in_progress
-            || !self.has_current_texture()
-            || self.startup_sequence_rx.is_some()
-        {
-            return;
-        }
-        let Some(path) = self.current_path().cloned() else {
-            return;
-        };
-
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.delete_rx = Some(rx);
-        self.delete_in_progress = true;
-        self.set_status(t!("imageviewer.delete_in_progress"), false);
-
-        let repaint_ctx = ctx.clone();
-        let spawn_result = std::thread::Builder::new()
-            .name("image-delete".into())
-            .spawn(move || {
-                let _com = crate::infrastructure::windows::com_scope::ComScope::sta();
-                let owner =
-                    crate::infrastructure::windows::shell_operations::create_shell_op_proxy_window(
-                    )
-                    .unwrap_or_default();
-                let deleted =
-                    crate::infrastructure::windows::shell_operations::delete_items_with_shell(
-                        std::slice::from_ref(&path),
-                        owner,
-                    );
-                let _ = tx.send(DeleteImageOutcome { path, deleted });
-                repaint_ctx.request_repaint();
-            });
-
-        if let Err(error) = spawn_result {
-            self.delete_rx = None;
-            self.delete_in_progress = false;
-            self.set_status(
-                t!("imageviewer.delete_error", error = error.to_string()),
-                true,
-            );
-        }
-    }
-
-    pub(super) fn poll_delete_current_image(&mut self, ctx: &egui::Context) {
-        let result = self.delete_rx.as_ref().map(|receiver| receiver.try_recv());
-        match result {
-            Some(Ok(outcome)) => {
-                self.delete_rx = None;
-                self.delete_in_progress = false;
-                if outcome.deleted {
-                    let name = file_name(&outcome.path);
-                    self.apply_deleted_path(&outcome.path, ctx);
-                    self.set_status(t!("imageviewer.delete_success", name = name), false);
-                } else {
-                    self.set_status(t!("imageviewer.delete_cancelled"), false);
-                }
-            }
-            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
-                self.delete_rx = None;
-                self.delete_in_progress = false;
-                self.set_status(
-                    t!("imageviewer.delete_error", error = "worker stopped"),
-                    true,
-                );
-            }
-            Some(Err(std::sync::mpsc::TryRecvError::Empty)) | None => {}
-        }
-    }
-
-    fn apply_deleted_path(&mut self, path: &Path, ctx: &egui::Context) {
+    pub(super) fn apply_deleted_path(&mut self, path: &Path, ctx: &egui::Context) {
         let selected_path = self.current_path().cloned();
         let selected_was_deleted = selected_path
             .as_ref()
@@ -312,7 +236,7 @@ pub(super) fn prepare_displayed_frame_from_memory(
     loader::decode_export_frame_from_memory(path, bytes).map_err(|error| error.to_string())
 }
 
-fn file_name(path: &Path) -> String {
+pub(super) fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().to_string())
         .unwrap_or_else(|| path.to_string_lossy().to_string())

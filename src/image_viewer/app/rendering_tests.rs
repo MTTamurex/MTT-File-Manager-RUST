@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn header_background_reaches_the_canvas_on_first_frame_and_font_change() {
+    let ctx = crate::ui::components::settings_ui::context_with_icon_font();
+    let mut app = crate::image_viewer::app::tests::test_app("folder/image.png".into());
+    for size in [14.0, 20.0] {
+        let mut canvas_top = 0.0;
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.style_mut()
+                .text_styles
+                .insert(egui::TextStyle::Body, egui::FontId::proportional(size));
+            app.render_header(ui);
+            canvas_top = ui.available_rect_before_wrap().top();
+        });
+        let painted_bottom = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.rect.width() >= ctx.viewport_rect().width() => {
+                    Some(rect.rect.intersect(shape.clip_rect).bottom())
+                }
+                _ => None,
+            })
+            .reduce(f32::max)
+            .expect("header background");
+        assert!(
+            (painted_bottom - canvas_top).abs() < 0.1,
+            "{painted_bottom} vs {canvas_top}"
+        );
+    }
+}
+
+#[test]
 fn image_only_senses_drag_when_it_can_pan() {
     assert!(!image_interaction_sense(false).senses_drag());
     assert!(image_interaction_sense(false).senses_click());

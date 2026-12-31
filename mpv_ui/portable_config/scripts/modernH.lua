@@ -372,10 +372,11 @@ local state = {
     active_element = nil,                   -- nil = none, 0 = background, 1+ = see elements[]
     active_event_source = nil,              -- the 'button' that issued the current event
     rightTC_trem = not user_opts.timetotal, -- if the right timecode should display total or remaining time
-    mp_screen_sizeX, mp_screen_sizeY,       -- last screen-resolution, to detect resolution changes to issue reINITs
+    mp_screen_sizeX = 0, mp_screen_sizeY = 0, -- pixel dimensions of the current OSC layout
     initREQ = false,                        -- is a re-init request pending?
-    last_mouseX, last_mouseY,               -- last mouse position, to detect significant mouse movement
-    mouse_in_window = false,
+    last_mouseX = nil, last_mouseY = nil,    -- previous position in virtual coordinates
+    mouse_x = nil, mouse_y = nil,            -- physical pixels; nil outside the window
+    mouse_move_pending = false,
     mouse_over_reveal_area = false,
     message_text,
     message_hide_timer,
@@ -527,7 +528,7 @@ end
 
 -- scale factor for translating between real and virtual ASS coordinates
 function get_virt_scale_factor()
-    local w, h = mp.get_osd_size()
+    local w, h = state.mp_screen_sizeX, state.mp_screen_sizeY
     if w <= 0 or h <= 0 then
         return 0, 0
     end
@@ -536,10 +537,9 @@ end
 
 -- return mouse position in virtual ASS coordinates (playresx/y)
 function get_virt_mouse_pos()
-    if state.mouse_in_window then
+    if state.mouse_x then
         local sx, sy = get_virt_scale_factor()
-        local x, y = mp.get_mouse_pos()
-        return x * sx, y * sy
+        return state.mouse_x * sx, state.mouse_y * sy
     else
         return -1, -1
     end
@@ -547,6 +547,10 @@ end
 
 function set_virt_mouse_area(x0, y0, x1, y1, name)
     local sx, sy = get_virt_scale_factor()
+    if sx <= 0 or sy <= 0 then
+        mp.set_mouse_area(0, 0, 0, 0, name)
+        return
+    end
     mp.set_mouse_area(x0 / sx, y0 / sy, x1 / sx, y1 / sy, name)
 end
 
@@ -1473,6 +1477,7 @@ end
 
 function menu_handle_click()
     if not state.menu_active then return end
+    process_mouse_move()
     local mx, my = get_virt_mouse_pos()
     local items  = menu_get_items()
     local is_pl  = (state.menu_active == 'playlist')
@@ -2154,12 +2159,11 @@ function update_options(list)
 end
 
 -- OSC INIT
-function osc_init()
+function osc_init(display_h, display_aspect)
     msg.debug('osc_init')
 
     -- set canvas resolution according to display aspect and scaling setting
     local baseResY = 720
-    local display_w, display_h, display_aspect = mp.get_osd_size()
     local scale = 1
 
     if (mp.get_property('video') == 'no') then -- dummy/forced window
@@ -2858,8 +2862,8 @@ end
 function osc_visible(visible)
     if state.osc_visible ~= visible then
         state.osc_visible = visible
+        request_tick()
     end
-    request_tick()
 end
 
 function pause_state(name, enabled)
@@ -2904,13 +2908,21 @@ function request_tick()
     end
 end
 
+-- mpv drains input events before running Lua timers. Under load, querying mpv
+-- on every mouse move can keep the render timer waiting indefinitely.
+local function queue_mouse_move()
+    state.mouse_move_pending = true
+    request_tick()
+end
+
 function mouse_leave()
     if get_hidetimeout() >= 0 then
         hide_osc()
     end
     -- reset mouse position
     state.last_mouseX, state.last_mouseY = nil, nil
-    state.mouse_in_window = false
+    state.mouse_move_pending = false
+    state.mouse_x, state.mouse_y = nil, nil
     state.mouse_over_reveal_area = false
 end
 
@@ -2936,8 +2948,7 @@ end
 function render()
     msg.trace('rendering')
     local current_screen_sizeX, current_screen_sizeY, aspect = mp.get_osd_size()
-    local mouseX, mouseY = get_virt_mouse_pos()
-    local now = mp.get_time()
+    if current_screen_sizeX <= 0 or current_screen_sizeY <= 0 then return end
 
     -- check if display changed, if so request reinit
     if not (state.mp_screen_sizeX == current_screen_sizeX
@@ -2958,17 +2969,12 @@ function render()
         -- between mouse-down and mouse-up (using the index active_element).
         request_tick()
     elseif state.initREQ then
-        osc_init()
+        osc_init(current_screen_sizeY, aspect)
         state.initREQ = false
-
-        -- store initial mouse position
-        if (state.last_mouseX == nil or state.last_mouseY == nil)
-            and not (mouseX == nil or mouseY == nil) then
-
-            state.last_mouseX, state.last_mouseY = mouseX, mouseY
-        end
     end
 
+    process_mouse_move()
+    local now = mp.get_time()
 
     -- fade animation
     if not(state.anitype == nil) then
@@ -3120,9 +3126,38 @@ local function element_has_action(element, action)
         element.eventresponder[action]
 end
 
+-- Use one pointer sample for all hit tests, including the final drag position
+-- when a button is released before the next render.
+function process_mouse_move()
+    if not state.mouse_move_pending then return end
+    state.mouse_move_pending = false
+    state.mouse_x, state.mouse_y = mp.get_mouse_pos()
+
+    local mouseX, mouseY = get_virt_mouse_pos()
+    local mouse_over_area = mouse_over_reveal_area()
+    local entered_reveal_area = mouse_over_area and not state.mouse_over_reveal_area
+    local moved_enough = user_opts.minmousemove == 0 or
+        (state.last_mouseX and state.last_mouseY and
+            (math.abs(mouseX - state.last_mouseX) >= user_opts.minmousemove or
+             math.abs(mouseY - state.last_mouseY) >= user_opts.minmousemove))
+
+    if mouse_over_area and (entered_reveal_area or moved_enough) then
+        show_osc()
+    elseif not mouse_over_area then
+        hide_osc_if_mouse_outside_reveal_area()
+    end
+    state.mouse_over_reveal_area = mouse_over_area
+    state.last_mouseX, state.last_mouseY = mouseX, mouseY
+
+    local active = elements[state.active_element]
+    if element_has_action(active, 'mouse_move') then
+        active.eventresponder.mouse_move(active)
+    end
+end
+
 function process_event(source, what)
-    local action = string.format('%s%s', source,
-        what and ('_' .. what) or '')
+    process_mouse_move()
+    local action = source .. '_' .. what
 
     if what == 'down' or what == 'press' then
 
@@ -3167,33 +3202,6 @@ function process_event(source, what)
         state.active_element = nil
         state.mouse_down_counter = 0
         hide_osc_if_mouse_outside_reveal_area()
-
-    elseif source == 'mouse_move' then
-
-        state.mouse_in_window = true
-
-        local mouseX, mouseY = get_virt_mouse_pos()
-        local mouse_over_area = mouse_over_reveal_area()
-        local entered_reveal_area = mouse_over_area and not state.mouse_over_reveal_area
-        local moved_enough = (user_opts.minmousemove == 0) or
-            (not ((state.last_mouseX == nil) or (state.last_mouseY == nil)) and
-                ((math.abs(mouseX - state.last_mouseX) >= user_opts.minmousemove)
-                    or (math.abs(mouseY - state.last_mouseY) >= user_opts.minmousemove)
-                )
-            )
-
-        if mouse_over_area and (entered_reveal_area or moved_enough) then
-            show_osc()
-        elseif not mouse_over_area and not state.active_element and not state.menu_active then
-            hide_osc_if_mouse_outside_reveal_area()
-        end
-        state.mouse_over_reveal_area = mouse_over_area
-        state.last_mouseX, state.last_mouseY = mouseX, mouseY
-
-        local n = state.active_element
-        if element_has_action(elements[n], action) then
-            elements[n].eventresponder[action](elements[n])
-        end
     end
 
     -- ensure rendering after any (mouse) event - icons could change etc
@@ -3465,11 +3473,11 @@ end)
 
 -- mouse show/hide bindings
 mp.set_key_bindings({
-    {'mouse_move',              function(e) process_event('mouse_move', nil) end},
+    {'mouse_move',              queue_mouse_move},
     {'mouse_leave',             mouse_leave},
 }, 'showhide', 'force')
 mp.set_key_bindings({
-    {'mouse_move',              function(e) process_event('mouse_move', nil) end},
+    {'mouse_move',              queue_mouse_move},
     {'mouse_leave',             mouse_leave},
 }, 'showhide_wc', 'force')
 do_enable_keybindings()

@@ -58,7 +58,7 @@ impl super::DedicatedImageViewerApp {
             image_actions: transform
                 && self.has_current_texture()
                 && !self.copy_in_progress
-                && !self.delete_in_progress
+                && !self.deletion.in_progress()
                 && !self.conversion_in_progress
                 && !self.wallpaper_in_progress,
             has_image: self.has_current_texture(),

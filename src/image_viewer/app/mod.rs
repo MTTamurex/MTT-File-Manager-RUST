@@ -10,6 +10,7 @@ use std::time::Duration;
 mod actions;
 mod crop;
 mod crop_selection;
+mod deletion;
 mod filmstrip;
 mod gif_export;
 mod header;
@@ -20,7 +21,7 @@ mod svg_tests;
 mod toolbar;
 mod wallpaper;
 
-use actions::{CopyImageOutcome, DeleteImageOutcome};
+use actions::CopyImageOutcome;
 use crop::CropState;
 use filmstrip::FilmstripState;
 use gif_export::{GifAnimation, GifUploadQueue, ViewerStatusMessage};
@@ -98,8 +99,7 @@ pub struct DedicatedImageViewerApp {
     pub(super) wallpaper_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub(super) copy_rx: Option<std::sync::mpsc::Receiver<CopyImageOutcome>>,
     pub(super) copy_in_progress: bool,
-    pub(super) delete_rx: Option<std::sync::mpsc::Receiver<DeleteImageOutcome>>,
-    pub(super) delete_in_progress: bool,
+    deletion: deletion::DeleteState,
     crop: CropState,
     pub(super) fullscreen: bool,
     pub(super) status_message: Option<ViewerStatusMessage>,
@@ -172,8 +172,7 @@ impl DedicatedImageViewerApp {
             wallpaper_generation: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             copy_rx: None,
             copy_in_progress: false,
-            delete_rx: None,
-            delete_in_progress: false,
+            deletion: deletion::DeleteState::default(),
             crop: CropState::new(),
             fullscreen: false,
             status_message: None,
@@ -646,7 +645,7 @@ impl DedicatedImageViewerApp {
             || self.conversion_in_progress
             || self.wallpaper_in_progress
             || self.copy_in_progress
-            || self.delete_in_progress
+            || self.deletion.in_progress()
             || self.crop_is_saving()
             || self.retarget_sequence_rx.is_some()
             || self.startup_sequence_rx.is_some()
@@ -917,6 +916,10 @@ impl DedicatedImageViewerApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.deletion.owns_keyboard(ctx) {
+            return;
+        }
+
         let fullscreen = ctx.input(|i| i.key_pressed(egui::Key::F11));
         if fullscreen
             && self.has_current_texture()
@@ -944,7 +947,7 @@ impl DedicatedImageViewerApp {
             self.set_fullscreen(false, ctx);
             return;
         }
-        if escape && self.delete_in_progress {
+        if escape && self.deletion.in_progress() {
             return;
         }
         if escape {
@@ -954,7 +957,7 @@ impl DedicatedImageViewerApp {
 
         let actions_enabled = self.has_current_texture()
             && !self.copy_in_progress
-            && !self.delete_in_progress
+            && !self.deletion.in_progress()
             && !self.conversion_in_progress
             && !self.wallpaper_in_progress
             && !self.crop_is_active()
@@ -966,8 +969,10 @@ impl DedicatedImageViewerApp {
             return;
         }
 
-        let delete = ctx.input(|i| i.key_pressed(egui::Key::Delete));
-        if delete && actions_enabled && self.startup_sequence_rx.is_none() {
+        if actions_enabled
+            && self.startup_sequence_rx.is_none()
+            && ctx.input(deletion::delete_pressed)
+        {
             self.start_delete_current_image(ctx);
             return;
         }
@@ -1065,13 +1070,17 @@ impl DedicatedImageViewerApp {
 }
 
 impl eframe::App for DedicatedImageViewerApp {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        crate::ui::components::copy_progress_panel::filter_held_keys(ctx, input);
+    }
+
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // Load system fonts on a background thread and apply once ready.
         crate::viewer_runtime::poll_viewer_fonts(ctx);
         crate::viewer_runtime::poll_saved_icon_style(ctx);
 
         if ctx.input(|input| input.viewport().close_requested())
-            && (self.delete_in_progress || self.should_cancel_crop_close())
+            && (self.deletion.in_progress() || self.should_cancel_crop_close())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
@@ -1188,27 +1197,17 @@ impl eframe::App for DedicatedImageViewerApp {
         let style = ui.ctx().global_style();
         ui.set_style(style);
 
-        if self.fullscreen {
-            self.render_center(ui);
-            return;
-        }
-
-        if self.sequence.entries.is_empty() {
-            self.render_header(ui);
+        if !self.fullscreen {
+            let empty = self.sequence.entries.is_empty();
+            if self.viewport_revealed || empty {
+                self.render_header(ui);
+            }
             self.render_status_bar(ui);
-            self.render_center(ui);
-            return;
+            if self.viewport_revealed && !empty {
+                self.render_filmstrip(ui);
+            }
         }
-
-        // Skip the header and filmstrip until the first texture is
-        // ready, so layout churn during startup cannot flash in the window.
-        if self.viewport_revealed {
-            self.render_header(ui);
-        }
-        self.render_status_bar(ui);
-        if self.viewport_revealed {
-            self.render_filmstrip(ui);
-        }
+        self.deletion.render(ui);
         self.render_center(ui);
     }
 }
@@ -1232,7 +1231,7 @@ mod tests {
     use super::*;
     use eframe::egui;
 
-    fn test_app(path: std::path::PathBuf) -> DedicatedImageViewerApp {
+    pub(super) fn test_app(path: std::path::PathBuf) -> DedicatedImageViewerApp {
         let (_sender, receiver) = std::sync::mpsc::channel();
         DedicatedImageViewerApp::new(ImageSequence::single(path), receiver, false, None, None)
     }

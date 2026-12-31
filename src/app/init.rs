@@ -283,22 +283,7 @@ impl ImageViewerApp {
             cleanup_history,
         } = startup_preferences;
 
-        copy_runtime.enabled.store(
-            explorer_preferences.native_copy_engine,
-            std::sync::atomic::Ordering::Relaxed,
-        );
-        copy_runtime.skip_recycle_confirmation.store(
-            !explorer_preferences.confirm_recycle_delete,
-            std::sync::atomic::Ordering::Relaxed,
-        );
-        copy_runtime.direct_recycle.store(
-            explorer_preferences.direct_recycle,
-            std::sync::atomic::Ordering::Relaxed,
-        );
-        copy_runtime.verify_copies.store(
-            explorer_preferences.verify_copies,
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        explorer_preferences.configure_copy_runtime(&copy_runtime);
 
         crate::domain::date_format::set_date_format(date_format);
 

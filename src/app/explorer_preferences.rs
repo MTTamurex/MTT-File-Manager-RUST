@@ -84,6 +84,20 @@ impl Default for ExplorerPreferences {
 }
 
 impl ExplorerPreferences {
+    pub(crate) fn configure_copy_runtime(
+        &self,
+        runtime: &crate::infrastructure::copy_engine::CopyRuntime,
+    ) {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        runtime.enabled.store(self.native_copy_engine, Relaxed);
+        runtime
+            .skip_recycle_confirmation
+            .store(!self.confirm_recycle_delete, Relaxed);
+        runtime.direct_recycle.store(self.direct_recycle, Relaxed);
+        runtime.verify_copies.store(self.verify_copies, Relaxed);
+    }
+
     pub(crate) fn load(prefs: &HashMap<String, String>) -> Self {
         Self {
             grid: GridPreferences::load(prefs),
