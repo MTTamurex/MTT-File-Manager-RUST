@@ -50,8 +50,20 @@ pub(super) fn rows<T: Copy + PartialEq>(
     let mut picked = None;
     for (mode, label) in choices {
         if let Some(id) = column(mode) {
-            let row = ui.push_id(id, |ui| extra_row(ui, id, &label, current == mode, mode));
-            picked = row.inner.or(picked);
+            let (choice, remove) = ui
+                .push_id(id, |ui| {
+                    extra_row(ui, &label, |ui, size| {
+                        // The conventional dropdown can expand for long labels.
+                        ui.add(egui::Button::selectable(current == mode, &label).min_size(size))
+                    })
+                })
+                .inner;
+            if remove.clicked() {
+                ui.close();
+                picked = Some(Action::Remove(id));
+            } else if choice.clicked() {
+                picked = Some(Action::Select(mode));
+            }
         } else if ui.selectable_label(current == mode, label).clicked() {
             picked = Some(Action::Select(mode));
         }
@@ -59,22 +71,18 @@ pub(super) fn rows<T: Copy + PartialEq>(
     picked
 }
 
-fn extra_row<T>(
+pub(super) fn extra_row(
     ui: &mut egui::Ui,
-    id: ColumnId,
     label: &str,
-    selected: bool,
-    mode: T,
-) -> Option<Action<T>> {
+    render_choice: impl FnOnce(&mut egui::Ui, egui::Vec2) -> egui::Response,
+) -> (egui::Response, egui::Response) {
     let side = ui.spacing().interact_size.y;
     let size = egui::vec2(ui.available_width(), side);
     let layout = egui::Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Min);
     ui.allocate_ui_with_layout(size, layout, |ui| {
-        // Let long labels expand the popup, keeping the two click targets separate.
         ui.spacing_mut().item_spacing.x = 2.0;
         let width = (ui.available_width() - side - ui.spacing().item_spacing.x).max(0.0);
-        let choice =
-            ui.add(egui::Button::selectable(selected, label).min_size(egui::vec2(width, side)));
+        let choice = render_choice(ui, egui::vec2(width, side));
         ui.spacing_mut().button_padding.x = 0.0;
         let remove = ui.add_sized(
             egui::Vec2::splat(side),
@@ -84,14 +92,7 @@ fn extra_row<T>(
         remove.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), hint.as_ref())
         });
-        if remove.on_hover_text(hint).clicked() {
-            ui.close();
-            Some(Action::Remove(id))
-        } else if choice.clicked() {
-            Some(Action::Select(mode))
-        } else {
-            None
-        }
+        (choice, remove.on_hover_text(hint))
     })
     .inner
 }

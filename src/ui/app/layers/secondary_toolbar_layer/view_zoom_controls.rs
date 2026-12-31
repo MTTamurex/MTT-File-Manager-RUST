@@ -78,30 +78,9 @@ pub(super) fn render_view_and_zoom_controls(ui: &mut egui::Ui, app: &mut ImageVi
 
     ui.separator();
 
-    if layout_buttons::dual_panel_button(
-        ui,
-        &mut app.svg_icon_manager,
-        app.dual_panel_enabled,
-        &app.shortcuts,
-    )
-    .clicked()
-    {
-        app.dual_panel_toggle();
-    }
-
+    dual_panel(ui, app);
     ui.separator();
-
-    if widgets::toggle_icon_button(
-        ui,
-        &mut app.svg_icon_manager,
-        "search_computer",
-        app.global_search.active,
-        &t!("secondary_toolbar.global_search"),
-    )
-    .clicked()
-    {
-        app.toggle_global_search();
-    }
+    global_search(ui, app);
 
     if app.should_show_secondary_toolbar_media_play_button() {
         ui.separator();
@@ -115,7 +94,34 @@ pub(super) fn render_view_and_zoom_controls(ui: &mut egui::Ui, app: &mut ImageVi
         )
         .clicked()
         {
-            let _ = app.open_selected_media_in_standalone_player();
+            super::actions::execute_action(super::actions::SecAction::PlayMedia, app);
         }
+    }
+}
+
+pub(super) fn dual_panel(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
+    if layout_buttons::dual_panel_button(
+        ui,
+        &mut app.svg_icon_manager,
+        app.dual_panel_enabled,
+        &app.shortcuts,
+    )
+    .clicked()
+    {
+        app.dual_panel_toggle();
+    }
+}
+
+pub(super) fn global_search(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
+    if widgets::toggle_icon_button(
+        ui,
+        &mut app.svg_icon_manager,
+        "search_computer",
+        app.global_search.active,
+        &t!("secondary_toolbar.global_search"),
+    )
+    .clicked()
+    {
+        app.toggle_global_search();
     }
 }

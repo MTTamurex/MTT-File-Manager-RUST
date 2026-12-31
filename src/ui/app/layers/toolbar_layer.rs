@@ -41,22 +41,28 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                 is_search_view_path, COMPUTER_VIEW_ID, RECYCLE_BIN_VIEW_ID, TAG_VIEW_PREFIX,
             };
             use crate::ui::toolbar::{
-                layout_buttons::LayoutButtons, render_toolbar, AddressBar, ToolbarAction,
-            };
-            let mut navigation;
-            let ui = if app.tab_preferences.layout.vertical {
-                let (window, fields) = crate::ui::tab_bar::navigation_caption(ui, app.global_search.active);
-                super::tab_bar_layer::dispatch(app, ui.ctx(), window);
-                navigation = fields;
-                &mut navigation
-            } else {
-                ui
+                layout_buttons::LayoutButtons, render_toolbar, AddressBar, ToolbarAction, ToolbarLayout,
             };
             // A debounced subfolder search navigates and replaces path_input.
             // Keep it pending until the address editor releases the field.
             if !app.is_address_editing {
                 app.poll_subtree_search();
             }
+            let mut navigation;
+            let (ui, layout, overflow_action) = if app.tab_preferences.layout.vertical {
+                let (window, mut caption) = crate::ui::tab_bar::navigation_caption(ui, app.global_search.active);
+                super::tab_bar_layer::dispatch(app, ui.ctx(), window);
+                let (fields, layout, action) = super::secondary_toolbar_layer::integrated::show(&mut caption, app);
+                navigation = fields;
+                (&mut navigation, layout, action)
+            } else {
+                let prefs = &app.explorer_preferences;
+                let buttons = prefs.hide_command_bar.then_some(LayoutButtons {
+                    sidebar_mode: prefs.sidebar_mode,
+                    dual_panel: app.dual_panel_enabled,
+                });
+                (ui, ToolbarLayout::Classic(buttons), None)
+            };
             let current_path_display_override =
                 app.virtual_view_display_name_for_path(&app.navigation_state.current_path);
 
@@ -98,11 +104,6 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                     .and_then(|tabs| tabs.panel(app.dual_panel_active).active());
                 (app.dual_panel_active, inner.map(|tab| tab.id))
             });
-            let prefs = &app.explorer_preferences;
-            let layout_buttons = prefs.hide_command_bar.then_some(LayoutButtons {
-                sidebar_mode: prefs.sidebar_mode,
-                dual_panel: app.dual_panel_enabled,
-            });
             let (sort_mode, sort_descending) = app.effective_sort();
             let action = render_toolbar(
                 ui,
@@ -136,14 +137,14 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                 sort_mode,
                 sort_descending,
                 &mut app.thumbnail_size,
-                layout_buttons,
+                layout,
                 app.renaming_state.is_some(),
                 computer_icon.as_ref(),
                 &mut app.svg_icon_manager,
                 &app.shortcuts,
             );
 
-            if let Some(act) = action {
+            if let Some(act) = overflow_action.or(action) {
                 // An address action already owns its destination. End the edit
                 // before dispatch so an outside button can act on the same click.
                 let suggestions = std::mem::take(&mut app.address_suggestions);

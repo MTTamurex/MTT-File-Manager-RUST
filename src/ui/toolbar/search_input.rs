@@ -28,11 +28,16 @@ pub(super) fn render(
     include_subfolders: bool,
     address: &AddressBar<'_>,
     address_id: egui::Id,
+    search_size: Option<egui::Vec2>,
 ) -> Option<ToolbarAction> {
     const BUTTON: f32 = 22.0;
-    let width = (ui.available_width() * 0.34).clamp(100.0, 250.0);
-    let (field, container) =
-        ui.allocate_exact_size(egui::vec2(width, INPUT_HEIGHT), egui::Sense::click());
+    let size = search_size.unwrap_or_else(|| {
+        egui::vec2(
+            (ui.available_width() * 0.34).clamp(100.0, 250.0),
+            INPUT_HEIGHT,
+        )
+    });
+    let (field, container) = ui.allocate_exact_size(size, egui::Sense::click());
     ui.painter().rect(
         field,
         ui.style().interact(&container).corner_radius,
@@ -46,7 +51,9 @@ pub(super) fn render(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     contents.spacing_mut().item_spacing.x = 2.0;
-    icon_image(&mut contents, svg_manager, "search", 14.0);
+    if size.x >= 100.0 || query.is_empty() {
+        icon_image(&mut contents, svg_manager, "search", 14.0);
+    }
 
     // Keep the folder toggle fixed at the right edge when the clear button appears.
     let toggle = egui::Rect::from_center_size(

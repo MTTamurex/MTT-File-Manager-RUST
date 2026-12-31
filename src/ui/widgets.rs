@@ -2,6 +2,19 @@ use crate::ui::svg_icons::SvgIconManager;
 use crate::ui::theme::{self, *};
 use eframe::egui;
 
+pub(crate) fn icon_name(icon: &str) -> &str {
+    match icon {
+        ICON_ARROW_LEFT => "nav_back",
+        ICON_ARROW_RIGHT => "nav_forward",
+        ICON_ARROW_UP => "nav_up",
+        ICON_REFRESH => "refresh",
+        ICON_HOME => "home",
+        ICON_SEARCH => "search",
+        ICON_FOLDER_ADD => "folder_new",
+        _ => icon,
+    }
+}
+
 /// Renders an icon button with SVG support and optional texture override
 pub fn icon_button(
     ui: &mut egui::Ui,
@@ -11,16 +24,7 @@ pub fn icon_button(
     texture_override: Option<&egui::TextureHandle>,
 ) -> egui::Response {
     // Map unicode icons to SVG names
-    let icon_name = match icon {
-        ICON_ARROW_LEFT => "nav_back",
-        ICON_ARROW_RIGHT => "nav_forward",
-        ICON_ARROW_UP => "nav_up",
-        ICON_REFRESH => "refresh",
-        ICON_HOME => "home",
-        ICON_SEARCH => "search",
-        ICON_FOLDER_ADD => "folder_new",
-        _ => icon,
-    };
+    let icon_name = icon_name(icon);
 
     let size = theme::ICON_SIZE_MD;
     let padding = theme::PADDING_SM;

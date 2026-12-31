@@ -267,28 +267,31 @@ fn render_folders_position_menu(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
             .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
             .show(|ui| {
                 ui.label(t!("status_bar.folders"));
-                ui.selectable_value(
-                    &mut selected,
-                    FoldersPosition::First,
-                    t!("status_bar.folders_first"),
-                );
-                ui.selectable_value(
-                    &mut selected,
-                    FoldersPosition::Last,
-                    t!("status_bar.folders_last"),
-                );
-                ui.selectable_value(
-                    &mut selected,
-                    FoldersPosition::Mixed,
-                    t!("status_bar.folders_mixed"),
-                )
-                .on_hover_text(t!("status_bar.folders_mixed_hint"));
+                for (position, label) in folder_positions() {
+                    let row = ui.selectable_value(&mut selected, position, label);
+                    if position == FoldersPosition::Mixed {
+                        row.on_hover_text(t!("status_bar.folders_mixed_hint"));
+                    }
+                }
             });
-        if selected != current_position {
-            app.folders_position = selected;
-            if app.save_view_change(|app| app.folders_position_normal = selected) {
-                app.sort_items();
-            }
-        }
+        apply_folder_position(app, selected);
     });
+}
+
+pub(super) fn folder_positions() -> [(FoldersPosition, std::borrow::Cow<'static, str>); 3] {
+    [
+        (FoldersPosition::First, t!("status_bar.folders_first")),
+        (FoldersPosition::Last, t!("status_bar.folders_last")),
+        (FoldersPosition::Mixed, t!("status_bar.folders_mixed")),
+    ]
+}
+
+pub(super) fn apply_folder_position(app: &mut ImageViewerApp, selected: FoldersPosition) {
+    if selected == app.folders_position || app.current_folder_locked {
+        return;
+    }
+    app.folders_position = selected;
+    if app.save_view_change(|app| app.folders_position_normal = selected) {
+        app.sort_items();
+    }
 }

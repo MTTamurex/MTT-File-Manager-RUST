@@ -114,21 +114,34 @@ impl ToolbarTestState {
             .native_pixels_per_point = Some(*scale);
         let output = ctx.run_ui(input, |ui| {
             let mut navigation;
-            let ui = if *integrated {
+            let shortcuts = crate::app::shortcuts::ShortcutBindings::default();
+            let (ui, layout, button) = if *integrated {
                 let row = ui.max_rect().with_max_y(46.0);
                 ui.painter()
                     .rect_filled(row, 0.0, theme::effects::navigation_bar(ui));
                 let mut inner = ui
                     .new_child(egui::UiBuilder::new().max_rect(row.shrink2(egui::vec2(8.0, 7.0))));
-                let (window, fields) = crate::ui::tab_bar::navigation_caption(&mut inner, false);
+                let (window, mut caption) =
+                    crate::ui::tab_bar::navigation_caption(&mut inner, false);
                 *window_action = Some(window);
+                let (fields, layout, button) = crate::ui::app::layers::Caption::new(
+                    &mut caption,
+                    svg_manager,
+                    &shortcuts,
+                    layout_buttons.unwrap_or(LayoutButtons {
+                        sidebar_mode: Default::default(),
+                        dual_panel: false,
+                    }),
+                    layout_buttons.is_some(),
+                )
+                .into_fields();
                 navigation = fields;
-                &mut navigation
+                (&mut navigation, layout, button)
             } else {
-                ui
+                (ui, ToolbarLayout::Classic(*layout_buttons), None)
             };
             let mut thumbnail_size = 100.0;
-            action = render_toolbar(
+            let field_action = render_toolbar(
                 ui,
                 current,
                 &[],
@@ -159,12 +172,13 @@ impl ToolbarTestState {
                 SortMode::Name,
                 false,
                 &mut thumbnail_size,
-                *layout_buttons,
+                layout,
                 false,
                 None,
                 svg_manager,
-                &crate::app::shortcuts::ShortcutBindings::default(),
+                &shortcuts,
             );
+            action = button.or(field_action);
         });
         *copied_text = output.platform_output.commands.iter().find_map(|command| {
             if let egui::OutputCommand::CopyText(text) = command {

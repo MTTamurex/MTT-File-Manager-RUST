@@ -7,7 +7,7 @@ use std::path::PathBuf;
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SecAction {
     None,
     Cut,
@@ -18,6 +18,7 @@ pub(super) enum SecAction {
     ExportListing,
     Delete { permanently: bool },
     EmptyRecycleBin,
+    PlayMedia,
 }
 
 fn delete_targets<'a>(
@@ -31,8 +32,18 @@ fn delete_targets<'a>(
     targets
 }
 
-pub(super) fn render_action_buttons(ui: &mut egui::Ui, app: &mut ImageViewerApp) -> SecAction {
-    let icon_size = egui::vec2(28.0, 28.0);
+pub(super) struct Availability {
+    pub cut: bool,
+    pub copy: bool,
+    pub paste: bool,
+    pub rename: bool,
+    pub create_folder: bool,
+    pub export: bool,
+    pub delete: bool,
+    pub empty_recycle_bin: Option<bool>,
+}
+
+pub(super) fn availability(app: &ImageViewerApp) -> Availability {
     let is_recycle_bin_view = app.navigation_state.is_recycle_bin_view;
     let is_drive_selected = app
         .selected_file
@@ -68,12 +79,21 @@ pub(super) fn render_action_buttons(ui: &mut egui::Ui, app: &mut ImageViewerApp)
             .as_ref()
             .is_some_and(|item| app.can_rename_path(&item.path))
     };
-    let can_paste = app.can_paste_into_current_location() && !is_drive_selected;
-    let can_create_folder = app.can_create_folder_in_current_location();
-    let can_delete = has_selection && !in_archive_namespace && !selection_cannot_move;
-    let can_empty_recycle_bin = is_recycle_bin_view && app.can_empty_recycle_bin();
-    let can_export = crate::app::folder_export_state::available(app);
+    Availability {
+        cut: can_cut,
+        copy: can_copy,
+        paste: app.can_paste_into_current_location() && !is_drive_selected,
+        rename: can_rename,
+        create_folder: app.can_create_folder_in_current_location(),
+        export: crate::app::folder_export_state::available(app),
+        delete: has_selection && !in_archive_namespace && !selection_cannot_move,
+        empty_recycle_bin: is_recycle_bin_view.then(|| app.can_empty_recycle_bin()),
+    }
+}
 
+pub(super) fn render_action_buttons(ui: &mut egui::Ui, app: &mut ImageViewerApp) -> SecAction {
+    let icon_size = egui::vec2(28.0, 28.0);
+    let can = availability(app);
     let icon_color = if ui.visuals().dark_mode {
         [220, 220, 220, 255]
     } else {
@@ -149,44 +169,40 @@ pub(super) fn render_action_buttons(ui: &mut egui::Ui, app: &mut ImageViewerApp)
             }
         };
 
-        if render_btn("cut", can_cut, &t!("secondary_toolbar.cut")) {
+        if render_btn("cut", can.cut, &t!("secondary_toolbar.cut")) {
             action = SecAction::Cut;
         }
-        if render_btn("copy", can_copy, &t!("secondary_toolbar.copy")) {
+        if render_btn("copy", can.copy, &t!("secondary_toolbar.copy")) {
             action = SecAction::Copy;
         }
-        if render_btn("paste", can_paste, &t!("secondary_toolbar.paste")) {
+        if render_btn("paste", can.paste, &t!("secondary_toolbar.paste")) {
             action = SecAction::Paste;
         }
-        if render_btn("rename", can_rename, &t!("secondary_toolbar.rename")) {
+        if render_btn("rename", can.rename, &t!("secondary_toolbar.rename")) {
             action = SecAction::Rename;
         }
-        if render_btn("export_listing", can_export, &t!("export_listing.title")) {
+        if render_btn("export_listing", can.export, &t!("export_listing.title")) {
             action = SecAction::ExportListing;
         }
         if render_btn(
             "folder_new",
-            can_create_folder,
+            can.create_folder,
             &t!("secondary_toolbar.create_folder"),
         ) {
             action = SecAction::CreateFolder;
         }
         if render_btn(
             "delete",
-            can_delete,
+            can.delete,
             &crate::ui::app::delete_feedback::toolbar_tooltip(shift_down),
         ) {
             action = SecAction::Delete {
                 permanently: shift_down,
             };
         }
-        if is_recycle_bin_view
-            && render_btn(
-                "broom",
-                can_empty_recycle_bin,
-                &t!("secondary_toolbar.empty_recycle_bin"),
-            )
-        {
+        if can.empty_recycle_bin.is_some_and(|enabled| {
+            render_btn("broom", enabled, &t!("secondary_toolbar.empty_recycle_bin"))
+        }) {
             action = SecAction::EmptyRecycleBin;
         }
     }
@@ -231,6 +247,9 @@ pub(super) fn execute_action(action: SecAction, app: &mut ImageViewerApp) {
             }
         }
         SecAction::EmptyRecycleBin => app.empty_recycle_bin(),
+        SecAction::PlayMedia => {
+            let _ = app.open_selected_media_in_standalone_player();
+        }
         SecAction::None => {}
     }
 }

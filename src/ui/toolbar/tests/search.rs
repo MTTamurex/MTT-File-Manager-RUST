@@ -1,6 +1,22 @@
 use super::*;
 
 #[test]
+fn local_search_keeps_focus_across_caption_overflow_and_tab_orientation_changes() {
+    let _guard = crate::ui::tab_bar::CAPTION_TEST.lock();
+    let mut state = ToolbarTestState::default();
+    focus_local_search(&state.ctx);
+    state.render(vec![Event::Text("a".into())]);
+    let focused = state.ctx.memory(|m| m.focused()).unwrap();
+    for (integrated, width) in [(true, 1440.), (true, 800.), (true, 400.), (false, 800.)] {
+        state.integrated = integrated;
+        state.width = width;
+        state.render(vec![Event::Text("b".into())]);
+        assert!(state.ctx.memory(|m| m.has_focus(focused)));
+    }
+    assert_eq!(state.search_query, "abbbb");
+}
+
+#[test]
 fn enter_batched_with_the_first_letter_does_not_reach_the_file_list() {
     let mut state = ToolbarTestState::default();
     state

@@ -14,7 +14,10 @@ mod navigation_buttons;
 mod search_input;
 pub use address_bar::AddressBar;
 use breadcrumbs::breadcrumb_segments;
+#[cfg(test)]
 use layout_buttons::LayoutButtons;
+pub use layout_buttons::ToolbarLayout;
+pub(crate) use navigation_buttons::commands as navigation_commands;
 pub(super) use search_input::focus_local_search;
 
 const INPUT_HEIGHT: f32 = 26.0;
@@ -71,7 +74,7 @@ pub fn render_toolbar(
     _sort_mode: SortMode,
     _sort_descending: bool,
     _thumbnail_size: &mut f32,
-    layout_buttons: Option<LayoutButtons>,
+    layout: ToolbarLayout,
     _is_renaming: bool,
     computer_icon: Option<&egui::TextureHandle>,
     svg_manager: &mut SvgIconManager,
@@ -84,10 +87,28 @@ pub fn render_toolbar(
         address.prepare_focus(ui, address_id, shortcuts);
     }
 
-    let layout_buttons = layout_buttons::fitting(ui, layout_buttons);
+    let (layout_buttons, show_navigation, search_size) = match layout {
+        ToolbarLayout::Classic(buttons) => (layout_buttons::fitting(ui, buttons), true, None),
+        ToolbarLayout::Integrated {
+            navigation,
+            search_width,
+            ..
+        } => {
+            // Both single-line editors need six points for their inset and margins.
+            let height = (ui.text_style_height(&egui::TextStyle::Body) + 6.0)
+                .ceil()
+                .clamp(INPUT_HEIGHT, 32.0);
+            (None, navigation, Some(egui::vec2(search_width, height)))
+        }
+    };
+    let classic = search_size.is_none();
     ui.horizontal(|ui| {
-        let narrow = ui.available_width() < 390.0;
-        ui.style_mut().spacing.item_spacing.x = if narrow { 3.0 } else { 8.0 };
+        let narrow = classic && ui.available_width() < 390.0;
+        ui.spacing_mut().item_spacing.x = match layout {
+            ToolbarLayout::Integrated { gap, .. } => gap,
+            ToolbarLayout::Classic(_) if narrow => 3.0,
+            ToolbarLayout::Classic(_) => 8.0,
+        };
 
         let sidebar_action =
             layout_buttons::render_sidebar(ui, svg_manager, layout_buttons, shortcuts);
@@ -122,11 +143,13 @@ pub fn render_toolbar(
             })
             .response
             .on_hover_text(t!("command_palette.navigation"));
-        } else {
+        } else if show_navigation {
             action = navigation(ui).or(sidebar_action);
         }
 
-        ui.separator();
+        if classic {
+            ui.separator();
+        }
 
         // The computer root breadcrumb carries this icon; fall back to the
         // pack's "home" glyph when the shell icon is unavailable.
@@ -148,7 +171,9 @@ pub fn render_toolbar(
 
         // 2. RIGHT-SIDE ELEMENTS (RIGHT -> LEFT)
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(4.0);
+            if classic {
+                ui.add_space(4.0);
+            }
 
             if let Some(toggle) =
                 layout_buttons::render_dual_panel(ui, svg_manager, layout_buttons, shortcuts)
@@ -167,16 +192,21 @@ pub fn render_toolbar(
                 search_includes_subfolders,
                 &address,
                 address_id,
+                search_size,
             ) {
                 action = Some(search_action);
             }
 
-            ui.separator();
+            if classic {
+                ui.separator();
+            }
 
             // 3. ADDRESS BAR (Breadcrumbs or Editing)
-            let addr_width = (ui.available_width() - 4.0).max(0.0);
+            let inset = if classic { 4.0 } else { 0.0 };
+            let addr_width = (ui.available_width() - inset).max(0.0);
+            let height = search_size.map_or(INPUT_HEIGHT, |size| size.y);
             let (addr_rect, addr_resp) =
-                ui.allocate_exact_size(egui::vec2(addr_width, INPUT_HEIGHT), egui::Sense::click());
+                ui.allocate_exact_size(egui::vec2(addr_width, height), egui::Sense::click());
 
             // Draw background
             ui.painter()
@@ -207,6 +237,11 @@ pub fn render_toolbar(
                 }
             } else {
                 addr_ui.spacing_mut().item_spacing.x = 2.0;
+                if !classic && addr_width < 100.0 {
+                    // Keep space for the current folder beside the ancestor menu.
+                    addr_ui.spacing_mut().button_padding.x = 1.0;
+                    addr_ui.spacing_mut().item_spacing.x = 1.0;
+                }
 
                 if let Some(display) = current_path_display_override
                     .filter(|_| tag_id_from_view_path(current_path).is_some())

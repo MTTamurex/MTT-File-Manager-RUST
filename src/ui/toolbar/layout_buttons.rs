@@ -15,6 +15,17 @@ pub struct LayoutButtons {
     pub dual_panel: bool,
 }
 
+#[derive(Clone, Copy)]
+pub enum ToolbarLayout {
+    Classic(Option<LayoutButtons>),
+    /// The caption has already reserved the sidebar, commands and window controls.
+    Integrated {
+        navigation: bool,
+        gap: f32,
+        search_width: f32,
+    },
+}
+
 /// Reserve room for navigation, both text fields and the two layout toggles.
 pub(super) fn fitting(ui: &egui::Ui, buttons: Option<LayoutButtons>) -> Option<LayoutButtons> {
     buttons.filter(|_| ui.available_width() >= 500.0)

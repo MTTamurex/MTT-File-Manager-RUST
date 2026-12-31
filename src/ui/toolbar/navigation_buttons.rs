@@ -2,16 +2,18 @@ use super::{theme, widgets, SvgIconManager, ToolbarAction};
 use crate::app::shortcuts::{ShortcutAction, ShortcutBindings};
 use eframe::egui;
 use rust_i18n::t;
+use std::borrow::Cow;
 
-pub(super) fn render(
-    ui: &mut egui::Ui,
-    svg_manager: &mut SvgIconManager,
-    available: [bool; 3],
-    is_renaming: bool,
-    shortcuts: &ShortcutBindings,
-) -> Option<ToolbarAction> {
-    let mut action = None;
-    for (enabled, icon, tooltip, command, shortcut) in [
+type Command = (
+    bool,
+    &'static str,
+    Cow<'static, str>,
+    ToolbarAction,
+    ShortcutAction,
+);
+
+pub(crate) fn commands(available: [bool; 3]) -> [Command; 3] {
+    [
         (
             available[0],
             theme::ICON_ARROW_LEFT,
@@ -33,7 +35,18 @@ pub(super) fn render(
             ToolbarAction::GoUp,
             ShortcutAction::GoUp,
         ),
-    ] {
+    ]
+}
+
+pub(super) fn render(
+    ui: &mut egui::Ui,
+    svg_manager: &mut SvgIconManager,
+    available: [bool; 3],
+    is_renaming: bool,
+    shortcuts: &ShortcutBindings,
+) -> Option<ToolbarAction> {
+    let mut action = None;
+    for (enabled, icon, tooltip, command, shortcut) in commands(available) {
         let tooltip = navigation_tooltip(&tooltip, shortcuts, shortcut);
         let response = ui
             .add_enabled_ui(enabled && !is_renaming, |ui| {

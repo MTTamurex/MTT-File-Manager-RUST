@@ -4,11 +4,20 @@ use crate::ui::tab_bar::{TabBarAction, CAPTION_TEST};
 #[test]
 fn integrated_address_and_search_fit_before_caption_controls() {
     let _guard = CAPTION_TEST.lock();
-    for width in [400.0, 520.0, 640.0, 800.0, 1200.0] {
+    for (width, scale) in [
+        (400.0, 2.0),
+        (520.0, 1.75),
+        (640.0, 1.25),
+        (800.0, 1.0),
+        (1024.0, 1.25),
+        (1200.0, 1.5),
+        (1440.0, 2.0),
+        (1920.0, 1.0),
+    ] {
         let mut state = ToolbarTestState {
             integrated: true,
             width,
-            scale: 2.0,
+            scale,
             ..Default::default()
         };
         state.render(vec![]);
@@ -25,23 +34,63 @@ fn integrated_address_and_search_fit_before_caption_controls() {
             panic!("Unexpected fields at {width}: {fields:?}")
         };
         assert!(
-            address.left() >= 8.0 && address.width() > 48.0,
+            address.left() >= 40.0 && address.width() >= 63.0,
             "{width}: {address:?}"
         );
         assert!(address.right() < search.left());
         assert_eq!(address.center().y, 23.0);
         assert_eq!(search.center().y, 23.0);
         assert!(
-            search.right() <= width - 3.0 * 30.0 - 24.0,
+            search.right() <= width - 3.0 * 30.0 - 24.0 - 3.0 * 28.0,
             "{width}: {fields:?}"
         );
-        if width >= 640.0 {
+        assert!((86.0..=240.0).contains(&search.width()));
+        if width >= 1200.0 {
+            assert!(search.width() >= 180.0);
+        }
+        if width >= 1440.0 {
             assert!(address.width() > search.width());
         }
         click(&mut state, search.center());
         state.render(vec![Event::Text("query".into())]);
         assert_eq!(state.search_query, "query", "width {width}");
+        assert!(matches!(
+            click(&mut state, search.right_center() - egui::vec2(14., 0.)),
+            Some(ToolbarAction::ToggleSearchSubfolders)
+        ));
+        assert!(matches!(
+            click(&mut state, search.right_center() - egui::vec2(38., 0.)),
+            Some(ToolbarAction::Search(text)) if text.is_empty()
+        ));
         assert!(matches!(state.window_action, Some(TabBarAction::None)));
+    }
+}
+
+#[test]
+fn large_font_editors_fit_the_caption_at_minimum_width() {
+    let _guard = CAPTION_TEST.lock();
+    let mut state = ToolbarTestState {
+        integrated: true,
+        width: 400.0,
+        scale: 2.0,
+        search_query: "query".into(),
+        path_input: r"C:\Folder\Subfolder".into(),
+        ..Default::default()
+    };
+    let mut fonts = crate::app::init_workers::font_definitions_with_embedded_icons();
+    crate::ui::fonts::install_system_fonts(&mut fonts);
+    crate::ui::fonts::sizing::apply(&mut fonts, crate::ui::fonts::sizing::MAX);
+    state.ctx.set_fonts(fonts);
+    focus_local_search(&state.ctx);
+    for editing in [false, true] {
+        state.is_editing_path = editing;
+        state.address_bar_focus_request = editing;
+        state.render(vec![]);
+        let id = state.ctx.memory(|m| m.focused()).unwrap();
+        let rect = state.ctx.read_response(id).unwrap().rect;
+        assert!(rect.top() >= 7.0 && rect.bottom() <= 39.0, "{rect:?}");
+        assert!(rect.width() >= 24.0);
+        assert_eq!(id == egui::Id::new("address_edit"), editing);
     }
 }
 
@@ -92,17 +141,14 @@ fn the_integrated_row_keeps_sidebar_and_dual_pane_when_the_command_bar_is_hidden
 }
 
 #[test]
-fn local_search_reaches_the_drag_strip_without_overlapping_window_controls() {
+fn window_controls_remain_reachable_beyond_commands_and_drag_strip() {
     let _guard = CAPTION_TEST.lock();
     let mut state = ToolbarTestState {
         integrated: true,
         ..Default::default()
     };
     state.render(vec![]);
-    assert!(matches!(
-        click(&mut state, Pos2::new(779.0, 23.0)),
-        Some(ToolbarAction::ToggleSearchSubfolders)
-    ));
+    assert!(click(&mut state, Pos2::new(830.0, 23.0)).is_none());
     assert!(matches!(state.window_action, Some(TabBarAction::None)));
     for (x, index) in [(885.0, 1), (931.0, 2), (977.0, 3)] {
         click(&mut state, Pos2::new(x, 23.0));
