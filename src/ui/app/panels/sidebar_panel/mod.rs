@@ -1,6 +1,7 @@
 use crate::app::sidebar_mode::SidebarMode;
 use crate::app::ImageViewerApp;
 use crate::ui::sidebar::{SidebarAction, SidebarContext};
+use crate::ui::theme;
 use eframe::egui;
 
 use super::sidebar_layout;
@@ -8,6 +9,20 @@ use super::sidebar_layout;
 mod independent;
 mod quick_access;
 mod unified;
+
+pub(super) fn frame(ui: &egui::Ui, overlay: bool) -> egui::Frame {
+    let legacy = if ui.visuals().dark_mode {
+        theme::COLOR_DARK_BG
+    } else {
+        egui::Color32::WHITE
+    };
+    let fill = theme::palette::surface(ui.ctx(), legacy);
+    egui::Frame::NONE.fill(if overlay {
+        theme::effects::overlay(ui.ctx(), fill)
+    } else {
+        theme::effects::bar(ui.ctx(), fill)
+    })
+}
 
 /// `overlay`: where the auto-hidden sidebar opens over the content, when it is
 /// not pinned.
@@ -23,23 +38,10 @@ pub(super) fn render(
         app.cancel_sidebar_edits();
         return None;
     }
-    let dark_mode = root_ui.visuals().dark_mode;
     let ctx = root_ui.ctx().clone();
     crate::ui::sidebar_tree::rename::begin_frame(&ctx);
     let can_drop_items_to_recycle_bin = app.can_drop_drag_payload_to_recycle_bin();
-    let fill = crate::ui::theme::palette::surface(
-        root_ui.ctx(),
-        if dark_mode {
-            egui::Color32::from_rgb(45, 45, 45)
-        } else {
-            egui::Color32::WHITE
-        },
-    );
-    let frame = egui::Frame::NONE.fill(if overlay.is_some() {
-        crate::ui::theme::effects::overlay(&ctx, fill)
-    } else {
-        crate::ui::theme::effects::bar(&ctx, fill)
-    });
+    let frame = frame(root_ui, overlay.is_some());
     let contents = |ui: &mut egui::Ui| {
         // Register before rows so item context menus retain priority.
         let background = ui.interact(

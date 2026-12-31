@@ -597,6 +597,9 @@ struct SwapChain {
     resources: Vec<Direct3D12::ID3D12Resource>,
     /// Handle is freed in [`Self::release_resources()`]
     waitable: Option<Foundation::HANDLE>,
+    /// A successful wait reserves one slot until Present, even if the
+    /// deferred resize frame is discarded and its texture is replaced.
+    latency_slot_reserved: bool,
     acquired_count: usize,
     present_mode: wgt::PresentMode,
     format: wgt::TextureFormat,
@@ -1343,10 +1346,20 @@ impl crate::Surface for Surface {
         // For high latency extra buffers seems excessive, so go with a minimum of 3 and beyond that add 1.
         let swap_chain_buffer = (config.maximum_frame_latency + 1).min(16);
 
+        let mut latency_slot_reserved = false;
+        let mut previous_latency = config.maximum_frame_latency;
         let swap_chain = match self.swap_chain.write().take() {
             //Note: this path doesn't properly re-initialize all of the things
             Some(sc) => {
+                latency_slot_reserved = sc.latency_slot_reserved;
                 let raw = unsafe { sc.release_resources() };
+                if matches!(
+                    self.options.latency_waitable_object,
+                    wgt::Dx12UseFrameLatencyWaitableObject::Wait
+                ) {
+                    previous_latency = unsafe { raw.GetMaximumFrameLatency() }
+                        .into_device_result("GetMaximumFrameLatency")?;
+                }
                 let result = unsafe {
                     raw.ResizeBuffers(
                         swap_chain_buffer,
@@ -1511,6 +1524,19 @@ impl crate::Surface for Surface {
                 Some(unsafe { swap_chain.GetFrameLatencyWaitableObject() })
             }
         };
+        if let Some(handle) = waitable {
+            // DXGI adds permits when the limit grows but leaves them signaled
+            // when it shrinks. Retire any unused reservation first.
+            for _ in config.maximum_frame_latency..previous_latency {
+                if mem::take(&mut latency_slot_reserved) {
+                    continue;
+                }
+                if unsafe { Threading::WaitForSingleObject(handle, 0) } != Foundation::WAIT_OBJECT_0
+                {
+                    break;
+                }
+            }
+        }
 
         let mut resources = Vec::with_capacity(swap_chain_buffer as usize);
         for i in 0..swap_chain_buffer {
@@ -1524,6 +1550,7 @@ impl crate::Surface for Surface {
             raw: swap_chain,
             resources,
             waitable,
+            latency_slot_reserved,
             acquired_count: 0,
             present_mode: config.present_mode,
             format: config.format,
@@ -1561,7 +1588,9 @@ impl crate::Surface for Surface {
             wgt::Dx12UseFrameLatencyWaitableObject::None
             | wgt::Dx12UseFrameLatencyWaitableObject::DontWait => {}
             wgt::Dx12UseFrameLatencyWaitableObject::Wait => {
-                unsafe { sc.wait(timeout) }?;
+                if !sc.latency_slot_reserved {
+                    sc.latency_slot_reserved = unsafe { sc.wait(timeout) }?;
+                }
             }
         }
 
@@ -1632,6 +1661,7 @@ impl crate::Queue for Queue {
         let mut swapchain = surface.swap_chain.write();
         let sc = swapchain.as_mut().unwrap();
         sc.acquired_count -= 1;
+        sc.latency_slot_reserved = false;
 
         let (interval, flags) = match sc.present_mode {
             // We only allow immediate if ALLOW_TEARING is valid.

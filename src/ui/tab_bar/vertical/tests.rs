@@ -136,6 +136,49 @@ fn pointer(pos: Pos2, button: PointerButton, pressed: bool) -> Event {
 }
 
 #[test]
+fn vertical_tabs_use_the_sidebar_surface_in_every_theme() {
+    let mut f = Fixture::new(1);
+    for mode in [
+        ThemeMode::Light,
+        ThemeMode::Dark,
+        ThemeMode::DarkDeep,
+        ThemeMode::GitHubDark,
+        ThemeMode::SoftGraphite,
+        ThemeMode::WarmIvory,
+        ThemeMode::System,
+    ] {
+        theme::apply_theme_visuals(&f.ctx, mode);
+        let legacy = if f.ctx.global_style().visuals.dark_mode {
+            theme::COLOR_DARK_BG
+        } else {
+            Color32::WHITE
+        };
+        let sidebar = theme::palette::surface(&f.ctx, legacy);
+        for (compact, overlay) in [(false, false), (true, false), (true, true)] {
+            f.compact = compact;
+            f.overlay = overlay;
+            f.frame(vec![]);
+            let below_rows = pos2(f.row(0).center().x, f.height - 10.0);
+            let fill = f.output.shapes.iter().rev().find_map(|entry| {
+                let shape = match &entry.shape {
+                    egui::Shape::Vec(parts) => parts.last()?, // Overlay shadow and frame.
+                    shape => shape,
+                };
+                match shape {
+                    egui::Shape::Rect(r) if r.rect.contains(below_rows) => Some(r.fill),
+                    _ => None,
+                }
+            });
+            assert_eq!(
+                fill,
+                Some(sidebar),
+                "{mode:?} compact={compact} overlay={overlay}"
+            );
+        }
+    }
+}
+
+#[test]
 fn expanded_and_compact_target_the_same_tabs_and_preserve_workspace_state() {
     let _guard = crate::ui::tab_bar::CAPTION_TEST.lock();
     let mut f = Fixture::new(3);

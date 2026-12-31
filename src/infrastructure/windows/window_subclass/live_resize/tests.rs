@@ -102,12 +102,96 @@ fn opaque_drag_image_reuses_padded_rows_and_retires_before_the_final_paint() {
         assert!(PHASE.get() == Phase::Reconfigure);
         SendMessageW(owner, WM_PAINT, None, None);
         assert!(IsWindow(Some(preview)).as_bool());
-        assert!(PHASE.get() == Phase::Refresh);
+        assert!(PHASE.get() == Phase::Refresh(FINAL_PAINTS));
         SendMessageW(owner, WM_PAINT, None, None);
-        assert!(PHASE.get() == Phase::Idle);
         assert!(!IsWindow(Some(preview)).as_bool());
+        for remaining in (1..FINAL_PAINTS).rev() {
+            assert!(PHASE.get() == Phase::Refresh(remaining));
+            SendMessageW(owner, WM_PAINT, None, None);
+        }
+        assert!(PHASE.get() == Phase::Idle);
         assert!(IsWindow(Some(video)).as_bool());
         DestroyWindow(owner).unwrap();
+    }
+}
+
+#[test]
+fn swapchain_resumes_after_each_drag_then_stops_requesting_paints() {
+    let owner = hidden_owner();
+    unsafe {
+        assert!(SetWindowSubclass(owner, Some(paint_subclass), 1, 0).as_bool());
+        for _ in 0..2 {
+            PHASE.set(Phase::Drag(Target::Swapchain));
+            end(owner);
+            for remaining in (1..=3).rev() {
+                assert!(PHASE.get() == Phase::Refresh(remaining));
+                SendMessageW(owner, WM_PAINT, None, None);
+            }
+            assert!(PHASE.get() == Phase::Idle);
+            assert!(handle(owner, WM_PAINT, WPARAM(0), LPARAM(0)).is_none());
+        }
+        DestroyWindow(owner).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires the Windows DX12 software adapter (WARP)"]
+fn repeated_dx12_resizes_restore_the_frame_latency_waits() {
+    use eframe::wgpu;
+    use raw_window_handle::{Win32WindowHandle, WindowsDisplayHandle};
+    use std::num::NonZeroIsize;
+    use windows::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows::Win32::System::Threading::WaitForSingleObject;
+
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = wgpu::Backends::DX12;
+    desc.backend_options.dx12.presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
+    let instance = wgpu::Instance::new(desc);
+    let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12));
+    let warp = adapters
+        .iter()
+        .find(|adapter| adapter.get_info().device_type == wgpu::DeviceType::Cpu)
+        .expect("WARP adapter");
+    let (device, _queue) = pollster::block_on(warp.request_device(&Default::default())).unwrap();
+    for (latency, cancel) in [(1, false), (2, false), (3, false), (1, true), (2, true)] {
+        let owner = hidden_owner();
+        let hwnd = NonZeroIsize::new(owner.0 as isize).unwrap();
+        // SAFETY: the hidden window belongs to this thread and outlives the surface.
+        let surface = unsafe {
+            instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                raw_display_handle: Some(WindowsDisplayHandle::new().into()),
+                raw_window_handle: Win32WindowHandle::new(hwnd).into(),
+            })
+        }
+        .unwrap();
+        let mut config = surface.get_default_config(warp, 80, 32).unwrap();
+        for limit in [latency, 3, latency, 3, latency] {
+            config.width = if limit == 3 { 512 } else { 80 };
+            config.desired_maximum_frame_latency = limit;
+            surface.configure(&device, &config);
+            if cancel && limit == 3 {
+                // A newer size can supersede the deferred frame before Present.
+                for _ in 0..2 {
+                    match surface.get_current_texture() {
+                        wgpu::CurrentSurfaceTexture::Success(frame)
+                        | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => drop(frame),
+                        other => panic!("failed to acquire resize frame: {other:?}"),
+                    }
+                }
+            }
+        }
+        // SAFETY: the surface owns the handle. No frames are submitted, so
+        // every available signal belongs to the configured queue capacity.
+        unsafe {
+            let native = surface.as_hal::<wgpu::hal::api::Dx12>().unwrap();
+            let handle = native.waitable_handle().unwrap();
+            for _ in 0..latency {
+                assert_eq!(WaitForSingleObject(handle, 0), WAIT_OBJECT_0);
+            }
+            assert_eq!(WaitForSingleObject(handle, 0), WAIT_TIMEOUT);
+        }
+        drop(surface);
+        unsafe { DestroyWindow(owner).unwrap() };
     }
 }
 

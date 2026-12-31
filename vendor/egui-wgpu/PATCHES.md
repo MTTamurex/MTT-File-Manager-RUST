@@ -115,6 +115,10 @@ client edges, even when the allocation stays the same.
 
 On release the manager copies the last image to the owner's redirection
 bitmap, queues a normal paint to configure the final size, then uncovers the
-client for one more paint. A copy-based present can skip pixels covered by
-the child. Secondary viewports and standalone viewers keep their normal
+client. A copy-based present can skip pixels covered by the child.
+
+For both DX12 and Vulkan the manager requests three paints with the client
+uncovered. This gives the default triple-buffered surface a full cycle at
+the final size before the next scroll. Ordinary frame skipping resumes after
+that cycle. Secondary viewports and standalone viewers keep their normal
 presentation paths.

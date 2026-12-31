@@ -1,9 +1,9 @@
-use super::{autohide, docks::Docks};
+use super::{autohide, docks::Docks, sidebar_panel};
 use crate::app::sidebar_autohide::{EdgeProbe, EdgeReveal, HIDE_DELAY};
 use crate::app::tab_preferences::TabLayout;
 use crate::app::ImageViewerApp;
 use crate::ui::app::layers::tab_bar_layer;
-use crate::ui::{tab_bar, theme};
+use crate::ui::tab_bar;
 use eframe::egui;
 use std::time::{Duration, Instant};
 
@@ -110,16 +110,12 @@ pub(crate) fn show(
     overlay: Option<egui::Rect>,
 ) -> tab_bar::TabBarAction {
     let overlay_action = overlay.and_then(|rect| {
-        let fill = theme::effects::overlay(
-            ui.ctx(),
-            theme::palette::surface(ui.ctx(), ui.visuals().panel_fill),
-        );
         autohide::show_overlay(
             ui,
             "vertical_tabs_overlay",
             autohide::OverlaySide::Tabs,
             rect,
-            egui::Frame::NONE.fill(fill),
+            sidebar_panel::frame(ui, true),
             |ui| {
                 // A new Area measures itself with disabled widgets. Keep the
                 // focused row in the dock until the overlay can accept input.
@@ -130,7 +126,7 @@ pub(crate) fn show(
     egui::Panel::left("vertical_tabs")
         .exact_size(width)
         .resizable(false)
-        .frame(egui::Frame::NONE.fill(theme::effects::tab_strip(ui)))
+        .frame(sidebar_panel::frame(ui, false))
         .show(ui, |ui| {
             overlay_action
                 .unwrap_or_else(|| tab_bar::render_vertical_tabs(ui, tabs, compact, false))

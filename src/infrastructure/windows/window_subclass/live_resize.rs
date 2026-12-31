@@ -33,8 +33,13 @@ enum Phase {
     Idle,
     Drag(Target),
     Reconfigure,
-    Refresh,
+    Refresh(u8),
 }
+
+// After resizing, the first few presents can hold a frame for an extra
+// refresh. Give the default triple-buffered surface a full cycle at the
+// final size before returning to event-driven painting.
+const FINAL_PAINTS: u8 = 3;
 
 // One manager per UI thread. Never borrow the state across a call into Win32:
 // creating a child or presenting a frame can deliver nested window messages.
@@ -87,7 +92,7 @@ pub(super) fn reset() {
 }
 
 pub(super) fn end(hwnd: HWND) {
-    let Phase::Drag(_) = PHASE.get() else {
+    let Phase::Drag(target) = PHASE.get() else {
         return;
     };
     stop();
@@ -98,6 +103,8 @@ pub(super) fn end(hwnd: HWND) {
         }
         // Let the modal loop return before recreating the Vulkan swapchain.
         queue_paint(hwnd, Phase::Reconfigure);
+    } else if target == Target::Swapchain {
+        queue_paint(hwnd, Phase::Refresh(FINAL_PAINTS));
     } else {
         // Resume any work coalesced with the last synchronous resize paint.
         unsafe {
@@ -128,19 +135,25 @@ pub(super) fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRE
         {
             begin()?
         }
-        Phase::Reconfigure if msg == WM_PAINT => {
+        phase @ (Phase::Reconfigure | Phase::Refresh(_)) if msg == WM_PAINT => {
+            let remaining = if let Phase::Refresh(count) = phase {
+                // Copy-based Vulkan drivers can skip pixels covered by the
+                // child. Uncover the client before counting these paints.
+                BITMAP.replace(None);
+                if count == 1 {
+                    PHASE.set(Phase::Idle);
+                    return None;
+                }
+                count - 1
+            } else {
+                FINAL_PAINTS
+            };
             let result = unsafe { DefSubclassProc(hwnd, msg, wp, lp) };
-            if PHASE.get() == Phase::Reconfigure {
-                queue_paint(hwnd, Phase::Refresh);
+            // A nested message may already have started another drag.
+            if PHASE.get() == phase {
+                queue_paint(hwnd, Phase::Refresh(remaining));
             }
             return Some(result);
-        }
-        Phase::Refresh if msg == WM_PAINT => {
-            // Present once with no covering child. Copy-based Vulkan drivers
-            // can leave the covered part of the client at the previous size.
-            PHASE.set(Phase::Idle);
-            BITMAP.replace(None);
-            return None;
         }
         _ => return None,
     };
