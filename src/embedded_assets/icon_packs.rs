@@ -72,6 +72,7 @@ pub fn svg(style: IconStyle, name: &str) -> Option<Cow<'static, [u8]>> {
 
 icon_packs!(
     // Interface icons (same names as the default SVGs).
+    "actions",
     "bookmark",
     "broom",
     "compress",

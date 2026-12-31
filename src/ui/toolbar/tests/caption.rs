@@ -15,34 +15,23 @@ fn integrated_address_and_search_fit_before_caption_controls() {
         (1920.0, 1.0),
     ] {
         let mut state = ToolbarTestState {
+            vertical: true,
             integrated: true,
             width,
             scale,
             ..Default::default()
         };
         state.render(vec![]);
-        let mut fields = state
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::Shape::Rect(r) if r.rect.height() == INPUT_HEIGHT => Some(r.rect),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        fields.dedup();
-        let [search, address] = fields[..] else {
-            panic!("Unexpected fields at {width}: {fields:?}")
-        };
+        let (address, search) = state.address_and_search();
         assert!(
             address.left() >= 40.0 && address.width() >= 63.0,
             "{width}: {address:?}"
         );
-        assert!(address.right() < search.left());
         assert_eq!(address.center().y, 23.0);
         assert_eq!(search.center().y, 23.0);
         assert!(
             search.right() <= width - 3.0 * 30.0 - 24.0 - 3.0 * 28.0,
-            "{width}: {fields:?}"
+            "{width}: {search:?}"
         );
         assert!((86.0..=240.0).contains(&search.width()));
         if width >= 1200.0 {
@@ -67,9 +56,41 @@ fn integrated_address_and_search_fit_before_caption_controls() {
 }
 
 #[test]
+fn integrated_commands_use_the_full_navigation_row_with_horizontal_tabs() {
+    let _guard = CAPTION_TEST.lock();
+    for width in [400.0, 640.0, 800.0, 1440.0] {
+        let mut state = ToolbarTestState {
+            integrated: true,
+            width,
+            ..Default::default()
+        };
+        let mut search = |vertical| {
+            state.vertical = vertical;
+            state.render(vec![]);
+            assert_eq!(state.window_action.is_some(), vertical);
+            let (_, rect) = state.address_and_search();
+            assert_eq!(rect.center().y, 23.);
+            rect
+        };
+        let horizontal = search(false);
+        let vertical = search(true);
+        // On wide windows the reclaimed space all goes to the address field.
+        if width == 1440.0 {
+            assert!(horizontal.right() - vertical.right() > 200.);
+        }
+        assert_eq!(search(false), horizontal);
+        assert!(matches!(
+            click(&mut state, horizontal.right_center() - egui::vec2(14., 0.)),
+            Some(ToolbarAction::ToggleSearchSubfolders)
+        ));
+    }
+}
+
+#[test]
 fn large_font_editors_fit_the_caption_at_minimum_width() {
     let _guard = CAPTION_TEST.lock();
     let mut state = ToolbarTestState {
+        vertical: true,
         integrated: true,
         width: 400.0,
         scale: 2.0,
@@ -106,7 +127,13 @@ fn changing_tab_orientation_preserves_address_focus_and_selection() {
     state.render(vec![]);
     let focused = state.ctx.memory(|m| m.focused()).unwrap();
     let selection = state.selection();
-    for (integrated, width) in [(true, 800.0), (true, 400.0), (false, 800.0)] {
+    for (vertical, integrated, width) in [
+        (false, true, 800.0),
+        (true, true, 400.0),
+        (true, false, 400.0),
+        (false, false, 800.0),
+    ] {
+        state.vertical = vertical;
         state.integrated = integrated;
         state.width = width;
         assert!(state.render(vec![]).is_none());
@@ -117,48 +144,71 @@ fn changing_tab_orientation_preserves_address_focus_and_selection() {
 }
 
 #[test]
-fn the_integrated_row_keeps_sidebar_and_dual_pane_when_the_command_bar_is_hidden() {
+fn both_layouts_keep_sidebar_and_dual_pane_when_the_command_bar_is_hidden() {
     let _guard = CAPTION_TEST.lock();
     let mut state = ToolbarTestState {
-        integrated: true,
-        width: 800.0,
         layout_buttons: Some(LayoutButtons {
             sidebar_mode: crate::app::sidebar_mode::SidebarMode::Normal,
             dual_panel: false,
         }),
         ..Default::default()
     };
-    state.render(vec![]);
-    assert!(matches!(
-        click(&mut state, Pos2::new(28.0, 23.0)),
-        Some(ToolbarAction::CycleSidebarMode)
-    ));
-    assert!(matches!(
-        click(&mut state, Pos2::new(592.0, 23.0)),
-        Some(ToolbarAction::ToggleDualPanel)
-    ));
-    assert!(matches!(state.window_action, Some(TabBarAction::None)));
+    for integrated in [false, true] {
+        state.integrated = integrated;
+        for (vertical, width, dual_x) in [
+            (true, 800., 592.),
+            (true, 400., 270.),
+            (false, 400., 378.),
+            (false, 800., 778.),
+        ] {
+            state.vertical = vertical;
+            state.width = width;
+            state.render(vec![]);
+            let (address, search) = state.address_and_search();
+            assert!(address.width() >= 64. && search.width() >= 86.);
+            assert!(search.right() <= dual_x - 14.);
+            assert!(matches!(
+                click(&mut state, Pos2::new(28., 23.)),
+                Some(ToolbarAction::CycleSidebarMode)
+            ));
+            assert!(matches!(
+                click(&mut state, Pos2::new(dual_x, 23.)),
+                Some(ToolbarAction::ToggleDualPanel)
+            ));
+            assert!(matches!(
+                state.window_action,
+                None | Some(TabBarAction::None)
+            ));
+        }
+    }
 }
 
 #[test]
 fn window_controls_remain_reachable_beyond_commands_and_drag_strip() {
     let _guard = CAPTION_TEST.lock();
     let mut state = ToolbarTestState {
-        integrated: true,
+        vertical: true,
         ..Default::default()
     };
-    state.render(vec![]);
-    assert!(click(&mut state, Pos2::new(830.0, 23.0)).is_none());
-    assert!(matches!(state.window_action, Some(TabBarAction::None)));
-    for (x, index) in [(885.0, 1), (931.0, 2), (977.0, 3)] {
-        click(&mut state, Pos2::new(x, 23.0));
-        assert!(matches!(
-            (index, &state.window_action),
-            (1, Some(TabBarAction::Minimize))
-                | (2, Some(TabBarAction::ToggleMaximize))
-                | (3, Some(TabBarAction::CloseApp))
-        ));
+    for integrated in [true, false] {
+        state.integrated = integrated;
+        state.render(vec![]);
+        assert!(click(&mut state, Pos2::new(830.0, 23.0)).is_none());
+        assert!(matches!(state.window_action, Some(TabBarAction::None)));
+        for (x, index) in [(885.0, 1), (931.0, 2), (977.0, 3)] {
+            click(&mut state, Pos2::new(x, 23.0));
+            assert!(matches!(
+                (index, &state.window_action),
+                (1, Some(TabBarAction::Minimize))
+                    | (2, Some(TabBarAction::ToggleMaximize))
+                    | (3, Some(TabBarAction::CloseApp))
+            ));
+        }
     }
+    assert!(matches!(
+        click(&mut state, Pos2::new(779.0, 23.0)),
+        Some(ToolbarAction::ToggleSearchSubfolders)
+    ));
 }
 
 #[test]
@@ -172,9 +222,13 @@ fn win32_caption_and_resize_borders_exclude_all_navigation_controls() {
     };
 
     let _guard = CAPTION_TEST.lock();
-    for scale in [1.0, 1.25, 1.5, 2.0] {
+    for (scale, integrated) in [1.0, 1.25, 1.5, 2.0]
+        .into_iter()
+        .flat_map(|scale| [(scale, true), (scale, false)])
+    {
         let mut state = ToolbarTestState {
-            integrated: true,
+            vertical: true,
+            integrated,
             scale,
             ..Default::default()
         };
@@ -219,7 +273,7 @@ fn win32_caption_and_resize_borders_exclude_all_navigation_controls() {
             assert_eq!(
                 test_hit(hwnd, pos).0,
                 expected as isize,
-                "{x} {y} at {scale}"
+                "{x} {y} at {scale}, integrated: {integrated}"
             );
         }
         unsafe { DestroyWindow(hwnd) }.unwrap();

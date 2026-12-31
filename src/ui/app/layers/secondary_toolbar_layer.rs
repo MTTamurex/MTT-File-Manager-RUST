@@ -96,12 +96,8 @@ fn menu_popup_style(style: &mut egui::Style) {
     scroll.dormant_handle_opacity = 0.4;
 }
 
-fn command_bar_panel(
-    ui: &mut egui::Ui,
-    prefs: &ExplorerPreferences,
-    vertical: bool,
-) -> Option<egui::Panel> {
-    if vertical || prefs.hide_command_bar {
+fn command_bar_panel(ui: &mut egui::Ui, prefs: &ExplorerPreferences) -> Option<egui::Panel> {
+    if !prefs.shows_traditional_command_bar() {
         // Match the child UI allocated by Panel::show so subsequent widgets keep their IDs.
         ui.skip_ahead_auto_ids(1);
         return None;
@@ -114,11 +110,7 @@ fn command_bar_panel(
 }
 
 pub(crate) fn render_secondary_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui::Ui) {
-    let Some(panel) = command_bar_panel(
-        root_ui,
-        &app.explorer_preferences,
-        app.tab_preferences.layout.vertical,
-    ) else {
+    let Some(panel) = command_bar_panel(root_ui, &app.explorer_preferences) else {
         return;
     };
     let dark_mode = root_ui.visuals().dark_mode;
@@ -224,6 +216,7 @@ pub(crate) fn render_secondary_toolbar_layer(app: &mut ImageViewerApp, root_ui: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::explorer_preferences::CommandBarLayout::{Integrated, Traditional};
 
     #[test]
     fn details_keeps_the_rightmost_target_at_all_command_bar_widths() {
@@ -268,14 +261,19 @@ mod tests {
         for (quick_access, scale) in [(false, 1.0), (true, 1.25), (false, 2.0), (true, 2.0)] {
             let ctx = egui::Context::default();
             ctx.set_pixels_per_point(scale);
-            for (hidden, vertical) in [
-                (false, false),
-                (false, true),
-                (true, true),
-                (true, false),
-                (false, false),
+            for (hidden, vertical, layout) in [
+                (false, false, Traditional),
+                (false, true, Traditional),
+                (true, true, Traditional),
+                (true, true, Integrated),
+                (false, true, Integrated),
+                (false, false, Integrated),
+                (true, false, Integrated),
+                (true, false, Traditional),
+                (false, false, Traditional),
             ] {
                 prefs.hide_command_bar = hidden;
+                prefs.command_bar_layout = layout;
                 let input = egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -299,10 +297,10 @@ mod tests {
                             .show(ui, |_| {});
                     }
                     let mut expected = ui.available_rect_before_wrap();
-                    if !hidden && !vertical {
+                    if !hidden && layout == Traditional {
                         expected.min.y += 46.0;
                     }
-                    if let Some(panel) = command_bar_panel(ui, &prefs, vertical) {
+                    if let Some(panel) = command_bar_panel(ui, &prefs) {
                         panel.show(ui, |_| {});
                     }
                     assert_eq!(ui.available_rect_before_wrap(), expected);
@@ -314,23 +312,24 @@ mod tests {
     #[test]
     fn toggling_the_command_bar_keeps_focus_on_the_same_sidebar_row() {
         let ctx = egui::Context::default();
-        for (frame, (hidden, vertical)) in [
-            (false, false),
-            (true, false),
-            (false, false),
-            (false, true),
-            (true, true),
-            (false, false),
+        for (frame, (hidden, layout)) in [
+            (false, Traditional),
+            (true, Traditional),
+            (false, Traditional),
+            (false, Integrated),
+            (true, Integrated),
+            (false, Traditional),
         ]
         .into_iter()
         .enumerate()
         {
             let prefs = ExplorerPreferences {
                 hide_command_bar: hidden,
+                command_bar_layout: layout,
                 ..Default::default()
             };
             let _ = ctx.run_ui(Default::default(), |ui| {
-                if let Some(panel) = command_bar_panel(ui, &prefs, vertical) {
+                if let Some(panel) = command_bar_panel(ui, &prefs) {
                     panel.show(ui, |_| {});
                 }
                 egui::Panel::left("sidebar").show(ui, |ui| {

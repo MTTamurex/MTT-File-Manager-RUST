@@ -2,6 +2,9 @@ use crate::app::sidebar_mode::SidebarMode;
 use crate::domain::grid_preferences::GridPreferences;
 use std::collections::HashMap;
 
+mod command_bar;
+pub use command_bar::CommandBarLayout;
+
 /// How the detailed list decides column widths.
 /// `AutoFit`: sizes columns to content, spare space goes to the name column.
 /// `RememberPerFolder`: manual widths edited by the user, saved per folder.
@@ -39,6 +42,7 @@ pub struct ExplorerPreferences {
     pub column_size_mode: ListColumnSizeMode,
     pub type_to_search: bool,
     pub hover_preview: bool,
+    pub command_bar_layout: CommandBarLayout,
     pub hide_command_bar: bool,
     pub sidebar_unified_scroll: bool,
     pub native_copy_engine: bool,
@@ -67,6 +71,7 @@ impl Default for ExplorerPreferences {
             column_size_mode: ListColumnSizeMode::AutoFit,
             type_to_search: false,
             hover_preview: true,
+            command_bar_layout: CommandBarLayout::Traditional,
             hide_command_bar: false,
             sidebar_unified_scroll: false,
             native_copy_engine: false,
@@ -123,6 +128,7 @@ impl ExplorerPreferences {
                 .get("hover_preview")
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(true),
+            command_bar_layout: CommandBarLayout::load(prefs),
             hide_command_bar: prefs
                 .get("hide_command_bar")
                 .and_then(|value| value.parse().ok())
@@ -177,7 +183,7 @@ impl ExplorerPreferences {
 
     pub(crate) fn preferences(
         self,
-        command_bar_changed: bool,
+        command_bar_visibility_changed: bool,
     ) -> impl Iterator<Item = (&'static str, String)> {
         [
             (
@@ -218,8 +224,8 @@ impl ExplorerPreferences {
         ]
         .into_iter()
         .chain(self.grid.preferences())
-        // A window saving its layout on exit may have an older visibility setting.
-        .chain(command_bar_changed.then(|| self.command_bar_preference()))
+        // Command bar visibility and layout are saved independently on explicit edits.
+        .chain(command_bar_visibility_changed.then(|| self.command_bar_preference()))
     }
 }
 
@@ -301,6 +307,7 @@ mod tests {
                             column_size_mode,
                             type_to_search: !sidebar_unified_scroll,
                             hover_preview,
+                            command_bar_layout: CommandBarLayout::Traditional,
                             hide_command_bar: !sidebar_unified_scroll,
                             sidebar_unified_scroll,
                             native_copy_engine: false,
@@ -350,6 +357,7 @@ mod tests {
             column_size_mode: ListColumnSizeMode::RememberPerFolder,
             type_to_search: true,
             hover_preview: false,
+            command_bar_layout: CommandBarLayout::Traditional,
             hide_command_bar: true,
             sidebar_unified_scroll: true,
             native_copy_engine: true,

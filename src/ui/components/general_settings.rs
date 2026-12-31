@@ -5,6 +5,7 @@ use crate::ui::components::settings_ui::{self, Group, SettingRow, SettingsIcon};
 use eframe::egui;
 use rust_i18n::t;
 
+mod command_bar_layout;
 mod quick_sort;
 
 pub struct GeneralSettingsOutput {
@@ -63,6 +64,7 @@ pub fn render_general_settings_section(
                 .icon(SettingsIcon::RecycleBin)
                 .toggle(ui, &mut app.show_recycle_bin)
         });
+        card.row(|ui| command_bar_layout::render(ui, app));
         card.row(|ui| {
             if render_command_bar_row(ui, &mut app.explorer_preferences) {
                 ui.ctx().request_repaint();

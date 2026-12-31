@@ -7,7 +7,13 @@ fn local_search_keeps_focus_across_caption_overflow_and_tab_orientation_changes(
     focus_local_search(&state.ctx);
     state.render(vec![Event::Text("a".into())]);
     let focused = state.ctx.memory(|m| m.focused()).unwrap();
-    for (integrated, width) in [(true, 1440.), (true, 800.), (true, 400.), (false, 800.)] {
+    for (vertical, integrated, width) in [
+        (true, false, 1440.),
+        (true, true, 800.),
+        (false, true, 400.),
+        (false, false, 800.),
+    ] {
+        state.vertical = vertical;
         state.integrated = integrated;
         state.width = width;
         state.render(vec![Event::Text("b".into())]);

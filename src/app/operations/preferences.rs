@@ -34,6 +34,7 @@ impl ImageViewerApp {
         self.preferences_dirty
             || self.tab_preferences.layout_dirty
             || self.command_bar_visibility_dirty
+            || self.command_bar_layout_dirty
             || self.window_effects_dirty
             || self.shortcuts != self.submitted_shortcuts
             || self
@@ -62,6 +63,8 @@ impl ImageViewerApp {
             self.enqueue_preferences();
         } else if self.command_bar_visibility_dirty {
             self.save_command_bar_preference();
+        } else if self.command_bar_layout_dirty {
+            self.save_command_bar_layout();
         } else if self.window_effects_dirty {
             self.save_window_effects(false);
         } else if self.tab_preferences.layout_dirty {
@@ -112,6 +115,14 @@ impl ImageViewerApp {
         self.command_bar_visibility_dirty = self.submit_preferences(update).is_none();
         if self.command_bar_visibility_dirty && !self.preferences_dirty {
             // Retry just this edit if the writer could not be started.
+            self.preferences_last_save = std::time::Instant::now();
+        }
+    }
+
+    pub(crate) fn save_command_bar_layout(&mut self) {
+        let update = vec![self.explorer_preferences.command_bar_layout.preference()];
+        self.command_bar_layout_dirty = self.submit_preferences(update).is_none();
+        if self.command_bar_layout_dirty && !self.preferences_dirty {
             self.preferences_last_save = std::time::Instant::now();
         }
     }
@@ -192,6 +203,9 @@ impl ImageViewerApp {
         }
         // A different window may have changed this preference since startup.
         // Only an explicit selection in this window should write the key.
+        if self.command_bar_layout_dirty {
+            snapshot.push(self.explorer_preferences.command_bar_layout.preference());
+        }
         if self.quick_sort_dirty {
             snapshot.extend(self.quick_sort.preferences());
         }
@@ -221,6 +235,7 @@ impl ImageViewerApp {
         self.preferences_dirty = false;
         self.window_effects_dirty = false;
         self.command_bar_visibility_dirty = false;
+        self.command_bar_layout_dirty = false;
         self.quick_sort_dirty = false;
         self.tab_preferences.layout_dirty = false;
         self.submitted_shortcuts.clone_from(&self.shortcuts);

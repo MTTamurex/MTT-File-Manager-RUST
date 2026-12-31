@@ -1,4 +1,5 @@
 use crate::app::dual_panel::ActivePanel;
+use crate::app::explorer_preferences::ExplorerPreferences;
 use crate::app::navigation_state::{QuickAccessPlacement, ThemeMode};
 use crate::app::shortcuts::ShortcutBindings;
 use crate::domain::file_entry::{FoldersPosition, GroupMode, SortMode, ViewMode};
@@ -69,7 +70,7 @@ pub(super) struct StartupPreferences {
     pub(super) initial_indexing_notice_generation: Option<String>,
     pub(super) saved_tab_session: Option<crate::tabs::TabManagerSession>,
     pub(super) minimize_to_tray: bool,
-    pub(super) explorer_preferences: crate::app::explorer_preferences::ExplorerPreferences,
+    pub(super) explorer_preferences: ExplorerPreferences,
     pub(super) quick_sort: crate::app::quick_sort::QuickSortPreferences,
     pub(super) column_preferences: crate::domain::list_columns::ColumnPreferences,
     pub(super) startup_location: crate::app::startup_location::StartupLocation,
@@ -555,9 +556,7 @@ impl StartupPreferences {
             column_preferences: crate::domain::list_columns::ColumnPreferences::load(
                 prefs.get("list_columns").map(String::as_str),
             ),
-            explorer_preferences: crate::app::explorer_preferences::ExplorerPreferences::load(
-                &prefs,
-            ),
+            explorer_preferences: ExplorerPreferences::load_at_startup(&prefs, app_state_db),
             quick_sort: crate::app::quick_sort::QuickSortPreferences::load(&prefs),
             cleanup_age_hours,
             cleanup_delete_mode,

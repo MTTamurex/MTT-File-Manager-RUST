@@ -18,7 +18,7 @@ pub struct LayoutButtons {
 #[derive(Clone, Copy)]
 pub enum ToolbarLayout {
     Classic(Option<LayoutButtons>),
-    /// The caption has already reserved the sidebar, commands and window controls.
+    /// The navigation row has already reserved space for its other controls.
     Integrated {
         navigation: bool,
         gap: f32,
@@ -26,9 +26,10 @@ pub enum ToolbarLayout {
     },
 }
 
-/// Reserve room for navigation, both text fields and the two layout toggles.
-pub(super) fn fitting(ui: &egui::Ui, buttons: Option<LayoutButtons>) -> Option<LayoutButtons> {
-    buttons.filter(|_| ui.available_width() >= 500.0)
+/// With the command bar hidden, keep both toggles on the navigation row.
+/// Below this width the compact row can move navigation into its overflow menu.
+pub(crate) fn needs_compact_navigation(ui: &egui::Ui, hidden: bool) -> bool {
+    hidden && ui.available_width() < 500.0
 }
 
 /// Same size and column as the compact sidebar's icons, in every mode, so the

@@ -88,7 +88,7 @@ pub fn render_toolbar(
     }
 
     let (layout_buttons, show_navigation, search_size) = match layout {
-        ToolbarLayout::Classic(buttons) => (layout_buttons::fitting(ui, buttons), true, None),
+        ToolbarLayout::Classic(buttons) => (buttons, true, None),
         ToolbarLayout::Integrated {
             navigation,
             search_width,

@@ -907,6 +907,7 @@ impl ImageViewerApp {
             // PREFERENCES DEBOUNCE
             preferences_dirty: false,
             command_bar_visibility_dirty: false,
+            command_bar_layout_dirty: false,
             quick_sort_dirty: false,
             window_effects_dirty: false,
             reuse_open_tabs_dirty: false,

@@ -23,6 +23,7 @@ fn network_server_breadcrumb_preserves_the_unc_navigation_target() {
 struct ToolbarTestState {
     ctx: egui::Context,
     width: f32,
+    vertical: bool,
     integrated: bool,
     scale: f32,
     window_action: Option<crate::ui::tab_bar::TabBarAction>,
@@ -49,6 +50,7 @@ impl Default for ToolbarTestState {
         Self {
             ctx: crate::ui::components::settings_ui::context_with_icon_font(),
             width: 1000.0,
+            vertical: false,
             integrated: false,
             scale: 1.0,
             window_action: None,
@@ -81,6 +83,7 @@ impl ToolbarTestState {
         let Self {
             ctx,
             width,
+            vertical,
             integrated,
             scale,
             window_action,
@@ -114,18 +117,30 @@ impl ToolbarTestState {
             .native_pixels_per_point = Some(*scale);
         let output = ctx.run_ui(input, |ui| {
             let mut navigation;
+            let mut inner;
+            *window_action = None;
             let shortcuts = crate::app::shortcuts::ShortcutBindings::default();
-            let (ui, layout, button) = if *integrated {
+            let ui = if *vertical || *integrated || layout_buttons.is_some() {
                 let row = ui.max_rect().with_max_y(46.0);
                 ui.painter()
                     .rect_filled(row, 0.0, theme::effects::navigation_bar(ui));
-                let mut inner = ui
+                inner = ui
                     .new_child(egui::UiBuilder::new().max_rect(row.shrink2(egui::vec2(8.0, 7.0))));
-                let (window, mut caption) =
-                    crate::ui::tab_bar::navigation_caption(&mut inner, false);
-                *window_action = Some(window);
+                if *vertical {
+                    let (window, caption) =
+                        crate::ui::tab_bar::navigation_caption(&mut inner, false);
+                    *window_action = Some(window);
+                    inner = caption;
+                }
+                &mut inner
+            } else {
+                ui
+            };
+            let compact =
+                super::layout_buttons::needs_compact_navigation(ui, layout_buttons.is_some());
+            let (ui, layout, button) = if *integrated || compact {
                 let (fields, layout, button) = crate::ui::app::layers::Caption::new(
-                    &mut caption,
+                    ui,
                     svg_manager,
                     &shortcuts,
                     layout_buttons.unwrap_or(LayoutButtons {
@@ -189,6 +204,23 @@ impl ToolbarTestState {
         });
         *shapes = output.shapes;
         action
+    }
+
+    fn address_and_search(&self) -> (Rect, Rect) {
+        let mut fields = self
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(r) if r.rect.height() == INPUT_HEIGHT => Some(r.rect),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        fields.dedup();
+        let [search, address] = fields[..] else {
+            panic!("Unexpected fields at {}: {fields:?}", self.width)
+        };
+        assert!(address.right() < search.left());
+        (address, search)
     }
 
     fn selection(&self) -> egui::text::CCursorRange {

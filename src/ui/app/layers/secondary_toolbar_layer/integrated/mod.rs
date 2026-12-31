@@ -1,4 +1,4 @@
-//! Commands hosted by the navigation caption when the tabs are docked.
+//! Commands hosted by the navigation row in either tab orientation.
 use super::{
     actions, details_button, handle_details_button, layout_buttons, lock_button, view_zoom_controls,
 };
@@ -26,7 +26,7 @@ use popup::{icon_button, Menu, Page};
 
 fn icon(page: Page, view: ViewMode) -> &'static str {
     match page {
-        Page::Actions => "folder",
+        Page::Actions => "actions",
         Page::Sort => "sort",
         Page::View => items::view_icon(view),
         _ => unreachable!("only main menus have caption icons"),

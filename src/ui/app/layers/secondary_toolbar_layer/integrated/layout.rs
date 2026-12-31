@@ -1,4 +1,4 @@
-//! All widths are in egui points, inside the area left by the native caption.
+//! Widths in egui points, after reserving any window controls on this row.
 use super::super::DETAILS_WIDTH;
 use super::popup::Page;
 use crate::app::shortcuts::ShortcutBindings;
@@ -183,6 +183,8 @@ impl Caption {
                 .max_rect(layout.fields),
         );
         fields.shrink_clip_rect(layout.fields);
+        // With horizontal tabs this row does not inherit the caption's height.
+        fields.spacing_mut().interact_size.y = layout.fields.height();
         Self {
             commands,
             layout,

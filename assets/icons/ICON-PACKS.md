@@ -39,6 +39,9 @@ Icon weight (Thin / Medium / Regular setting):
   Thin is not offered: upstream has a Light style for only part of these icons,
   and a saved Thin choice draws as Medium.
 
+The `actions.svg` gear with a check mark is original project artwork. Its
+variants follow each pack's geometry and line weights and have no upstream source.
+
 Pack-independent icons: `assets/icons/command.svg` (command palette button) is
 the unmodified Lucide `command` icon from the same commit and license. It is not
 in the pack list, so every pack falls back to it and it never changes.

@@ -79,6 +79,14 @@ pub(super) const GENERAL: &[Group] = &[
         &[
             ("settings.show_quick_access_sidebar", &[]),
             ("settings.show_recycle_bin", &[]),
+            (
+                "settings.command_bar_layout",
+                &[
+                    "settings.command_bar_layout_description",
+                    "settings.command_bar_traditional",
+                    "settings.command_bar_integrated",
+                ],
+            ),
             ("settings.hide_command_bar", &[]),
             (
                 "settings.quick_sort",

@@ -74,6 +74,12 @@ fn matches_title_group_category_description_and_nested_choices_in_any_order() {
         ),
         ("pt-BR", "escala da interface", "settings.interface_scale"),
         ("pt-BR", "escala", "settings.interface_scale"),
+        ("pt-BR", "barra integrada", "settings.command_bar_layout"),
+        (
+            "en",
+            "traditional command bar",
+            "settings.command_bar_layout",
+        ),
         ("pt-BR", "diagnostico", "settings.diagnostics_enable"),
         ("en", "interface scale", "settings.interface_scale"),
         (

@@ -112,7 +112,10 @@ fn handle_delete_permanently_shortcut(
 }
 
 pub fn handle_input(app: &mut ImageViewerApp, ctx: &egui::Context) {
-    if app.tab_preferences.layout.vertical && super::layers::caption_menu_owns_input(ctx) {
+    // The compact navigation menu also remains available with the commands hidden.
+    if !app.explorer_preferences.shows_traditional_command_bar()
+        && super::layers::integrated_menu_owns_input(ctx)
+    {
         // Tab and the arrows belong to the popup even before it renders.
         ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
         if ctx.input(|input| !input.events.is_empty()) {

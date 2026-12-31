@@ -854,6 +854,7 @@ pub struct ImageViewerApp {
     // and flush no more than once per second.
     pub preferences_dirty: bool,
     pub(crate) command_bar_visibility_dirty: bool,
+    pub(crate) command_bar_layout_dirty: bool,
     pub(crate) quick_sort_dirty: bool,
     pub(crate) window_effects_dirty: bool,
     pub(crate) reuse_open_tabs_dirty: bool,

@@ -1,9 +1,9 @@
 use super::*;
 use crate::app::sidebar_mode::SidebarMode;
 
-const SIDEBAR: Pos2 = Pos2::new(28.0, 15.0);
-/// The last layout button ends 4 px from the edge of the 1000 px toolbar.
-const DUAL_PANEL: Pos2 = Pos2::new(982.0, 15.0);
+const SIDEBAR: Pos2 = Pos2::new(28.0, 22.0);
+/// The last button ends 4 points before the navigation row's right margin.
+const DUAL_PANEL: Pos2 = Pos2::new(974.0, 22.0);
 
 fn buttons() -> Option<LayoutButtons> {
     Some(LayoutButtons {
@@ -122,7 +122,10 @@ fn layout_buttons_share_the_row_height_and_centre_of_the_other_buttons() {
 }
 
 /// Where the navigation buttons end, and where the address field starts.
-fn navigation_end_and_address_start(state: &mut ToolbarTestState, width: f32) -> (f32, f32) {
+fn navigation_end_and_address_start(
+    state: &mut ToolbarTestState,
+    width: f32,
+) -> (Option<f32>, f32) {
     state.width = width;
     state.render(Vec::new());
     // The first separator closes the navigation group.
@@ -130,16 +133,20 @@ fn navigation_end_and_address_start(state: &mut ToolbarTestState, width: f32) ->
         egui::Shape::LineSegment { points, .. } if points[0].x == points[1].x => Some(points[0].x),
         _ => None,
     });
-    // Both text fields are 26 px high, with the address on the left.
-    let start = state
-        .shapes
-        .iter()
-        .filter_map(|shape| match &shape.shape {
-            egui::Shape::Rect(rect) if rect.rect.height() == 26.0 => Some(rect.rect.left()),
-            _ => None,
-        })
-        .reduce(f32::min);
-    (end.expect("separator"), start.expect("address field"))
+    let (address, _) = state.address_and_search();
+    if end.is_none() {
+        // Compact rows have no separator. Check the actual buttons instead.
+        assert!(address.width() >= 64.);
+        for button in state.ctx.interactive_rects_last_pass() {
+            if button.center().x < address.left() {
+                assert!(
+                    button.right() <= address.left(),
+                    "{width}: {button:?} {address:?}"
+                );
+            }
+        }
+    }
+    (end, address.left())
 }
 
 #[test]
@@ -151,10 +158,15 @@ fn layout_buttons_never_push_the_address_field_over_the_navigation_buttons() {
         layout_buttons: buttons(),
         ..Default::default()
     };
-    // An 800 px window has only 400 points at the largest interface scale.
-    for width in (384..=1000).map(|width| width as f32) {
+    // At the largest interface scale the caption can leave just 276 points.
+    for width in (292..=1000).map(|width| width as f32) {
         let (end, start) = navigation_end_and_address_start(&mut without, width);
         let (moved_end, moved_start) = navigation_end_and_address_start(&mut with, width);
+        let end = end.expect("classic separator");
+        let Some(moved_end) = moved_end else {
+            assert!(width < 600., "{width}: unexpectedly compact");
+            continue;
+        };
         assert!(
             moved_start - moved_end >= (start - end).min(GAP),
             "{width}: address at {moved_start}, navigation until {moved_end}"

@@ -1,4 +1,6 @@
-use crate::app::{address_suggestions::SuggestionSource, ImageViewerApp};
+use crate::app::{
+    address_suggestions::SuggestionSource, explorer_preferences::CommandBarLayout, ImageViewerApp,
+};
 use crate::ui::address_bar;
 use eframe::egui;
 use rust_i18n::t;
@@ -41,23 +43,36 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                 is_search_view_path, COMPUTER_VIEW_ID, RECYCLE_BIN_VIEW_ID, TAG_VIEW_PREFIX,
             };
             use crate::ui::toolbar::{
-                layout_buttons::LayoutButtons, render_toolbar, AddressBar, ToolbarAction, ToolbarLayout,
+                layout_buttons, render_toolbar, AddressBar, ToolbarAction, ToolbarLayout,
             };
             // A debounced subfolder search navigates and replaces path_input.
             // Keep it pending until the address editor releases the field.
             if !app.is_address_editing {
                 app.poll_subtree_search();
             }
-            let mut navigation;
-            let (ui, layout, overflow_action) = if app.tab_preferences.layout.vertical {
-                let (window, mut caption) = crate::ui::tab_bar::navigation_caption(ui, app.global_search.active);
+            // The tab orientation determines which row owns the window controls.
+            // The command layout only uses the space left in the navigation row.
+            let mut caption;
+            let ui = if app.tab_preferences.layout.vertical {
+                let (window, inner) =
+                    crate::ui::tab_bar::navigation_caption(ui, app.global_search.active);
                 super::tab_bar_layer::dispatch(app, ui.ctx(), window);
-                let (fields, layout, action) = super::secondary_toolbar_layer::integrated::show(&mut caption, app);
+                caption = inner;
+                &mut caption
+            } else {
+                ui
+            };
+            let mut navigation;
+            let prefs = &app.explorer_preferences;
+            let integrated = prefs.command_bar_layout == CommandBarLayout::Integrated;
+            let compact = layout_buttons::needs_compact_navigation(ui, prefs.hide_command_bar);
+            let (ui, layout, overflow_action) = if integrated || compact {
+                let (fields, layout, action) =
+                    super::secondary_toolbar_layer::integrated::show(ui, app);
                 navigation = fields;
                 (&mut navigation, layout, action)
             } else {
-                let prefs = &app.explorer_preferences;
-                let buttons = prefs.hide_command_bar.then_some(LayoutButtons {
+                let buttons = prefs.hide_command_bar.then_some(layout_buttons::LayoutButtons {
                     sidebar_mode: prefs.sidebar_mode,
                     dual_panel: app.dual_panel_enabled,
                 });
