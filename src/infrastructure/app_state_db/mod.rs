@@ -336,6 +336,21 @@ impl AppStateDb {
             }
         }
 
+        // A tree lock stays in folder_locks until the root is edited separately.
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS subfolder_locks (
+                path TEXT PRIMARY KEY,
+                view_mode TEXT NOT NULL,
+                sort_mode TEXT NOT NULL,
+                sort_descending TEXT NOT NULL,
+                folders_position TEXT NOT NULL,
+                group_mode TEXT NOT NULL,
+                group_descending TEXT NOT NULL,
+                grid_layout TEXT
+            )",
+            [],
+        )?;
+
         // Quick Access pinned folders table
         conn.execute(
             "CREATE TABLE IF NOT EXISTS pinned_folders (

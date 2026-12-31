@@ -906,7 +906,7 @@ pub struct ImageViewerApp {
     pub(crate) command_palette: crate::app::command_palette::CommandPaletteState,
 
     // Per-folder locked view preferences
-    pub folder_locks: std::collections::HashMap<String, crate::domain::folder_lock::FolderLock>,
+    pub folder_locks: crate::domain::folder_lock::FolderLocks,
     pub current_folder_locked: bool,
     pub(crate) pending_pinned_navigation:
         Option<crate::app::operations::pinned_tab_navigation::PendingNavigation>,

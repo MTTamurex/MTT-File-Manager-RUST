@@ -10,6 +10,7 @@ use rust_i18n::t;
 enum Action {
     Lock(FolderLockScope),
     Unlock,
+    RemoveTree,
     Reset,
 }
 
@@ -29,10 +30,10 @@ pub(super) fn show(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
         return;
     }
 
-    let local = app.folder_locks.get(path).map(|view| view.scope);
+    let local = app.folder_locks.local.get(path).map(|view| view.scope);
     let locked = app.current_folder_locked;
     let tooltip = match local {
-        Some(FolderLockScope::Editable) => t!("secondary_toolbar.editable_folder"),
+        Some(FolderLockScope::Editable) => t!("secondary_toolbar.lock_folder"),
         Some(_) => t!("secondary_toolbar.locked"),
         None => match app.inherited_lock_source() {
             Some(source) => t!("secondary_toolbar.lock_inherited_from", path = source),
@@ -55,12 +56,14 @@ pub(super) fn show(ui: &mut egui::Ui, app: &mut ImageViewerApp) {
                 !is_virtual_path(path),
                 local,
                 app.inherited_lock_source(),
+                app.folder_locks.subfolders.contains_key(path),
             )
         })
         .and_then(|response| response.inner);
     let changed = match action {
         Some(Action::Lock(scope)) => app.set_current_folder_lock(scope),
         Some(Action::Unlock) => app.remove_current_folder_lock(),
+        Some(Action::RemoveTree) => app.remove_current_tree_lock(),
         Some(Action::Reset) => app.reset_current_folder_view(),
         None => false,
     };
@@ -75,47 +78,62 @@ fn menu(
     allow_tree: bool,
     local: Option<FolderLockScope>,
     parent: Option<&str>,
+    separate_subfolders: bool,
 ) -> Option<Action> {
     ui.set_min_width(260.0);
+    let mut action = None;
     if let (None, Some(source)) = (local, parent) {
         ui.set_max_width(420.0);
         ui.add(egui::Label::new(t!("secondary_toolbar.lock_inherited_from", path = source)).wrap());
-        ui.separator();
-        return ui
-            .button(t!("secondary_toolbar.unlock_current_folder"))
-            .clicked()
-            .then_some(Action::Unlock);
-    }
-
-    if local == Some(FolderLockScope::Editable) {
-        ui.small(t!("secondary_toolbar.editable_folder"));
-        ui.separator();
-    }
-    let mut action = None;
-    if ui
-        .selectable_label(
-            local == Some(FolderLockScope::CurrentFolder),
-            t!("secondary_toolbar.lock_current_folder"),
-        )
-        .clicked()
-    {
-        action = Some(Action::Lock(FolderLockScope::CurrentFolder));
-    }
-    if allow_tree
-        && ui
+    } else {
+        if ui
             .selectable_label(
-                local == Some(FolderLockScope::Descendants),
-                t!("secondary_toolbar.lock_with_descendants"),
+                local == Some(FolderLockScope::CurrentFolder),
+                t!("secondary_toolbar.lock_current_folder"),
             )
             .clicked()
-    {
-        action = Some(Action::Lock(FolderLockScope::Descendants));
+        {
+            action = Some(Action::Lock(FolderLockScope::CurrentFolder));
+        }
+        if allow_tree
+            && ui
+                .selectable_label(
+                    local == Some(FolderLockScope::Descendants),
+                    t!("secondary_toolbar.lock_with_descendants"),
+                )
+                .clicked()
+        {
+            action = Some(Action::Lock(FolderLockScope::Descendants));
+        }
     }
-    if let Some(scope) = local {
+
+    if local.is_some() || parent.is_some() || separate_subfolders {
         ui.separator();
-        if scope.is_locked() && ui.button(t!("secondary_toolbar.unlock_folder")).clicked() {
+    }
+    if local.map_or(parent.is_some(), FolderLockScope::is_locked) {
+        let label = if local == Some(FolderLockScope::CurrentFolder)
+            && !separate_subfolders
+            && parent.is_none()
+        {
+            t!("secondary_toolbar.unlock_folder")
+        } else {
+            t!("secondary_toolbar.unlock_current_folder")
+        };
+        if ui.button(label).clicked() {
             action = Some(Action::Unlock);
         }
+    }
+    if local == Some(FolderLockScope::Descendants) || separate_subfolders {
+        let label = if separate_subfolders {
+            t!("secondary_toolbar.remove_subfolder_lock")
+        } else {
+            t!("secondary_toolbar.unlock_with_descendants")
+        };
+        if ui.button(label).clicked() {
+            action = Some(Action::RemoveTree);
+        }
+    }
+    if let Some(scope) = local {
         if let Some(source) = parent {
             if ui
                 .button(t!("secondary_toolbar.inherit_lock"))
@@ -137,7 +155,12 @@ fn menu(
 mod tests {
     use super::*;
 
-    fn click(local: Option<FolderLockScope>, parent: Option<&str>, label: &str) -> Option<Action> {
+    fn click(
+        local: Option<FolderLockScope>,
+        parent: Option<&str>,
+        separate_subfolders: bool,
+        label: &str,
+    ) -> Option<Action> {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let frame = |events| {
@@ -148,7 +171,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    action = menu(ui, true, local, parent);
+                    action = menu(ui, true, local, parent, separate_subfolders);
                 },
             );
             (output, action)
@@ -186,24 +209,62 @@ mod tests {
         let parent = Some(r"C:\Folder");
         let editable = Some(FolderLockScope::Editable);
         assert_eq!(
-            click(None, parent, &t!("secondary_toolbar.unlock_current_folder")),
+            click(
+                None,
+                parent,
+                false,
+                &t!("secondary_toolbar.unlock_current_folder")
+            ),
             Some(Action::Unlock)
         );
         assert_eq!(
             click(
                 editable,
                 parent,
+                false,
                 &t!("secondary_toolbar.lock_current_folder")
             ),
             Some(Action::Lock(FolderLockScope::CurrentFolder))
         );
         assert_eq!(
-            click(editable, parent, &t!("secondary_toolbar.inherit_lock")),
+            click(
+                editable,
+                parent,
+                false,
+                &t!("secondary_toolbar.inherit_lock")
+            ),
             Some(Action::Reset)
         );
         assert_eq!(
-            click(editable, None, &t!("secondary_toolbar.default_view")),
+            click(editable, None, false, &t!("secondary_toolbar.default_view")),
             Some(Action::Reset)
         );
+    }
+
+    #[test]
+    fn folder_lock_menu_distinguishes_the_root_from_its_subfolders() {
+        let tree = Some(FolderLockScope::Descendants);
+        let unlock = t!("secondary_toolbar.unlock_current_folder");
+        let unlock_tree = t!("secondary_toolbar.unlock_with_descendants");
+        let remove_subfolders = t!("secondary_toolbar.remove_subfolder_lock");
+        let relock = t!("secondary_toolbar.lock_current_folder");
+        let editable = Some(FolderLockScope::Editable);
+        let current = Some(FolderLockScope::CurrentFolder);
+        assert_eq!(click(tree, None, false, &unlock), Some(Action::Unlock));
+        assert_eq!(
+            click(tree, None, false, &unlock_tree),
+            Some(Action::RemoveTree)
+        );
+        assert_eq!(
+            click(editable, None, true, &relock),
+            Some(Action::Lock(FolderLockScope::CurrentFolder))
+        );
+        assert_eq!(click(current, None, true, &unlock), Some(Action::Unlock));
+        for local in [None, editable, current] {
+            assert_eq!(
+                click(local, None, true, &remove_subfolders),
+                Some(Action::RemoveTree)
+            );
+        }
     }
 }

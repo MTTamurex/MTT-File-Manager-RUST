@@ -1,8 +1,17 @@
 use crate::app::ImageViewerApp;
-use crate::domain::folder_appearance::{FolderAppearance, FolderPreviewVariant};
+use crate::domain::folder_appearance::{
+    FolderAppearance, FolderPreviewStyle, FolderPreviewVariant,
+};
 use crate::infrastructure::folder_compose::FolderComposer;
 use eframe::egui;
 use std::sync::Arc;
+
+const ORIGINAL_COMPOSER: &str = "original_folder_composer";
+
+/// Reuse the startup layers for the grid icon, including after a color change.
+pub(crate) fn remember_original(ctx: &egui::Context, composer: &Arc<FolderComposer>) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new(ORIGINAL_COMPOSER), Arc::clone(composer)));
+}
 
 /// The icon and preview workers share the active colour's layers. In-flight
 /// requests can finish with their own copy of the Arc after the colour changes.
@@ -23,11 +32,10 @@ pub(crate) fn current(ctx: &egui::Context) -> FolderAppearance {
 
 pub(crate) fn remember(ctx: &egui::Context, appearance: impl Into<FolderPreviewVariant>) {
     let appearance = appearance.into();
-    // Workers already hold the original composer from startup. Switching the
-    // style can also reuse all the scaled layers of a custom color.
+    // Switching the style can reuse all the scaled layers of the current color.
     let previous = artwork(ctx);
     let composer = if appearance.color == FolderAppearance::Original {
-        None
+        ctx.data(|data| data.get_temp(egui::Id::new(ORIGINAL_COMPOSER)))
     } else if previous.appearance.color == appearance.color && previous.composer.is_some() {
         previous.composer
     } else {
@@ -59,36 +67,31 @@ impl ImageViewerApp {
         self.cache_manager.folder_preview_cache.clear();
         self.cache_manager.clear_folder_preview_inflight_state();
         self.suppress_next_folder_preview_invalidation.clear();
+        // A style switch only changes the grid. Keep the existing native icon.
         if color_changed {
-            self.push_folder_icon(ctx);
-        } else if self.icon_pack.is_custom() {
-            // With Open saved at startup, the default empty icon is already
-            // installed but list folders may still need their pack texture.
-            self.sync_pack_folder_icon(ctx);
+            if let Some(composer) = artwork(ctx).composer {
+                let (pixels, width, height) = composer.compose_empty();
+                self.item_icon_loader
+                    .set_folder_icon(ctx, &pixels, width, height);
+            }
         }
+        self.push_folder_icon(ctx);
         ctx.request_repaint();
     }
 
-    /// Sets the generic folder textures. The composed Windows-style folder is
-    /// always refreshed, because areas without an icon pack draw it; list
-    /// folders then switch to the pack folder when that area uses a pack.
+    /// Restore the shared native icon before applying the current pack or grid style.
     pub(crate) fn push_folder_icon(&mut self, ctx: &egui::Context) {
-        let composer = artwork(ctx)
-            .composer
-            .or_else(|| FolderComposer::try_new().map(Arc::new));
-        if let Some(composer) = composer {
-            let (pixels, width, height) = composer.compose_empty();
-            self.cache_manager
-                .set_folder_icon(ctx, &pixels, width, height);
-            self.item_icon_loader
-                .set_folder_icon(ctx, &pixels, width, height);
-        } else if let Some(native) = self.item_icon_loader.native_folder_icon().cloned() {
-            // Without the composer, fall back to the last composed folder so a
-            // previous pack folder does not stay in the lists.
+        if let Some(native) = self.item_icon_loader.native_folder_icon().cloned() {
             self.item_icon_loader.set_folder_texture(native.clone());
             self.cache_manager.folder_icon_texture = Some(native);
         }
-        self.sync_pack_folder_icon(ctx);
+        if !self.sync_pack_folder_icon(ctx)
+            && self.explorer_preferences.grid.folder_style == FolderPreviewStyle::Open
+        {
+            if let Some(composer) = artwork(ctx).composer {
+                self.item_icon_loader.set_grid_folder_icon(ctx, &composer);
+            }
+        }
     }
 }
 
@@ -99,14 +102,15 @@ mod tests {
 
     #[test]
     fn folder_preview_style_reuses_layers_for_the_current_color() {
-        use crate::domain::folder_appearance::FolderPreviewStyle;
         let ctx = egui::Context::default();
         let open = |color| FolderPreviewVariant {
             color,
             style: FolderPreviewStyle::Open,
         };
+        let original = Arc::new(FolderComposer::try_new().unwrap());
+        remember_original(&ctx, &original);
         remember(&ctx, open(FolderAppearance::Original));
-        assert!(artwork(&ctx).composer.is_none());
+        assert!(Arc::ptr_eq(&original, &artwork(&ctx).composer.unwrap()));
         let color = FolderAppearance::Custom([40, 70, 120]);
         remember(&ctx, color);
         let classic = artwork(&ctx).composer.unwrap();
@@ -114,6 +118,8 @@ mod tests {
         let current = artwork(&ctx);
         assert_eq!(current.appearance, open(color));
         assert!(Arc::ptr_eq(&classic, &current.composer.unwrap()));
+        remember(&ctx, FolderAppearance::Original);
+        assert!(Arc::ptr_eq(&original, &artwork(&ctx).composer.unwrap()));
     }
 
     #[test]

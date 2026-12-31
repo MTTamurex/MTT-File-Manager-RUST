@@ -193,6 +193,7 @@ fn folder_preview_retained_texture_notices_a_thumbnail_replaced_by_another_windo
         texture.clone(),
         Some(cover.clone()),
         first.cache_source,
+        first.placeholder,
     );
     cache.cancel_folder_preview_jobs();
     let needs_check = |cache: &CacheManager| {

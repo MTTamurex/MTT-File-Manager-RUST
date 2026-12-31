@@ -318,6 +318,7 @@ mod tests {
             ),
             Some(old.clone()),
             None,
+            false,
         );
         cache.put_folder_preview_rgba(
             folder.clone(),

@@ -112,6 +112,7 @@ impl CommandContext {
         let lockable = crate::app::operations::folder_lock_ops::is_lockable_view_path(current);
         let local_lock = app
             .folder_locks
+            .local
             .get(current)
             .map(|view| view.scope)
             .filter(|scope| scope.is_locked());

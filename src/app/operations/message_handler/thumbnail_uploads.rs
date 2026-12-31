@@ -1154,6 +1154,7 @@ impl ImageViewerApp {
             texture,
             data.cover_path,
             data.cache_source,
+            data.placeholder,
         );
         true
     }

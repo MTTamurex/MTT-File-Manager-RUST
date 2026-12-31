@@ -1,11 +1,12 @@
 use crate::domain::file_entry::{FoldersPosition, GroupMode, SortMode, ViewMode};
 use crate::domain::grid_preferences::ThumbnailLayout;
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FolderLockScope {
     CurrentFolder,
     Descendants,
-    /// Editable preferences for this folder only, overriding an ancestor's lock.
+    /// Editable preferences for this folder only.
     Editable,
 }
 
@@ -43,4 +44,47 @@ pub struct FolderLock {
     pub group_mode: GroupMode,
     pub group_descending: bool,
     pub scope: FolderLockScope,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct FolderLocks {
+    pub local: HashMap<String, FolderLock>,
+    /// Only needed once a tree's root and its subfolders have different views.
+    pub subfolders: HashMap<String, FolderLock>,
+}
+
+/// How a write to the current folder affects the view inherited by its children.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SubfolderChange {
+    Keep,
+    Separate,
+    Clear,
+}
+
+impl FolderLocks {
+    pub fn for_subfolders(&self, path: &str) -> Option<(&str, &FolderLock)> {
+        self.local
+            .get_key_value(path)
+            .filter(|(_, view)| view.scope == FolderLockScope::Descendants)
+            .or_else(|| self.subfolders.get_key_value(path))
+            .map(|(source, view)| (source.as_str(), view))
+    }
+
+    pub fn len(&self) -> usize {
+        self.local.len() + self.subfolders.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.local.is_empty() && self.subfolders.is_empty()
+    }
+}
+
+#[cfg(test)]
+impl<const N: usize> From<[(String, FolderLock); N]> for FolderLocks {
+    fn from(entries: [(String, FolderLock); N]) -> Self {
+        Self {
+            local: entries.into(),
+            ..Default::default()
+        }
+    }
 }

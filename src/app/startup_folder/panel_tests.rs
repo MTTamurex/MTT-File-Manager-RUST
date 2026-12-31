@@ -1,7 +1,7 @@
 use super::legacy_panels::LegacyPanelDefaults;
 use super::*;
 use crate::domain::file_entry::{FoldersPosition, GroupMode, SortMode, ViewMode};
-use crate::domain::folder_lock::FolderLockScope;
+use crate::domain::folder_lock::{FolderLock, FolderLockScope};
 use crate::domain::special_paths::{search_view_path, tag_view_path, RECYCLE_BIN_VIEW_ID};
 use crate::tabs::{test_panel_snapshot, TabManager, TabManagerSession};
 use std::sync::{atomic::AtomicUsize, Arc};
@@ -56,7 +56,7 @@ fn legacy_right_focus_keeps_independent_history_and_load_token_on_the_left() {
     other.sort_mode = SortMode::Size;
     let token = other.folder_load_generation.clone();
     let path = r"\\server\share\Documents";
-    defaults().restore(other, path.into(), |_| false, &HashMap::new());
+    defaults().restore(other, path.into(), |_| false, &FolderLocks::default());
     assert_eq!(other.path, path);
     assert_eq!(other.path_input, path);
     assert_eq!(other.active_tag_filter, None);
@@ -77,7 +77,7 @@ fn legacy_right_focus_keeps_independent_history_and_load_token_on_the_left() {
 fn legacy_inactive_load_is_pending_only_until_requested() {
     let mut panel = test_panel_snapshot(r"C:\");
     let path = r"\\server";
-    defaults().restore(&mut panel, path.into(), |_| false, &HashMap::new());
+    defaults().restore(&mut panel, path.into(), |_| false, &FolderLocks::default());
     assert!(panel.loaded_path.is_empty());
     assert_eq!(panel_listing(&panel), InitialListing::Request);
 
@@ -88,7 +88,7 @@ fn legacy_inactive_load_is_pending_only_until_requested() {
         (false, InitialListing::Current),
     ] {
         panel.is_loading_folder = loading;
-        defaults().restore(&mut panel, path.into(), |_| false, &HashMap::new());
+        defaults().restore(&mut panel, path.into(), |_| false, &FolderLocks::default());
         assert_eq!(panel_listing(&panel), expected);
     }
 }
@@ -108,7 +108,7 @@ fn legacy_focus_switch_before_reveal_keeps_both_requests_including_explorer() {
                 &mut tabs.panel_mut(other).active_mut().unwrap().snapshot,
                 r"\\server\share".into(),
                 |_| false,
-                &HashMap::new(),
+                &FolderLocks::default(),
             );
 
             // Explorer can already have submitted its new active tab.
@@ -151,7 +151,7 @@ fn legacy_computer_fallback_drops_the_source_lock_before_view_setup() {
         panel.active_tag_filter = Some(7);
         panel.group_mode = GroupMode::Date;
         panel.sort_descending = true;
-        defaults().restore(&mut panel, path.into(), |_| false, &HashMap::new());
+        defaults().restore(&mut panel, path.into(), |_| false, &FolderLocks::default());
         assert_eq!(panel.path, COMPUTER_VIEW_ID);
         assert_eq!(panel.path_input, COMPUTER_VIEW_ID);
         assert_eq!(panel.navigation.current_path(), Some(&panel.path));
@@ -172,7 +172,7 @@ fn legacy_panel_restores_editable_settings_without_copying_them_to_the_next_fold
     let path = r"\\server\share\Folder";
     let mut view = miller_lock();
     view.scope = FolderLockScope::Editable;
-    let locks = HashMap::from([(path.into(), view)]);
+    let locks = FolderLocks::from([(path.into(), view)]);
     let mut panel = test_panel_snapshot(COMPUTER_VIEW_ID);
     panel.is_computer_view = true;
     defaults().restore(&mut panel, path.into(), |_| false, &locks);
@@ -196,7 +196,7 @@ fn legacy_panel_restores_editable_settings_without_copying_them_to_the_next_fold
 #[test]
 fn legacy_destination_replaces_locked_or_computer_sort_with_its_own_settings() {
     let root = r"\\server\share\Documents";
-    let locks = HashMap::from([(root.into(), miller_lock())]);
+    let locks = FolderLocks::from([(root.into(), miller_lock())]);
     let mut panel = test_panel_snapshot(COMPUTER_VIEW_ID);
     panel.is_computer_view = true;
     panel.sort_mode = SortMode::DriveLetter;
@@ -223,7 +223,7 @@ fn legacy_destination_replaces_locked_or_computer_sort_with_its_own_settings() {
 #[test]
 fn inactive_miller_lock_is_ready_before_restoring_a_focused_pin() {
     let root = r"D:\Documents";
-    let locks = HashMap::from([(root.to_owned(), miller_lock())]);
+    let locks = FolderLocks::from([(root.to_owned(), miller_lock())]);
     for active in [ActivePanel::Left, ActivePanel::Right] {
         for shell in [false, true] {
             let mut tabs = DualPanelTabs::new(test_panel_snapshot(root), test_panel_snapshot(root));
@@ -259,7 +259,7 @@ fn explorer_reuses_the_selected_inactive_panel_of_another_main_tab_at_startup() 
         view_mode: ViewMode::Grid,
         ..miller_lock()
     };
-    let locks = HashMap::from([
+    let locks = FolderLocks::from([
         (destination.to_owned(), miller_lock()),
         (tag.clone(), tag_lock),
     ]);
@@ -322,7 +322,7 @@ fn explorer_reuses_the_selected_inactive_panel_of_another_main_tab_at_startup() 
         assert_eq!(set.tabs[0].snapshot.view_mode, ViewMode::List);
 
         // An unlocked startup and a later tab switch both keep the saved settings.
-        let unlocked = HashMap::new();
+        let unlocked = FolderLocks::default();
         for startup_locks in [Some(&unlocked), None] {
             let saved = tab.restore_inactive_panel(startup_locks).unwrap();
             assert!(!saved.current_folder_locked);
@@ -345,7 +345,7 @@ fn startup_applies_only_the_matching_tag_lock_and_keeps_unlocked_tab_settings() 
         group_mode: GroupMode::Type,
         ..miller_lock()
     };
-    let locks = HashMap::from([(tag_view_path(1), exact)]);
+    let locks = FolderLocks::from([(tag_view_path(1), exact)]);
     let mut tag = test_panel_snapshot(&tag_view_path(1));
     tag.active_tag_filter = Some(1);
     tag.apply_startup_folder_lock(&locks);
@@ -376,7 +376,7 @@ fn startup_leaves_computer_recycle_bin_and_search_to_their_view_setup() {
         RECYCLE_BIN_VIEW_ID,
         &search_view_path(3, r"D:\"),
     ] {
-        let locks = HashMap::from([(path.to_owned(), miller_lock())]);
+        let locks = FolderLocks::from([(path.to_owned(), miller_lock())]);
         let mut other = test_panel_snapshot(path);
         other.apply_startup_folder_lock(&locks);
         assert!(!other.current_folder_locked);

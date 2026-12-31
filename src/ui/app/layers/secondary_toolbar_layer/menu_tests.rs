@@ -26,7 +26,7 @@ fn entering_an_inherited_lock_shows_its_criteria_without_the_previous_shortcuts(
         grid_layout: None,
         folders_position: FoldersPosition::First,
     };
-    let locks = std::collections::HashMap::from([(r"C:\Folder".into(), lock)]);
+    let locks = [(r"C:\Folder".into(), lock)].into();
     assert!(panel.apply_folder_lock(&locks));
     assert!(prefs
         .buttons_for(panel.view_mode, panel.current_folder_locked)

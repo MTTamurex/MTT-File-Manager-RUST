@@ -23,6 +23,7 @@ mod cloud_root_icons;
 mod file_icons;
 mod folder_navigation_icons;
 pub(crate) use folder_navigation_icons::uses_native_icon;
+mod grid_folder;
 mod network_location_icons;
 mod refresh_fingerprint;
 mod special_icons;
@@ -254,6 +255,8 @@ pub struct IconLoader {
     folder_icon_texture: Option<egui::TextureHandle>,
     /// Composed Windows-style folder, for areas that do not use an icon pack.
     native_folder_icon_texture: Option<egui::TextureHandle>,
+    /// Shared full-resolution fallback for the grid with open previews.
+    grid_folder_icon_texture: Option<egui::TextureHandle>,
     /// Computer icon texture (cached)
     computer_icon_texture: Option<egui::TextureHandle>,
     /// Recycle bin icon texture (cached)
@@ -303,6 +306,7 @@ impl IconLoader {
             ),
             folder_icon_texture: None,
             native_folder_icon_texture: None,
+            grid_folder_icon_texture: None,
             computer_icon_texture: None,
             recycle_bin_icon_texture: None,
             drive_icon_cache: LruCache::new(

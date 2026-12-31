@@ -12,8 +12,7 @@ fn media_does_not_change_the_lower_folder_shell() {
             .into_rgba8();
         let bx = output_w.saturating_sub(back.width()) / 2;
         imageops::overlay(&mut shell, &back, bx as i64, layers.back_y as i64);
-        // Compare Classic with the original artwork before any edge pixels
-        // are moved between the two cached layers.
+        // Compare Classic against the original front and back artwork.
         let front = composer
             .front_img
             .resize(output_w, u32::MAX, imageops::FilterType::CatmullRom)

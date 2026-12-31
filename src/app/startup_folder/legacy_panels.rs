@@ -3,10 +3,9 @@ use crate::app::dual_panel::{ActivePanel, PanelSnapshot};
 use crate::app::ImageViewerApp;
 use crate::application::navigation::NavigationHistory;
 use crate::domain::file_entry::{FoldersPosition, GroupMode, SortMode, ViewMode};
-use crate::domain::folder_lock::FolderLock;
+use crate::domain::folder_lock::FolderLocks;
 use crate::domain::special_paths::{tag_id_from_view_path, COMPUTER_VIEW_ID};
 use crate::tabs::TabState;
-use std::collections::HashMap;
 
 impl TabState {
     // Capture the workspace's side before the first split creates panel tabs
@@ -34,7 +33,7 @@ impl LegacyPanelDefaults {
         panel: &mut PanelSnapshot,
         path: String,
         tag_exists: impl FnOnce(i64) -> bool,
-        locks: &HashMap<String, FolderLock>,
+        locks: &FolderLocks,
     ) {
         let (path, tag) = match tag_id_from_view_path(&path) {
             Some(id) if tag_exists(id) => (path, Some(id)),
@@ -43,7 +42,7 @@ impl LegacyPanelDefaults {
         };
         let cloned_special_sort = panel.current_folder_locked
             || panel.is_computer_view
-            || locks.contains_key(&panel.path);
+            || locks.local.contains_key(&panel.path);
         panel.is_computer_view = path == COMPUTER_VIEW_ID;
         panel.is_recycle_bin_view = false;
         panel.active_tag_filter = tag;

@@ -4,9 +4,8 @@
 
 use super::folder_loading::tab_listing_path;
 use crate::app::{dual_panel::PanelSnapshot, state::ImageViewerApp};
-use crate::domain::folder_lock::FolderLock;
+use crate::domain::folder_lock::FolderLocks;
 use crate::tabs::TabState;
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
@@ -21,7 +20,7 @@ mod sync_to;
 impl TabState {
     pub(in crate::app) fn restore_inactive_panel(
         &mut self,
-        startup_locks: Option<&HashMap<String, FolderLock>>,
+        startup_locks: Option<&FolderLocks>,
     ) -> Option<PanelSnapshot> {
         let fallback = self.dual_panel_inactive_state.take();
         let mut snapshot = self

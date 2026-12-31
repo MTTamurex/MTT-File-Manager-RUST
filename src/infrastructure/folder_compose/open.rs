@@ -1,19 +1,5 @@
 use super::{resize_rgba, FolderCompositionLayers};
-use image::{imageops, Pixel, RgbaImage};
-
-/// The flap also contributes to the antialiased sides and bottom. Move those
-/// pixels into the shared background once per size, leaving the opaque body
-/// free for the cover. Classic must not blend the same edge a second time.
-pub(super) fn share_outline(background: &mut RgbaImage, front: &mut RgbaImage, front_y: u32) {
-    let front_x = (background.width() - front.width()) / 2;
-    for (x, y, flap) in front.enumerate_pixels_mut() {
-        let back = background.get_pixel_mut(front_x + x, front_y + y);
-        if back[3] < 255 && flap[3] != 0 {
-            back.blend(flap);
-            flap[3] = 0;
-        }
-    }
-}
+use image::{imageops, RgbaImage};
 
 /// Fit the entire cover below the tab, leaving the colored shell visible as a frame.
 pub(super) fn paint(
@@ -24,13 +10,14 @@ pub(super) fn paint(
     top: u32,
     inner_w: u32,
 ) -> Option<()> {
-    // Match the bottom edge of the frame to the side edges.
+    // Keep the existing cover size. The top inset includes the tab, so center
+    // the fitted image between the flat rim and the base of the folder.
     let inner_h = layers.canvas_h - top - layers.content_margin_left;
     let scale = (f64::from(inner_w) / f64::from(width)).min(f64::from(inner_h) / f64::from(height));
     let fitted = [width, height].map(|n| ((f64::from(n) * scale).round() as u32).max(1));
     let cover = resize_rgba(content, [width, height], fitted, inner_h)?;
     let x = layers.content_margin_left + (inner_w - cover.width()) / 2;
-    let y = top + (inner_h - cover.height()) / 2;
+    let y = (layers.body_top + layers.canvas_h - cover.height()) / 2;
     imageops::overlay(canvas, &cover, i64::from(x), i64::from(y));
     Some(())
 }
@@ -41,30 +28,49 @@ mod tests {
     use crate::domain::folder_appearance::FolderAppearance;
 
     #[test]
-    fn open_preview_has_the_same_silhouette_as_the_plain_folder_at_every_size() {
+    fn open_preview_has_no_front_flap_or_paper_even_at_the_edges() {
         let composer = FolderComposer::try_new()
             .unwrap()
             .with_appearance(FolderAppearance::DarkSlateBlue);
-        let cover = [16, 90, 180, 255].repeat(16 * 9);
         for size in BUCKET_OUTPUT_WIDTHS {
-            let (plain, w, h) = composer.compose_empty_for_size(size);
-            let (open, ow, oh) = composer
-                .compose_preview(&cover, [16, 9], size, FolderPreviewStyle::Open)
+            // A transparent cover exposes every pixel underneath it.
+            let (open, w, h) = composer
+                .compose_preview(&[0; 4], [1, 1], size, FolderPreviewStyle::Open)
                 .unwrap();
-            assert_eq!((ow, oh), (w, h));
-            let plain = plain.as_chunks::<4>().0;
-            let open = open.as_chunks::<4>().0;
-            for (index, (a, b)) in plain.iter().zip(open).enumerate() {
-                // Blending the sheet over opaque pixels can round alpha to 254.
-                // Compare the entire RGBA contour, including both lower corners.
-                if a[3].min(b[3]) < 254 {
-                    assert_eq!(
-                        a,
-                        b,
-                        "different outline at ({}, {}) in {w}x{h}",
-                        index % w as usize,
-                        index / w as usize,
-                    );
+            let back = composer
+                .back_img
+                .resize(size, u32::MAX, imageops::FilterType::CatmullRom)
+                .into_rgba8();
+            assert_eq!(back.dimensions(), (w, h));
+            let mut expected = RgbaImage::new(w, h);
+            imageops::overlay(&mut expected, &back, 0, 0);
+            assert!(open == expected.into_raw(), "unexpected layer at {w}x{h}");
+        }
+    }
+
+    #[test]
+    fn open_cover_is_centered_between_the_rim_and_base_at_every_size() {
+        let composer = FolderComposer::try_new().unwrap();
+        let color = [16, 90, 180, 255];
+        for size in BUCKET_OUTPUT_WIDTHS {
+            let (_, plain_w, plain_h) = composer.compose_empty_for_size(size);
+            for [cw, ch] in [[16, 9], [4, 16], [32, 5]] {
+                let cover = color.repeat((cw * ch) as usize);
+                let (open, w, h) = composer
+                    .compose_preview(&cover, [cw, ch], size, FolderPreviewStyle::Open)
+                    .unwrap();
+                assert_eq!((w, h), (plain_w, plain_h));
+                let image = RgbaImage::from_raw(w, h, open).unwrap();
+                let pixel = |y| image.get_pixel(w / 2, y).0;
+                let rim = (0..h).find(|&y| pixel(y)[3] >= 128).unwrap();
+                let top = (0..h).find(|&y| pixel(y) == color).unwrap();
+                let bottom = (0..h).rfind(|&y| pixel(y) == color).unwrap() + 1;
+                assert!((top - rim).abs_diff(h - bottom) <= 1);
+                if size == 512 && [cw, ch] == [16, 9] {
+                    let width = (0..w)
+                        .filter(|&x| image.get_pixel(x, top).0 == color)
+                        .count();
+                    assert_eq!((width, bottom - top), (472, 266));
                 }
             }
         }

@@ -1,5 +1,7 @@
 use crate::domain::grid_preferences::{GridPreferences, ThumbnailLayout};
-use eframe::egui::{self, emath::GuiRounding, Rect, Vec2};
+use eframe::egui::{self, Rect, Vec2};
+
+mod folder;
 
 pub(crate) const NAME_FONT: f32 = 11.0;
 
@@ -127,25 +129,6 @@ impl GridLayout {
         }
     }
 
-    pub fn folder(self, rect: Rect, special: bool) -> (Rect, Rect) {
-        if self.is_gallery() {
-            return self.gallery_rects(rect);
-        }
-        let width = self
-            .options
-            .layout
-            .folder_width(self.thumbnail_size)
-            .min(rect.width());
-        if special {
-            // Native shell icons are square, unlike composed covers.
-            let side = width.min(self.file_preview_size.y);
-            self.position(rect, Vec2::splat(side), 4.0)
-        } else {
-            let height = (width * 0.85).min(self.file_preview_size.y);
-            self.position(rect, egui::vec2(width, height), 6.0)
-        }
-    }
-
     fn position(self, rect: Rect, visual: Vec2, gap: f32) -> (Rect, Rect) {
         // The original grid centers the preview with an 18pt caption and draws
         // the name in a 20pt row. Keep the same baseline at normal density.
@@ -184,16 +167,6 @@ pub(crate) fn aspect_fit_rect(texture: Vec2, container: Rect) -> Rect {
     }
     let scale = (container.width() / texture.x).min(container.height() / texture.y);
     Rect::from_center_size(container.center(), texture * scale)
-}
-
-/// Round the size independently of the column's pixel offset. Rounding the
-/// two edges separately can make neighbouring folders differ by one pixel.
-pub(crate) fn folder_artwork_rect([w, h]: [usize; 2], slot: Rect, ppp: f32) -> Rect {
-    let fitted = aspect_fit_rect(egui::vec2(w as f32, h as f32), slot);
-    // Remove coordinate subtraction noise before rounding half-pixel ties.
-    let size = fitted.size().round_ui().round_to_pixels(ppp);
-    let origin = (slot.center() - size * 0.5).round_to_pixels(ppp);
-    Rect::from_min_size(origin, size)
 }
 
 #[cfg(test)]

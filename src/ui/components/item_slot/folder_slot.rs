@@ -146,12 +146,16 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
 
         // The card shows the plain folder icon, never the composed preview.
         ctx.drawn.icon = ctx.icon_loader.folder_icon().cloned();
-        let paint_folder = |id, size| {
-            let bounds = layout::folder_artwork_rect(size, visual_folder_rect, ppp);
+        let paint_folder = |id, size, has_media| {
+            let bounds = ctx
+                .layout
+                .folder_artwork_rect(size, visual_folder_rect, ppp, has_media);
             paint_texture(ui, id, bounds, icon_tint);
         };
         if let Some(tex) = native_preview {
-            paint_folder(tex.id(), ctx.icon_loader.folder_preview_layout_size(tex));
+            // The preview already contains the entire folder, including its edges.
+            let size = ctx.icon_loader.folder_preview_layout_size(tex);
+            paint_folder(tex.id(), size, tex.has_media);
             ctx.drawn.shows_thumbnail = true;
         } else {
             // If no native preview
@@ -165,7 +169,7 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
                 // Virtual paths (recycle bin, ZIP) or system folders (C:\Windows tree):
                 // Use system folder icon directly, no preview composition.
                 if let Some(sys_icon) = ctx.icon_loader.folder_icon() {
-                    paint_folder(sys_icon.id(), sys_icon.size());
+                    paint_folder(sys_icon.id(), sys_icon.size(), false);
                 } else if is_virtual_path {
                     // Extra fallback for virtual paths: try item-specific icon
                     if let Some(icon) =
@@ -203,8 +207,8 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
                 }
 
                 // While preview is missing/loading: show the shared generic folder icon.
-                if let Some(sys_icon) = ctx.icon_loader.folder_icon() {
-                    paint_folder(sys_icon.id(), sys_icon.size());
+                if let Some(icon) = ctx.icon_loader.grid_folder_icon() {
+                    paint_folder(icon.id(), icon.size(), false);
                 }
             }
         }
@@ -265,19 +269,21 @@ pub(super) fn render_directory_slot<O: ItemSlotOperations>(
 }
 
 #[test]
-fn open_previews_match_the_plain_folder_across_columns_zoom_and_scroll_resolutions() {
+fn only_open_previews_with_media_move_down_two_physical_pixels() {
     use crate::domain::folder_appearance::FolderPreviewStyle;
     use crate::domain::grid_preferences::{GridPreferences, ThumbnailLayout};
     use crate::infrastructure::folder_compose::FolderComposer;
     use egui::{pos2, vec2, Rect};
-    use layout::{folder_artwork_rect, GridLayout};
+    use layout::GridLayout;
 
     let ctx = egui::Context::default();
     let mut icons = IconLoader::new();
-    let (pixels, w, h) = FolderComposer::try_new().unwrap().compose_empty();
+    let composer = FolderComposer::try_new().unwrap();
+    let (pixels, w, h) = composer.compose_empty();
     icons.set_folder_icon(&ctx, &pixels, w, h);
-    let plain = icons.folder_icon().unwrap().size();
-    let previews = [[128, 87], [256, 173], [512, 346]].map(|size| {
+    icons.set_grid_folder_icon(&ctx, &composer);
+    let plain = icons.grid_folder_icon().unwrap().size();
+    let previews = [[128, 87], [256, 173], [512, 346], [1024, 692]].map(|size| {
         let image = egui::ColorImage::filled(size, egui::Color32::WHITE);
         ctx.load_texture("preview", image, egui::TextureOptions::LINEAR)
     });
@@ -293,8 +299,10 @@ fn open_previews_match_the_plain_folder_across_columns_zoom_and_scroll_resolutio
                 folder_style: FolderPreviewStyle::Open,
                 ..Default::default()
             };
-            for zoom in [96.0, 104.0, 128.5, 150.0, 168.0, 256.0, 512.0] {
+            for zoom in [96.0, 104.0, 128.5, 136.0, 150.0, 168.0, 256.0, 512.0] {
                 let grid = GridLayout::new(ui, zoom, options, false);
+                let mut classic = grid;
+                classic.options.folder_style = FolderPreviewStyle::Classic;
                 let size = if grid.is_gallery() {
                     vec2(zoom * w as f32 / h as f32, zoom) + grid.gallery_trim()
                 } else {
@@ -309,19 +317,33 @@ fn open_previews_match_the_plain_folder_across_columns_zoom_and_scroll_resolutio
                     let pixels = |rect: Rect| {
                         (rect.max.to_vec2() * ppp).round() - (rect.min.to_vec2() * ppp).round()
                     };
-                    let reference = folder_artwork_rect(plain, slot(0.0), ppp);
+                    let reference = grid.folder_artwork_rect(plain, slot(0.0), ppp, false);
+                    if matches!(layout, ThumbnailLayout::Normal | ThumbnailLayout::Compact)
+                        && zoom == 256.0
+                        && ppp == 2.0
+                    {
+                        assert_eq!(pixels(reference), vec2(435.0, 294.0));
+                    }
                     for preview in &previews {
                         let artwork = icons.folder_preview_layout_size(preview);
-                        let current = folder_artwork_rect(artwork, slot(0.0), ppp);
-                        assert_eq!(reference, current);
-                        for col in [1.0, 4.0, 9.0] {
-                            let next = folder_artwork_rect(artwork, slot(col), ppp);
+                        let empty = grid.folder_artwork_rect(artwork, slot(0.0), ppp, false);
+                        let closed = classic.folder_artwork_rect(artwork, slot(0.0), ppp, true);
+                        assert_eq!(reference, empty);
+                        assert_eq!(reference, closed);
+                        for col in [0.0, 1.0, 4.0, 9.0] {
+                            let next = grid.folder_artwork_rect(artwork, slot(col), ppp, true);
                             assert_eq!(
                                 pixels(reference),
                                 pixels(next),
                                 "{layout:?} at zoom {zoom} and scale {ppp}, column {col}"
                             );
-                            assert_eq!(reference.top(), next.top());
+                            let normal = grid.folder_artwork_rect(plain, slot(col), ppp, false);
+                            assert_eq!(next.left(), normal.left());
+                            assert_eq!(next.right(), normal.right());
+                            assert!(((next.top() - reference.top()) * ppp - 2.0).abs() < 0.001);
+                            assert!(
+                                ((next.bottom() - reference.bottom()) * ppp - 2.0).abs() < 0.001
+                            );
                         }
                     }
                 }

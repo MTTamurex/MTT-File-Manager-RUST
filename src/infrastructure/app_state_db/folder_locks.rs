@@ -1,9 +1,8 @@
 use super::{AppStateDb, AppStateWriteError};
 use crate::domain::file_entry::{FoldersPosition, GroupMode, SortMode, ViewMode};
-use crate::domain::folder_lock::{FolderLock, FolderLockScope};
+use crate::domain::folder_lock::{FolderLock, FolderLockScope, FolderLocks, SubfolderChange};
 use crate::domain::grid_preferences::ThumbnailLayout;
 use rusqlite::params;
-use std::collections::HashMap;
 use std::time::Duration;
 
 impl AppStateDb {
@@ -13,73 +12,98 @@ impl AppStateDb {
         path: &str,
         lock: &FolderLock,
     ) -> Result<(), AppStateWriteError> {
-        let view_mode_str = lock.view_mode.preference_value();
-        let sort_mode_str = lock.sort_mode.preference_value();
-        let sort_desc_str = if lock.sort_descending {
-            "true"
+        let change = if lock.scope == FolderLockScope::Descendants {
+            SubfolderChange::Clear
         } else {
-            "false"
+            SubfolderChange::Keep
         };
-        let folders_pos_str = match lock.folders_position {
-            FoldersPosition::First => "first",
-            FoldersPosition::Last => "last",
-            FoldersPosition::Mixed => "mixed",
-        };
-        let scope_str = lock.scope.preference_value();
-        let group_mode_str = lock.group_mode.preference_value();
-        let group_desc_str = lock.group_descending.to_string();
-        let mut db = self
-            .writer
-            .lock()
-            .map_err(|_| AppStateWriteError::WriterLockPoisoned)?;
-        Self::with_busy_timeout(&mut db, Duration::ZERO, |db| {
-            db.execute(
-                "INSERT OR REPLACE INTO folder_locks
-                     (path, view_mode, sort_mode, sort_descending, folders_position,
-                      group_mode, group_descending, scope, grid_layout)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                params![
-                    path,
-                    view_mode_str,
-                    sort_mode_str,
-                    sort_desc_str,
-                    folders_pos_str,
-                    group_mode_str,
-                    group_desc_str,
-                    scope_str,
-                    lock.grid_layout.map(ThumbnailLayout::preference_value),
-                ],
-            )?;
-            Ok(())
-        })?;
-        log::info!(
-            "[FOLDER-LOCK] Saved lock for {:?}: view={}, sort={}, desc={}, pos={}, scope={}",
-            path,
-            view_mode_str,
-            sort_mode_str,
-            sort_desc_str,
-            folders_pos_str,
-            scope_str,
-        );
-        Ok(())
+        self.write_folder_lock(path, Some(lock), change)
     }
 
     /// Remove a folder lock. [WRITER]
     pub fn remove_folder_lock(&self, path: &str) -> Result<(), AppStateWriteError> {
+        self.write_folder_lock(path, None, SubfolderChange::Clear)
+    }
+
+    /// Remove a detached tree rule without rewriting its root's preferences.
+    pub(crate) fn remove_subfolder_lock(&self, path: &str) -> Result<(), AppStateWriteError> {
         let mut db = self
             .writer
             .lock()
             .map_err(|_| AppStateWriteError::WriterLockPoisoned)?;
         Self::with_busy_timeout(&mut db, Duration::ZERO, |db| {
-            db.execute("DELETE FROM folder_locks WHERE path = ?", params![path])?;
-            Ok(())
+            db.execute("DELETE FROM subfolder_locks WHERE path = ?", [path])
+        })?;
+        Ok(())
+    }
+
+    /// Preserve the original tree view and update its root in a single commit.
+    pub(crate) fn write_folder_lock(
+        &self,
+        path: &str,
+        view: Option<&FolderLock>,
+        subfolders: SubfolderChange,
+    ) -> Result<(), AppStateWriteError> {
+        let mut db = self
+            .writer
+            .lock()
+            .map_err(|_| AppStateWriteError::WriterLockPoisoned)?;
+        Self::with_busy_timeout(&mut db, Duration::ZERO, |db| {
+            let tx = db.transaction()?;
+            match subfolders {
+                SubfolderChange::Keep => {}
+                SubfolderChange::Separate => {
+                    let copied = tx.execute(
+                        "INSERT OR REPLACE INTO subfolder_locks
+                            (path, view_mode, sort_mode, sort_descending, folders_position,
+                             group_mode, group_descending, grid_layout)
+                         SELECT path, view_mode, sort_mode, sort_descending, folders_position,
+                                group_mode, group_descending, grid_layout
+                         FROM folder_locks WHERE path = ? AND scope = 'descendants'",
+                        [path],
+                    )?;
+                    if copied == 0 {
+                        return Err(rusqlite::Error::QueryReturnedNoRows);
+                    }
+                }
+                SubfolderChange::Clear => {
+                    tx.execute("DELETE FROM subfolder_locks WHERE path = ?", [path])?;
+                }
+            }
+            if let Some(view) = view {
+                let position = match view.folders_position {
+                    FoldersPosition::First => "first",
+                    FoldersPosition::Last => "last",
+                    FoldersPosition::Mixed => "mixed",
+                };
+                tx.execute(
+                    "INSERT OR REPLACE INTO folder_locks
+                         (path, view_mode, sort_mode, sort_descending, folders_position,
+                          group_mode, group_descending, scope, grid_layout)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    params![
+                        path,
+                        view.view_mode.preference_value(),
+                        view.sort_mode.preference_value(),
+                        view.sort_descending.to_string(),
+                        position,
+                        view.group_mode.preference_value(),
+                        view.group_descending.to_string(),
+                        view.scope.preference_value(),
+                        view.grid_layout.map(ThumbnailLayout::preference_value),
+                    ],
+                )?;
+            } else {
+                tx.execute("DELETE FROM folder_locks WHERE path = ?", [path])?;
+            }
+            tx.commit()
         })?;
         Ok(())
     }
 
     /// Load all folder locks at startup. [READER]
-    pub fn get_all_folder_locks(&self) -> HashMap<String, FolderLock> {
-        let mut results = HashMap::new();
+    pub fn get_all_folder_locks(&self) -> FolderLocks {
+        let mut results = FolderLocks::default();
         let db = match self.reader.lock() {
             Ok(db) => db,
             Err(e) => {
@@ -89,8 +113,12 @@ impl AppStateDb {
         };
         let mut stmt = match db.prepare(
             "SELECT path, view_mode, sort_mode, sort_descending, folders_position,
-                    group_mode, group_descending, scope, grid_layout
-             FROM folder_locks",
+                    group_mode, group_descending, scope, grid_layout, 0
+             FROM folder_locks
+             UNION ALL
+             SELECT path, view_mode, sort_mode, sort_descending, folders_position,
+                    group_mode, group_descending, 'descendants', grid_layout, 1
+             FROM subfolder_locks",
         ) {
             Ok(s) => s,
             Err(e) => {
@@ -109,6 +137,7 @@ impl AppStateDb {
                 row.get::<_, String>(6)?,
                 row.get::<_, String>(7)?,
                 row.get::<_, Option<String>>(8)?,
+                row.get::<_, bool>(9)?,
             ))
         });
         if let Ok(rows) = rows {
@@ -123,6 +152,7 @@ impl AppStateDb {
                     group_desc_s,
                     scope_s,
                     grid_layout_s,
+                    subfolders_only,
                 ) = row;
                 let view_mode = ViewMode::from_preference(&view_mode_s);
                 let sort_mode = SortMode::from_preference(&sort_mode_s);
@@ -132,7 +162,12 @@ impl AppStateDb {
                     "mixed" => FoldersPosition::Mixed,
                     _ => FoldersPosition::First,
                 };
-                results.insert(
+                let target = if subfolders_only {
+                    &mut results.subfolders
+                } else {
+                    &mut results.local
+                };
+                target.insert(
                     path,
                     FolderLock {
                         view_mode,
@@ -149,11 +184,7 @@ impl AppStateDb {
                 );
             }
         }
-        log::info!(
-            "[FOLDER-LOCK] Loaded {} folder locks from DB: {:?}",
-            results.len(),
-            results.keys().collect::<Vec<_>>()
-        );
+        log::info!("[FOLDER-LOCK] Loaded {} folder views", results.len());
         results
     }
 }
@@ -215,7 +246,7 @@ mod tests {
         }
 
         assert!(db.remove_folder_lock("C:\\Locked").is_err());
-        assert!(db.get_all_folder_locks().contains_key("C:\\Locked"));
+        assert!(db.get_all_folder_locks().local.contains_key("C:\\Locked"));
     }
 
     #[test]
@@ -244,7 +275,7 @@ mod tests {
             lock.grid_layout = Some(layout);
             db.save_folder_lock("C:\\", &lock).unwrap();
             let locks = db.get_all_folder_locks();
-            let saved = &locks["C:\\"];
+            let saved = &locks.local["C:\\"];
             assert_eq!(saved.grid_layout, Some(layout));
             assert_eq!(saved.view_mode, ViewMode::Grid);
             assert_eq!(saved.sort_mode, lock.sort_mode);
@@ -260,7 +291,7 @@ mod tests {
 
         db.save_folder_lock("C:\\Locked", &lock).unwrap();
 
-        let locks = db.get_all_folder_locks();
+        let locks = db.get_all_folder_locks().local;
         assert_eq!(
             locks.get("C:\\Locked").unwrap().scope,
             FolderLockScope::Descendants
@@ -297,7 +328,7 @@ mod tests {
             AppStateDb::run_migrations(&writer).unwrap();
         }
 
-        let locks = db.get_all_folder_locks();
+        let locks = db.get_all_folder_locks().local;
         assert_eq!(
             locks.get("C:\\OldLock").unwrap().scope,
             FolderLockScope::CurrentFolder

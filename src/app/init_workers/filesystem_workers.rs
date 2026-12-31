@@ -260,6 +260,7 @@ pub(in crate::app) fn spawn_folder_preview_workers(
         log::warn!("[FolderPreview] Composer unavailable — folder preview disabled");
         return (folder_preview_tx, folder_preview_res_rx);
     };
+    crate::ui::folder_appearance::remember_original(ctx, &folder_composer);
 
     {
         use crate::workers::folder_preview_worker::{

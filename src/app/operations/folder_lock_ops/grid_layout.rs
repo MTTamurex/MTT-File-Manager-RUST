@@ -56,7 +56,7 @@ impl ImageViewerApp {
 mod tests {
     use super::*;
     use crate::domain::file_entry::{FoldersPosition, GroupMode, SortMode};
-    use crate::domain::folder_lock::FolderLockScope;
+    use crate::domain::folder_lock::{FolderLockScope, FolderLocks};
     use crate::domain::grid_preferences::MediaBadge;
     use crate::infrastructure::app_state_db::AppStateDb;
 
@@ -118,7 +118,7 @@ mod tests {
     #[test]
     fn focusing_an_unlocked_panel_keeps_its_choice_and_an_older_lock_uses_appearance() {
         let mut panel = crate::tabs::test_panel_snapshot("C:\\");
-        let mut locks = std::collections::HashMap::new();
+        let mut locks = FolderLocks::default();
         panel.temporary_grid_layout = Some(ThumbnailLayout::Square);
         panel.apply_folder_lock(&locks);
         let default = GridPreferences {
@@ -139,12 +139,16 @@ mod tests {
             group_descending: panel.group_descending,
             scope: FolderLockScope::CurrentFolder,
         };
-        locks.insert(panel.path.clone(), lock);
+        locks.local.insert(panel.path.clone(), lock);
         assert!(!panel.apply_folder_lock(&locks));
         assert!(panel.current_folder_locked);
         assert_eq!(panel.temporary_grid_layout, None);
         assert_eq!(
-            for_visit(default, panel.temporary_grid_layout, locks.get(&panel.path)),
+            for_visit(
+                default,
+                panel.temporary_grid_layout,
+                locks.local.get(&panel.path)
+            ),
             default
         );
     }

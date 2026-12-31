@@ -60,7 +60,7 @@ Beyond conventional file management, MTT offers tabbed navigation, side-by-side 
 - **Customizable columns** — In **Details**, drag headers to reorder columns, right-click a header to show or hide columns, or search for Windows file properties and tags to add. Active columns appear first in the picker. MTT saves separate layouts for regular folders, This PC, and the Recycle Bin
 - **File-list preferences** — In **Settings > File browsing**, choose automatic sizing, manual widths remembered per folder, or **Fit columns to panel**. Wide lists scroll horizontally. Details, Column List, and Miller's Columns shorten long names in the middle to keep both ends visible. You can disable hover previews separately
 - **Date formats** — Choose DD/MM/YYYY, MM/DD/YYYY, or YYYY-MM-DD for displayed dates and Global Search date filters
-- **Per-folder view locks** — Preserve the view mode, thumbnail layout, sorting, grouping, and folder placement for one folder or its entire tree. Choose **Unlock only this folder** to save changes locally while other folders keep inheriting the lock. Choose **Use inherited lock again** to restore the parent’s view
+- **Per-folder view locks** — Preserve the view mode, thumbnail layout, sorting, grouping, and folder placement for one folder or its entire tree. For example, lock a folder and its subfolders in Gallery, choose **Unlock only this folder** on the parent, switch to Details, then choose **Lock only this folder**. Existing and new subfolders keep Gallery unless they have their own settings
 
 #### Finding your way
 

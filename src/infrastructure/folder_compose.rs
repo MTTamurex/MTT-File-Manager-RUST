@@ -49,6 +49,7 @@ struct FolderCompositionLayers {
     paper_sheet: RgbaImage,
     canvas_h: u32,
     back_y: u32,
+    body_top: u32,
     front_y: u32,
     content_margin_left: u32,
     content_margin_right: u32,
@@ -134,7 +135,7 @@ impl FolderComposer {
         let back = back_img
             .resize(output_w, u32::MAX, imageops::FilterType::CatmullRom)
             .into_rgba8();
-        let mut front = front_img
+        let front = front_img
             .resize(output_w, u32::MAX, imageops::FilterType::CatmullRom)
             .into_rgba8();
 
@@ -144,12 +145,16 @@ impl FolderComposer {
         let mut background = RgbaImage::new(output_w, canvas_h);
         let bx = output_w.saturating_sub(back.width()) / 2;
         imageops::overlay(&mut background, &back, i64::from(bx), i64::from(back_y));
-        open::share_outline(&mut background, &mut front, front_y);
 
         let content_margin_left = scale_margin(CONTENT_MARGIN_LEFT, output_w);
         let content_margin_right = scale_margin(CONTENT_MARGIN_RIGHT, output_w);
         let content_margin_top = scale_margin(CONTENT_MARGIN_TOP, output_w);
         let content_margin_bottom = scale_margin(CONTENT_MARGIN_BOTTOM, output_w);
+
+        // Measure the flat rim to the right of the tab once per resolution.
+        let body_top = (back_y..back_y + content_margin_top)
+            .find(|&y| background.get_pixel(output_w * 3 / 4, y)[3] >= 128)
+            .unwrap_or(back_y + content_margin_top);
 
         let gap_w = output_w.saturating_sub(content_margin_left + content_margin_right);
         let paper_sheet = sheet_img
@@ -163,6 +168,7 @@ impl FolderComposer {
             paper_sheet,
             canvas_h,
             back_y,
+            body_top,
             front_y,
             content_margin_left,
             content_margin_right,

@@ -63,6 +63,7 @@ impl IconLoader {
     /// Replaces the list folder texture (an icon pack's folder) and keeps the
     /// composed one for areas without the pack.
     pub fn set_folder_texture(&mut self, texture: egui::TextureHandle) {
+        self.grid_folder_icon_texture = None;
         self.folder_icon_texture = Some(texture);
     }
 

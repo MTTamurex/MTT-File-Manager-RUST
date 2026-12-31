@@ -1,9 +1,8 @@
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Instant;
 
 use super::dual_panel::{ActivePanel, PanelSnapshot};
-use crate::domain::folder_lock::FolderLock;
+use crate::domain::folder_lock::FolderLocks;
 use crate::domain::special_paths::{is_virtual_path, COMPUTER_VIEW_ID};
 use crate::infrastructure::diagnostic_logger::{
     diag_info, field_duration_ms, field_label, field_u64,
@@ -46,7 +45,7 @@ fn prepare_startup_panels(
     tabs: Option<&mut DualPanelTabs>,
     active: ActivePanel,
     shell_pending: bool,
-    locks: &HashMap<String, FolderLock>,
+    locks: &FolderLocks,
 ) -> Option<(PanelSnapshot, PanelSnapshot, InitialListing)> {
     let tabs = tabs?;
     // Resuming a focused pin can install the Miller watches during enable.
@@ -262,7 +261,7 @@ mod tests {
 
     #[test]
     fn shell_keeps_the_focused_pin_as_fallback_without_changing_pane_selection() {
-        let locks = HashMap::new();
+        let locks = FolderLocks::default();
         for active in [ActivePanel::Left, ActivePanel::Right] {
             let restored = |path: &str| {
                 let mut snapshot = test_panel_snapshot(path);
@@ -306,7 +305,7 @@ mod tests {
 
     #[test]
     fn shell_starts_only_unrequested_physical_folders_in_the_other_pane() {
-        let locks = HashMap::new();
+        let locks = FolderLocks::default();
         let tag = tag_view_path(1);
         let search = search_view_path(2, r"D:\");
         for active in [ActivePanel::Left, ActivePanel::Right] {
@@ -341,7 +340,7 @@ mod tests {
 
     #[test]
     fn shell_leaves_virtual_pins_to_normal_view_restoration() {
-        let locks = HashMap::new();
+        let locks = FolderLocks::default();
         let mut tabs = DualPanelTabs::new(
             test_panel_snapshot(COMPUTER_VIEW_ID),
             test_panel_snapshot(&tag_view_path(1)),

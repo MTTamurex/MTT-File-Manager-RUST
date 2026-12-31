@@ -1,10 +1,7 @@
 use super::GridViewContext;
 use crate::domain::file_entry::FileEntry;
 use crate::ui::components::item_slot::{
-    badges::sync_badge_rect,
-    display_name_for_item,
-    layout::{folder_artwork_rect, NAME_FONT},
-    media_badge,
+    badges::sync_badge_rect, display_name_for_item, layout::NAME_FONT, media_badge,
 };
 use eframe::egui::{self, Color32, Pos2, Rect};
 
@@ -40,7 +37,12 @@ pub(super) fn grid_item_content_contains(
                 .peek(&item.path)
                 .map(|texture| {
                     let size = ctx.item_icon_loader.folder_preview_layout_size(texture);
-                    folder_artwork_rect(size, thumb, ui.pixels_per_point())
+                    ctx.layout.folder_artwork_rect(
+                        size,
+                        thumb,
+                        ui.pixels_per_point(),
+                        texture.has_media,
+                    )
                 })
                 .unwrap_or(thumb)
         };

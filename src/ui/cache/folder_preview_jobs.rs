@@ -38,7 +38,8 @@ impl CacheManager {
             self.require_folder_preview_validation(new);
         }
         if let Some(texture) = moved {
-            self.put_folder_preview(new.clone(), texture.handle);
+            self.folder_preview_cache.put(new.clone(), texture);
+            self.detach_folder_preview_cover(new);
             true
         } else {
             // A previous occupant of the destination may have had a preview.

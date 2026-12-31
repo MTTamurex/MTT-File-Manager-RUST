@@ -1,8 +1,7 @@
 use crate::app::dual_panel::PanelSnapshot;
 use crate::app::state::ImageViewerApp;
-use crate::domain::folder_lock::{FolderLock, FolderLockScope};
+use crate::domain::folder_lock::{FolderLock, FolderLockScope, FolderLocks};
 use crate::domain::special_paths::{is_tag_view_path, is_virtual_path, COMPUTER_VIEW_ID};
-use std::collections::HashMap;
 use std::path::Path;
 
 mod changes;
@@ -25,14 +24,14 @@ pub(crate) struct ResolvedFolderLock {
 }
 
 fn resolve_folder_lock<'a>(
-    folder_locks: &'a HashMap<String, FolderLock>,
+    folder_locks: &'a FolderLocks,
     path: &str,
 ) -> Option<(&'a str, &'a FolderLock)> {
     if !is_lockable_view_path(path) {
         return None;
     }
 
-    if let Some((source_path, lock)) = folder_locks.get_key_value(path) {
+    if let Some((source_path, lock)) = folder_locks.local.get_key_value(path) {
         return Some((source_path.as_str(), lock));
     }
 
@@ -42,27 +41,23 @@ fn resolve_folder_lock<'a>(
 /// Look past a local override, including an editable one. Only tree locks
 /// participate, so the children of an exception still inherit normally.
 fn inherited_folder_lock<'a>(
-    folder_locks: &'a HashMap<String, FolderLock>,
+    folder_locks: &'a FolderLocks,
     path: &str,
 ) -> Option<(&'a str, &'a FolderLock)> {
     if is_virtual_path(path) {
         return None;
     }
 
-    Path::new(path).ancestors().skip(1).find_map(|ancestor| {
-        let ancestor = ancestor.to_str()?;
-        let (source_path, lock) = folder_locks.get_key_value(ancestor)?;
-        (lock.scope == FolderLockScope::Descendants).then_some((source_path.as_str(), lock))
-    })
+    Path::new(path)
+        .ancestors()
+        .skip(1)
+        .find_map(|ancestor| folder_locks.for_subfolders(ancestor.to_str()?))
 }
 
 impl PanelSnapshot {
     /// Resolve the inactive folder before the first watch or listing, without
     /// swapping panes or sorting an empty snapshot.
-    pub(in crate::app) fn apply_startup_folder_lock(
-        &mut self,
-        locks: &HashMap<String, FolderLock>,
-    ) {
+    pub(in crate::app) fn apply_startup_folder_lock(&mut self, locks: &FolderLocks) {
         if uses_tab_settings_on_startup(&self.path) {
             self.apply_folder_lock(locks);
         }
@@ -70,7 +65,7 @@ impl PanelSnapshot {
 
     /// Returns whether the visible listing needs a new order or grouping.
     /// Rebuilding an unchanged projection discards the Gallery's measured ratios.
-    pub(crate) fn apply_folder_lock(&mut self, locks: &HashMap<String, FolderLock>) -> bool {
+    pub(crate) fn apply_folder_lock(&mut self, locks: &FolderLocks) -> bool {
         let Some((_, lock)) = resolve_folder_lock(locks, &self.path) else {
             self.current_folder_locked = false;
             return false;
@@ -93,7 +88,7 @@ impl PanelSnapshot {
 }
 
 fn restored_group_view_mode(
-    folder_locks: &HashMap<String, FolderLock>,
+    folder_locks: &FolderLocks,
     path: &str,
     saved_view_mode: Option<&str>,
     fallback_view_mode: crate::domain::file_entry::ViewMode,
@@ -145,6 +140,7 @@ impl ImageViewerApp {
 
     pub(crate) fn editable_folder_view(&self) -> Option<&FolderLock> {
         self.folder_locks
+            .local
             .get(&self.navigation_state.current_path)
             .filter(|view| view.scope == FolderLockScope::Editable)
     }
@@ -303,31 +299,32 @@ mod tests {
     fn panel_focus_applies_inherited_changes_and_only_rebuilds_for_order_or_grouping() {
         const PARENT: &str = r"C:\Folder";
         let mut panel = crate::tabs::test_panel_snapshot(r"C:\Folder\Child");
-        let mut locks = HashMap::from([(PARENT.into(), lock(FolderLockScope::Descendants))]);
+        let mut locks = FolderLocks::from([(PARENT.into(), lock(FolderLockScope::Descendants))]);
 
         assert!(!panel.apply_folder_lock(&locks));
         assert!(panel.current_folder_locked);
         assert_eq!(panel.view_mode, ViewMode::Grid);
-        locks.get_mut(PARENT).unwrap().sort_mode = SortMode::Date;
+        locks.local.get_mut(PARENT).unwrap().sort_mode = SortMode::Date;
         assert!(panel.apply_folder_lock(&locks));
         assert_eq!(panel.sort_mode, SortMode::Date);
-        locks.get_mut(PARENT).unwrap().group_mode = GroupMode::Size;
+        locks.local.get_mut(PARENT).unwrap().group_mode = GroupMode::Size;
         assert!(panel.apply_folder_lock(&locks));
         assert_eq!(panel.group_mode, GroupMode::Size);
         assert!(!panel.apply_folder_lock(&locks));
-        assert!(!panel.apply_folder_lock(&HashMap::new()));
+        assert!(!panel.apply_folder_lock(&FolderLocks::default()));
         assert!(!panel.current_folder_locked);
         assert_eq!(panel.sort_mode, SortMode::Date);
     }
 
     #[test]
     fn exact_lock_wins_over_inherited_lock() {
-        let mut locks = HashMap::new();
-        locks.insert(r"C:\Photos".to_owned(), lock(FolderLockScope::Descendants));
-        locks.insert(
-            r"C:\Photos\Trips".to_owned(),
-            lock(FolderLockScope::CurrentFolder),
-        );
+        let locks = FolderLocks::from([
+            (r"C:\Photos".into(), lock(FolderLockScope::Descendants)),
+            (
+                r"C:\Photos\Trips".into(),
+                lock(FolderLockScope::CurrentFolder),
+            ),
+        ]);
 
         let (source, _) = resolve_folder_lock(&locks, r"C:\Photos\Trips").unwrap();
 
@@ -336,12 +333,13 @@ mod tests {
 
     #[test]
     fn nearest_descendant_lock_is_inherited() {
-        let mut locks = HashMap::new();
-        locks.insert(r"C:\Photos".to_owned(), lock(FolderLockScope::Descendants));
-        locks.insert(
-            r"C:\Photos\Trips".to_owned(),
-            lock(FolderLockScope::Descendants),
-        );
+        let locks = FolderLocks::from([
+            (r"C:\Photos".into(), lock(FolderLockScope::Descendants)),
+            (
+                r"C:\Photos\Trips".into(),
+                lock(FolderLockScope::Descendants),
+            ),
+        ]);
 
         let (source, _) = resolve_folder_lock(&locks, r"C:\Photos\Trips\2026\July").unwrap();
 
@@ -350,40 +348,34 @@ mod tests {
 
     #[test]
     fn current_folder_scope_is_not_inherited() {
-        let mut locks = HashMap::new();
-        locks.insert(
-            r"C:\Photos".to_owned(),
-            lock(FolderLockScope::CurrentFolder),
-        );
+        let locks =
+            FolderLocks::from([(r"C:\Photos".into(), lock(FolderLockScope::CurrentFolder))]);
 
         assert!(resolve_folder_lock(&locks, r"C:\Photos\Trips").is_none());
     }
 
     #[test]
     fn similarly_prefixed_path_is_not_a_descendant() {
-        let mut locks = HashMap::new();
-        locks.insert(r"C:\Photos".to_owned(), lock(FolderLockScope::Descendants));
+        let locks = FolderLocks::from([(r"C:\Photos".into(), lock(FolderLockScope::Descendants))]);
 
         assert!(resolve_folder_lock(&locks, r"C:\Photos Archive\Trips").is_none());
     }
 
     #[test]
     fn virtual_views_do_not_inherit_locks() {
-        let mut locks = HashMap::new();
-        locks.insert(
+        let locks = FolderLocks::from([(
             COMPUTER_VIEW_ID.to_owned(),
             lock(FolderLockScope::Descendants),
-        );
+        )]);
 
         assert!(resolve_folder_lock(&locks, "::computer::child").is_none());
     }
 
     #[test]
     fn current_exact_or_inherited_lock_overrides_saved_group_view_mode() {
-        let mut locks = HashMap::new();
         let mut lock = lock(FolderLockScope::Descendants);
         lock.view_mode = ViewMode::Miller;
-        locks.insert(r"C:\Users\user\Documents\Project".to_owned(), lock);
+        let locks = FolderLocks::from([(r"C:\Users\user\Documents\Project".to_owned(), lock)]);
 
         for path in [
             r"C:\Users\user\Documents\Project",
@@ -398,7 +390,7 @@ mod tests {
 
     #[test]
     fn saved_group_view_mode_is_used_when_no_current_lock_applies() {
-        let locks = HashMap::new();
+        let locks = FolderLocks::default();
 
         assert_eq!(
             restored_group_view_mode(
