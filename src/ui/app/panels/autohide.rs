@@ -22,16 +22,18 @@ pub(super) fn update(
     app: &mut ImageViewerApp,
     ctx: &egui::Context,
     region: egui::Rect,
+    sidebar_offset: f32,
 ) -> Overlays {
     let left_rect = egui::Rect::from_min_size(
-        region.min,
+        region.min + egui::vec2(sidebar_offset, 0.0),
         egui::vec2(
             app.layout
                 .sidebar_left_width
                 .clamp(LEFT_SIDEBAR_MIN, LEFT_SIDEBAR_MAX),
             region.height(),
         ),
-    );
+    )
+    .intersect(region);
     let right_rect = egui::Rect::from_min_max(
         egui::pos2(
             region.right()
@@ -53,7 +55,13 @@ pub(super) fn update(
         || ctx.dragged_id().is_some()
         || app.sidebar_renaming.is_some()
         || app.sidebar_folder_rename.is_some();
-    let edge = triggered_edge(pointer, region, app.navigation_state.show_settings_window);
+    let edge = triggered_edge(
+        pointer,
+        region,
+        app.navigation_state.show_settings_window
+            || egui::Popup::is_any_open(ctx)
+            || app.tab_dialog.is_some(),
+    );
     let probe = |rect: egui::Rect, side: OverlaySide| EdgeProbe {
         at_edge: edge == Some(side),
         over_panel: pointer.is_some_and(|pos| rect.contains(pos)),
@@ -98,6 +106,7 @@ pub(super) fn update(
 pub(super) enum OverlaySide {
     Left,
     Right,
+    Tabs,
 }
 
 fn panel_pointer(
@@ -145,17 +154,23 @@ pub(super) fn show_overlay<R>(
 ) -> R {
     egui::Area::new(egui::Id::new(id))
         .order(egui::Order::Middle)
+        .fade_in(side != OverlaySide::Tabs)
+        .default_size(rect.size())
         .enabled(root_ui.is_enabled())
         .fixed_pos(rect.min)
         .constrain(false)
         .show(root_ui.ctx(), |ui| {
+            if side == OverlaySide::Tabs && ui.is_sizing_pass() {
+                // Avoid one blank frame when replacing the compact panel for the first time.
+                ui.ctx().request_discard("measure the tab overlay");
+            }
             // Areas do not inherit the parent panel's disabled appearance.
             if !root_ui.is_enabled() {
                 ui.set_opacity(root_ui.opacity());
             }
             let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
             let x = match side {
-                OverlaySide::Left => rect.right() + 0.5 * stroke.width,
+                OverlaySide::Left | OverlaySide::Tabs => rect.right() + 0.5 * stroke.width,
                 OverlaySide::Right => rect.left() - 0.5 * stroke.width,
             };
             let margin = frame.inner_margin;

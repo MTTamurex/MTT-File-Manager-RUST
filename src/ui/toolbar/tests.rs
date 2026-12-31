@@ -5,6 +5,7 @@ use crate::infrastructure::directory_dirty_registry::DirectoryDirtyRegistry;
 use egui::{Event, PointerButton, Pos2, RawInput, Rect, Vec2};
 use std::sync::Arc;
 
+mod caption;
 mod layout_buttons;
 mod search;
 mod suggestions;
@@ -22,6 +23,9 @@ fn network_server_breadcrumb_preserves_the_unc_navigation_target() {
 struct ToolbarTestState {
     ctx: egui::Context,
     width: f32,
+    integrated: bool,
+    scale: f32,
+    window_action: Option<crate::ui::tab_bar::TabBarAction>,
     tab_id: usize,
     path_input: String,
     is_editing_path: bool,
@@ -45,6 +49,9 @@ impl Default for ToolbarTestState {
         Self {
             ctx: crate::ui::components::settings_ui::context_with_icon_font(),
             width: 1000.0,
+            integrated: false,
+            scale: 1.0,
+            window_action: None,
             tab_id: 0,
             path_input: String::new(),
             is_editing_path: false,
@@ -74,6 +81,9 @@ impl ToolbarTestState {
         let Self {
             ctx,
             width,
+            integrated,
+            scale,
+            window_action,
             tab_id,
             path_input,
             is_editing_path,
@@ -92,55 +102,70 @@ impl ToolbarTestState {
             shapes,
         } = self;
         let mut action = None;
-        let output = ctx.run_ui(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(*width, 400.0))),
-                events,
-                ..RawInput::default()
-            },
-            |ui| {
-                let mut thumbnail_size = 100.0;
-                action = render_toolbar(
-                    ui,
-                    current,
-                    &[],
-                    &[],
-                    None,
-                    AddressBar {
-                        owner: egui::Id::new(*tab_id),
-                        input: path_input,
-                        editing: *is_editing_path,
-                        show_history: show_address_history_menu,
-                        focus_request: address_bar_focus_request,
-                        recent_paths,
-                        suggestions,
-                        source: SuggestionSource {
-                            current_items: Some(current_items),
-                            items_revision: *items_revision,
-                            directory_changes,
-                            show_hidden: false,
-                        },
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(*width, 400.0))),
+            events,
+            ..RawInput::default()
+        };
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(*scale);
+        let output = ctx.run_ui(input, |ui| {
+            let mut navigation;
+            let ui = if *integrated {
+                let row = ui.max_rect().with_max_y(46.0);
+                ui.painter()
+                    .rect_filled(row, 0.0, theme::effects::navigation_bar(ui));
+                let mut inner = ui
+                    .new_child(egui::UiBuilder::new().max_rect(row.shrink2(egui::vec2(8.0, 7.0))));
+                let (window, fields) = crate::ui::tab_bar::navigation_caption(&mut inner, false);
+                *window_action = Some(window);
+                navigation = fields;
+                &mut navigation
+            } else {
+                ui
+            };
+            let mut thumbnail_size = 100.0;
+            action = render_toolbar(
+                ui,
+                current,
+                &[],
+                &[],
+                None,
+                AddressBar {
+                    owner: egui::Id::new(*tab_id),
+                    input: path_input,
+                    editing: *is_editing_path,
+                    show_history: show_address_history_menu,
+                    focus_request: address_bar_focus_request,
+                    recent_paths,
+                    suggestions,
+                    source: SuggestionSource {
+                        current_items: Some(current_items),
+                        items_revision: *items_revision,
+                        directory_changes,
+                        show_hidden: false,
                     },
-                    search_query,
-                    *include_subfolders,
-                    false,
-                    false,
-                    false,
-                    true,
-                    ViewMode::Grid,
-                    SortMode::Name,
-                    false,
-                    &mut thumbnail_size,
-                    false,
-                    false,
-                    *layout_buttons,
-                    false,
-                    None,
-                    svg_manager,
-                    &crate::app::shortcuts::ShortcutBindings::default(),
-                );
-            },
-        );
+                },
+                search_query,
+                *include_subfolders,
+                false,
+                false,
+                false,
+                true,
+                ViewMode::Grid,
+                SortMode::Name,
+                false,
+                &mut thumbnail_size,
+                *layout_buttons,
+                false,
+                None,
+                svg_manager,
+                &crate::app::shortcuts::ShortcutBindings::default(),
+            );
+        });
         *copied_text = output.platform_output.commands.iter().find_map(|command| {
             if let egui::OutputCommand::CopyText(text) = command {
                 Some(text.clone())

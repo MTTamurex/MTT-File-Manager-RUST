@@ -15,6 +15,7 @@ use eframe::egui::{self, Color32};
 
 mod appearance;
 mod background;
+mod caption;
 pub(crate) mod context_menu;
 #[cfg(test)]
 mod context_menu_tests;
@@ -27,15 +28,24 @@ mod reorder;
 mod strip;
 #[cfg(test)]
 mod strip_tests;
+mod tab_content;
 mod tabs_renderer;
+mod vertical;
 mod window_controls;
 
 pub(crate) use appearance::paint_accent;
 pub(crate) use background::TabBackgrounds;
+pub(crate) use caption::navigation_caption;
 pub(crate) use drag_dwell::should_activate_tab_on_drag_hover;
 pub(crate) use icon_style::tab_icon_style;
+pub(crate) use vertical::render_vertical_tabs;
+
+// Both renderers publish their drag rectangle to the same Win32 subclass.
+#[cfg(test)]
+pub(crate) static CAPTION_TEST: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
 /// Result of tab bar interaction
+#[derive(Debug)]
 pub enum TabBarAction {
     None,
     SwitchTab(usize),
@@ -48,6 +58,7 @@ pub enum TabBarAction {
     DetachTab(usize),
     NewTab,
     FindTab,
+    ToggleCompact,
     CloseApp,
     ToggleMaximize,
     Minimize,
@@ -59,32 +70,33 @@ pub enum TabBarAction {
     OpenDraggedFolders,
 }
 
-/// Render the tab bar with custom title bar (Windows 11 style)
-#[allow(clippy::too_many_arguments)]
-pub fn render_tab_bar(
-    ui: &mut egui::Ui,
-    tab_manager: &TabManager,
-    tag_definitions: &rustc_hash::FxHashMap<i64, crate::domain::file_tag::FileTag>,
-    pinned_folders: &[crate::domain::pinned_folder::PinnedFolder],
-    live_path: &str,
-    tree_state: &crate::app::state::sidebar_tree_state::SidebarTreeState,
-    auto_expand_tree: bool,
-    svg_icons: &mut SvgIconManager,
-    _frame: &mut eframe::Frame,
-    computer_icon: Option<&egui::TextureHandle>,
-    icon_loader: &mut IconLoader,
-    media_owner_id: Option<usize>,
-    is_playing: bool,
-    is_muted: bool,
-    is_item_dragging: bool,
-) -> TabBarAction {
+/// Both presentations borrow the same live workspace and icon caches.
+pub(crate) struct MainTabs<'a> {
+    pub manager: &'a TabManager,
+    pub tags: &'a rustc_hash::FxHashMap<i64, crate::domain::file_tag::FileTag>,
+    pub pinned_folders: &'a [crate::domain::pinned_folder::PinnedFolder],
+    pub live_path: &'a str,
+    pub tree: &'a crate::app::state::sidebar_tree_state::SidebarTreeState,
+    pub auto_expand_tree: bool,
+    pub svg_icons: &'a mut SvgIconManager,
+    pub computer_icon: Option<&'a egui::TextureHandle>,
+    pub icon_loader: &'a mut IconLoader,
+    pub playing_tab: Option<usize>,
+    pub muted: bool,
+    pub dragging_items: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Presentation {
+    Horizontal,
+    Expanded,
+    Compact,
+}
+
+pub(crate) fn render_tab_bar(ui: &mut egui::Ui, tabs: &mut MainTabs<'_>) -> TabBarAction {
     let ctx = ui.ctx().clone();
     let mut action = TabBarAction::None;
-
-    let tab_height = 36.0; // Slightly taller for integrated title bar
-    let tab_padding = 8.0;
-    let close_btn_size = 16.0;
-
+    let tab_height = 36.0;
     let is_dark = ui.visuals().dark_mode;
     let backgrounds = TabBackgrounds::main(ui);
     let text_color = if is_dark {
@@ -92,13 +104,8 @@ pub fn render_tab_bar(
     } else {
         crate::ui::theme::palette::text(ui.ctx(), Color32::from_rgb(30, 30, 30))
     };
-    let inactive_text = if is_dark {
-        crate::ui::theme::secondary_text_color(ui.ctx())
-    } else {
-        crate::ui::theme::palette::secondary(ui.ctx(), Color32::from_rgb(100, 100, 100))
-    };
-
-    let num_tabs = tab_manager.tabs.len();
+    let num_tabs = tabs.manager.tabs.len();
+    let is_item_dragging = tabs.dragging_items;
     let (bar_rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), tab_height),
         egui::Sense::hover(),
@@ -111,34 +118,17 @@ pub fn render_tab_bar(
     let tabs_action = strip::show(
         ui,
         &layout,
-        tab_manager.active().id,
-        tab_manager.active_tab,
+        tabs.manager.active().id,
+        tabs.manager.active_tab,
         num_tabs,
         |ui, reveal_active| {
             tabs_renderer::render_tabs(
                 ui,
-                tab_manager,
-                tag_definitions,
-                pinned_folders,
-                live_path,
-                tree_state,
-                auto_expand_tree,
-                svg_icons,
-                computer_icon,
-                icon_loader,
-                media_owner_id,
-                is_playing,
-                is_muted,
-                is_item_dragging,
-                layout.tab_width,
+                tabs,
+                Presentation::Horizontal,
+                egui::vec2(layout.tab_width, tab_height),
                 reveal_active,
-                tab_height,
-                tab_padding,
-                close_btn_size,
                 &backgrounds,
-                text_color,
-                inactive_text,
-                is_dark,
             )
         },
     );
@@ -197,7 +187,6 @@ pub fn render_tab_bar(
         ui.horizontal(|ui| {
             window_controls::render_window_controls(
                 ui,
-                _frame,
                 strip::WINDOW_BUTTON_WIDTH,
                 tab_height,
                 backgrounds.inactive,

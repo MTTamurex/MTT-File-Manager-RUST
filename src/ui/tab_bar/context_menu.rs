@@ -20,6 +20,15 @@ pub(crate) fn tab_context_menu(
     response: &egui::Response,
     options: TabContextMenuOptions,
 ) -> Option<TabAction> {
+    show(response, options, false, |_| {})
+}
+
+pub(super) fn show(
+    response: &egui::Response,
+    options: TabContextMenuOptions,
+    vertical: bool,
+    extra: impl FnOnce(&mut egui::Ui),
+) -> Option<TabAction> {
     let TabContextMenuOptions {
         pinned,
         can_duplicate,
@@ -37,11 +46,23 @@ pub(crate) fn tab_context_menu(
             (TabAction::Close, !pinned, t!("tabs.close")),
             (TabAction::Duplicate, can_duplicate, t!("tabs.duplicate")),
             (TabAction::Customize, true, t!("tabs.customize")),
-            (TabAction::CloseLeft, can_close_left, t!("tabs.close_left")),
+            (
+                TabAction::CloseLeft,
+                can_close_left,
+                if vertical {
+                    t!("tabs.close_above")
+                } else {
+                    t!("tabs.close_left")
+                },
+            ),
             (
                 TabAction::CloseRight,
                 can_close_right,
-                t!("tabs.close_right"),
+                if vertical {
+                    t!("tabs.close_below")
+                } else {
+                    t!("tabs.close_right")
+                },
             ),
             (
                 TabAction::TogglePin,
@@ -110,6 +131,7 @@ pub(crate) fn tab_context_menu(
                 ui.close();
             }
         }
+        extra(ui);
     });
     action
 }

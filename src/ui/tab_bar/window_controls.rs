@@ -7,7 +7,6 @@ use super::TabBarAction;
 /// Used for borderless window mode where native decorations are disabled.
 pub(super) fn render_window_controls(
     ui: &mut egui::Ui,
-    _frame: &mut eframe::Frame,
     btn_width: f32,
     btn_height: f32,
     normal_bg: Color32,

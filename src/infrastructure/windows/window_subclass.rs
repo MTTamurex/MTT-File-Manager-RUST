@@ -45,12 +45,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 pub use background::{is_backgrounded, mark_hidden_to_tray};
 pub(crate) use edge_hover::{track_resize_edges, ResizeEdgeHover};
-#[cfg(test)]
-pub(crate) use hit_test::is_caption_drag_region_active;
 pub use hit_test::{
     clear_caption_drag_region, is_native_caption_drag_enabled, set_caption_drag_region_px,
     set_native_caption_drag_enabled,
 };
+#[cfg(test)]
+pub(crate) use hit_test::{handle as test_hit, is_caption_drag_region_active};
 
 /// SIZE_MINIMIZED constant (wParam for WM_SIZE when window is minimized)
 const SIZE_MINIMIZED: usize = 1;

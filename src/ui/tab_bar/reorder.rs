@@ -8,6 +8,7 @@ pub(super) fn finish_drag(
     cancel: bool,
     pointer: Option<egui::Pos2>,
     released: bool,
+    vertical: bool,
 ) -> TabBarAction {
     let Some(source) = source else {
         return TabBarAction::None;
@@ -36,7 +37,13 @@ pub(super) fn finish_drag(
     let in_row = row.intersect(ui.clip_rect()).contains(pointer);
     let gap = rects
         .iter()
-        .position(|rect| pointer.x < rect.center().x)
+        .position(|rect| {
+            if vertical {
+                pointer.y < rect.center().y
+            } else {
+                pointer.x < rect.center().x
+            }
+        })
         .unwrap_or(rects.len());
     if released {
         clear();
@@ -72,7 +79,8 @@ mod tests {
                     &tabs,
                     false,
                     Some(egui::pos2(700.0, 18.0)),
-                    true
+                    true,
+                    false
                 ),
                 TabBarAction::None
             ));
@@ -122,7 +130,7 @@ mod tests {
                     egui::pos2(0.0, 0.0),
                     egui::vec2(200.0, 36.0),
                 )];
-                action = finish_drag(ui, Some(0), &tabs, cancel, Some(position), true);
+                action = finish_drag(ui, Some(0), &tabs, cancel, Some(position), true, false);
             },
         );
         action

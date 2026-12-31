@@ -15,14 +15,9 @@ pub struct LayoutButtons {
     pub dual_panel: bool,
 }
 
-/// Right edge of the narrowest bar that holds both buttons beside its own ones
-/// and the search and address fields at their minimum widths.
-const MIN_BAR_RIGHT: f32 = 585.0;
-
-/// Leaves the buttons out of a bar too narrow for them, where the address field
-/// would cover the navigation buttons.
+/// Reserve room for navigation, both text fields and the two layout toggles.
 pub(super) fn fitting(ui: &egui::Ui, buttons: Option<LayoutButtons>) -> Option<LayoutButtons> {
-    buttons.filter(|_| ui.max_rect().right() >= MIN_BAR_RIGHT)
+    buttons.filter(|_| ui.available_width() >= 500.0)
 }
 
 /// Same size and column as the compact sidebar's icons, in every mode, so the
@@ -101,7 +96,7 @@ pub(super) fn render_sidebar(
     clicked.then_some(ToolbarAction::CycleSidebarMode)
 }
 
-/// Dual panel button beside the details panel button.
+/// Dual panel button when the command bar is hidden.
 pub(super) fn render_dual_panel(
     ui: &mut egui::Ui,
     svg_manager: &mut SvgIconManager,

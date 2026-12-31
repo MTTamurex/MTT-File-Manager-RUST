@@ -1,7 +1,7 @@
 mod quick_access_bar_layer;
 mod secondary_toolbar_layer;
 mod status_bar_layer;
-mod tab_bar_layer;
+pub(super) mod tab_bar_layer;
 mod toolbar_layer;
 
 pub(crate) use quick_access_bar_layer::{quick_access_bar_visible, render_quick_access_bar_layer};

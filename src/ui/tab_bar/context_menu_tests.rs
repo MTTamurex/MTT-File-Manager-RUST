@@ -41,6 +41,7 @@ fn context_menu_reopens_a_closed_tab_without_selecting_the_clicked_tab() {
 fn clicking_empty_title_strip_dismisses_tab_menu_without_opening_a_tab_or_dragging() {
     use crate::infrastructure::windows::window_subclass::is_caption_drag_region_active;
 
+    let _guard = super::CAPTION_TEST.lock();
     let ctx = crate::ui::components::settings_ui::context_with_icon_font();
     let mut strip_action = None;
     let mut action = None;

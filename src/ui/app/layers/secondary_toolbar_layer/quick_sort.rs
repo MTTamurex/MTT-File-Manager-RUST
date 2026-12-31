@@ -46,7 +46,7 @@ fn text_width(ui: &egui::Ui, text: &str) -> f32 {
         .ceil()
 }
 
-fn other_controls_width(ui: &egui::Ui, actions: f32, media: bool, group: &str) -> f32 {
+pub(super) fn other_controls_width(ui: &egui::Ui, actions: f32, media: bool, group: &str) -> f32 {
     let spacing = ui.spacing();
     let padding = 2.0 * spacing.button_padding.x;
     let group_width = (text_width(ui, group) + padding + spacing.icon_width + spacing.icon_spacing)
@@ -76,20 +76,13 @@ fn other_controls_width(ui: &egui::Ui, actions: f32, media: bool, group: &str) -
         + (icons + separators + 3.0) * ITEM_GAP
 }
 
-pub(super) fn prepare(
-    ui: &egui::Ui,
-    app: &ImageViewerApp,
-    actions: f32,
-    media: bool,
-    group: &str,
-) -> Option<Bar> {
+pub(super) fn prepare(ui: &egui::Ui, app: &ImageViewerApp, reserved: f32) -> Option<Bar> {
     let favorites = app
         .quick_sort
         .buttons_for(app.view_mode, app.current_folder_locked);
     if favorites.is_empty() {
         return None;
     }
-    let reserved = other_controls_width(ui, actions, media, group);
     let (active, descending) = app.effective_sort();
     Bar::fit(
         ui,

@@ -1,6 +1,18 @@
 use super::*;
 
-fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+fn render_resize_handles(
+    ctx: &egui::Context,
+    region: egui::Rect,
+    mode: SidebarMode,
+    preview: bool,
+    layout: &mut LayoutState,
+) {
+    let mut tabs = Default::default();
+    docks::Docks::measure(region.width(), mode, preview, layout, tabs, false)
+        .resize(ctx, region, mode, layout, &mut tabs);
+}
+
+pub(super) fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
     egui::Event::PointerButton {
         pos,
         button: egui::PointerButton::Primary,
@@ -139,7 +151,7 @@ fn overlay_rows_receive_clicks_above_the_opposite_divider() {
         let mut layout = LayoutState::default();
         let region = egui::Rect::from_min_max(egui::pos2(0.0, 82.0), egui::pos2(450.0, 400.0));
         let overlay = match side {
-            Left => region.split_left_right_at_x(200.0).0,
+            Left | autohide::OverlaySide::Tabs => region.split_left_right_at_x(200.0).0,
             Right => region.split_left_right_at_x(150.0).1,
         };
         let mut frame = |open, events| {

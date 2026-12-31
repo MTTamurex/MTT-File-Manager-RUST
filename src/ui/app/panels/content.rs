@@ -29,6 +29,7 @@ pub(super) fn render_preview_panel_layout(
     root_ui: &mut egui::Ui,
     frame: &eframe::Frame,
     overlay: Option<egui::Rect>,
+    target_width: f32,
 ) {
     let visible = app.show_preview_panel || overlay.is_some();
     app.sync_metadata_selection(visible);
@@ -53,12 +54,6 @@ pub(super) fn render_preview_panel_layout(
         if !defer_preview_work && app.needs_metadata_refresh() {
             app.refresh_selected_metadata();
         }
-
-        // Clamp width to valid range BEFORE using it
-        let target_width = app
-            .layout
-            .sidebar_right_width
-            .clamp(super::RIGHT_SIDEBAR_MIN, super::RIGHT_SIDEBAR_MAX);
 
         let fill = crate::ui::theme::palette::surface(
             root_ui.ctx(),

@@ -30,8 +30,6 @@ pub enum ToolbarAction {
     NavigateToComputer,
     NavigateToRecycleBin,
     ToggleViewMode,
-    TogglePreviewPanel,
-    TogglePreviewPanelAutoHide,
     CycleSidebarMode,
     ToggleDualPanel,
     ChangeSortMode(SortMode),
@@ -73,8 +71,6 @@ pub fn render_toolbar(
     _sort_mode: SortMode,
     _sort_descending: bool,
     _thumbnail_size: &mut f32,
-    show_preview_panel: bool,
-    preview_panel_autohide: bool,
     layout_buttons: Option<LayoutButtons>,
     _is_renaming: bool,
     computer_icon: Option<&egui::TextureHandle>,
@@ -82,37 +78,52 @@ pub fn render_toolbar(
     shortcuts: &crate::app::shortcuts::ShortcutBindings,
 ) -> Option<ToolbarAction> {
     let mut action = None;
-    let address_id = ui.make_persistent_id("address_edit");
+    // The integrated caption and the standalone toolbar have different parent UIs.
+    let address_id = egui::Id::new("address_edit");
     if address.editing {
         address.prepare_focus(ui, address_id, shortcuts);
     }
 
     let layout_buttons = layout_buttons::fitting(ui, layout_buttons);
     ui.horizontal(|ui| {
-        ui.style_mut().spacing.item_spacing.x = 8.0;
+        let narrow = ui.available_width() < 390.0;
+        ui.style_mut().spacing.item_spacing.x = if narrow { 3.0 } else { 8.0 };
 
         let sidebar_action =
             layout_buttons::render_sidebar(ui, svg_manager, layout_buttons, shortcuts);
-        action = navigation_buttons::render(
-            ui,
-            svg_manager,
-            [can_go_back, can_go_forward, can_go_up],
-            _is_renaming,
-            shortcuts,
-        )
-        .or(sidebar_action);
-
-        if widgets::icon_button(
-            ui,
-            svg_manager,
-            theme::ICON_REFRESH,
-            &t!("toolbar.reload"),
-            None,
-        )
-        .clicked()
-            && !_is_renaming
-        {
-            action = Some(ToolbarAction::Refresh);
+        let mut navigation = |ui: &mut egui::Ui| {
+            let mut command = navigation_buttons::render(
+                ui,
+                svg_manager,
+                [can_go_back, can_go_forward, can_go_up],
+                _is_renaming,
+                shortcuts,
+            );
+            if widgets::icon_button(
+                ui,
+                svg_manager,
+                theme::ICON_REFRESH,
+                &t!("toolbar.reload"),
+                None,
+            )
+            .clicked()
+                && !_is_renaming
+            {
+                command = Some(ToolbarAction::Refresh);
+            }
+            command
+        };
+        if narrow {
+            ui.menu_button("…", |ui| {
+                action = ui.horizontal(&mut navigation).inner;
+                if action.is_some() {
+                    ui.close();
+                }
+            })
+            .response
+            .on_hover_text(t!("command_palette.navigation"));
+        } else {
+            action = navigation(ui).or(sidebar_action);
         }
 
         ui.separator();
@@ -139,42 +150,15 @@ pub fn render_toolbar(
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(4.0);
 
-            // Detalhes (Preview Panel Toggle)
-            let details_button = widgets::toggle_icon_button(
-                ui,
-                svg_manager,
-                theme::ICON_DETAILS,
-                show_preview_panel,
-                &format!(
-                    "{} ({})",
-                    if show_preview_panel {
-                        t!("toolbar.hide_details_panel")
-                    } else {
-                        t!("toolbar.show_details_panel")
-                    },
-                    shortcuts.label(crate::app::shortcuts::ShortcutAction::TogglePreviewPanel)
-                ),
-            );
-            if details_button.clicked() {
-                action = Some(ToolbarAction::TogglePreviewPanel);
-            }
-            details_button.context_menu(|ui| {
-                let mut autohide = preview_panel_autohide;
-                if ui
-                    .checkbox(&mut autohide, t!("toolbar.auto_hide"))
-                    .clicked()
-                {
-                    action = Some(ToolbarAction::TogglePreviewPanelAutoHide);
-                    ui.close();
-                }
-            });
             if let Some(toggle) =
                 layout_buttons::render_dual_panel(ui, svg_manager, layout_buttons, shortcuts)
             {
                 action = Some(toggle);
             }
 
-            ui.separator();
+            if layout_buttons.is_some() {
+                ui.separator();
+            }
 
             if let Some(search_action) = search_input::render(
                 ui,
@@ -190,7 +174,7 @@ pub fn render_toolbar(
             ui.separator();
 
             // 3. ADDRESS BAR (Breadcrumbs or Editing)
-            let addr_width = (ui.available_width() - 4.0).max(100.0);
+            let addr_width = (ui.available_width() - 4.0).max(0.0);
             let (addr_rect, addr_resp) =
                 ui.allocate_exact_size(egui::vec2(addr_width, INPUT_HEIGHT), egui::Sense::click());
 

@@ -15,11 +15,7 @@ pub(super) fn render(
     let tags_collapsed = app.collapse_tags;
     let scroll_delta = ui.input(|i| i.smooth_scroll_delta().y);
     let sidebar_rect = ui.max_rect();
-    let pointer_in_sidebar = ui.input(|i| {
-        i.pointer
-            .hover_pos()
-            .is_some_and(|p| sidebar_rect.contains(p))
-    });
+    let pointer_in_sidebar = ui.rect_contains_pointer(sidebar_rect);
 
     let this_pc_action = render_sidebar_this_pc(ui, &mut context(app, can_drop));
     let quick_access = quick_access::render(app, ui, can_drop);

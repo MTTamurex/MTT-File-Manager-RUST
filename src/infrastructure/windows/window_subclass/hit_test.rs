@@ -53,7 +53,7 @@ pub(super) fn is_caption_code(code: usize) -> bool {
     code == HTCAPTION as usize
 }
 
-pub(super) fn handle(hwnd: HWND, lparam: LPARAM) -> LRESULT {
+pub(crate) fn handle(hwnd: HWND, lparam: LPARAM) -> LRESULT {
     let is_zoomed = unsafe { IsZoomed(hwnd).as_bool() };
     let cursor_x = (lparam.0 as i32) & 0xFFFF;
     let cursor_y = ((lparam.0 as i32) >> 16) & 0xFFFF;

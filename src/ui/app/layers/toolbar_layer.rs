@@ -43,6 +43,15 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
             use crate::ui::toolbar::{
                 layout_buttons::LayoutButtons, render_toolbar, AddressBar, ToolbarAction,
             };
+            let mut navigation;
+            let ui = if app.tab_preferences.layout.vertical {
+                let (window, fields) = crate::ui::tab_bar::navigation_caption(ui, app.global_search.active);
+                super::tab_bar_layer::dispatch(app, ui.ctx(), window);
+                navigation = fields;
+                &mut navigation
+            } else {
+                ui
+            };
             // A debounced subfolder search navigates and replaces path_input.
             // Keep it pending until the address editor releases the field.
             if !app.is_address_editing {
@@ -126,8 +135,6 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                 sort_mode,
                 sort_descending,
                 &mut app.thumbnail_size,
-                app.show_preview_panel,
-                app.explorer_preferences.autohide_preview_panel,
                 layout_buttons,
                 app.renaming_state.is_some(),
                 computer_icon.as_ref(),
@@ -166,12 +173,6 @@ pub(crate) fn render_toolbar_layer(app: &mut ImageViewerApp, root_ui: &mut egui:
                             app.view_mode,
                             app.tab_manager.active_tab
                         );
-                    }
-                    ToolbarAction::TogglePreviewPanel => {
-                        app.toggle_preview_panel();
-                    }
-                    ToolbarAction::TogglePreviewPanelAutoHide => {
-                        app.toggle_preview_panel_autohide();
                     }
                     ToolbarAction::CycleSidebarMode => app.cycle_sidebar_mode(),
                     ToolbarAction::ToggleDualPanel => app.dual_panel_toggle(),

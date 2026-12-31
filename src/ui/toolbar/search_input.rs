@@ -30,7 +30,7 @@ pub(super) fn render(
     address_id: egui::Id,
 ) -> Option<ToolbarAction> {
     const BUTTON: f32 = 22.0;
-    let width = (ui.available_width() * 0.45).clamp(120.0, 250.0);
+    let width = (ui.available_width() * 0.34).clamp(100.0, 250.0);
     let (field, container) =
         ui.allocate_exact_size(egui::vec2(width, INPUT_HEIGHT), egui::Sense::click());
     ui.painter().rect(

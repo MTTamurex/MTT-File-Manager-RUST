@@ -2,6 +2,7 @@ use crate::app::explorer_preferences::ExplorerPreferences;
 use crate::app::ImageViewerApp;
 use crate::ui::{theme, toolbar::layout_buttons};
 use eframe::egui;
+use rust_i18n::t;
 
 mod actions;
 use crate::app::column_state::choices as column_options;
@@ -14,6 +15,65 @@ mod sort_controls;
 mod view_zoom_controls;
 
 const ITEM_GAP: f32 = 12.0;
+const DETAILS_WIDTH: f32 = 28.0;
+
+fn details_button(
+    ui: &mut egui::Ui,
+    svg: &mut crate::ui::svg_icons::SvgIconManager,
+    visible: bool,
+    shortcuts: &crate::app::shortcuts::ShortcutBindings,
+) -> egui::Response {
+    let tooltip = format!(
+        "{} ({})",
+        if visible {
+            t!("toolbar.hide_details_panel")
+        } else {
+            t!("toolbar.show_details_panel")
+        },
+        shortcuts.label(crate::app::shortcuts::ShortcutAction::TogglePreviewPanel)
+    );
+    let mut details = ui.new_child(
+        egui::UiBuilder::new().id_salt("command_details").max_rect(
+            ui.max_rect()
+                .with_min_x(ui.max_rect().right() - DETAILS_WIDTH),
+        ),
+    );
+    crate::ui::widgets::toggle_icon_button(
+        &mut details,
+        svg,
+        theme::ICON_DETAILS,
+        visible,
+        &tooltip,
+    )
+}
+
+fn command_group(ui: &mut egui::Ui, app: &mut ImageViewerApp) -> egui::Ui {
+    let button = details_button(
+        ui,
+        &mut app.svg_icon_manager,
+        app.show_preview_panel,
+        &app.shortcuts,
+    );
+    let center = ui
+        .available_rect_before_wrap()
+        .with_max_x(button.rect.left() - ITEM_GAP);
+    if button.clicked() {
+        app.toggle_preview_panel();
+    }
+    button.context_menu(|ui| {
+        let mut autohide = app.explorer_preferences.autohide_preview_panel;
+        if ui
+            .checkbox(&mut autohide, t!("toolbar.auto_hide"))
+            .clicked()
+        {
+            app.toggle_preview_panel_autohide();
+            ui.close();
+        }
+    });
+    let mut commands = ui.new_child(egui::UiBuilder::new().max_rect(center));
+    commands.shrink_clip_rect(center);
+    commands
+}
 
 #[cfg(test)]
 mod menu_tests;
@@ -91,8 +151,6 @@ pub(crate) fn render_secondary_toolbar_layer(app: &mut ImageViewerApp, root_ui: 
             // controls are added and centres the earlier ones on less).
             let row = egui::Layout::left_to_right(egui::Align::Center);
             ui.allocate_ui_with_layout(ui.available_size(), row, |ui| {
-                let row_left = ui.max_rect().left();
-                let toggle_gap = 12.0;
                 let sidebar_button = layout_buttons::sidebar_button(
                     ui,
                     &mut app.svg_icon_manager,
@@ -103,8 +161,8 @@ pub(crate) fn render_secondary_toolbar_layer(app: &mut ImageViewerApp, root_ui: 
                     app.cycle_sidebar_mode();
                 }
 
-                ui.add_space(toggle_gap);
-
+                ui.add_space(ITEM_GAP);
+                let ui = &mut command_group(ui, app);
                 let action_button_count = if app.navigation_state.is_recycle_bin_view {
                     8.0
                 } else {
@@ -112,55 +170,39 @@ pub(crate) fn render_secondary_toolbar_layer(app: &mut ImageViewerApp, root_ui: 
                 };
                 let show_media_play_button = app.should_show_secondary_toolbar_media_play_button();
                 let group_text = group_controls::selected_text(app);
-                let quick = quick_sort::prepare(
+                let reserved = quick_sort::other_controls_width(
                     ui,
-                    app,
                     action_button_count,
                     show_media_play_button,
                     &group_text,
                 );
-                let separator_count = if show_media_play_button { 5.0 } else { 4.0 };
-                let total_item_count =
-                    action_button_count + if show_media_play_button { 14.0 } else { 12.0 };
-                let gap_count = total_item_count - 1.0;
-                // Includes action buttons, sort controls, the folder-position menu,
-                // lock, view buttons, the global-search button, and an optional
-                // standalone media-player button for selected audio/video files.
-                let dropdown_content_width = action_button_count * 28.0
-                    + 30.0
-                    + 110.0
-                    + 180.0
-                    + sort_controls::FOLDERS_POSITION_MENU_WIDTH
-                    + 28.0
-                    + 3.0 * 28.0
-                    + grid_button::ARROW_WIDTH
-                    + 28.0
-                    + if show_media_play_button { 28.0 } else { 0.0 }
-                    + separator_count * 8.0
-                    + gap_count * ITEM_GAP;
+                let quick = quick_sort::prepare(ui, app, reserved);
+                // The ordinary selector uses a direction button and a dropdown.
                 let content_width = quick
                     .as_ref()
-                    .map_or(dropdown_content_width, |bar| bar.row_width);
-                let reserved_left_width = sidebar_button.rect.right() - row_left + toggle_gap;
-                let total_available = ui.available_width() + reserved_left_width;
-                let command_group_left_shift = 56.0;
-                let left_pad = ((total_available - content_width) / 2.0
-                    - reserved_left_width
-                    - 8.0
-                    - command_group_left_shift)
-                    .max(0.0);
-                ui.add_space(left_pad);
-
-                ui.spacing_mut().item_spacing = egui::vec2(ITEM_GAP, 0.0);
-
-                let action = actions::render_action_buttons(ui, app);
-                ui.separator();
-                sort_controls::render_sort_controls(ui, app, quick);
-                group_controls::render(ui, app, group_text);
-                ui.separator();
-                lock_button::show(ui, app);
-                ui.separator();
-                view_zoom_controls::render_view_and_zoom_controls(ui, app);
+                    .map_or(reserved + 30.0 + ITEM_GAP + 110.0, |bar| bar.row_width);
+                let left_pad = ((ui.available_width() - content_width) * 0.5).max(0.0);
+                // Keep both panel toggles reachable when translated controls overflow.
+                ui.style_mut().always_scroll_the_only_direction = true;
+                ui.spacing_mut().scroll.bar_width = 3.0;
+                let action = egui::ScrollArea::horizontal()
+                    .id_salt("command_tools")
+                    .auto_shrink([false, false])
+                    .min_scrolled_width(0.0)
+                    .show(ui, |ui| {
+                        ui.add_space(left_pad);
+                        ui.spacing_mut().item_spacing = egui::vec2(ITEM_GAP, 0.0);
+                        let action = actions::render_action_buttons(ui, app);
+                        ui.separator();
+                        sort_controls::render_sort_controls(ui, app, quick);
+                        group_controls::render(ui, app, group_text);
+                        ui.separator();
+                        lock_button::show(ui, app);
+                        ui.separator();
+                        view_zoom_controls::render_view_and_zoom_controls(ui, app);
+                        action
+                    })
+                    .inner;
                 actions::execute_action(action, app);
             });
         });
@@ -169,6 +211,43 @@ pub(crate) fn render_secondary_toolbar_layer(app: &mut ImageViewerApp, root_ui: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn details_keeps_the_rightmost_target_at_all_command_bar_widths() {
+        use egui::{pos2, vec2, Event, PointerButton};
+        let ctx = crate::ui::components::settings_ui::context_with_icon_font();
+        let mut svg = Default::default();
+        let shortcuts = Default::default();
+        for width in [400.0, 800.0, 1920.0] {
+            let hit = pos2(width - 22.0, 23.0);
+            let mut clicks = 0;
+            for pressed in [None, Some(true), Some(false)] {
+                let mut input = egui::RawInput::default();
+                input.events.push(Event::PointerMoved(hit));
+                if let Some(pressed) = pressed {
+                    input.events.push(Event::PointerButton {
+                        pos: hit,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                let _ = ctx.run_ui(input, |ui| {
+                    let rect = egui::Rect::from_min_size(pos2(8.0, 7.0), vec2(width - 16.0, 32.0));
+                    let mut row = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(rect)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    );
+                    let button = details_button(&mut row, &mut svg, true, &shortcuts);
+                    assert_eq!(button.rect.right(), rect.right());
+                    assert_eq!(button.rect.center(), hit);
+                    clicks += usize::from(button.clicked());
+                });
+            }
+            assert_eq!(clicks, 1);
+        }
+    }
 
     #[test]
     fn hiding_and_restoring_the_command_bar_reclaims_only_its_row() {

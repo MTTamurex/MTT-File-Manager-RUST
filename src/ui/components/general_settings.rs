@@ -47,6 +47,9 @@ pub fn render_general_settings_section(
                 .toggle(ui, &mut prefs.reuse_open_tabs)
         });
         app.reuse_open_tabs_dirty |= reuse;
+        if super::tab_settings::render_layout_rows(card, &mut prefs.layout) {
+            app.save_tab_layout(false);
+        }
         startup || location || activate || reuse
     });
 

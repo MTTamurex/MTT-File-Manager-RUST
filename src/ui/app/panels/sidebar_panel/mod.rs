@@ -3,7 +3,7 @@ use crate::app::ImageViewerApp;
 use crate::ui::sidebar::{SidebarAction, SidebarContext};
 use eframe::egui;
 
-use super::{sidebar_layout, LEFT_SIDEBAR_MAX, LEFT_SIDEBAR_MIN};
+use super::sidebar_layout;
 
 mod independent;
 mod quick_access;
@@ -15,6 +15,7 @@ pub(super) fn render(
     app: &mut ImageViewerApp,
     root_ui: &mut egui::Ui,
     overlay: Option<egui::Rect>,
+    target_width: f32,
 ) -> Option<SidebarAction> {
     let started = std::time::Instant::now();
     let mode = app.explorer_preferences.sidebar_mode;
@@ -22,10 +23,6 @@ pub(super) fn render(
         app.cancel_sidebar_edits();
         return None;
     }
-    let target_width = app
-        .layout
-        .sidebar_left_width
-        .clamp(LEFT_SIDEBAR_MIN, LEFT_SIDEBAR_MAX);
     let dark_mode = root_ui.visuals().dark_mode;
     let ctx = root_ui.ctx().clone();
     crate::ui::sidebar_tree::rename::begin_frame(&ctx);

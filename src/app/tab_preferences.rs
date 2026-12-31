@@ -1,6 +1,9 @@
 use super::startup_location::StartupLocation;
 use std::collections::HashMap;
 
+mod layout;
+pub(crate) use layout::TabLayout;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NewTabLocation {
     #[default]
@@ -74,6 +77,8 @@ impl ArchiveOpenMode {
 
 #[derive(Clone, Debug)]
 pub struct TabPreferences {
+    pub(crate) layout: TabLayout,
+    pub(crate) layout_dirty: bool,
     pub location: NewTabLocation,
     pub custom_path: String,
     pub archive_open: ArchiveOpenMode,
@@ -84,6 +89,8 @@ pub struct TabPreferences {
 impl Default for TabPreferences {
     fn default() -> Self {
         Self {
+            layout: TabLayout::default(),
+            layout_dirty: false,
             location: NewTabLocation::default(),
             custom_path: String::new(),
             archive_open: ArchiveOpenMode::default(),
@@ -130,6 +137,8 @@ impl TabPreferences {
 
     pub fn load(prefs: &HashMap<String, String>) -> Self {
         Self {
+            layout: TabLayout::load(prefs),
+            layout_dirty: false,
             location: NewTabLocation::from_preference(
                 prefs
                     .get("new_tab_location")

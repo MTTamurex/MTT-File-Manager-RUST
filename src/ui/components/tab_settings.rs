@@ -1,7 +1,58 @@
-use crate::app::tab_preferences::{ArchiveOpenMode, NewTabLocation, TabPreferences};
+use crate::app::tab_preferences::{ArchiveOpenMode, NewTabLocation, TabLayout, TabPreferences};
 use crate::ui::components::settings_ui::{self, SettingRow, SettingsIcon};
 use eframe::egui;
 use rust_i18n::t;
+
+pub(super) fn render_layout_rows(card: &mut settings_ui::Card<'_>, layout: &mut TabLayout) -> bool {
+    let previous = *layout;
+    let mut choice = |title: &str, description: &str, labels: [&str; 2], selected: &mut bool| {
+        card.row(|ui| {
+            SettingRow::new(title)
+                .icon(SettingsIcon::Tabs)
+                .description(description)
+                .stacked(ui, |ui| {
+                    if let Some(index) =
+                        settings_ui::adaptive_choice(ui, &labels, usize::from(*selected))
+                    {
+                        *selected = index == 1;
+                        ui.ctx().request_repaint();
+                    }
+                });
+        });
+    };
+    choice(
+        &t!("settings.tab_orientation"),
+        &t!("settings.tab_orientation_description"),
+        [
+            &t!("settings.tabs_horizontal"),
+            &t!("settings.tabs_vertical"),
+        ],
+        &mut layout.vertical,
+    );
+    if layout.vertical {
+        choice(
+            &t!("settings.vertical_tabs_placement"),
+            &t!("settings.vertical_tabs_placement_description"),
+            [&t!("settings.tabs_right"), &t!("settings.tabs_left")],
+            &mut layout.left_of_sidebar,
+        );
+        choice(
+            &t!("settings.vertical_tabs_mode"),
+            &t!("settings.vertical_tabs_mode_description"),
+            [&t!("settings.tabs_expanded"), &t!("settings.tabs_compact")],
+            &mut layout.compact,
+        );
+        if layout.compact {
+            card.row(|ui| {
+                SettingRow::new(&t!("settings.tabs_expand_on_hover"))
+                    .icon(SettingsIcon::Tabs)
+                    .description(&t!("settings.tabs_expand_on_hover_description"))
+                    .toggle(ui, &mut layout.expand_on_hover);
+            });
+        }
+    }
+    *layout != previous
+}
 
 pub fn render_location_row(ui: &mut egui::Ui, prefs: &mut TabPreferences) -> bool {
     let choices = [
@@ -92,6 +143,41 @@ pub fn render_archives_row(ui: &mut egui::Ui, prefs: &mut TabPreferences) -> boo
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn only_applicable_tab_preferences_appear_in_settings() {
+        let ctx = settings_ui::context_with_icon_font();
+        for (vertical, compact) in [(false, false), (true, false), (true, true), (false, true)] {
+            let mut layout = TabLayout {
+                vertical,
+                compact,
+                expand_on_hover: true,
+                ..Default::default()
+            };
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_width(480.0);
+                settings_ui::Group::new(&t!("settings.group_startup_tabs")).show(ui, |card| {
+                    assert!(!render_layout_rows(card, &mut layout));
+                });
+            });
+            for (key, visible) in [
+                ("settings.tab_orientation", true),
+                ("settings.vertical_tabs_placement", vertical),
+                ("settings.vertical_tabs_mode", vertical),
+                ("settings.tabs_expand_on_hover", vertical && compact),
+            ] {
+                let label = t!(key);
+                let present = output
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label));
+                assert_eq!(present, visible, "{key}: {layout:?}");
+            }
+            assert!(layout.expand_on_hover);
+        }
+    }
+
     #[test]
     fn ctrl_hint_has_its_own_translation_in_every_supported_language() {
         for locale in ["en", "pt-BR", "el", "ru", "zh-CN"] {

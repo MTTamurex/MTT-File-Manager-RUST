@@ -5,11 +5,13 @@ use eframe::egui;
 
 mod autohide;
 mod content;
+mod docks;
 mod folder_error;
 mod panel_tab_bar;
 mod sidebar_actions;
 mod sidebar_layout;
 mod sidebar_panel;
+pub(crate) mod vertical_tabs;
 
 // Sidebar width constraints
 const LEFT_SIDEBAR_MIN: f32 = 150.0;
@@ -19,6 +21,22 @@ const RIGHT_SIDEBAR_MAX: f32 = 500.0;
 const RESIZE_HANDLE_WIDTH: f32 = 6.0;
 
 pub(crate) use sidebar_layout::restore_drives_height as restore_sidebar_drives_height;
+
+fn window_docks(app: &ImageViewerApp, width: f32) -> docks::Docks {
+    docks::Docks::measure(
+        width,
+        app.explorer_preferences.sidebar_mode,
+        app.show_preview_panel,
+        &app.layout,
+        app.tab_preferences.layout,
+        app.dual_panel_enabled,
+    )
+}
+
+pub(crate) fn file_area_width(app: &ImageViewerApp, width: f32) -> f32 {
+    let docks = window_docks(app, width);
+    width - docks.sidebar - docks.tabs - docks.preview
+}
 
 /// Reserve the focus outline on both sides. Changing a pane's width on focus
 /// would reflow Gallery rows and move the scroll anchor on every switch.
@@ -41,23 +59,49 @@ pub fn render_panels(app: &mut ImageViewerApp, root_ui: &mut egui::Ui, frame: &m
     let ctx = root_ui.ctx().clone();
     let t_panels_start = std::time::Instant::now();
     let panel_region = root_ui.available_rect_before_wrap();
-    let overlays = autohide::update(app, &ctx, panel_region);
+    let measure = |app: &ImageViewerApp| window_docks(app, panel_region.width());
+    let mut docks = measure(app);
 
     // Apply resizing before laying out the docked panels.
     let t_resize = std::time::Instant::now();
     if root_ui.is_enabled() && !app.navigation_state.show_settings_window {
-        render_resize_handles(
+        let original = app.tab_preferences.layout;
+        docks.resize(
             &ctx,
             panel_region,
             app.explorer_preferences.sidebar_mode,
-            app.show_preview_panel,
             &mut app.layout,
+            &mut app.tab_preferences.layout,
         );
+        if original != app.tab_preferences.layout
+            || (app.tab_preferences.layout_dirty && ctx.input(|i| i.pointer.primary_released()))
+        {
+            app.save_tab_layout(ctx.input(|i| i.pointer.primary_down()));
+        }
+        docks = measure(app);
     }
+    let overlays = autohide::update(app, &ctx, panel_region, docks.sidebar_offset());
+    let tab_overlay = vertical_tabs::overlay(
+        root_ui,
+        docks,
+        app.tab_preferences.layout,
+        overlays.left.is_some() || app.global_search.active,
+        app.tab_dialog.is_some(),
+    );
     let resize_ms = t_resize.elapsed().as_millis();
 
     let t_sidebar = std::time::Instant::now();
-    let sidebar_action = sidebar_panel::render(app, root_ui, overlays.left);
+    if docks.tabs_first {
+        vertical_tabs::render(app, root_ui, docks.tabs, tab_overlay);
+    } else {
+        root_ui.skip_ahead_auto_ids(1);
+    }
+    let sidebar_action = sidebar_panel::render(app, root_ui, overlays.left, docks.sidebar);
+    if !docks.tabs_first {
+        vertical_tabs::render(app, root_ui, docks.tabs, tab_overlay);
+    } else {
+        root_ui.skip_ahead_auto_ids(1);
+    }
     let sidebar_ms = t_sidebar.elapsed().as_millis();
     // Navigation I/O is deliberately excluded from sidebar render timing.
     if let Some(action) = sidebar_action {
@@ -71,7 +115,7 @@ pub fn render_panels(app: &mut ImageViewerApp, root_ui: &mut egui::Ui, frame: &m
     let t_preview = std::time::Instant::now();
     let mut diagnostic_stage =
         crate::infrastructure::diagnostic_logger::navigation_trace::Stage::new("panel_preview");
-    content::render_preview_panel_layout(app, root_ui, frame, overlays.right);
+    content::render_preview_panel_layout(app, root_ui, frame, overlays.right, measure(app).preview);
     // Include requests just dispatched by the preview's action handler, and
     // keep their timeout armed after the selection changes or the overlay closes.
     if let Some(delay) = app
@@ -126,45 +170,6 @@ pub fn render_panels(app: &mut ImageViewerApp, root_ui: &mut egui::Ui, frame: &m
             pending_thumbs,
             loading_icons,
         );
-    }
-}
-
-fn render_resize_handles(
-    ctx: &egui::Context,
-    mut region: egui::Rect,
-    sidebar_mode: SidebarMode,
-    show_preview_panel: bool,
-    layout: &mut LayoutState,
-) {
-    if !region.is_positive() {
-        return;
-    }
-
-    if sidebar_mode == SidebarMode::Normal {
-        let mut width = layout
-            .sidebar_left_width
-            .clamp(LEFT_SIDEBAR_MIN, LEFT_SIDEBAR_MAX);
-        let edge = region.left() + width;
-        if let Some(x) = dragged_edge(ctx, "left_sidebar_resize", region, edge) {
-            width =
-                (x.min(region.right()) - region.left()).clamp(LEFT_SIDEBAR_MIN, LEFT_SIDEBAR_MAX);
-            layout.sidebar_left_width = width;
-        }
-        region.min.x += width;
-    } else if sidebar_mode == SidebarMode::Compact {
-        region.min.x += crate::ui::sidebar::COMPACT_WIDTH;
-    }
-
-    // egui clips the preview to the space left by the docked sidebar.
-    if show_preview_panel && region.width() > RIGHT_SIDEBAR_MIN {
-        let max_width = RIGHT_SIDEBAR_MAX.min(region.width());
-        let width = layout
-            .sidebar_right_width
-            .clamp(RIGHT_SIDEBAR_MIN, max_width);
-        let edge = region.right() - width;
-        if let Some(x) = dragged_edge(ctx, "right_sidebar_resize", region, edge) {
-            layout.sidebar_right_width = (region.right() - x).clamp(RIGHT_SIDEBAR_MIN, max_width);
-        }
     }
 }
 

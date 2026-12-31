@@ -329,6 +329,33 @@ fn startup_and_date_preferences_default_and_load_saved_values() {
 }
 
 #[test]
+fn tab_layout_preferences_restore_without_changing_sidebar_or_startup() {
+    use super::tab_preferences::TabLayout;
+    let db = AppStateDb::new_in_memory().unwrap();
+    db.set_preference("language", "en").unwrap();
+    db.set_preference("sidebar_mode", "compact").unwrap();
+    db.set_preference("startup_location", "documents").unwrap();
+    let mut layout = TabLayout {
+        vertical: true,
+        left_of_sidebar: true,
+        compact: true,
+        expand_on_hover: true,
+        expanded_width: 232,
+    };
+    for vertical in [true, false, true] {
+        layout.vertical = vertical;
+        db.set_preferences_batch(&layout.preferences()).unwrap();
+        let restored = StartupPreferences::load(&db);
+        assert_eq!(restored.tab_preferences.layout, layout);
+        assert_eq!(restored.startup_location, StartupLocation::Documents);
+        assert_eq!(
+            restored.explorer_preferences.sidebar_mode,
+            SidebarMode::Compact
+        );
+    }
+}
+
+#[test]
 fn tab_preferences_load_independently_from_startup_location() {
     use super::tab_preferences::{ArchiveOpenMode, NewTabLocation};
     let db = AppStateDb::new_in_memory().unwrap();

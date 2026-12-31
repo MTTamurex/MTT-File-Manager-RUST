@@ -34,6 +34,29 @@ impl TabDragPreview {
     }
 
     pub fn paint(&self, ui: &egui::Ui, id: egui::Id, source: Option<usize>, strip: egui::Rect) {
+        self.paint_strip(ui, id, source, strip, Axis::Horizontal, None);
+    }
+
+    pub fn paint_vertical(
+        &self,
+        ui: &egui::Ui,
+        id: egui::Id,
+        source: Option<usize>,
+        strip: egui::Rect,
+        grab: Option<f32>,
+    ) {
+        self.paint_strip(ui, id, source, strip, Axis::Vertical, grab);
+    }
+
+    fn paint_strip(
+        &self,
+        ui: &egui::Ui,
+        id: egui::Id,
+        source: Option<usize>,
+        strip: egui::Rect,
+        axis: Axis,
+        grab: Option<f32>,
+    ) {
         let pointer = ui.input(|input| input.pointer.interact_pos());
         let row = self
             .tabs
@@ -49,7 +72,10 @@ impl TabDragPreview {
             .map(|pos| {
                 self.tabs
                     .iter()
-                    .position(|(rect, _, _)| pos.x < rect.center().x)
+                    .position(|(rect, _, _)| match axis {
+                        Axis::Horizontal => pos.x < rect.center().x,
+                        Axis::Vertical => pos.y < rect.center().y,
+                    })
                     .unwrap_or(self.tabs.len())
             });
         if let Some(index) = source.filter(|&index| index < self.tabs.len()) {
@@ -70,7 +96,7 @@ impl TabDragPreview {
                 return;
             }
         }
-        self.paint_at_gap(ui, id, source, strip, gap);
+        self.paint_at_gap_on_axis(ui, id, source, strip, gap, grab, axis);
     }
 
     /// Paint using the caller's drop gap, including blank space after the last header.

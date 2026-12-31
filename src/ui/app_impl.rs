@@ -708,10 +708,10 @@ impl eframe::App for ImageViewerApp {
             }
         }
 
-        // 7. Layout: Tab Bar (Top 1) - lightweight, always render
-        app::layers::render_tab_bar_layer(self, ui, frame);
+        // The main tabs occupy either the caption or a separate side panel.
+        app::layers::render_tab_bar_layer(self, ui);
 
-        // 8. Layout: Toolbar (Top 2) - lightweight, always render
+        // The navigation row also hosts the caption when tabs are vertical.
         app::layers::render_toolbar_layer(self, ui);
 
         app::layers::render_quick_access_bar_layer(self, ui);

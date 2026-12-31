@@ -2,9 +2,8 @@ use super::*;
 use crate::app::sidebar_mode::SidebarMode;
 
 const SIDEBAR: Pos2 = Pos2::new(28.0, 15.0);
-/// The details button ends 4 px from the edge of the 1000 px toolbar.
-const DETAILS: Pos2 = Pos2::new(982.0, 15.0);
-const DUAL_PANEL: Pos2 = Pos2::new(946.0, 15.0);
+/// The last layout button ends 4 px from the edge of the 1000 px toolbar.
+const DUAL_PANEL: Pos2 = Pos2::new(982.0, 15.0);
 
 fn buttons() -> Option<LayoutButtons> {
     Some(LayoutButtons {
@@ -28,10 +27,6 @@ fn layout_buttons_work_from_the_navigation_bar_only_when_it_owns_them() {
         click(&mut state, DUAL_PANEL),
         Some(ToolbarAction::ToggleDualPanel)
     ));
-    assert!(matches!(
-        click(&mut state, DETAILS),
-        Some(ToolbarAction::TogglePreviewPanel)
-    ));
 
     state.layout_buttons = None;
     state.render(Vec::new());
@@ -41,10 +36,6 @@ fn layout_buttons_work_from_the_navigation_bar_only_when_it_owns_them() {
             Some(ToolbarAction::CycleSidebarMode | ToolbarAction::ToggleDualPanel)
         ));
     }
-    assert!(matches!(
-        click(&mut state, DETAILS),
-        Some(ToolbarAction::TogglePreviewPanel)
-    ));
 }
 
 #[test]
@@ -121,15 +112,13 @@ fn layout_buttons_share_the_row_height_and_centre_of_the_other_buttons() {
             .expect("hovered button background")
     };
     state.render(Vec::new());
-    let details = hover(&mut state, DETAILS);
-
     state.layout_buttons = buttons();
     state.render(Vec::new());
-    assert_eq!(hover(&mut state, DETAILS), details);
-    assert_eq!(hover(&mut state, DUAL_PANEL).y_range(), details.y_range());
+    let dual = hover(&mut state, DUAL_PANEL);
+    assert_eq!(dual.center(), DUAL_PANEL);
     let sidebar = hover(&mut state, SIDEBAR);
     assert_eq!(sidebar.center(), SIDEBAR);
-    assert_eq!(sidebar.center().y, details.center().y);
+    assert_eq!(sidebar.center().y, dual.center().y);
 }
 
 /// Where the navigation buttons end, and where the address field starts.

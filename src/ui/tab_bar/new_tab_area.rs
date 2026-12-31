@@ -38,45 +38,11 @@ pub(super) fn render_new_tab_and_drag_area(
     let find_clicked = find.on_hover_text(rust_i18n::t!("tabs.find")).clicked();
 
     let remaining_width = ui.available_width() - window_controls_width;
-    let tab_reorder_dragging = ctx
-        .data(|data| data.get_temp::<usize>(egui::Id::new("tab_reorder_drag")))
-        .is_some();
-    let popup_open = egui::Popup::is_any_open(ctx);
     if remaining_width > 0.0 {
-        let native_caption_drag = is_native_caption_drag_enabled();
-        let sense = if native_caption_drag {
-            egui::Sense::hover()
-        } else {
-            egui::Sense::click_and_drag()
-        };
-        let (drag_rect, drag_response) =
-            ui.allocate_exact_size(Vec2::new(remaining_width, tab_height), sense);
-
+        let (drag_rect, _) =
+            ui.allocate_exact_size(Vec2::new(remaining_width, tab_height), egui::Sense::hover());
         ui.painter().rect_filled(drag_rect, 0.0, inactive_bg);
-
-        // Native caption clicks bypass egui. Keep this strip in the client area
-        // while a popup is open so clicking it can dismiss the popup normally.
-        if tab_reorder_active || tab_reorder_dragging || popup_open {
-            clear_caption_drag_region();
-        } else {
-            let ppp = ctx.pixels_per_point();
-            set_caption_drag_region_px(
-                (drag_rect.min.x * ppp).round() as i32,
-                (drag_rect.min.y * ppp).round() as i32,
-                (drag_rect.width() * ppp).round() as i32,
-                (drag_rect.height() * ppp).round() as i32,
-            );
-        }
-
-        // Fallback path for environments where native caption drag is disabled.
-        if !tab_reorder_active
-            && !tab_reorder_dragging
-            && !popup_open
-            && !native_caption_drag
-            && (drag_response.drag_started() || drag_response.dragged())
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-        }
+        caption_drag(ui, ctx, drag_rect, tab_reorder_active);
     } else {
         clear_caption_drag_region();
     }
@@ -115,5 +81,37 @@ pub(super) fn render_new_tab_and_drag_area(
         TabBarAction::FindTab
     } else {
         TabBarAction::None
+    }
+}
+
+/// Only the unoccupied portion of the caption may bypass egui hit testing.
+pub(super) fn caption_drag(ui: &egui::Ui, ctx: &egui::Context, rect: egui::Rect, blocked: bool) {
+    if blocked
+        || !ui.is_enabled()
+        || !rect.is_positive()
+        || egui::Popup::is_any_open(ctx)
+        || ctx
+            .data(|d| d.get_temp::<usize>(egui::Id::new("tab_reorder_drag")))
+            .is_some()
+    {
+        clear_caption_drag_region();
+        return;
+    }
+    if is_native_caption_drag_enabled() {
+        let ppp = ctx.pixels_per_point();
+        set_caption_drag_region_px(
+            (rect.min.x * ppp).round() as i32,
+            (rect.min.y * ppp).round() as i32,
+            (rect.width() * ppp).round() as i32,
+            (rect.height() * ppp).round() as i32,
+        );
+    } else {
+        let response = ui.interact(rect, ui.id().with("caption"), egui::Sense::click_and_drag());
+        if response.double_clicked() {
+            let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        } else if response.drag_started() || response.dragged() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
     }
 }

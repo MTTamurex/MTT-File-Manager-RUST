@@ -32,6 +32,7 @@ impl ImageViewerApp {
 
     pub(crate) fn preferences_pending(&self) -> bool {
         self.preferences_dirty
+            || self.tab_preferences.layout_dirty
             || self.command_bar_visibility_dirty
             || self.window_effects_dirty
             || self.shortcuts != self.submitted_shortcuts
@@ -63,6 +64,8 @@ impl ImageViewerApp {
             self.save_command_bar_preference();
         } else if self.window_effects_dirty {
             self.save_window_effects(false);
+        } else if self.tab_preferences.layout_dirty {
+            self.save_tab_layout(false);
         } else if self.shortcuts != self.submitted_shortcuts {
             self.save_shortcut_preferences();
         } else if self
@@ -147,6 +150,19 @@ impl ImageViewerApp {
         self.window_effects_dirty = pending;
     }
 
+    /// Debounce divider movement and submit the final width on release.
+    /// Layout changes need no snapshot of the current listing or session.
+    pub(crate) fn save_tab_layout(&mut self, dragging: bool) {
+        let pending = dragging
+            || self
+                .submit_preferences(self.tab_preferences.layout.preferences())
+                .is_none();
+        if pending && !self.preferences_dirty && (!dragging || !self.tab_preferences.layout_dirty) {
+            self.preferences_last_save = std::time::Instant::now();
+        }
+        self.tab_preferences.layout_dirty = pending;
+    }
+
     pub(crate) fn save_global_search_engine_preference(&mut self) {
         self.global_search_engine_dirty = true;
         self.save_preferences_async();
@@ -179,6 +195,9 @@ impl ImageViewerApp {
         if self.quick_sort_dirty {
             snapshot.extend(self.quick_sort.preferences());
         }
+        if self.tab_preferences.layout_dirty {
+            snapshot.extend(self.tab_preferences.layout.preferences());
+        }
         if self.reuse_open_tabs_dirty {
             snapshot.push((
                 "reuse_open_tabs",
@@ -203,6 +222,7 @@ impl ImageViewerApp {
         self.window_effects_dirty = false;
         self.command_bar_visibility_dirty = false;
         self.quick_sort_dirty = false;
+        self.tab_preferences.layout_dirty = false;
         self.submitted_shortcuts.clone_from(&self.shortcuts);
         self.upload_budget_persist_pending = false;
         self.reuse_open_tabs_dirty = false;
