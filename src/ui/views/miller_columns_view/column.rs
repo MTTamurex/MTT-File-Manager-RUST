@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use crate::domain::file_entry::FileEntry;
 use crate::ui::icon_loader::IconLoader;
 use crate::ui::theme;
-use crate::ui::views::list_view::truncate_text_middle;
+use crate::ui::views::list_view::{paint_row_text, truncate_text_middle};
 use crate::ui::views::rectangle_selection::{RectangleSelectionFrame, RectangleSelectionState};
 
 use super::layout::COL_ROW_HEIGHT;
@@ -253,13 +253,7 @@ pub(super) fn render_row(
         egui::pos2(text_x, row_rect.top() + 3.0),
         egui::vec2(max_text_w, row_rect.height() - 6.0),
     );
-    ui.painter().text(
-        egui::pos2(text_x, row_rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        display,
-        font,
-        text_color,
-    );
+    paint_row_text(ui, name_rect.left_center(), display, font, text_color);
     let single_selected = ctx.multi_selection.len() <= 1
         && (ctx
             .selected_file

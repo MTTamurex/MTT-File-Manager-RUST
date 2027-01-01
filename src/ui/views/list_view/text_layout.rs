@@ -1,5 +1,5 @@
-//! Bounded caches for list-view text measurement and truncation.
-use eframe::egui::{Color32, FontId, Ui};
+//! Text placement, measurement and truncation for file rows.
+use eframe::egui::{Color32, FontId, Pos2, Ui};
 use lru::LruCache;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{
@@ -27,6 +27,23 @@ pub(crate) fn clear_font_metrics_cache() {
     FONT_METRICS_REVISION.fetch_add(1, Ordering::Relaxed);
     FONT_WIDTH_CACHE.with(|cache| cache.borrow_mut().clear());
     clear_truncation_cache();
+}
+
+/// Place the visible glyphs one physical pixel below the row center,
+/// independent of font padding and display scale.
+pub(crate) fn paint_row_text(
+    ui: &Ui,
+    left_center: Pos2,
+    text: String,
+    font: FontId,
+    color: Color32,
+) {
+    let galley = ui.painter().layout_no_wrap(text, font, color);
+    if galley.mesh_bounds.is_positive() {
+        let centered_y = left_center.y - galley.mesh_bounds.center().y;
+        let origin = Pos2::new(left_center.x, centered_y + 1.0 / galley.pixels_per_point);
+        ui.painter().galley(origin, galley, color);
+    }
 }
 
 pub(super) fn get_cached_text_width(text: &str, font: &FontId, color: Color32, ui: &Ui) -> f32 {

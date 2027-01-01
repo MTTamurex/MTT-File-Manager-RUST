@@ -4,7 +4,9 @@ use super::geometry::COLUMN_WIDTH;
 use crate::domain::file_entry::FileEntry;
 use crate::ui::views::list_view::item_renderer::prepare_list_item_resources;
 use crate::ui::views::list_view::item_renderer_details::{render_item_icon, render_item_tooltip};
-use crate::ui::views::list_view::{truncate_text_middle, ListViewContext, ListViewOperations};
+use crate::ui::views::list_view::{
+    paint_row_text, truncate_text_middle, ListViewContext, ListViewOperations,
+};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_visible_columns(
@@ -455,9 +457,9 @@ fn render_column_item_name(
         )
     }
     .gamma_multiply(opacity);
-    ui.painter().text(
-        rect.min + egui::vec2(24.0 + tag_offset, 5.0),
-        egui::Align2::LEFT_TOP,
+    paint_row_text(
+        ui,
+        Pos2::new(rect.left() + 24.0 + tag_offset, rect.center().y),
         display_name,
         font,
         color,

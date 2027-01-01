@@ -133,13 +133,7 @@ pub(super) fn render(
             } else {
                 truncate_text_for_column(&value, cell.width - 8.0, &font, ui)
             };
-            ui.painter().text(
-                rect.min + egui::vec2(0.0, 5.0),
-                egui::Align2::LEFT_TOP,
-                display,
-                font,
-                color,
-            );
+            super::paint_row_text(ui, rect.left_center(), display, font, color);
         }
         ui.set_clip_rect(clip);
     }
