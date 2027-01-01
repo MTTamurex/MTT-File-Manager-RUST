@@ -15,6 +15,7 @@ mod pixels;
 mod quality;
 mod selection;
 
+pub use attachment::embedded_cover_header;
 pub use capture::Session;
 pub use extract::Capture;
 pub use ffi::Api;

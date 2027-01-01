@@ -1,4 +1,4 @@
-//! Bounded Matroska attachment access for recovery only; not a video demuxer.
+//! Bounded Matroska attachment access for cover recovery and Gallery sizing.
 //! Read metadata before the first Cluster, then follow SeekHead references.
 use anyhow::{ensure, Context, Result};
 use std::{
@@ -31,6 +31,7 @@ struct Reader {
     position: u64,
     deadline: Instant,
     elements: u32,
+    prefix: u64,
 }
 
 impl Reader {
@@ -145,7 +146,9 @@ impl Reader {
         }
         let data = data.context("Missing cover attachment payload")?;
         ensure!(data.end > data.data, "Empty cover attachment");
-        self.bytes(data, MAX_COVER_BYTES).map(Some)
+        ensure!(data.end - data.data <= MAX_COVER_BYTES, "Cover too large");
+        let end = data.end.min(data.data.saturating_add(self.prefix));
+        self.bytes(Element { end, ..data }, self.prefix).map(Some)
     }
 
     fn attachments(&mut self, element: Element) -> Result<Option<Vec<u8>>> {
@@ -211,13 +214,28 @@ pub(super) fn read_cover(path: &Path, deadline: Instant) -> Result<Option<Vec<u8
         "Cover attachment deadline exceeded"
     );
     let file = File::open(path).context("Cannot open cover attachment source")?;
-    let length = file.metadata()?.len();
+    read_attachment(BufReader::new(file), deadline, MAX_COVER_BYTES)
+}
+
+/// Reuse the buffered start of an MKV and the thumbnailer's cover selection
+/// rules. Gallery only needs the image header, even for a multi-MiB cover.
+pub fn embedded_cover_header(input: BufReader<File>, deadline: Instant) -> Option<Vec<u8>> {
+    read_attachment(input, deadline, 64 * 1024).ok().flatten()
+}
+
+fn read_attachment(
+    input: BufReader<File>,
+    deadline: Instant,
+    prefix: u64,
+) -> Result<Option<Vec<u8>>> {
+    let length = input.get_ref().metadata()?.len();
     ensure!(length <= i64::MAX as u64, "Cover source is too large");
     let mut reader = Reader {
-        input: BufReader::new(file),
+        input,
         position: 0,
         deadline,
         elements: 0,
+        prefix,
     };
     let header = reader.next(length)?.context("Missing EBML header")?;
     ensure!(header.id == EBML, "Not an EBML source");

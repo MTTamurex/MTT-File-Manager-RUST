@@ -3,14 +3,15 @@
 use super::{Cache, FileEntry, GroupProjection, Listing};
 use std::sync::{Arc, Weak};
 
-// At most 4 MiB of inactive aspect ratios per physical panel.
-const MAX_RATIOS: usize = 1024 * 1024;
+// At most 4 MiB of inactive aspect ratios and readiness flags per panel.
+const MAX_RATIOS: usize = 4 * 1024 * 1024 / (size_of::<f32>() + size_of::<bool>());
 
 #[derive(Clone)]
 pub(super) struct Saved {
     projection: Weak<GroupProjection>,
     listing: Listing,
     ratios: Vec<f32>,
+    measured: Vec<bool>,
 }
 
 impl Cache {
@@ -18,10 +19,19 @@ impl Cache {
         let Some(listing) = self.listing.take() else {
             return;
         };
+        // Leaving before the first paint must not save provisional squares
+        // as a measured tab snapshot.
+        if self.opening_since.is_some()
+            || self.projection.strong_count() == 0
+            || listing.count > MAX_RATIOS
+        {
+            return;
+        }
         let saved = Saved {
             projection: std::mem::take(&mut self.projection),
             listing,
             ratios: std::mem::take(&mut self.ratios),
+            measured: self.hints.measured(),
         };
         self.history.insert(0, saved);
     }
@@ -53,7 +63,8 @@ impl Cache {
         listing: Listing,
         projection: &Arc<GroupProjection>,
         items: &[FileEntry],
-    ) {
+        opening_time: Option<f64>,
+    ) -> Option<Vec<bool>> {
         self.remember_ratios();
         let saved = self
             .history
@@ -70,9 +81,11 @@ impl Cache {
             };
             if restored == listing {
                 self.ratios = saved.ratios;
-                return;
+                self.opening_since = None;
+                return Some(saved.measured);
             }
         }
+        self.opening_since = opening_time;
         self.ratios = items
             .iter()
             .map(|item| {
@@ -83,5 +96,6 @@ impl Cache {
                 }
             })
             .collect();
+        None
     }
 }

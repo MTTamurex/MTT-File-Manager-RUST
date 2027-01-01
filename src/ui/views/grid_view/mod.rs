@@ -154,6 +154,7 @@ pub struct GridViewContext<'a> {
     pub hover_preview: bool,
     pub texture_cache: &'a mut lru::LruCache<PathBuf, egui::TextureHandle>,
     pub attempted_thumbnail_bucket: &'a lru::LruCache<PathBuf, u32>,
+    pub(crate) loading_at_start: usize,
     pub loading_set: &'a mut crate::ui::cache::ThumbnailLoads,
     pub thumbnail_queue: &'a crate::workers::thumbnail::PriorityThumbnailQueue,
     pub cancelled_thumbnail_loads: Vec<PathBuf>,
@@ -327,17 +328,12 @@ pub fn render_grid_view(
         ctx.scroll
             .apply_input(ui, viewport_rect, max_scroll, ctx.global_search_active);
     }
-    // Resolve the target before calculating the visual position, so a one-shot
-    // reveal request is reflected in this frame even without another repaint.
+    // Gallery also handles keyboard reveals before measuring the new rows.
     if let Some(index) = ctx
         .selected_item
-        .filter(|&i| ctx.scroll_to_selected && i < count)
+        .filter(|&i| ctx.gallery.is_none() && ctx.scroll_to_selected && i < count)
     {
-        let bounds = if let Some(gallery) = &ctx.gallery {
-            gallery
-                .item_rect(index)
-                .map(|rect| rect.top()..rect.bottom())
-        } else if grouped {
+        let bounds = if grouped {
             grouped_item_top(ctx, index, cols, virtual_cell_h, padding).map(|top| top..top + item_h)
         } else {
             let top = (index / cols) as f32 * virtual_cell_h + padding;

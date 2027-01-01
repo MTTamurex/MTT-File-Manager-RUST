@@ -1,15 +1,5 @@
 use super::*;
 
-fn listing(count: usize) -> Listing {
-    Listing {
-        generation: 1,
-        count,
-        thumbnails: true,
-        previews: true,
-        folder_ratio: 1.0,
-    }
-}
-
 #[test]
 fn returning_through_another_gallery_or_a_regular_grid_reuses_the_measured_rows() {
     let items = vec![FileEntry::from_path("image.jpg".into(), false); 300];
@@ -18,7 +8,7 @@ fn returning_through_another_gallery_or_a_regular_grid_reuses_the_measured_rows(
     let b = Arc::new(GroupProjection::default());
     let mut listing = listing(items.len());
     let collapsed = Default::default();
-    cache.project(listing, &items, &a, &collapsed);
+    cache.project(listing, &items, &a, &collapsed, None);
     cache.ratios.fill(16.0 / 9.0);
     Arc::make_mut(&mut cache.gallery).arrange(SIZING, &cache.ratios);
     let selected = cache.gallery.item_rect(155).unwrap();
@@ -28,19 +18,19 @@ fn returning_through_another_gallery_or_a_regular_grid_reuses_the_measured_rows(
         if hide {
             cache.hide();
         } else {
-            cache.project(listing, &items, &b, &collapsed);
+            cache.project(listing, &items, &b, &collapsed, None);
             cache.ratios.fill(0.6);
         }
         // Inner panel tabs receive a new worker generation on activation.
         listing.generation += 1;
-        cache.project(listing, &items, &a, &collapsed);
+        cache.project(listing, &items, &a, &collapsed, None);
         Arc::make_mut(&mut cache.gallery).arrange(SIZING, &cache.ratios);
         assert_eq!(cache.gallery.item_rect(155), Some(selected));
         assert_eq!(cache.gallery.visible(y, y + 300.0), visible);
     }
     cache.hide();
     listing.thumbnails = false;
-    cache.project(listing, &items, &a, &collapsed);
+    cache.project(listing, &items, &a, &collapsed, None);
     assert_eq!(cache.ratios[155], 1.0);
 }
 
@@ -98,7 +88,13 @@ fn clearing_a_local_filter_keeps_the_result_visible_during_the_first_reflow() {
     let mut last_scroll = std::time::Instant::now();
     for rows in [&filtered, &items] {
         let projection = Arc::new(GroupProjection::default());
-        assert!(cache.project(listing(rows.len()), rows, &projection, &Default::default()));
+        assert!(cache.project(
+            listing(rows.len()),
+            rows,
+            &projection,
+            &Default::default(),
+            None
+        ));
         Arc::make_mut(&mut cache.gallery).arrange(SIZING, &cache.ratios);
         let focus = rows.iter().position(|item| item.path == *selected).unwrap();
         let mut reveal = rows.len() == items.len();
@@ -149,7 +145,7 @@ fn staggered_results_publish_one_layout_after_scroll_and_visible_loads_settle() 
             cache.measure(SIZING, 640.0, 310.0, |i| {
                 (Some(i) == arrival).then_some(2.0)
             });
-            if cache.pending.ready(ui, false, moving, || loading) {
+            if cache.measurements_ready(ui, false, moving, |_| loading) {
                 assert!(cache.apply_measurements(SIZING));
                 commits += 1;
             }
@@ -180,7 +176,10 @@ fn a_stalled_thumbnail_does_not_block_the_layout_or_require_more_wheel_input() {
         };
         let output = ctx.run_ui(input, |ui| {
             cache.measure(SIZING, 0.0, 300.0, |i| (i == 1).then_some(2.0));
-            assert_eq!(cache.pending.ready(ui, false, false, || true), time == 0.35);
+            assert_eq!(
+                cache.measurements_ready(ui, false, false, |_| true),
+                time == 0.35
+            );
         });
         if time < 0.35 {
             assert!(

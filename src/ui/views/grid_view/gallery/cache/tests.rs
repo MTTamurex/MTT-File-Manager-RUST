@@ -3,6 +3,8 @@ use crate::ui::views::vertical_scroll::View;
 use eframe::egui::vec2;
 
 mod dual_panel;
+mod opening;
+mod scroll;
 mod stability;
 
 const SIZING: Sizing = Sizing {
@@ -11,6 +13,16 @@ const SIZING: Sizing = Sizing {
     trim: egui::Vec2::new(4.0, 24.0),
     target: 100.0,
 };
+
+fn listing(count: usize) -> Listing {
+    Listing {
+        generation: 1,
+        count,
+        thumbnails: true,
+        previews: true,
+        folder_ratio: 1.0,
+    }
+}
 
 fn square_items(count: usize) -> Cache {
     let mut gallery = Gallery::project(count, &GroupProjection::default(), &Default::default());
@@ -82,14 +94,14 @@ fn replacing_a_filtered_listing_with_the_same_count_resets_old_proportions() {
     };
     let projection = Arc::new(GroupProjection::default());
     let collapsed = Default::default();
-    assert!(cache.project(listing, &items, &projection, &collapsed));
+    assert!(cache.project(listing, &items, &projection, &collapsed, None));
     assert_eq!(cache.ratios, [listing.folder_ratio, 1.0, 1.0]);
     cache.ratios[1] = 0.5;
-    assert!(!cache.project(listing, &items, &projection, &collapsed));
+    assert!(!cache.project(listing, &items, &projection, &collapsed, None));
     assert_eq!(cache.ratios[1], 0.5);
     items.swap(0, 1);
     let rebuilt = Arc::new(GroupProjection::default());
-    assert!(cache.project(listing, &items, &rebuilt, &collapsed));
+    assert!(cache.project(listing, &items, &rebuilt, &collapsed, None));
     assert_eq!(cache.ratios, [1.0, listing.folder_ratio, 1.0]);
 }
 

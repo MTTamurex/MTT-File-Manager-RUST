@@ -33,7 +33,7 @@ const RETRY_DELAY: Duration = Duration::from_secs(5);
 impl crate::app::ImageViewerApp {
     /// Both panels use the same app state when rendering. Follow the physical
     /// pane across focus changes for all column work, including Miller parents.
-    fn column_pane(&self) -> usize {
+    pub(crate) fn column_pane(&self) -> usize {
         usize::from(
             matches!(
                 self.dual_panel_active,

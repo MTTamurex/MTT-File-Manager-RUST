@@ -74,6 +74,21 @@ fn accepts_only_exact_cover_names_and_either_field_order() {
 }
 
 #[test]
+fn gallery_sizing_reads_only_the_header_without_truncating_cover_recovery() {
+    let payload = vec![42; 128 * 1024];
+    let data = source(&element(ATTACHMENTS, &file(b"cover.jpg", &payload, true)));
+    let mut path = tempfile::NamedTempFile::new().unwrap();
+    path.write_all(&data).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let input = BufReader::new(path.reopen().unwrap());
+    assert_eq!(
+        embedded_cover_header(input, deadline).unwrap(),
+        &payload[..64 * 1024]
+    );
+    assert_eq!(read_cover(path.path(), deadline).unwrap().unwrap(), payload);
+}
+
+#[test]
 fn skips_unrelated_attachments_and_supports_unknown_segment_size() {
     let files = [
         file(b"font.ttf", b"font", false),

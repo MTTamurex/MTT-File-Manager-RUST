@@ -79,7 +79,7 @@ fn refocusing_a_locked_gallery_does_not_accumulate_scroll_from_measuring_the_sam
             // Sorting publishes a new projection even for an ungrouped listing.
             panel.group_projection = Arc::default();
         }
-        if cache.project(listing, &items, &panel.group_projection, &collapsed) {
+        if cache.project(listing, &items, &panel.group_projection, &collapsed, None) {
             Arc::make_mut(&mut cache.gallery).arrange(SIZING, &cache.ratios);
         }
         let anchor = Anchor::capture(&cache.gallery, scroll, viewport, None).unwrap();

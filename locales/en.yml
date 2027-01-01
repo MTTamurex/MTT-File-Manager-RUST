@@ -635,6 +635,8 @@ file_types:
   archive_rar: "RAR Archive"
   archive_gz: "GZ Archive"
 operations:
+  restoring_one: "Restoring 1 item..."
+  restoring_many: "Restoring %{count} items..."
   restore_gone: "%{count} item(s) are no longer in the Recycle Bin and could not be restored."
   restore_blocked: "%{count} item(s) stay in the Recycle Bin because their original location is taken or missing, or they are in use. Nothing was replaced."
   error_delete_confirmation: "Unable to display the deletion confirmation. No items were deleted."
@@ -2566,7 +2568,8 @@ properties:
   windows_properties: "Windows properties…"
   windows_properties_hint: "Open the Windows Properties dialog (previous versions, sharing, quotas…)"
 undo:
-  delete_completed: "Restored %{count} item(s) from the Recycle Bin"
+  delete_completed_one: "Restored 1 item from the Recycle Bin"
+  delete_completed: "Restored %{count} items from the Recycle Bin"
   delete_left_behind: "%{count} item(s) of this delete cannot be brought back by undo. Items that went to the Recycle Bin can still be restored from there."
   new_folder_completed: "Removed the new folder"
   new_folder_kept: "The new folder was kept because it is no longer empty, was renamed or moved, or is in use."

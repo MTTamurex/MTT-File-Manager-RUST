@@ -1,13 +1,18 @@
 //! Fetch the shape of nearby media before the workers decode their pixels.
-//! Each panel owns at most one batch. Replacing a listing drops its results.
+//! Disk lookups and source reads run independently. A new projection drops
+//! the old indices, but can reuse verified dimensions by file version.
 use super::FileEntry;
 use crate::domain::file_entry::FileVersion;
 use crate::infrastructure::disk_cache::ThumbnailDiskCache;
 use eframe::egui;
+use lru::LruCache;
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
+
+mod originals;
 
 const BATCH_SIZE: usize = 96;
 
@@ -15,6 +20,9 @@ const BATCH_SIZE: usize = 96;
 enum State {
     Unseen,
     Ready(f32),
+    // Visible and adjacent cache misses can be measured from a source header.
+    Missing,
+    AwaitingThumbnail,
     Done,
 }
 
@@ -25,10 +33,18 @@ struct Batch {
     result: OnceLock<Vec<Option<[u32; 2]>>>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(super) struct Hints {
     states: Vec<State>,
     pending: Option<Arc<Batch>>,
+    originals: HashMap<usize, originals::Read>,
+    recent: LruCache<PathBuf, (FileVersion, u64, f32)>,
+}
+
+impl Default for Hints {
+    fn default() -> Self {
+        Self::new(0)
+    }
 }
 
 impl Hints {
@@ -36,6 +52,84 @@ impl Hints {
         Self {
             states: vec![State::Unseen; count],
             pending: None,
+            originals: HashMap::new(),
+            recent: LruCache::new(NonZeroUsize::new(BATCH_SIZE * 4).unwrap()),
+        }
+    }
+
+    pub(super) fn reproject(&mut self, count: usize, same_folder: bool) {
+        self.pending = None;
+        self.originals.clear();
+        self.states = vec![State::Unseen; count];
+        if !same_folder || count == 0 {
+            self.recent.clear();
+        }
+    }
+
+    pub(super) fn restore(
+        &mut self,
+        items: &[FileEntry],
+        epochs: &HashMap<PathBuf, u64>,
+        indices: impl Iterator<Item = usize>,
+    ) {
+        if self.recent.is_empty() {
+            return;
+        }
+        for index in indices {
+            let item = &items[index];
+            if !matches!(self.states[index], State::Unseen) {
+                continue;
+            }
+            if let Some(&(version, epoch, ratio)) = self.recent.peek(&item.path) {
+                if FileVersion::from(item) == version
+                    && epochs.get(&item.path).copied().unwrap_or_default() == epoch
+                {
+                    self.states[index] = State::Ready(ratio);
+                }
+            }
+        }
+    }
+
+    pub(super) fn needs_ratio(&self, index: usize) -> bool {
+        self.states
+            .get(index)
+            .is_some_and(|state| !matches!(state, State::Done))
+    }
+
+    pub(super) fn defer(&mut self, index: usize, ratio: f32) {
+        self.states[index] = State::Ready(ratio);
+    }
+
+    /// Start decoding only for active probes and files without a readable
+    /// header. The estimated screen may contain many more files than will fit.
+    pub(super) fn needs_early_thumbnail(&self, index: usize) -> bool {
+        matches!(self.states[index], State::AwaitingThumbnail)
+            || self.originals.contains_key(&index)
+    }
+
+    pub(super) fn measured(&self) -> Vec<bool> {
+        self.states
+            .iter()
+            .map(|s| matches!(s, State::Done))
+            .collect()
+    }
+
+    pub(super) fn restore_measured(&mut self, measured: Vec<bool>) {
+        for (state, known) in self.states.iter_mut().zip(measured) {
+            if known {
+                *state = State::Done;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn wait_for_batch(&self) {
+        assert!(self.pending.is_some() || !self.originals.is_empty());
+        if let Some(batch) = &self.pending {
+            batch.result.wait();
+        }
+        for read in self.originals.values() {
+            read.result.wait();
         }
     }
 
@@ -57,6 +151,7 @@ impl Hints {
     }
 
     pub(super) fn receive(&mut self, items: &[FileEntry], epochs: &HashMap<PathBuf, u64>) {
+        self.receive_originals(items, epochs);
         let Some(batch) = &self.pending else { return };
         let Some(sizes) = batch.result.get() else {
             return;
@@ -65,7 +160,7 @@ impl Hints {
             batch.indices.iter().zip(&batch.files).zip(sizes)
         {
             let state = &mut self.states[index];
-            if !matches!(state, State::Unseen) {
+            if !matches!(*state, State::Unseen) {
                 continue;
             }
             let item = &items[index];
@@ -76,8 +171,12 @@ impl Hints {
                 continue;
             }
             *state = match size {
-                Some([w, h]) => State::Ready(*w as f32 / *h as f32),
-                None => State::Done,
+                Some([w, h]) => {
+                    let ratio = *w as f32 / *h as f32;
+                    self.recent.put(path.clone(), (*version, epoch, ratio));
+                    State::Ready(ratio)
+                }
+                None => State::Missing,
             };
         }
         self.pending = None;
@@ -95,16 +194,26 @@ impl Hints {
             return;
         }
         let mut batch = Batch::default();
+        let mut skipped_disk = false;
         for index in indices {
             if !matches!(self.states[index], State::Unseen) {
                 continue;
             }
             let item = &items[index];
-            if item.is_dir
-                || item.modified == 0
-                || !crate::ui::preview_panel::ts_preview::known_media(ctx, item)
-            {
-                self.states[index] = State::Done;
+            if item.is_dir || !crate::ui::preview_panel::ts_preview::known_media(ctx, item) {
+                // Only the visible rows may request a TS signature. Leave
+                // unknown streams eligible for the next cache lookup.
+                if item.is_dir
+                    || item.modified == 0
+                    || !crate::infrastructure::windows::mpeg_ts::has_ts_extension(&item.path)
+                {
+                    self.states[index] = State::Done;
+                }
+                continue;
+            }
+            if item.modified == 0 {
+                self.states[index] = State::Missing;
+                skipped_disk = true;
                 continue;
             }
             let epoch = epochs.get(&item.path).copied().unwrap_or_default();
@@ -115,6 +224,9 @@ impl Hints {
             }
         }
         if batch.files.is_empty() {
+            if skipped_disk {
+                ctx.request_repaint();
+            }
             return;
         }
         let batch = Arc::new(batch);
@@ -177,6 +289,40 @@ mod tests {
     }
 
     #[test]
+    fn a_new_projection_reuses_only_matching_paths_versions_and_epochs() {
+        let ctx = egui::Context::default();
+        let disk = Arc::new(ThumbnailDiskCache::new_in_memory().unwrap());
+        let mut items = [item("one.jpg"), item("two.mp4"), item("three.png")];
+        for entry in &items {
+            disk.put(
+                &entry.path,
+                UNIX_EPOCH + Duration::from_secs(42),
+                128,
+                &[255; 32],
+                4,
+                2,
+            )
+            .unwrap();
+        }
+        let mut hints = Hints::new(items.len());
+        let mut epochs = HashMap::new();
+        hints.request(&ctx, &items, &epochs, &disk, 0..3);
+        hints.wait_for_batch();
+        hints.receive(&items, &epochs);
+        items.reverse();
+        items[0].size += 1;
+        epochs.insert(items[1].path.clone(), 1);
+        hints.reproject(items.len(), true);
+        hints.restore(&items, &epochs, 0..3);
+        assert_eq!(hints.resolve(0, None), None);
+        assert_eq!(hints.resolve(1, None), None);
+        assert_eq!(hints.resolve(2, None), Some(2.0));
+        hints.reproject(items.len(), false);
+        hints.restore(&items, &epochs, 0..3);
+        assert_eq!(hints.resolve(2, None), None);
+    }
+
+    #[test]
     fn a_late_lookup_cannot_replace_a_measurement_or_a_changed_file() {
         let ctx = egui::Context::default();
         let cache = Arc::new(ThumbnailDiskCache::new_in_memory().unwrap());
@@ -196,7 +342,7 @@ mod tests {
         let mut epochs = HashMap::new();
         let mut hints = Hints::new(items.len());
         hints.request(&ctx, &items, &epochs, &cache, 0..items.len());
-        hints.pending.as_ref().unwrap().result.wait();
+        hints.wait_for_batch();
         assert_eq!(hints.resolve(0, Some(0.5)), Some(0.5));
         items[1].size += 1;
         epochs.insert(items[2].path.clone(), 1);

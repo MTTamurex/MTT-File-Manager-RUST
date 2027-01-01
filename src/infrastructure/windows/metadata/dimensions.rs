@@ -1,4 +1,4 @@
-//! Original pixel dimensions for columns. Only run on workers; never generate a preview.
+//! Original pixel dimensions for columns and Gallery. Only run on workers.
 use super::property_keys::{PKEY_VIDEO_FRAMEHEIGHT, PKEY_VIDEO_FRAMEWIDTH};
 use crate::domain::{file_entry::SyncStatus, list_columns::PropertyId};
 use crate::infrastructure::{
@@ -11,11 +11,32 @@ use crate::infrastructure::{
 };
 use std::io::{BufRead, BufReader, Seek};
 use std::path::Path;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 mod video_header;
 
 type ReadResult = Result<Option<[u32; 2]>, PropertyReadError>;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Size {
+    Encoded,
+    Display,
+}
+
+/// Share the same four readers for column scans and visible Gallery files.
+/// Keep blocking file access off the CPU pool for thumbnails and listings.
+pub(crate) fn readers() -> Option<&'static rayon::ThreadPool> {
+    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .thread_name(|i| format!("dimension-reader-{i}"))
+            .build()
+            .ok()
+    })
+    .as_ref()
+}
 
 /// The UI can exclude known non-media extensions without a registry lookup.
 /// Unknown extensions still go to the worker for classification.
@@ -84,7 +105,7 @@ fn drive_content_available(status: Option<SyncStatus>) -> Result<bool, PropertyR
     }
 }
 
-fn probe(path: &Path, video: bool) -> ReadResult {
+fn probe(path: &Path, video: bool, size: Size) -> ReadResult {
     // Search results and Miller ancestors may not have a sync badge. Check
     // attributes before the lock probe opens a handle, even outside known roots.
     if !onedrive::is_locally_available(path) {
@@ -104,7 +125,7 @@ fn probe(path: &Path, video: bool) -> ReadResult {
         return Ok(meta.width.zip(meta.height).and_then(|(w, h)| valid([w, h])));
     }
     let header = if video {
-        video_header::read(path)
+        video_header::read(path, size)
     } else {
         image_header(path)
     };
@@ -130,6 +151,16 @@ fn probe(path: &Path, video: bool) -> ReadResult {
 }
 
 pub(crate) fn read(path: &Path) -> ReadResult {
+    read_size(path, Size::Encoded)
+}
+
+/// Gallery needs the shape of the displayed frame. File properties and
+/// exports continue to use the original pixel dimensions.
+pub(crate) fn read_for_gallery(path: &Path) -> Option<[u32; 2]> {
+    read_size(path, Size::Display).ok().flatten()
+}
+
+fn read_size(path: &Path, size: Size) -> ReadResult {
     let Some(extension) = path.extension().and_then(|ext| ext.to_str()) else {
         return Ok(None);
     };
@@ -146,14 +177,14 @@ pub(crate) fn read(path: &Path) -> ReadResult {
         return Ok(None);
     }
     if !video && !drive && !onedrive::is_cloud_sync_path(path) {
-        return probe(path, false);
+        return probe(path, false, size);
     }
     // A native video handler or cloud filter can block. Keep the same bounded
     // pool and deadline used for preview metadata, without reading codecs or tags.
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let path = path.to_path_buf();
     if !onedrive::onedrive_io_pool_execute(move || {
-        let _ = tx.send(probe(&path, video));
+        let _ = tx.send(probe(&path, video, size));
     }) {
         return Err(PropertyReadError::Deferred);
     }

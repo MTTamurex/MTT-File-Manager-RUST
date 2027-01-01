@@ -635,6 +635,8 @@ file_types:
   archive_rar: "Arquivo RAR"
   archive_gz: "Arquivo GZ"
 operations:
+  restoring_one: "Restaurando 1 item..."
+  restoring_many: "Restaurando %{count} itens..."
   restore_gone: "%{count} item(ns) não estão mais na Lixeira e não puderam ser restaurados."
   restore_blocked: "%{count} item(ns) continuam na Lixeira porque o local original está ocupado ou não existe mais, ou estão em uso. Nada foi substituído."
   error_delete_confirmation: "Não foi possível exibir a confirmação de exclusão. Nenhum item foi excluído."
@@ -2566,7 +2568,8 @@ properties:
   windows_properties: "Propriedades do Windows…"
   windows_properties_hint: "Abrir a janela de Propriedades do Windows (versões anteriores, compartilhamento, cotas…)"
 undo:
-  delete_completed: "%{count} item(ns) restaurado(s) da Lixeira"
+  delete_completed_one: "1 item restaurado da Lixeira"
+  delete_completed: "%{count} itens restaurados da Lixeira"
   delete_left_behind: "%{count} item(ns) desta exclusão não podem ser trazidos de volta pelo Desfazer. Itens que foram para a Lixeira ainda podem ser restaurados por lá."
   new_folder_completed: "Nova pasta removida"
   new_folder_kept: "A nova pasta foi mantida porque não está mais vazia, foi renomeada ou movida, ou está em uso."

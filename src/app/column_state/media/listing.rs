@@ -1,25 +1,10 @@
 //! Reuse known sizes first. Only unresolved files enter the shared I/O pool.
 use super::*;
 use crossbeam_channel::{bounded, RecvTimeoutError};
-use rayon::{ThreadPool, ThreadPoolBuilder};
 
-const READERS: usize = 4;
 const BATCH: usize = 64;
 const FIRST_UPDATE: Duration = Duration::from_millis(150);
 const UPDATE_INTERVAL: Duration = Duration::from_millis(650);
-
-fn readers() -> Option<&'static ThreadPool> {
-    // Independent of the CPU pool used for thumbnails and folder listings.
-    static POOL: OnceLock<Option<ThreadPool>> = OnceLock::new();
-    POOL.get_or_init(|| {
-        ThreadPoolBuilder::new()
-            .num_threads(READERS)
-            .thread_name(|i| format!("dimension-reader-{i}"))
-            .build()
-            .ok()
-    })
-    .as_ref()
-}
 
 #[derive(Clone, Copy)]
 pub(in crate::app::column_state) enum Cell {
@@ -103,7 +88,7 @@ impl Cache {
             if cancelled.load(Ordering::Acquire) {
                 return None;
             }
-            let Some(pool) = readers() else {
+            let Some(pool) = dimensions::readers() else {
                 for Pending { index, result } in missing.drain(..) {
                     if cancelled.load(Ordering::Acquire) {
                         return None;

@@ -263,7 +263,7 @@ fn incremental_reflow_matches_a_fresh_layout_after_out_of_order_updates() {
             for pos in first..first + count {
                 ratios[incremental.index(pos)] = [0.4, 1.5, 2.2, 0.6][pos % 4];
             }
-            incremental.reflow(sizing, &ratios, first..first + count);
+            incremental.reflow(sizing, &ratios, first..first + count, 0..0);
             let mut fresh = Gallery::project(120, projection, &Default::default());
             fresh.arrange(sizing, &ratios);
             assert!((incremental.height - fresh.height).abs() < 0.01);

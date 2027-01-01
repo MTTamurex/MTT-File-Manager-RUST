@@ -5,6 +5,15 @@
 use crate::app::state::ImageViewerApp;
 use std::path::PathBuf;
 
+fn restoring_message(count: usize, locale: &str) -> String {
+    if count == 1 {
+        rust_i18n::t!("operations.restoring_one", locale = locale)
+    } else {
+        rust_i18n::t!("operations.restoring_many", locale = locale, count = count)
+    }
+    .into_owned()
+}
+
 impl ImageViewerApp {
     pub fn can_empty_recycle_bin(&self) -> bool {
         self.navigation_state.is_recycle_bin_view
@@ -70,10 +79,7 @@ impl ImageViewerApp {
         // Send SINGLE batch request to worker
         if !restore_items.is_empty() {
             self.notifications
-                .push(crate::application::AppNotification::info(format!(
-                    "Restaurando {} itens...",
-                    restore_items.len()
-                )));
+                .info(restoring_message(restore_items.len(), &rust_i18n::locale()));
             self.file_operation_state.file_ops_in_progress += 1;
             if self.file_operation_state.file_op_sender.send(crate::workers::file_operation_worker::FileOperationRequest::RestoreFromRecycleBin {
                 items: restore_items,
@@ -158,6 +164,29 @@ impl ImageViewerApp {
                 .file_ops_in_progress
                 .saturating_sub(1);
             log::warn!("[FileOps] H-3: worker channel closed on EmptyRecycleBin");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::restoring_message;
+
+    #[test]
+    fn restore_progress_uses_the_selected_language_and_item_count() {
+        for (locale, one, many) in [
+            ("pt-BR", "Restaurando 1 item...", "Restaurando 2 itens..."),
+            ("en", "Restoring 1 item...", "Restoring 2 items..."),
+            ("el", "Επαναφορά 1 στοιχείου...", "Επαναφορά 2 στοιχείων..."),
+            (
+                "ru",
+                "Восстановление 1 элемента...",
+                "Восстановление элементов (2)...",
+            ),
+            ("zh-CN", "正在还原1个项目...", "正在还原2个项目..."),
+        ] {
+            assert_eq!(restoring_message(1, locale), one);
+            assert_eq!(restoring_message(2, locale), many);
         }
     }
 }

@@ -21,6 +21,7 @@ pub(crate) mod media_badge;
 pub(crate) use drive_slot::{drive_card_size, CARD_RADIUS as DRIVE_CARD_RADIUS};
 use drive_slot::{render_drive_slot, render_location_card};
 use file_slot::render_file_slot;
+pub(crate) use file_slot::thumbnail_request_limit;
 use folder_slot::render_directory_slot;
 
 use std::borrow::Cow;

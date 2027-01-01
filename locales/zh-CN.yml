@@ -635,6 +635,8 @@ file_types:
   archive_rar: "RAR 压缩包"
   archive_gz: "GZ 压缩包"
 operations:
+  restoring_one: "正在还原1个项目..."
+  restoring_many: "正在还原%{count}个项目..."
   restore_gone: "%{count}个项目已不在回收站中，无法还原。"
   restore_blocked: "%{count}个项目仍留在回收站中，因为原位置已被占用或不存在，或项目正在使用。未替换任何内容。"
   error_delete_confirmation: "无法显示删除确认对话框。未删除任何项目。"
@@ -2557,6 +2559,7 @@ properties:
   windows_properties: "Windows 属性…"
   windows_properties_hint: "打开 Windows 属性对话框（以前的版本、共享、配额…）"
 undo:
+  delete_completed_one: "已从回收站还原1个项目"
   delete_completed: "已从回收站还原%{count}个项目"
   delete_left_behind: "此次删除中有%{count}个项目无法通过撤销恢复。已移至回收站的项目仍可从回收站还原。"
   new_folder_completed: "已删除新建的文件夹"

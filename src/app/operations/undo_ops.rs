@@ -6,6 +6,15 @@ use crate::infrastructure::windows::shell_operations::comparable_path;
 use crate::workers::file_operation_worker::FileOperationRequest;
 use std::path::PathBuf;
 
+fn restored_message(count: usize, locale: &str) -> String {
+    if count == 1 {
+        rust_i18n::t!("undo.delete_completed_one", locale = locale)
+    } else {
+        rust_i18n::t!("undo.delete_completed", locale = locale, count = count)
+    }
+    .into_owned()
+}
+
 impl ImageViewerApp {
     /// Keeps a finished operation for undo. A delete also keeps the tags of
     /// its items, read now: its completion, which follows, clears them.
@@ -20,7 +29,7 @@ impl ImageViewerApp {
     /// Puts back the tags of the items undo brought back from the Recycle Bin.
     pub(crate) fn finish_undo_delete(&mut self, restored: Vec<PathBuf>) {
         self.notifications
-            .success(rust_i18n::t!("undo.delete_completed", count = restored.len()).to_string());
+            .success(restored_message(restored.len(), &rust_i18n::locale()));
         let roots: Vec<String> = restored.iter().map(|path| comparable_path(path)).collect();
         let under_restored = |path: &PathBuf| {
             let path = comparable_path(path);
@@ -153,6 +162,41 @@ impl ImageViewerApp {
                 .file_ops_in_progress
                 .saturating_sub(1);
             log::warn!("[FileOps] worker channel closed on undo");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::restored_message;
+
+    #[test]
+    fn restore_confirmation_uses_the_selected_language_and_item_count() {
+        for (locale, one, many) in [
+            (
+                "pt-BR",
+                "1 item restaurado da Lixeira",
+                "2 itens restaurados da Lixeira",
+            ),
+            (
+                "en",
+                "Restored 1 item from the Recycle Bin",
+                "Restored 2 items from the Recycle Bin",
+            ),
+            (
+                "el",
+                "Επαναφέρθηκε 1 στοιχείο από τον Κάδο Ανακύκλωσης",
+                "Επαναφέρθηκαν 2 στοιχεία από τον Κάδο Ανακύκλωσης",
+            ),
+            (
+                "ru",
+                "Из корзины восстановлен 1 элемент",
+                "Восстановлено из корзины элементов: 2",
+            ),
+            ("zh-CN", "已从回收站还原1个项目", "已从回收站还原2个项目"),
+        ] {
+            assert_eq!(restored_message(1, locale), one);
+            assert_eq!(restored_message(2, locale), many);
         }
     }
 }

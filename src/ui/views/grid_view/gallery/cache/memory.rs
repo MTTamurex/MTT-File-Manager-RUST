@@ -30,7 +30,9 @@ fn file_ratio(
     pending: &FxHashMap<&Path, f32>,
 ) -> Option<f32> {
     if !crate::ui::preview_panel::ts_preview::known_media(ctx, item) {
-        return Some(1.0);
+        // A TS signature can still identify this file as video.
+        return (!crate::infrastructure::windows::mpeg_ts::has_ts_extension(&item.path))
+            .then_some(1.0);
     }
     cache
         .texture_cache
@@ -65,9 +67,12 @@ impl Listing {
                     return Some(aspect(size));
                 }
                 if item.folder_cover.is_some() {
-                    // A square icon pack can temporarily replace an evicted
-                    // landscape preview. Keep the last measured width.
-                    return None;
+                    // The composed preview uses this shape even if the icon
+                    // pack supplies a square placeholder while it loads.
+                    return app
+                        .item_icon_loader
+                        .native_folder_icon()
+                        .map(|tex| aspect(tex.size()));
                 }
             }
             return Some(self.folder_ratio);

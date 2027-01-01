@@ -22,7 +22,7 @@ impl Gallery {
         let clip = ui.clip_rect().translate(-origin.to_vec2());
         // The bridge snapshots the other panel's loads only when the queue
         // was already over the threshold at the start of this frame.
-        let cleanup = loading::needs_loading_cleanup(ctx.loading_set.len());
+        let cleanup = loading::needs_loading_cleanup(ctx.loading_at_start);
         let padding = ctx.layout.padding;
         let first = self
             .sections
@@ -52,6 +52,17 @@ impl Gallery {
         let visible = self.visible(clip.top(), clip.bottom());
         if !visible.is_empty() {
             ctx.scroll_predictor.update(visible.start, visible.end - 1);
+            if self.retained_rows.as_ref().is_some_and(|rows| {
+                rows.is_empty() || rows.end <= visible.start || rows.start >= visible.end
+            }) {
+                ui.painter().text(
+                    ui.clip_rect().center(),
+                    egui::Align2::CENTER_CENTER,
+                    rust_i18n::t!("panels.loading"),
+                    egui::TextStyle::Body.resolve(ui.style()),
+                    ui.visuals().text_color(),
+                );
+            }
         }
         let mut min = usize::MAX;
         let mut max = 0;
@@ -66,6 +77,9 @@ impl Gallery {
             max = max.max(index);
             if self.order.is_some() {
                 ctx.visible_group_paths.push((index, item.path.clone()));
+            }
+            if !self.can_paint(pos) {
+                continue;
             }
             item_renderer::render_grid_item(
                 ui,

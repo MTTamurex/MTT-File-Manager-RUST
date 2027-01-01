@@ -29,6 +29,9 @@ pub struct Gallery {
     pub(crate) width: f32,
     pub(crate) height: f32,
     rects: Vec<Rect>,
+    // During a jump we still need the full geometry for the scrollbar. Only
+    // rows carried over from the previous view can be painted or hit yet.
+    retained_rows: Option<Range<usize>>,
     sections: Vec<Section>,
     // The ungrouped case is already in listing order.
     order: Option<Arc<[usize]>>,
@@ -121,19 +124,32 @@ impl Gallery {
 
     pub(crate) fn hits(&self, selection: Rect) -> FxHashSet<usize> {
         self.visible(selection.top(), selection.bottom())
-            .filter(|&pos| rects_intersect(selection, self.rects[pos]))
+            .filter(|&pos| self.can_paint(pos) && rects_intersect(selection, self.rects[pos]))
             .map(|pos| self.index(pos))
             .collect()
     }
 
-    fn arrange(&mut self, sizing: Sizing, ratios: &[f32]) {
-        self.reflow(sizing, ratios, 0..self.rects.len());
+    fn can_paint(&self, pos: usize) -> bool {
+        self.retained_rows
+            .as_ref()
+            .is_none_or(|rows| rows.contains(&pos))
     }
 
-    fn reflow(&mut self, sizing: Sizing, ratios: &[f32], changed: Range<usize>) {
+    fn arrange(&mut self, sizing: Sizing, ratios: &[f32]) {
+        self.reflow(sizing, ratios, 0..self.rects.len(), 0..0);
+    }
+
+    fn reflow(
+        &mut self,
+        sizing: Sizing,
+        ratios: &[f32],
+        changed: Range<usize>,
+        painted: Range<usize>,
+    ) {
         self.width = sizing.width;
         if self.sections.is_empty() {
-            self.height = arrange_rows(&mut self.rects, ratios, None, sizing, 0.0, changed);
+            self.height =
+                arrange_rows(&mut self.rects, ratios, None, sizing, 0.0, changed, painted);
             return;
         }
         let mut y = 0.0;
@@ -144,6 +160,8 @@ impl Gallery {
                 let range = section.positions.clone();
                 let local = changed.start.saturating_sub(range.start)
                     ..changed.end.saturating_sub(range.start);
+                let keep = painted.start.saturating_sub(range.start)
+                    ..painted.end.min(range.end).saturating_sub(range.start);
                 y = arrange_rows(
                     &mut self.rects[range.clone()],
                     ratios,
@@ -151,6 +169,7 @@ impl Gallery {
                     sizing,
                     y,
                     local,
+                    keep,
                 );
             }
             y += GROUP_GAP;
@@ -184,6 +203,7 @@ fn arrange_rows(
     sizing: Sizing,
     mut y: f32,
     changed: Range<usize>,
+    painted: Range<usize>,
 ) -> f32 {
     let Sizing {
         width,
@@ -210,17 +230,22 @@ fn arrange_rows(
         first = rects.partition_point(|r| r.top() < rects[first - 1].top());
         y = shift_rows(&mut rects[..first], y, gap);
     }
-    while first < rects.len() {
-        let mut end = first;
+    let fit_row = |range: Range<usize>, backwards: bool| {
+        let mut count = 0;
         let mut sum = 0.0;
         let mut narrowest = f32::INFINITY;
         let mut height = target;
-        while end < rects.len() {
-            let aspect = ratio(end);
-            let available = span - (end - first) as f32 * (trim.x + gap);
+        while count < range.len() {
+            let index = if backwards {
+                range.end - 1 - count
+            } else {
+                range.start + count
+            };
+            let aspect = ratio(index);
+            let available = span - count as f32 * (trim.x + gap);
             let fit = available / (sum + aspect);
             narrowest = narrowest.min(aspect);
-            if end > first
+            if count > 0
                 && (fit < min_height
                     || fit * narrowest < min_width
                     || (fit < target && target - fit > height - target))
@@ -229,27 +254,60 @@ fn arrange_rows(
             }
             height = fit;
             sum += aspect;
-            end += 1;
+            count += 1;
             if height <= target {
                 break;
             }
         }
         // A sparse final row stays left aligned at the requested zoom.
-        height = height.min(if end == rects.len() {
+        let limit = if count == range.len() {
             target
         } else {
             target * 1.25
-        });
+        };
+        (count, height.min(limit))
+    };
+    let place = |row: &mut [Rect], start: usize, top: f32, height: f32| {
+        let mut x = gap;
+        for (offset, rect) in row.iter_mut().enumerate() {
+            let size = egui::vec2(height * ratio(start + offset), height) + trim;
+            *rect = Rect::from_min_size(egui::pos2(x, top), size);
+            x += size.x + gap;
+        }
+    };
+    // After a jump, a new width above the screen can otherwise change every
+    // visible row break. Pack the newly measured rows up to the painted edge,
+    // keeping the files within each row in their normal left-to-right order.
+    if !painted.is_empty() && changed.start < painted.start {
+        let edge = painted.start;
+        let mut end = edge;
+        let mut top = 0.0;
+        while end > first {
+            let (count, height) = fit_row(first..end, true);
+            top -= height + trim.y + gap;
+            place(&mut rects[end - count..end], end - count, top, height);
+            end -= count;
+        }
+        y = shift_rows(&mut rects[first..edge], y, gap);
+        if changed.end <= edge {
+            return shift_rows(&mut rects[edge..], y, gap);
+        }
+        first = edge;
+    }
+    // Reads may finish on both sides in the same frame. A row packed from
+    // the bottom can have a different break if laid out again from the top.
+    if !painted.is_empty() && first < painted.end {
+        y = shift_rows(&mut rects[first..painted.end], y, gap);
+        first = painted.end;
+    }
+    while first < rects.len() {
+        let (count, height) = fit_row(first..rects.len(), false);
+        let end = first + count;
         // At a matching old row break past the changed items, every remaining
         // width, height and line break is reusable.
         let reuse_tail =
             end >= changed.end && end < rects.len() && rects[end - 1].top() != rects[end].top();
-        let mut x = gap;
-        for (offset, rect) in rects[first..end].iter_mut().enumerate() {
-            let size = egui::vec2(height * ratio(first + offset), height) + trim;
-            *rect = Rect::from_min_size(egui::pos2(x, y), size);
-            x += size.x + gap;
-        }
+        place(&mut rects[first..end], first, y, height);
         y += height + trim.y + gap;
         if reuse_tail {
             return shift_rows(&mut rects[end..], y, gap);

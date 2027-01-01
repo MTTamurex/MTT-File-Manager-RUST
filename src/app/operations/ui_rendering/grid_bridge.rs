@@ -155,17 +155,9 @@ impl ImageViewerApp {
             self.scroll_offset_y,
             self.uses_scroll_interpolation(),
         );
-        let gallery = grid_view::Gallery::prepare(
-            ui,
-            self,
-            layout,
-            &collapsed_groups,
-            skip_folder_media_reads,
-            &mut scroll,
-        );
-
-        // Keyboard navigation (ONLY when not renaming and media is NOT focused)
-        if !self.suppress_file_panel_keyboard
+        // Only navigation intended for this grid can interrupt the initial
+        // measurement. Typing in the address bar or another pane cannot.
+        let keyboard_navigation = !self.suppress_file_panel_keyboard
             && !self.global_search.active
             && self.folder_export.is_none()
             && self.batch_rename_state.is_none()
@@ -188,8 +180,22 @@ impl ImageViewerApp {
                 ui,
                 self.renaming_state.is_some(),
                 self.is_media_keyboard_focused(),
-            )
-        {
+            );
+        let loading_at_start = self.cache_manager.loading_set.len();
+        let std::task::Poll::Ready(gallery) = grid_view::Gallery::prepare(
+            ui,
+            self,
+            layout,
+            &collapsed_groups,
+            skip_folder_media_reads,
+            keyboard_navigation && !ui.ctx().egui_wants_keyboard_input(),
+            &mut scroll,
+        ) else {
+            ui.centered_and_justified(|ui| ui.label(rust_i18n::t!("panels.loading")));
+            return;
+        };
+
+        if keyboard_navigation {
             let navigation =
                 keyboard::resolve(self, ui, layout, &collapsed_groups, gallery.as_deref());
             let shift = ui.input(|i| i.modifiers.shift);
@@ -331,6 +337,12 @@ impl ImageViewerApp {
             hover_preview: self.explorer_preferences.hover_preview,
             texture_cache: &mut self.cache_manager.texture_cache,
             attempted_thumbnail_bucket: &self.cache_manager.attempted_thumbnail_bucket,
+            loading_at_start,
+            thumbnail_requests_this_frame: self
+                .cache_manager
+                .loading_set
+                .len()
+                .saturating_sub(loading_at_start),
             loading_set: &mut self.cache_manager.loading_set,
             thumbnail_queue: &self.thumbnail_queue,
             cancelled_thumbnail_loads: Vec::new(),
@@ -377,7 +389,6 @@ impl ImageViewerApp {
             frame_time_peak_ms: self.frame_time_peak_ms,
             low_res_thumbnails_while_scrolling,
             low_res_folder_previews_while_scrolling,
-            thumbnail_requests_this_frame: 0,
             folder_preview_requests_this_frame: 0,
             generation: self.generation,
             tag_assignments: self.tag_assignments_normalized.as_ref(),

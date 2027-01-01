@@ -6,6 +6,17 @@ use crate::domain::grid_preferences::MediaBadge;
 #[cfg(test)]
 mod tests;
 
+/// The first Gallery measurement shares the visible slots' dispatch budget.
+pub(crate) fn thumbnail_request_limit(low_res_while_scrolling: bool, scrolling: bool) -> usize {
+    if !low_res_while_scrolling {
+        96
+    } else if scrolling {
+        16
+    } else {
+        32
+    }
+}
+
 /// Renders a file slot
 pub(super) fn render_file_slot<O: ItemSlotOperations>(
     ui: &mut egui::Ui,
@@ -74,18 +85,8 @@ pub(super) fn render_file_slot<O: ItemSlotOperations>(
 
         // Queue all visible cache hits quickly; worker decode and GPU upload remain
         // separately throttled, so this does not increase per-frame upload cost.
-        const MAX_THUMBNAIL_REQUESTS_PER_FRAME: usize = 96;
-        const OPENGL_MAX_THUMBNAIL_REQUESTS_PER_FRAME: usize = 32;
-        const OPENGL_MAX_SCROLL_LOD_THUMBNAIL_REQUESTS_PER_FRAME: usize = 16;
-        let max_thumbnail_requests = if ctx.low_res_thumbnails_while_scrolling {
-            if scroll_lod {
-                OPENGL_MAX_SCROLL_LOD_THUMBNAIL_REQUESTS_PER_FRAME
-            } else {
-                OPENGL_MAX_THUMBNAIL_REQUESTS_PER_FRAME
-            }
-        } else {
-            MAX_THUMBNAIL_REQUESTS_PER_FRAME
-        };
+        let max_thumbnail_requests =
+            thumbnail_request_limit(ctx.low_res_thumbnails_while_scrolling, ctx.is_scrolling);
 
         // Allow a request whenever the texture is missing or the cached bucket
         // is too small. The per-path cooldown prevents an upload/evict loop.
