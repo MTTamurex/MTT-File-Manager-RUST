@@ -12,6 +12,7 @@ mod file_type_colors;
 mod folder_colors;
 mod grid;
 mod icon_pack_settings;
+mod item_border_colors;
 mod media_preview_settings;
 mod window_effects;
 
@@ -54,6 +55,7 @@ pub fn render_appearance_page(ui: &mut egui::Ui, app: &mut crate::app::ImageView
     grid::render(ui, app);
 
     Group::new(&t!("settings.group_colors")).show(ui, |card| {
+        card.row(|ui| item_border_colors::render(ui, app));
         card.row(|ui| clipboard_highlights::render(ui, app));
         card.row(|ui| date_age_colors::render(ui, app));
         card.row(|ui| file_type_colors::render(ui, app));

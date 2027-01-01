@@ -203,6 +203,12 @@ impl ImageViewerApp {
         }
         // A different window may have changed this preference since startup.
         // Only an explicit selection in this window should write the key.
+        if self.item_border_colors_dirty {
+            snapshot.push((
+                crate::ui::item_border_colors::PREFERENCE_KEY,
+                self.item_border_colors.serialize(),
+            ));
+        }
         if self.command_bar_layout_dirty {
             snapshot.push(self.explorer_preferences.command_bar_layout.preference());
         }
@@ -234,6 +240,7 @@ impl ImageViewerApp {
         let id = self.submit_preferences(snapshot)?;
         self.preferences_dirty = false;
         self.window_effects_dirty = false;
+        self.item_border_colors_dirty = false;
         self.command_bar_visibility_dirty = false;
         self.command_bar_layout_dirty = false;
         self.quick_sort_dirty = false;

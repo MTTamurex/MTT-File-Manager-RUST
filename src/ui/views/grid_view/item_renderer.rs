@@ -148,7 +148,7 @@ pub(super) fn render_grid_item(
     );
     let hover_scale = ctx.layout.hover_scale(hover_progress, is_selected, rect);
     let allow_hover = matches!(ctx.last_input, crate::app::state::LastInput::Mouse);
-    let is_hovered_visual = allow_hover && response.hovered() && !is_selected;
+    let is_hovered_visual = allow_hover && response.hovered();
     let is_focused = ctx.selected_item == Some(index);
 
     let show_tooltip = crate::ui::views::file_tooltip::tooltip_ready(
@@ -181,25 +181,14 @@ pub(super) fn render_grid_item(
     } else {
         4.0
     };
-    let accent_color = crate::ui::theme::accent_color(ui.ctx());
-
-    if is_selected {
-        let stroke_width = if is_hovered_visual { 2.5 } else { 2.0 };
-        ui.painter().rect_stroke(
-            rect,
-            rounding,
-            egui::Stroke::new(stroke_width, accent_color),
-            egui::StrokeKind::Inside,
-        );
-    } else if is_hovered_visual || is_focused {
-        let hover_color = accent_color.gamma_multiply(0.35);
-        ui.painter().rect_stroke(
-            rect,
-            rounding,
-            egui::Stroke::new(1.0, hover_color),
-            egui::StrokeKind::Inside,
-        );
-    }
+    crate::ui::item_border_colors::paint(
+        ui,
+        rect,
+        rounding,
+        is_selected,
+        is_hovered_visual,
+        is_focused,
+    );
 
     let pointer_over_drop_candidate = ctx.is_item_dragging && item.is_dir && is_pointer_over;
     let is_active_drop_target = ctx.is_item_dragging
@@ -213,7 +202,7 @@ pub(super) fn render_grid_item(
         let stroke_color = if is_active_drop_target {
             Color32::from_rgb(24, 122, 255)
         } else {
-            accent_color.gamma_multiply(0.75)
+            crate::ui::theme::accent_color(ui.ctx()).gamma_multiply(0.75)
         };
         ui.painter().rect_stroke(
             rect.shrink(1.0),

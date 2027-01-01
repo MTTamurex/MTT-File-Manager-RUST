@@ -181,29 +181,13 @@ pub(super) fn render_list_item(
             ctx.rectangle_selection_state
                 .map(|state| state.preview_contains(i)),
         );
-        let hovered = matches!(ctx.last_input, crate::app::state::LastInput::Mouse)
-            && response.hovered()
-            && !selected;
+        let hovered =
+            matches!(ctx.last_input, crate::app::state::LastInput::Mouse) && response.hovered();
         let focused = ctx.selected_item == Some(i);
-        let accent = crate::ui::theme::accent_color(ui.ctx());
         let mut visual = rect;
         visual.max.x -= 8.0;
         crate::ui::list_stripes::paint(ui, visual, stripe_row);
-        if selected {
-            ui.painter().rect_stroke(
-                visual,
-                4.0,
-                egui::Stroke::new(if hovered { 2.5 } else { 2.0 }, accent),
-                egui::StrokeKind::Inside,
-            );
-        } else if hovered || focused {
-            ui.painter().rect_stroke(
-                visual,
-                4.0,
-                egui::Stroke::new(1.0, accent.gamma_multiply(0.35)),
-                egui::StrokeKind::Inside,
-            );
-        }
+        crate::ui::item_border_colors::paint(ui, visual, 4.0, selected, hovered, focused);
         crate::ui::clipboard_feedback::paint(ui, visual, &item.path);
         let candidate = ctx.is_item_dragging && item.is_dir && pointer_over;
         let target = ctx.is_item_dragging
@@ -216,7 +200,7 @@ pub(super) fn render_list_item(
             let color = if target {
                 Color32::from_rgb(24, 122, 255)
             } else {
-                accent.gamma_multiply(0.75)
+                crate::ui::theme::accent_color(ui.ctx()).gamma_multiply(0.75)
             };
             ui.painter().rect_stroke(
                 visual.shrink(1.0),

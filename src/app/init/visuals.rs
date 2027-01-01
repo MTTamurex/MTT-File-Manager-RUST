@@ -61,6 +61,7 @@ impl ImageViewerApp {
         crate::ui::date_age_colors::remember(ctx, self.date_age_colors);
         crate::ui::drive_usage_colors::remember(ctx, self.drive_usage_colors);
         crate::ui::file_type_colors::remember(ctx, &self.file_type_colors);
+        crate::ui::item_border_colors::remember(ctx, self.item_border_colors);
         if self.always_on_top {
             crate::ui::always_on_top::apply(ctx, true);
         }

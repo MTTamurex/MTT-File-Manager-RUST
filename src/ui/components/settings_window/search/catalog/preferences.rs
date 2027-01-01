@@ -211,6 +211,10 @@ pub(super) const APPEARANCE: &[Group] = &[
         "settings.group_colors",
         &[
             (
+                "settings.item_border_colors",
+                &["settings.file_type_restore_default"],
+            ),
+            (
                 "settings.highlight_copied_cut_items",
                 &["settings.clipboard_highlights"],
             ),
@@ -295,6 +299,13 @@ pub(in super::super) fn children(parent: &str) -> &'static [Row] {
             "settings.clear_folder_preview_cache",
             &["settings.folder_preview_cache_hint"],
         )],
+        "settings.item_border_colors" => &[
+            (
+                "settings.item_border_selected",
+                &["command_palette.selection"],
+            ),
+            ("settings.item_border_hover", &[]),
+        ],
         "settings.highlight_copied_cut_items" => &[
             ("settings.copied_items_color", &[]),
             ("settings.cut_items_color", &[]),

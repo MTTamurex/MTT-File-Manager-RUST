@@ -857,6 +857,7 @@ pub struct ImageViewerApp {
     pub(crate) command_bar_layout_dirty: bool,
     pub(crate) quick_sort_dirty: bool,
     pub(crate) window_effects_dirty: bool,
+    pub(crate) item_border_colors_dirty: bool,
     pub(crate) reuse_open_tabs_dirty: bool,
     pub(crate) global_search_engine_dirty: bool,
     /// The folder-size setting for unindexed drives changed in this window.
@@ -880,6 +881,7 @@ pub struct ImageViewerApp {
     pub(crate) date_age_colors: crate::ui::date_age_colors::DateAgePreferences,
     pub(crate) drive_usage_colors: crate::ui::drive_usage_colors::DriveUsageColors,
     pub(crate) file_type_colors: crate::ui::file_type_colors::FileTypeColors,
+    pub(crate) item_border_colors: crate::ui::item_border_colors::ItemBorderColors,
     pub always_on_top: bool,
     pub(crate) clipboard_highlights: crate::ui::clipboard_feedback::HighlightPreferences,
     pub interface_scale: f32,

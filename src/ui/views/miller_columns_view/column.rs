@@ -128,21 +128,14 @@ pub(super) fn render_row(
 
     let mut visual_rect = row_rect;
     visual_rect.max.x -= 4.0;
-    if is_selected {
-        ui.painter().rect_stroke(
-            visual_rect,
-            4.0,
-            egui::Stroke::new(2.0, theme::accent_color(ui.ctx())),
-            egui::StrokeKind::Inside,
-        );
-    } else if response.hovered() || is_focused {
-        ui.painter().rect_stroke(
-            visual_rect,
-            4.0,
-            egui::Stroke::new(1.0, theme::accent_color(ui.ctx()).gamma_multiply(0.35)),
-            egui::StrokeKind::Inside,
-        );
-    }
+    crate::ui::item_border_colors::paint(
+        ui,
+        visual_rect,
+        4.0,
+        is_selected,
+        response.hovered(),
+        is_focused,
+    );
 
     crate::ui::clipboard_feedback::paint(ui, visual_rect, &item.path);
 

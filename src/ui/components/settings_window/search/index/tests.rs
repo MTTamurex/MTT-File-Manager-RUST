@@ -97,6 +97,8 @@ fn matches_title_group_category_description_and_nested_choices_in_any_order() {
         ("pt-BR", "icones espessura", "settings.icon_weight"),
         ("pt-BR", "icones botoes menus", "settings.icon_area_buttons"),
         ("pt-BR", "cores codigo", "disk_analysis.category_code"),
+        ("pt-BR", "borda selecao", "settings.item_border_selected"),
+        ("pt-BR", "borda mouse", "settings.item_border_hover"),
         ("pt-BR", "mica alt", "settings.window_effects"),
         ("pt-BR", "desfoque", "settings.window_background_blur"),
         ("pt-BR", "politica de conflito", "organizer.conflict_policy"),

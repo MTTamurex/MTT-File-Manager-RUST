@@ -265,34 +265,25 @@ fn render_column_item(
         }
 
         let allow_hover = matches!(ctx.last_input, crate::app::state::LastInput::Mouse);
-        let is_hovered = allow_hover && response.hovered() && !is_selected;
+        let is_hovered = allow_hover && response.hovered();
         let is_focused = ctx.selected_item == Some(index);
-        let accent = crate::ui::theme::accent_color(ui.ctx());
         let visual_rect = rect.shrink2(egui::vec2(2.0, 0.0));
 
         crate::ui::list_stripes::paint(ui, visual_rect, stripe_row);
-
-        if is_selected {
-            ui.painter().rect_stroke(
-                visual_rect,
-                4.0,
-                egui::Stroke::new(2.0, accent),
-                egui::StrokeKind::Inside,
-            );
-        } else if is_hovered || is_focused {
-            ui.painter().rect_stroke(
-                visual_rect,
-                4.0,
-                egui::Stroke::new(1.0, accent.gamma_multiply(0.35)),
-                egui::StrokeKind::Inside,
-            );
-        }
+        crate::ui::item_border_colors::paint(
+            ui,
+            visual_rect,
+            4.0,
+            is_selected,
+            is_hovered,
+            is_focused,
+        );
 
         if pointer_over_drop_candidate {
             ui.painter().rect_stroke(
                 visual_rect.shrink(1.0),
                 4.0,
-                egui::Stroke::new(2.0, accent),
+                egui::Stroke::new(2.0, crate::ui::theme::accent_color(ui.ctx())),
                 egui::StrokeKind::Inside,
             );
         }

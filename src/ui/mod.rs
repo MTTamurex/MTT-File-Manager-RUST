@@ -27,6 +27,7 @@ pub(crate) mod drive_usage_colors;
 pub(crate) mod file_type_colors;
 pub mod icon_loader;
 pub(crate) mod interface_scale;
+pub(crate) mod item_border_colors;
 pub(crate) mod list_stripes;
 pub(crate) mod media_previews;
 pub mod navigation;

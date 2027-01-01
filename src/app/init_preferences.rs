@@ -45,6 +45,7 @@ pub(super) struct StartupPreferences {
     pub(super) date_age_colors: crate::ui::date_age_colors::DateAgePreferences,
     pub(super) drive_usage_colors: crate::ui::drive_usage_colors::DriveUsageColors,
     pub(super) file_type_colors: crate::ui::file_type_colors::FileTypeColors,
+    pub(super) item_border_colors: crate::ui::item_border_colors::ItemBorderColors,
     pub(super) always_on_top: bool,
     pub(super) local_search_include_subfolders: bool,
     pub(super) clipboard_highlights: crate::ui::clipboard_feedback::HighlightPreferences,
@@ -510,6 +511,11 @@ impl StartupPreferences {
                     .get(crate::ui::drive_usage_colors::PREFERENCE_KEY)
                     .map(String::as_str),
             ),
+            item_border_colors: crate::ui::item_border_colors::ItemBorderColors::load(
+                prefs
+                    .get(crate::ui::item_border_colors::PREFERENCE_KEY)
+                    .map(String::as_str),
+            ),
             date_age_colors: crate::ui::date_age_colors::DateAgePreferences::load(
                 prefs
                     .get(crate::ui::date_age_colors::PREFERENCE_KEY)
@@ -582,6 +588,9 @@ mod media_previews_tests;
 
 #[cfg(test)]
 mod drive_usage_colors_tests;
+
+#[cfg(test)]
+mod item_border_colors_tests;
 
 #[cfg(test)]
 mod clipboard_highlights_tests;
