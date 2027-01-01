@@ -363,33 +363,7 @@ pub(super) fn render_preview_panel_layout(
                                             ),
                                         );
                                     } else {
-                                        // Handle file thumbnail refresh (existing logic)
-                                        log::debug!(
-                                            "[REFRESH THUMBNAIL] Starting refresh for: {:?}",
-                                            path
-                                        );
-                                        // Clear all caches before retrying. This is synchronous on purpose:
-                                        // a manual refresh must not race the worker and re-use the old SQLite blob.
-                                        app.disk_cache.remove_cache_for_path(&path);
-                                        log::debug!("[REFRESH THUMBNAIL] Disk cache cleared");
-                                        app.invalidate_thumbnail_paths([&path]);
-                                        app.selected_thumbnail = None;
-                                        app.cache_manager.loading_set.insert(path.clone());
-                                        app.request_thumbnail_load_with_modified(
-                                            path.clone(),
-                                            512,
-                                            0,
-                                        );
-                                        log::debug!(
-                                            "[REFRESH THUMBNAIL] Request sent to worker for: {:?}",
-                                            path
-                                        );
-                                        app.notifications.push(
-                                            crate::application::AppNotification::info(
-                                                rust_i18n::t!("panels.refreshing_thumbnail")
-                                                    .to_string(),
-                                            ),
-                                        );
+                                        app.regenerate_file_thumbnail(path, is_owner);
                                     }
                                 }
                                 PreviewPanelAction::CalculateFolderSize(path) => {

@@ -1289,6 +1289,7 @@ inspector:
   bios_date: "Ημερομηνία"
   bios_mode: "Λειτουργία"
   regenerate_thumbnail: "Αναδημιουργία μικρογραφίας"
+  use_paused_frame: "Χρήση του καρέ σε παύση ως μικρογραφίας"
 tab_bar:
   unmute: "Επαναφορά ήχου"
   mute: "Σίγαση ήχου"
@@ -1444,6 +1445,8 @@ panels:
   select_hint: "Επιλέξτε κάτι για να δείτε λεπτομέρειες"
   refreshing_preview: "Ανανέωση της προεπισκόπησης φακέλου..."
   refreshing_thumbnail: "Ανανέωση της μικρογραφίας..."
+  paused_thumbnail_saved: "Η μικρογραφία ενημερώθηκε με το καρέ σε παύση."
+  paused_thumbnail_failed: "Δεν ήταν δυνατή η χρήση του καρέ σε παύση ως μικρογραφίας."
   folder_removed: "Ο φάκελος αφαιρέθηκε από τη γρήγορη πρόσβαση (δεν βρέθηκε): %{name}"
   close_panel: "Κλείσιμο πάνελ"
 search_results:

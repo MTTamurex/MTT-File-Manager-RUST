@@ -113,8 +113,13 @@ fn cold_gallery_uses_image_and_video_headers_before_thumbnail_decoding() {
     });
     cache.hints.wait_for_batch();
     cache.hints.receive(&items, &epochs);
-    cache.hints.request_originals(&ctx, &items, &epochs, 0..2);
+    let dimensions = crate::app::column_state::DimensionCache::default();
+    cache
+        .hints
+        .request_originals(&ctx, &dimensions, &items, &epochs, 0..2);
     cache.hints.wait_for_batch();
+    assert_eq!(dimensions.peek(&items[0]), Some([80, 60]));
+    assert_eq!(dimensions.peek(&items[1]), Some([1920, 1080]));
     let _ = ctx.run_ui(Default::default(), |ui| {
         cache.hints.receive(&items, &epochs);
         cache.refresh(SIZING, 0.0, 300.0, |_| None);
@@ -174,7 +179,9 @@ fn only_confirmed_local_media_can_hold_the_first_screen_after_a_cache_miss() {
         cache.hints.request(&ctx, &items, &epochs, &disk, 0..4);
         cache.hints.wait_for_batch();
         cache.hints.receive(&items, &epochs);
-        cache.hints.request_originals(&ctx, &items, &epochs, 0..3);
+        cache
+            .hints
+            .request_originals(&ctx, &Default::default(), &items, &epochs, 0..3);
         assert!((0..3).all(|index| !cache.hints.needs_ratio(index)));
         assert!(cache.frame(ui, 0..4, false, |_| true).is_pending());
         cache.refresh(SIZING, 0.0, 250.0, |i| (i == 3).then_some(1.5));

@@ -8,6 +8,7 @@ use std::sync::{
 #[derive(Default)]
 pub(super) struct DisplaySources {
     panes: [Option<Source>; 2],
+    active: usize,
     pub current: Arc<AtomicBool>,
 }
 
@@ -15,10 +16,16 @@ struct Source {
     generation: usize,
     path: PathBuf,
     cancelled: Arc<AtomicBool>,
+    dimensions: super::media::Viewport,
 }
 
 impl DisplaySources {
+    pub fn dimensions(&mut self) -> Option<&mut super::media::Viewport> {
+        Some(&mut self.panes[self.active].as_mut()?.dimensions)
+    }
+
     pub fn set(&mut self, pane: usize, source: Option<(usize, &Path)>) {
+        self.active = pane;
         if let (Some(previous), Some((generation, path))) = (&self.panes[pane], source) {
             if previous.generation == generation && previous.path == path {
                 self.current = previous.cancelled.clone();
@@ -34,6 +41,7 @@ impl DisplaySources {
                 generation,
                 path: path.to_owned(),
                 cancelled: self.current.clone(),
+                dimensions: Default::default(),
             });
         }
     }

@@ -1,4 +1,4 @@
-//! One original dimension pair per file version, shared by both panes and all column workers.
+//! Original pixel dimensions shared by Gallery, detailed lists, sorting and grouping.
 use super::RETRY_DELAY;
 use crate::domain::file_entry::{FileEntry, FileVersion, SyncStatus};
 use crate::infrastructure::disk_cache::{
@@ -8,22 +8,25 @@ use crate::infrastructure::disk_cache::{
 use crate::infrastructure::windows::{column_properties::PropertyReadError, metadata::dimensions};
 use eframe::egui;
 use lru::LruCache;
+use once_cell::sync::OnceCell;
 use parking_lot::Mutex;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, OnceLock,
+    Arc, OnceLock, Weak,
 };
 use std::time::{Duration, Instant};
 
 mod listing;
 pub(super) use listing::{Cell, Listing};
+mod viewport;
+pub(super) use viewport::Viewport;
 #[cfg(test)]
 mod tests;
 
 #[derive(Clone, Default)]
-pub(super) struct Cache(Arc<Shared>);
+pub(crate) struct Cache(Arc<Shared>);
 
 #[derive(Default)]
 struct Shared {
@@ -35,7 +38,8 @@ struct Shared {
 struct Entry {
     version: FileVersion,
     confirmed_local: bool,
-    result: Arc<OnceLock<Reading>>,
+    result: Arc<OnceCell<Reading>>,
+    queued: Weak<Load>,
 }
 
 #[derive(Clone, Copy)]
@@ -44,34 +48,30 @@ struct Reading {
     retry_at: Option<Instant>,
 }
 
+impl Reading {
+    fn known(size: [u32; 2]) -> Self {
+        Self {
+            size: Some(size),
+            retry_at: None,
+        }
+    }
+}
+
 impl Entry {
     fn new(version: FileVersion, confirmed_local: bool) -> Self {
         Self {
             version,
             confirmed_local,
             result: Arc::default(),
+            queued: Weak::new(),
         }
     }
 }
 
-pub(super) struct Load {
+struct Load {
     path: PathBuf,
     version: FileVersion,
-    result: Arc<OnceLock<Reading>>,
-    cache: Cache,
-}
-
-impl Load {
-    pub(super) fn run(self) {
-        if let Some(store) = &self.cache.0.disk {
-            if let Some(key) = Key::new(&self.path, self.version) {
-                if let Some(size) = store.lookup(vec![key]).into_iter().next().flatten() {
-                    self.cache.restore(&self.result, size);
-                }
-            }
-        }
-        self.cache.resolve(&self.path, self.version, &self.result);
-    }
+    result: Arc<OnceCell<Reading>>,
 }
 
 impl Cache {
@@ -112,15 +112,76 @@ impl Cache {
         entry
     }
 
-    fn restore(&self, result: &OnceLock<Reading>, size: [u32; 2]) {
-        if result
-            .set(Reading {
-                size: Some(size),
-                retry_at: None,
-            })
-            .is_ok()
-        {
+    fn restore(&self, result: &OnceCell<Reading>, size: [u32; 2]) {
+        if result.set(Reading::known(size)).is_ok() {
             self.0.changed.store(true, Ordering::Release);
+        }
+    }
+
+    fn publish(
+        &self,
+        path: &Path,
+        version: FileVersion,
+        result: &Arc<OnceCell<Reading>>,
+        size: [u32; 2],
+    ) {
+        let save = self
+            .0
+            .disk
+            .as_ref()
+            .and_then(|store| Key::new(path, version).map(|key| (store, key)));
+        // Serialize enqueueing with invalidate(). An old worker must never
+        // repopulate a replaced file, even in the same second.
+        let mut entries = self.entries().lock();
+        let Some(entry) = entries
+            .peek_mut(path)
+            .filter(|e| Arc::ptr_eq(result, &e.result))
+        else {
+            return;
+        };
+        // Gallery can succeed after a writer closes, before a deferred
+        // column's retry deadline. Replace only that exact negative result.
+        if result.get().is_some_and(|read| read.size.is_none()) {
+            entry.result = Arc::new(OnceCell::with_value(Reading::known(size)));
+            entry.queued = Weak::new();
+        }
+        self.0.changed.store(true, Ordering::Release);
+        if let Some((store, key)) = save {
+            store.save(key, size);
+        }
+    }
+
+    /// Reserve the version before queueing. A cover-only result or a failed
+    /// Gallery probe must leave the column's slot available for a later read.
+    pub(crate) fn gallery_reader(
+        &self,
+        item: &FileEntry,
+    ) -> impl FnOnce() -> Option<[u32; 2]> + Send + 'static {
+        let result = Self::entry(&mut self.entries().lock(), item).result.clone();
+        let path = item.path.clone();
+        let version = item.into();
+        let cache = self.clone();
+        move || {
+            let mut measured = None;
+            let reading = result.get_or_try_init(|| {
+                let frame = dimensions::read_for_gallery(&path).ok_or(None)?;
+                let size = frame.encoded.ok_or(frame.display)?;
+                measured = Some(frame);
+                Ok(Reading::known(size))
+            });
+            let cached = match reading {
+                Err(display) => return display,
+                Ok(read) => read,
+            };
+            // A column or disk hit gives no information about rotation,
+            // pixel aspect or a possible embedded cover.
+            let frame = measured.or_else(|| dimensions::read_for_gallery(&path))?;
+            if measured.is_some() || cached.size.is_none() {
+                if let Some(size) = frame.encoded {
+                    cache.publish(&path, version, &result, size);
+                }
+            }
+            frame.display
         }
     }
 
@@ -129,7 +190,7 @@ impl Cache {
         &self,
         path: &Path,
         version: FileVersion,
-        result: &Arc<OnceLock<Reading>>,
+        result: &Arc<OnceCell<Reading>>,
     ) -> Reading {
         let mut loaded = false;
         let reading = *result.get_or_init(|| {
@@ -143,20 +204,7 @@ impl Cache {
             }
         });
         if let (true, Some(size)) = (loaded, reading.size) {
-            self.0.changed.store(true, Ordering::Release);
-            if let Some(store) = &self.0.disk {
-                if let Some(key) = Key::new(path, version) {
-                    // Serialize enqueueing with invalidate(). An old worker must
-                    // never repopulate a replaced file, even in the same second.
-                    let entries = self.entries().lock();
-                    if entries
-                        .peek(path)
-                        .is_some_and(|e| Arc::ptr_eq(result, &e.result))
-                    {
-                        store.save(key, size);
-                    }
-                }
-            }
+            self.publish(path, version, result, size);
         }
         reading
     }
@@ -173,9 +221,14 @@ impl Cache {
         }
     }
 
-    /// A queued or running read owns a second reference. A rejected or cancelled
-    /// job drops it, allowing the next visible frame to request the cell again.
-    pub(super) fn request(&self, item: &FileEntry, ctx: &egui::Context) -> Option<Load> {
+    /// Both panes may be interested in one job. Only the first schedules it;
+    /// leaving both viewports drops the last strong reference to a queued job.
+    fn request(
+        &self,
+        item: &FileEntry,
+        ctx: &egui::Context,
+        jobs: &mut Vec<Weak<Load>>,
+    ) -> Option<Arc<Load>> {
         if !Self::eligible(item) {
             return None;
         }
@@ -187,19 +240,20 @@ impl Cache {
             }
             return None;
         }
-        if Arc::get_mut(&mut entry.result).is_none() {
-            ctx.request_repaint_after(Duration::from_millis(100));
-            return None;
+        if let Some(load) = entry.queued.upgrade() {
+            return Some(load);
         }
-        Some(Load {
+        let load = Arc::new(Load {
             path: item.path.clone(),
             version: entry.version,
             result: entry.result.clone(),
-            cache: self.clone(),
-        })
+        });
+        entry.queued = Arc::downgrade(&load);
+        jobs.push(entry.queued.clone());
+        Some(load)
     }
 
-    pub(super) fn peek(&self, item: &FileEntry) -> Option<[u32; 2]> {
+    pub(crate) fn peek(&self, item: &FileEntry) -> Option<[u32; 2]> {
         if item.is_dir || item.sync_status == SyncStatus::CloudOnly {
             return None;
         }

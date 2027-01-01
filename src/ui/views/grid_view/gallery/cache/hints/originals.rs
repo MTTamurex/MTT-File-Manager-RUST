@@ -1,5 +1,6 @@
 //! Read the next rows ahead of scrolling without queueing the whole listing.
 use super::{FileVersion, Hints, State};
+use crate::app::column_state::DimensionCache;
 use crate::domain::file_entry::{is_path_inside_archive, FileEntry, SyncStatus};
 use crate::infrastructure::{io_priority::IOPriority, windows::metadata::dimensions};
 use crate::ui::preview_panel::ts_preview::{self, Status};
@@ -23,11 +24,10 @@ pub(super) struct Read {
     pub(super) result: Arc<OnceLock<Option<[u32; 2]>>>,
 }
 
-fn thumbnail_size(path: &Path) -> Option<[u32; 2]> {
-    let [w, h] = dimensions::read_for_gallery(path)?;
+fn thumbnail_size(path: &Path, [w, h]: [u32; 2]) -> [u32; 2] {
     // Columns describe encoded pixels. Gallery follows the rotation applied
     // by the JPEG/TIFF thumbnail worker, including mirrored quarter turns.
-    Some(match read_exif_orientation(path, IOPriority::Interactive) {
+    match read_exif_orientation(path, IOPriority::Interactive) {
         Some(
             Orientation::Rotate90
             | Orientation::Rotate270
@@ -35,7 +35,7 @@ fn thumbnail_size(path: &Path) -> Option<[u32; 2]> {
             | Orientation::Rotate270FlipH,
         ) => [h, w],
         _ => [w, h],
-    })
+    }
 }
 
 impl Hints {
@@ -87,6 +87,7 @@ impl Hints {
     pub(in super::super) fn request_originals(
         &mut self,
         ctx: &egui::Context,
+        dimensions: &DimensionCache,
         items: &[FileEntry],
         epochs: &HashMap<PathBuf, u64>,
         indices: impl Iterator<Item = usize>,
@@ -134,13 +135,16 @@ impl Hints {
                 };
                 let pending = Arc::downgrade(&read.result);
                 let path = read.path.clone();
+                let probe = dimensions.gallery_reader(item);
                 let ctx = ctx.clone();
                 pool.spawn_fifo(move || {
                     if pending.strong_count() == 0 {
                         return;
                     }
-                    let size = catch_unwind(AssertUnwindSafe(|| thumbnail_size(&path)))
-                        .unwrap_or_default();
+                    let size = catch_unwind(AssertUnwindSafe(|| {
+                        probe().map(|size| thumbnail_size(&path, size))
+                    }))
+                    .unwrap_or_default();
                     if let Some(result) = pending.upgrade() {
                         let _ = result.set(size);
                         ctx.request_repaint();
@@ -187,7 +191,13 @@ mod tests {
             assert_eq!(hints.resolve(index, None), None);
         }
         // A jump leaves no readers queued for files outside the new window.
-        hints.request_originals(&egui::Context::default(), &items, &epochs, 4..5);
+        hints.request_originals(
+            &egui::Context::default(),
+            &DimensionCache::default(),
+            &items,
+            &epochs,
+            4..5,
+        );
         assert!(blocked.upgrade().is_none());
     }
 }

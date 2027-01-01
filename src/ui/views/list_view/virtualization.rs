@@ -1,5 +1,6 @@
 //! Manual virtualization, scroll handling and visible row tracking.
 
+mod dimensions;
 mod rows;
 
 use eframe::egui::{self, Rect, Sense, Ui};
@@ -81,6 +82,8 @@ pub(super) fn render_virtualized_content(
             scroll.reveal(top..top + row_height, viewport_h, max_scroll);
         }
     }
+    let scrolling_up =
+        scroll.target() < scroll.visual() || scroll.target() < *ctx.last_scroll_offset;
     let (current_scroll, is_scrolling) = scroll.finish(
         ui,
         ctx.mut_scroll_offset_y,
@@ -148,7 +151,7 @@ pub(super) fn render_virtualized_content(
     let content_min = viewport_rect.min - egui::vec2(scroll_x, 0.0);
 
     let mut toggled_group = None;
-    if grouped {
+    let group_edges = if grouped {
         render_grouped_virtualized(
             &mut child_ui,
             ctx,
@@ -164,7 +167,7 @@ pub(super) fn render_virtualized_content(
             &mut secondary_clicked_item,
             &mut secondary_clicked_empty_area,
             &mut toggled_group,
-        );
+        )
     } else {
         render_regular_virtualized(
             &mut child_ui,
@@ -182,7 +185,15 @@ pub(super) fn render_virtualized_content(
             &mut secondary_clicked_item,
             &mut secondary_clicked_empty_area,
         );
-    }
+        None
+    };
+    dimensions::request(
+        ui.ctx(),
+        ctx,
+        &col_widths,
+        group_edges,
+        is_scrolling.then_some(scrolling_up),
+    );
     if grouped
         && ctx.rectangle_selection_frame.metrics.is_none()
         && ctx.rectangle_selection_frame.start_screen_pos.is_some()
@@ -313,11 +324,12 @@ fn render_grouped_virtualized(
     secondary_clicked_item: &mut Option<usize>,
     secondary_clicked_empty_area: &mut bool,
     toggled_group: &mut Option<GroupKey>,
-) {
+) -> Option<dimensions::GroupEdges> {
+    let mut edges = None;
     let mut content_y = 0.0;
     let mut visible_min = usize::MAX;
     let mut visible_max = 0usize;
-    for section in &ctx.group_projection.sections {
+    for (section_index, section) in ctx.group_projection.sections.iter().enumerate() {
         if content_y > current_scroll + viewport_h + 3.0 * row_height {
             break;
         }
@@ -356,6 +368,13 @@ fn render_grouped_virtualized(
                 let visible =
                     child_ui.is_visible() && rows::is_visible(item_rect, child_ui.clip_rect());
                 if visible {
+                    let row = (section_index, position);
+                    edges
+                        .get_or_insert(dimensions::GroupEdges {
+                            first: row,
+                            last: row,
+                        })
+                        .last = row;
                     ctx.autofit_visible_indices.push(index);
                     visible_min = visible_min.min(index);
                     visible_max = visible_max.max(index);
@@ -382,6 +401,7 @@ fn render_grouped_virtualized(
         content_y += GROUP_GAP;
     }
     *ctx.visible_index_range = (visible_min != usize::MAX).then_some((visible_min, visible_max));
+    edges
 }
 
 /// Regular virtualized rendering with adaptive overscan

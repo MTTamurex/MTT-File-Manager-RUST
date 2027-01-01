@@ -280,6 +280,7 @@ pub struct ImageViewerApp {
     pub image_receiver:
         crossbeam_channel::Receiver<crate::workers::thumbnail::ThumbnailWorkerResult>,
     pub pending_thumbnails: VecDeque<ThumbnailData>, // PERFORMANCE: Buffer for throttled uploads
+    pub(in crate::app) paused_thumbnail: Option<Receiver<Option<ThumbnailData>>>,
     /// A RAM hit or a changed viewport during paint can make deferred work eligible.
     pub(crate) thumbnail_uploads_waiting_for_scroll: bool,
     pub(in crate::app) folder_cover_rows: folder_rows::FolderRows,

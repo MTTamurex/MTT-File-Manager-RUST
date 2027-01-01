@@ -1,5 +1,5 @@
-//! Dedicated, software-only libmpv thumbnail sessions. Run in an isolated process:
-//! native calls may block or crash; this crate is not a crash/security sandbox.
+//! Run software-only thumbnail sessions in an isolated process. The optional
+//! player integration only reads an already displayed frame from a live player.
 mod attachment;
 mod capture;
 mod cover;
@@ -12,6 +12,8 @@ mod ffi;
 mod native_tests;
 mod node;
 mod pixels;
+#[cfg(feature = "player")]
+mod player;
 mod quality;
 mod selection;
 
@@ -19,3 +21,5 @@ pub use attachment::embedded_cover_header;
 pub use capture::Session;
 pub use extract::Capture;
 pub use ffi::Api;
+#[cfg(feature = "player")]
+pub use player::PlayerFrame;

@@ -5,11 +5,17 @@ edition = "2021"
 rust-version = "1.99"
 publish = false
 
+[features]
+# Standalone extraction tools still load libmpv dynamically.
+player = ["dep:mpv", "dep:libmpv2-sys"]
+
 [dependencies]
 anyhow = "1"
 blake3 = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 libloading = "0.8"
+libmpv2-sys = { version = "4.0.1", optional = true }
+mpv = { package = "libmpv2", version = "5.0.3", optional = true }
 serde_json = "1"
 
 [dev-dependencies]

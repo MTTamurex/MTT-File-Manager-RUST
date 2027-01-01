@@ -1,6 +1,7 @@
 //! Reuse known sizes first. Only unresolved files enter the shared I/O pool.
 use super::*;
 use crossbeam_channel::{bounded, RecvTimeoutError};
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 
 const BATCH: usize = 64;
 const FIRST_UPDATE: Duration = Duration::from_millis(150);
@@ -23,7 +24,7 @@ pub(in crate::app::column_state) struct Listing {
 // invalidate it while the request is queued or a neighboring file is slow.
 struct Pending {
     index: usize,
-    result: Arc<OnceLock<Reading>>,
+    result: Arc<OnceCell<Reading>>,
 }
 
 impl Listing {
@@ -99,28 +100,41 @@ impl Cache {
                 }
                 continue;
             };
-            // Consume completions out of order: one slow handler must not
-            // prevent the other readers' results from reaching the screen.
+            // Keep at most one scan job per reader outstanding. A viewport
+            // request should not sit behind a whole batch of background reads.
             pool.in_place_scope_fifo(|scope| {
                 let mut remaining = missing.len();
                 let (tx, rx) = bounded(remaining);
-                for Pending { index, result } in missing.drain(..) {
+                let mut pending = missing.drain(..);
+                let mut submit = || {
+                    let Some(Pending { index, result }) = pending.next() else {
+                        return;
+                    };
                     let tx = tx.clone();
                     scope.spawn_fifo(move |_| {
                         if !cancelled.load(Ordering::Acquire) {
-                            let item = &items[index];
-                            let read = self.resolve(&item.path, item.into(), &result);
+                            // The submitting thread retains a sender to refill
+                            // the queue. Signal a panic there too, so it cannot
+                            // wait indefinitely for a lost completion.
+                            let read = catch_unwind(AssertUnwindSafe(|| {
+                                let item = &items[index];
+                                self.resolve(&item.path, item.into(), &result)
+                            }));
                             let _ = tx.send((index, read));
                         }
                     });
+                };
+                for _ in 0..pool.current_num_threads() {
+                    submit();
                 }
-                drop(tx);
-                while !cancelled.load(Ordering::Acquire) {
+                while remaining > 0 && !cancelled.load(Ordering::Acquire) {
                     match rx.recv_timeout(FIRST_UPDATE) {
-                        Ok((index, read)) => {
+                        Ok((index, Ok(read))) => {
                             listing.record(index, read.size, read.retry_at.is_some());
                             remaining -= 1;
+                            submit();
                         }
+                        Ok((_, Err(panic))) => resume_unwind(panic),
                         Err(RecvTimeoutError::Timeout) => {}
                         Err(RecvTimeoutError::Disconnected) => break,
                     }

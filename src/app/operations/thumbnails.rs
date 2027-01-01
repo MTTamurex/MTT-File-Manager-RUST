@@ -12,6 +12,7 @@ mod cancellation;
 mod folder_cover;
 pub(super) mod icons;
 pub(super) mod pending;
+mod refresh;
 
 impl ImageViewerApp {
     pub fn request_thumbnail_load(&mut self, path: PathBuf, size_px: u32) {

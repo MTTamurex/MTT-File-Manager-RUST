@@ -6,6 +6,7 @@ pub(crate) mod folder_widths;
 mod grouping;
 mod grouping_worker;
 mod media;
+pub(crate) use media::Cache as DimensionCache;
 mod rank_order;
 mod sorting;
 mod sorting_worker;
@@ -117,7 +118,7 @@ pub struct ColumnState {
     values: LruCache<ValueKey, CachedValue>,
     pending: HashMap<ValueKey, Arc<AtomicBool>>,
     display_sources: display_source::DisplaySources,
-    media: media::Cache,
+    pub(crate) media: DimensionCache,
     media_revision: u64,
     sorting: sorting::ColumnSorting,
     grouping: grouping::ColumnGrouping,
@@ -265,38 +266,19 @@ impl ColumnState {
         self.media.peek(item)
     }
 
-    fn request_values(
+    /// Queue one file with all its enabled Windows properties. Media dimensions
+    /// are requested in viewport order separately from the Shell handlers.
+    pub(crate) fn request_values(
         &mut self,
         ctx: &egui::Context,
         item: &FileEntry,
         generation: usize,
         properties: impl IntoIterator<Item = PropertyId>,
     ) {
-        self.request_cells(
-            ctx,
-            item,
-            generation,
-            properties.into_iter().map(ColumnId::Property),
-        );
-    }
-
-    /// Queue a single file with all its enabled properties, instead of reopening it per cell.
-    pub(crate) fn request_cells(
-        &mut self,
-        ctx: &egui::Context,
-        item: &FileEntry,
-        generation: usize,
-        columns: impl IntoIterator<Item = ColumnId>,
-    ) {
         let now = Instant::now();
         let mut keys = Vec::new();
         let mut seen = HashSet::new();
-        let mut needs_dimensions = false;
-        for column in columns {
-            let ColumnId::Property(property) = column else {
-                needs_dimensions |= matches!(column, ColumnId::Media(_));
-                continue;
-            };
+        for property in properties {
             if !seen.insert(property) {
                 continue;
             }
@@ -325,16 +307,12 @@ impl ColumnState {
             }
             keys.push(key);
         }
-        let dimensions = needs_dimensions
-            .then(|| self.media.request(item, ctx))
-            .flatten();
-        if keys.is_empty() && dimensions.is_none() {
+        if keys.is_empty() {
             return;
         }
         if let Some(sender) = &self.sender {
             let request = display_worker::DisplayRequest {
                 keys,
-                dimensions,
                 ctx: ctx.clone(),
                 cancelled: self.display_sources.current.clone(),
             };

@@ -496,6 +496,7 @@ impl ImageViewerApp {
             thumbnail_pipeline_shutdown,
             image_receiver: img_rx,
             pending_thumbnails: std::collections::VecDeque::new(),
+            paused_thumbnail: None,
             thumbnail_uploads_waiting_for_scroll: false,
             folder_cover_rows: Default::default(),
             dual_panel_upload_limits: None,

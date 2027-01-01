@@ -75,6 +75,63 @@ fn capture(session: &mut Session<'_>, path: &Path) -> Capture {
     capture
 }
 
+#[cfg(feature = "player")]
+#[test]
+#[ignore = "Requires the playback DLL, FFmpeg fixture generator, and a test directory"]
+fn paused_player_captures_the_only_red_frame_without_moving() {
+    fn wait_for_frame(player: &mut mpv::Mpv) {
+        let start = std::time::Instant::now();
+        loop {
+            let remaining = Duration::from_secs(10).saturating_sub(start.elapsed());
+            assert!(!remaining.is_zero());
+            let event = player.wait_event(remaining.as_secs_f64()).unwrap().unwrap();
+            if matches!(event, mpv::events::Event::PlaybackRestart) {
+                return;
+            }
+        }
+    }
+
+    let directory = directory();
+    let path = directory.path().join("clip.mp4");
+    generate(
+        &path,
+        "color=c=blue:size=640x360:rate=24:duration=2",
+        Some("drawbox=w=iw:h=ih:color=red:t=fill:enable='eq(n,24)'"),
+        "48",
+        &[],
+    );
+    let mut player = mpv::Mpv::with_initializer(|init| {
+        init.set_option("vo", "null")?;
+        init.set_option("audio", false)?;
+        init.set_option("pause", true)
+    })
+    .unwrap();
+    player
+        .command("loadfile", &[path.to_str().unwrap()])
+        .unwrap();
+    wait_for_frame(&mut player);
+    player.command("seek", &["1", "absolute+exact"]).unwrap();
+    wait_for_frame(&mut player);
+    let position = player.get_property::<f64>("time-pos").unwrap();
+    assert!(PlayerFrame::request_if_paused(&player, Path::new("other.mp4")).is_err());
+    let request = PlayerFrame::request_if_paused(&player, &path)
+        .unwrap()
+        .unwrap();
+    let image = std::thread::spawn(move || request.receive(512, Duration::from_secs(5)))
+        .join()
+        .unwrap()
+        .unwrap();
+    assert_eq!(image.dimensions(), (512, 288));
+    let [r, g, b, a] = image.get_pixel(256, 144).0;
+    assert!(r > 220 && g < 30 && b < 30 && a == 255);
+    assert_eq!(player.get_property::<f64>("time-pos").unwrap(), position);
+    assert!(player.get_property::<bool>("pause").unwrap());
+    player.set_property("pause", false).unwrap();
+    assert!(PlayerFrame::request_if_paused(&player, &path)
+        .unwrap()
+        .is_none());
+}
+
 #[test]
 #[ignore = "Requires the existing DLL, FFmpeg fixture generator, and a test directory"]
 fn retries_blank_first_candidate_and_preserves_explicit_requests() {

@@ -1289,6 +1289,7 @@ inspector:
   bios_date: "日期"
   bios_mode: "模式"
   regenerate_thumbnail: "重新生成缩略图"
+  use_paused_frame: "将暂停画面用作缩略图"
 tab_bar:
   unmute: "取消音频静音"
   mute: "音频静音"
@@ -1444,6 +1445,8 @@ panels:
   select_hint: "请选中项目查看详情"
   refreshing_preview: "正在刷新文件夹预览..."
   refreshing_thumbnail: "正在刷新缩略图..."
+  paused_thumbnail_saved: "已将暂停画面设为缩略图。"
+  paused_thumbnail_failed: "无法将暂停画面设为缩略图。"
   folder_removed: "该文件夹不存在，已从快速访问移除：%{name}"
   close_panel: "关闭面板"
 search_results:

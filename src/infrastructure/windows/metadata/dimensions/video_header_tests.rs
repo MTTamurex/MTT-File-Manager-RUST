@@ -3,19 +3,28 @@ use super::*;
 #[test]
 fn gallery_distinguishes_mpeg1_pixels_from_mpeg2_display_aspects() {
     let mut data = b"\0\0\x01\xb3\x2d\x01\xe0\x13\xff\xff\xe0\x18\0\0\x01\xb8".to_vec();
-    assert_eq!(mpeg_display_size(&data), Some([720, 480]));
+    assert_eq!(mpeg(&data), Some(Dimensions::pixels([720, 480])));
     data[7] = 0x33;
-    assert_eq!(mpeg_display_size(&data), None);
+    assert_eq!(mpeg(&data).unwrap().display, None);
+    assert_eq!(mpeg(&data).unwrap().encoded, Some([720, 480]));
     data[15] = 0xb5;
     data.extend([0x14, 0x8a, 0, 1, 0, 0]);
-    assert_eq!(mpeg_display_size(&data), Some([16, 9]));
+    assert_eq!(mpeg(&data).unwrap().display, Some([16, 9]));
+    assert_eq!(mpeg(&data).unwrap().encoded, Some([720, 480]));
     for end in 0..data.len() {
-        assert_eq!(mpeg_display_size(&data[..end]), None);
+        assert_eq!(mpeg(&data[..end]), None);
     }
     data[7] = 0x23;
-    assert_eq!(mpeg_display_size(&data), Some([4, 3]));
+    assert_eq!(mpeg(&data).unwrap().display, Some([4, 3]));
+    assert_eq!(mpeg(&data).unwrap().encoded, Some([720, 480]));
+    data[17] |= 1;
+    assert_eq!(mpeg(&data), None);
+    data[17] &= !1;
+    data[19] = 0;
+    assert_eq!(mpeg(&data), None);
+    data[19] = 1;
     data[11] |= 2;
-    assert_eq!(mpeg_display_size(&data), None);
+    assert_eq!(mpeg(&data), None);
 }
 
 #[test]
@@ -37,10 +46,11 @@ fn gallery_uses_the_display_aspect_of_an_anamorphic_avi() {
     avi_bytes.extend(stream);
     let header_len = (avi_bytes.len() - 20) as u32;
     avi_bytes[16..20].copy_from_slice(&header_len.to_le_bytes());
-    assert_eq!(avi(&avi_bytes, Size::Encoded), Some([720, 480]));
-    assert_eq!(avi(&avi_bytes, Size::Display), Some([16, 9]));
+    let frame = avi(&avi_bytes).unwrap();
+    assert_eq!(frame.encoded, Some([720, 480]));
+    assert_eq!(frame.display, Some([16, 9]));
     avi_bytes.truncate(avi_bytes.len() - 4);
-    assert_eq!(avi(&avi_bytes, Size::Display), None);
+    assert_eq!(avi(&avi_bytes), None);
 }
 
 #[test]
@@ -64,9 +74,17 @@ fn gallery_uses_an_embedded_portrait_cover_instead_of_the_landscape_track() {
     file.extend(element(&[0x46, 0x5c], &cover));
     let attachment = element(&[0x61, 0xa7], &file);
     bytes.extend(element(&[0x19, 0x41, 0xa4, 0x69], &attachment));
+    std::fs::write(&path, &bytes).unwrap();
+    let frame = read(&path, Size::Display).unwrap();
+    assert_eq!(frame.encoded, Some([1920, 1080]));
+    assert_eq!(frame.display, Some([30, 40]));
+    assert_eq!(read(&path, Size::Encoded).unwrap().encoded, frame.encoded);
+    bytes[10] = 0x17; // No recognizable Tracks, but the cover is still valid.
     std::fs::write(&path, bytes).unwrap();
-    assert_eq!(read(&path, Size::Encoded), Some([1920, 1080]));
-    assert_eq!(read(&path, Size::Display), Some([30, 40]));
+    let cover = read(&path, Size::Display).unwrap();
+    assert_eq!(cover.display, Some([30, 40]));
+    assert_eq!(cover.encoded, None);
+    assert_eq!(read(&path, Size::Encoded), None);
 }
 
 #[test]
@@ -77,8 +95,9 @@ fn matroska_display_dimensions_are_independent_of_the_encoded_pixels() {
         0xe0, // 720 x 480
         0x54, 0xb0, 0x81, 16, 0x54, 0xba, 0x81, 9, // 16:9
     ];
-    assert_eq!(matroska(&bytes, Size::Encoded), Some([720, 480]));
-    assert_eq!(matroska(&bytes, Size::Display), Some([16, 9]));
+    let frame = matroska(&bytes).unwrap();
+    assert_eq!(frame.encoded, Some([720, 480]));
+    assert_eq!(frame.display, Some([16, 9]));
 }
 
 #[test]
@@ -93,14 +112,13 @@ fn matroska_requires_a_complete_unambiguous_video_track() {
         0xae, 0x8d, 0x83, 0x81, 0x01, 0xe0, 0x88, 0xb0, 0x82, 0x07, 0x80, 0xba, 0x82, 0x04, 0x38,
     ];
     bytes.extend(video);
-    assert_eq!(matroska(&bytes, Size::Encoded), Some([1920, 1080]));
-    assert_eq!(matroska(&bytes, Size::Display), Some([1920, 1080]));
+    assert_eq!(matroska(&bytes), Some(Dimensions::pixels([1920, 1080])));
     for end in 0..bytes.len() {
-        assert_eq!(matroska(&bytes[..end], Size::Encoded), None);
+        assert_eq!(matroska(&bytes[..end]), None);
     }
     bytes[21] += video.len() as u8;
     bytes.extend(video);
-    assert_eq!(matroska(&bytes, Size::Encoded), None);
+    assert_eq!(matroska(&bytes), None);
 }
 
 fn atom(id: &[u8; 4], body: &[u8]) -> Vec<u8> {
@@ -127,7 +145,7 @@ fn mp4_skips_the_payload_and_rejects_invalid_or_ambiguous_samples() {
         let mut data = atom(b"mdat", &[0; 40_000]);
         data.extend(atom(b"moov", movie));
         std::fs::write(&path, data).unwrap();
-        read(&path, Size::Encoded)
+        read(&path, Size::Encoded).and_then(|frame| frame.encoded)
     };
     assert_eq!(check(&movie), Some([1080, 1920]));
     assert_eq!(check(&movie[..movie.len() - 1]), None);
@@ -167,8 +185,19 @@ fn gallery_respects_track_rotation_without_changing_video_properties() {
         let mut track = atom(b"tkhd", &header);
         track.extend(atom(b"mdia", &media));
         std::fs::write(&path, atom(b"moov", &atom(b"trak", &track))).unwrap();
-        assert_eq!(read(&path, Size::Encoded), Some([1920, 1080]));
-        assert_eq!(read(&path, Size::Display), Some([1080, 1920]));
+        let frame = read(&path, Size::Display).unwrap();
+        assert_eq!(frame.encoded, Some([1920, 1080]));
+        assert_eq!(frame.display, Some([1080, 1920]));
+        assert_eq!(read(&path, Size::Encoded).unwrap().encoded, frame.encoded);
+        // A valid track matrix can still be used for layout with an unknown
+        // sample entry. It is insufficient to fill a pixel resolution.
+        let codec = track.windows(4).position(|id| id == b"avc1").unwrap();
+        track[codec..codec + 4].copy_from_slice(b"test");
+        std::fs::write(&path, atom(b"moov", &atom(b"trak", &track))).unwrap();
+        let frame = read(&path, Size::Display).unwrap();
+        assert_eq!(frame.display, Some([1080, 1920]));
+        assert_eq!(frame.encoded, None);
+        assert_eq!(read(&path, Size::Encoded), None);
     }
 }
 
@@ -178,8 +207,13 @@ fn video_headers_match_synthetic_encodings() {
     let ffmpeg = std::path::PathBuf::from(std::env::var_os("MTT_FFMPEG_PATH").unwrap());
     assert!(ffmpeg.is_absolute());
     let dir = tempfile::tempdir().unwrap();
-    for ext in ["avi", "mp4", "mov", "mkv", "webm", "mpg"] {
+    for ext in ["avi", "mp4", "mov", "mkv", "webm", "mpg", "mpeg", "m2v"] {
         let path = dir.path().join(format!("clip.{ext}"));
+        let source = if ext == "m2v" {
+            "testsrc2=size=720x480:rate=25,setdar=16/9"
+        } else {
+            "testsrc2=size=320x180:rate=25"
+        };
         let status = std::process::Command::new(&ffmpeg)
             .args([
                 "-nostdin",
@@ -188,7 +222,7 @@ fn video_headers_match_synthetic_encodings() {
                 "-f",
                 "lavfi",
                 "-i",
-                "testsrc2=size=320x180:rate=25",
+                source,
                 "-frames:v",
                 "20",
             ])
@@ -196,9 +230,11 @@ fn video_headers_match_synthetic_encodings() {
             .status()
             .unwrap();
         assert!(status.success(), "{ext}");
-        if ext != "mpg" {
-            assert_eq!(read(&path, Size::Encoded), Some([320, 180]), "{ext}");
-        }
-        assert_eq!(read(&path, Size::Display), Some([320, 180]), "{ext}");
+        let pixels = Some(if ext == "m2v" { [720, 480] } else { [320, 180] });
+        assert_eq!(read(&path, Size::Encoded).unwrap().encoded, pixels, "{ext}");
+        let frame = read(&path, Size::Display).unwrap();
+        let [w, h] = frame.display.unwrap();
+        assert_eq!(w * 9, h * 16, "{ext}");
+        assert_eq!(frame.encoded, pixels, "{ext}");
     }
 }

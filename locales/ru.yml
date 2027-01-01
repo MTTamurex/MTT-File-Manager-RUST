@@ -1289,6 +1289,7 @@ inspector:
   bios_date: "Дата"
   bios_mode: "Режим"
   regenerate_thumbnail: "Пересоздать миниатюру"
+  use_paused_frame: "Использовать стоп-кадр как миниатюру"
 tab_bar:
   unmute: "Включить звук"
   mute: "Отключить звук"
@@ -1444,6 +1445,8 @@ panels:
   select_hint: "Выберите элемент, чтобы увидеть подробности"
   refreshing_preview: "Обновление просмотра папки..."
   refreshing_thumbnail: "Обновление миниатюры..."
+  paused_thumbnail_saved: "Миниатюра обновлена с помощью стоп-кадра."
+  paused_thumbnail_failed: "Не удалось использовать стоп-кадр как миниатюру."
   folder_removed: "Папка удалена из быстрого доступа (не найдена): %{name}"
   close_panel: "Закрыть панель"
 search_results:

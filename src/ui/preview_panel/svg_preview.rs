@@ -113,7 +113,7 @@ pub(super) fn render_svg_preview(
         &rust_i18n::t!("preview.svg_content"),
         |ui| {
             if regenerate {
-                preview_frame::regenerate_button(ui, &file.path)
+                preview_frame::regenerate_button(ui, &file.path, false)
             } else {
                 None
             }

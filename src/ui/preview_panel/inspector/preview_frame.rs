@@ -40,8 +40,16 @@ pub(crate) fn well<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) 
 }
 
 /// Recreates the thumbnail of `path` with the existing refresh action.
-pub(crate) fn regenerate_button(ui: &mut egui::Ui, path: &Path) -> Option<PreviewPanelAction> {
-    let tooltip = t!("inspector.regenerate_thumbnail");
+pub(crate) fn regenerate_button(
+    ui: &mut egui::Ui,
+    path: &Path,
+    paused_video: bool,
+) -> Option<PreviewPanelAction> {
+    let tooltip = if paused_video {
+        t!("inspector.use_paused_frame")
+    } else {
+        t!("inspector.regenerate_thumbnail")
+    };
     ToolButton::new(SettingsIcon::Refresh, &tooltip)
         .show(ui)
         .clicked()

@@ -82,7 +82,7 @@ pub(super) fn render(
                 &rust_i18n::t!("inspector.preview"),
                 |ui| {
                     if regenerate {
-                        preview_frame::regenerate_button(ui, &file.path)
+                        preview_frame::regenerate_button(ui, &file.path, false)
                     } else {
                         None
                     }

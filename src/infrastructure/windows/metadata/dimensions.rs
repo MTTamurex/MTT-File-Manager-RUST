@@ -16,7 +16,7 @@ use std::time::Duration;
 
 mod video_header;
 
-type ReadResult = Result<Option<[u32; 2]>, PropertyReadError>;
+type ReadResult = Result<Option<Dimensions>, PropertyReadError>;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Size {
@@ -24,7 +24,31 @@ enum Size {
     Display,
 }
 
-/// Share the same four readers for column scans and visible Gallery files.
+/// A display aspect or a cover can be known even when the track's pixel
+/// dimensions are unavailable. Only `encoded` belongs in the resolution cache.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Dimensions {
+    pub encoded: Option<[u32; 2]>,
+    pub display: Option<[u32; 2]>,
+}
+
+impl Dimensions {
+    fn pixels(size: [u32; 2]) -> Self {
+        Self {
+            encoded: Some(size),
+            display: Some(size),
+        }
+    }
+
+    fn get(self, requested: Size) -> Option<[u32; 2]> {
+        match requested {
+            Size::Encoded => self.encoded,
+            Size::Display => self.display,
+        }
+    }
+}
+
+/// Share the same four readers for columns and visible Gallery files.
 /// Keep blocking file access off the CPU pool for thumbnails and listings.
 pub(crate) fn readers() -> Option<&'static rayon::ThreadPool> {
     static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
@@ -122,12 +146,16 @@ fn probe(path: &Path, video: bool, size: Size) -> ReadResult {
             return Ok(None);
         }
         let meta = super::extract_media_metadata(path);
-        return Ok(meta.width.zip(meta.height).and_then(|(w, h)| valid([w, h])));
+        return Ok(meta
+            .width
+            .zip(meta.height)
+            .and_then(|(w, h)| valid([w, h]))
+            .map(Dimensions::pixels));
     }
     let header = if video {
         video_header::read(path, size)
     } else {
-        image_header(path)
+        image_header(path).map(Dimensions::pixels)
     };
     if let Some(size) = header {
         return Ok(Some(size));
@@ -136,7 +164,7 @@ fn probe(path: &Path, video: bool, size: Size) -> ReadResult {
     match PropertyReader::open(path) {
         Ok(reader) => {
             if let Some(size) = shell_size(&reader, video) {
-                return Ok(Some(size));
+                return Ok(Some(Dimensions::pixels(size)));
             }
         }
         Err(PropertyReadError::Deferred) => return Err(PropertyReadError::Deferred),
@@ -145,18 +173,19 @@ fn probe(path: &Path, video: bool, size: Size) -> ReadResult {
     Ok(if video {
         media_foundation::extract_video_metadata_mf(path)
             .and_then(|meta| valid([meta.width?, meta.height?]))
+            .map(Dimensions::pixels)
     } else {
         None
     })
 }
 
-pub(crate) fn read(path: &Path) -> ReadResult {
-    read_size(path, Size::Encoded)
+pub(crate) fn read(path: &Path) -> Result<Option<[u32; 2]>, PropertyReadError> {
+    Ok(read_size(path, Size::Encoded)?.and_then(|info| info.encoded))
 }
 
 /// Gallery needs the shape of the displayed frame. File properties and
 /// exports continue to use the original pixel dimensions.
-pub(crate) fn read_for_gallery(path: &Path) -> Option<[u32; 2]> {
+pub(crate) fn read_for_gallery(path: &Path) -> Option<Dimensions> {
     read_size(path, Size::Display).ok().flatten()
 }
 

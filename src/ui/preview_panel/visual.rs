@@ -71,13 +71,17 @@ pub(super) fn render(
         return super::content_preview::render(ui, file, kind, svg_manager, regenerate);
     }
     let title = rust_i18n::t!("inspector.preview");
+    let paused_video = is_owner
+        && matches!(&visual, Visual::Player(MediaPreview::Video(player), _)
+            if player.shows_paused_video(&file.path))
+        && crate::ui::media_previews::thumbnails_enabled(ui.ctx());
     let (title_action, body_action) = preview_frame::show(
         ui,
         SettingsIcon::Eye,
         &title,
         |ui| {
             if regenerate {
-                preview_frame::regenerate_button(ui, &file.path)
+                preview_frame::regenerate_button(ui, &file.path, paused_video)
             } else {
                 None
             }

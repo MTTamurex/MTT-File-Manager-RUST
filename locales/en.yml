@@ -1289,6 +1289,7 @@ inspector:
   bios_date: "Date"
   bios_mode: "Mode"
   regenerate_thumbnail: "Regenerate thumbnail"
+  use_paused_frame: "Use paused frame as thumbnail"
 tab_bar:
   unmute: "Unmute Audio"
   mute: "Mute Audio"
@@ -1444,6 +1445,8 @@ panels:
   select_hint: "Select something to see details"
   refreshing_preview: "Refreshing folder preview..."
   refreshing_thumbnail: "Refreshing thumbnail..."
+  paused_thumbnail_saved: "Thumbnail updated with the paused frame."
+  paused_thumbnail_failed: "Could not use the paused frame as the thumbnail."
   folder_removed: "Folder removed from Quick Access (not found): %{name}"
   close_panel: "Close panel"
 search_results:

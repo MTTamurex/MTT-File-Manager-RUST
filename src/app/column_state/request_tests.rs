@@ -1,7 +1,81 @@
 use super::*;
 
 #[test]
-fn media_cells_share_one_request_and_ignore_obsolete_results() {
+#[ignore = "local I/O benchmark; set MTT_FFMPEG_PATH to a trusted FFmpeg executable"]
+fn resolution_visible_timings() {
+    use crate::infrastructure::disk_cache::ThumbnailDiskCache;
+
+    let ffmpeg = PathBuf::from(std::env::var_os("MTT_FFMPEG_PATH").unwrap());
+    assert!(ffmpeg.is_absolute());
+    let mut fixture = Fixture::new();
+    let state = &mut fixture.state;
+    let ctx = egui::Context::default();
+    for ext in ["jpg", "mp4", "mpg"] {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join(format!("sample.{ext}"));
+        let status = std::process::Command::new(&ffmpeg)
+            .args([
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x180:rate=25",
+                "-frames:v",
+                if ext == "jpg" { "1" } else { "20" },
+            ])
+            .arg(&source)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let items: Vec<_> = (0..96)
+            .map(|i| {
+                let path = dir.path().join(format!("file{i}.{ext}"));
+                std::fs::copy(&source, &path).unwrap();
+                FileEntry::from_path(path, false)
+            })
+            .collect();
+        for pass in 0..6 {
+            let storage = tempfile::tempdir().unwrap();
+            let disk = ThumbnailDiskCache::new(storage.path().to_owned()).unwrap();
+            state.media = media::Cache::with_disk(Arc::new(disk));
+            state.set_display_source(0, Some((pass, dir.path())));
+            let jump = pass >= 3;
+            if jump {
+                state.request_dimensions(&ctx, items[..32].iter());
+            }
+            let start = Instant::now();
+            state.request_dimensions(&ctx, items[64..].iter());
+            let mut first = None;
+            loop {
+                let ready = items[64..]
+                    .iter()
+                    .filter(|item| state.cached_dimensions(item) == Some([320, 180]))
+                    .count();
+                if ready > 0 {
+                    first.get_or_insert_with(|| start.elapsed());
+                }
+                if ready == 32 {
+                    eprintln!(
+                        "{ext} {pass}: jump={jump}, first {first:?}, {ready}/32 in {:?}",
+                        start.elapsed()
+                    );
+                    break;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "{ext}: {ready}/32"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            state.media.shutdown();
+        }
+    }
+}
+
+#[test]
+fn media_cells_share_the_gallery_read_without_queueing_shell_properties() {
     use crate::domain::list_columns::MediaColumn;
     let mut fixture = Fixture::new();
     let ctx = egui::Context::default();
@@ -9,41 +83,23 @@ fn media_cells_share_one_request_and_ignore_obsolete_results() {
     let path = dir.path().join("image.png");
     image::RgbImage::new(81, 72).save(&path).unwrap();
     let item = FileEntry::from_path(path, false);
-    let columns = [
-        MediaColumn::Resolution,
-        MediaColumn::Width,
-        MediaColumn::Height,
-    ]
-    .map(ColumnId::Media);
-    fixture
-        .state
-        .request_cells(&ctx, &item, 1, [ColumnId::Name, ColumnId::Date]);
-    assert!(fixture.requests.is_empty());
-    fixture.state.request_cells(&ctx, &item, 1, columns);
-    let first = fixture.requests.try_recv().unwrap();
-    assert!(first.keys.is_empty());
-    fixture.state.request_cells(&ctx, &item, 2, columns);
-    assert!(fixture.requests.is_empty());
-    drop(first);
-    fixture.state.request_cells(&ctx, &item, 2, columns);
-    let obsolete = fixture.requests.try_recv().unwrap();
+    fixture.state.set_display_source(0, Some((1, dir.path())));
+    let obsolete = fixture.state.media.gallery_reader(&item);
     fixture.state.invalidate_dimensions(&item.path);
-    obsolete.dimensions.unwrap().run();
+    assert_eq!(obsolete(), Some([81, 72]));
     assert_eq!(fixture.state.cached_dimensions(&item), None);
     assert_eq!(fixture.state.media_revision, 1);
-    fixture.state.request_cells(&ctx, &item, 2, columns);
     let revision = fixture.state.content_revision;
+    assert_eq!(fixture.state.media.gallery_reader(&item)(), Some([81, 72]));
     fixture
-        .requests
-        .try_recv()
-        .unwrap()
-        .dimensions
-        .unwrap()
-        .run();
+        .state
+        .request_dimensions(&ctx, std::iter::once(&item));
     fixture.state.poll();
     assert!(fixture.state.content_revision > revision);
-    assert_eq!(fixture.state.cached_dimensions(&item), Some([81, 72]));
-    fixture.state.request_cells(&ctx, &item, 3, columns);
+    let size = fixture.state.cached_dimensions(&item).unwrap();
+    assert_eq!(MediaColumn::Resolution.text(size), "81 × 72");
+    assert_eq!(MediaColumn::Width.text(size), "81");
+    assert_eq!(MediaColumn::Height.text(size), "72");
     assert!(fixture.requests.is_empty());
 }
 

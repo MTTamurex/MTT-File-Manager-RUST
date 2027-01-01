@@ -129,6 +129,7 @@ impl ImageViewerApp {
         self.process_pending_folder_cover_removals();
         self.flush_tag_updates();
         self.poll_folder_access();
+        self.poll_paused_thumbnail();
         self.poll_network_location_wizard();
         self.poll_network_drive_dialog();
 

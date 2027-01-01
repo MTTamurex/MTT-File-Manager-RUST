@@ -1,46 +1,48 @@
 //! Bounded reads of container headers. Ambiguous tracks, unsupported versions
 //! and truncated metadata fall through to the existing Windows handlers.
-use super::Size;
+use super::{valid, Dimensions, Size};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::ops::Range;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-pub(super) fn read(path: &Path, size: Size) -> Option<[u32; 2]> {
+pub(super) fn read(path: &Path, size: Size) -> Option<Dimensions> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     let open = || Some(BufReader::with_capacity(32 * 1024, File::open(path).ok()?));
-    let size = match ext.as_str() {
-        "avi" => avi(open()?.fill_buf().ok()?, size)?,
+    let info = match ext.as_str() {
+        "avi" => avi(open()?.fill_buf().ok()?)?,
         "mkv" | "webm" => {
             let mut input = open()?;
-            let frame = matroska(input.fill_buf().ok()?, size);
+            let frame = matroska(input.fill_buf().ok()?);
             if size == Size::Display && ext == "mkv" {
                 let deadline = Instant::now() + Duration::from_millis(250);
                 if let Some(cover) = mtt_mpv_thumbnail::embedded_cover_header(input, deadline)
                     .and_then(|bytes| imagesize::blob_size(&bytes).ok())
                 {
-                    return super::valid([
-                        cover.width.try_into().ok()?,
-                        cover.height.try_into().ok()?,
-                    ]);
+                    return Some(Dimensions {
+                        encoded: frame.and_then(|track| track.encoded),
+                        display: Some(valid([
+                            cover.width.try_into().ok()?,
+                            cover.height.try_into().ok()?,
+                        ])?),
+                    });
                 }
             }
             frame?
         }
         "mp4" | "mov" | "m4v" => mp4(open()?, size)?,
-        "mpg" | "mpeg" | "m2v" if size == Size::Display => {
-            mpeg_display_size(open()?.fill_buf().ok()?)?
-        }
+        "mpg" | "mpeg" | "m2v" => mpeg(open()?.fill_buf().ok()?)?,
         _ => return None,
     };
-    super::valid(size)
+    info.get(size)?;
+    Some(info)
 }
 
 /// The MPEG sequence header packs two 12-bit dimensions into three bytes.
 /// Inspect only the first buffer; a Windows property lookup for each MPG
 /// can otherwise occupy all the readers during a scroll.
-fn mpeg_display_size(bytes: &[u8]) -> Option<[u32; 2]> {
+fn mpeg(bytes: &[u8]) -> Option<Dimensions> {
     const SEQUENCE: &[u8] = b"\0\0\x01\xb3";
     if !bytes.starts_with(b"\0\0\x01\xba") && !bytes.starts_with(SEQUENCE) {
         return None;
@@ -52,7 +54,7 @@ fn mpeg_display_size(bytes: &[u8]) -> Option<[u32; 2]> {
         return None;
     }
     let dimensions = u32::from_be_bytes([0, header[0], header[1], header[2]]);
-    let pixels = super::valid([dimensions >> 12, dimensions & 0xfff])?;
+    let pixels = valid([dimensions >> 12, dimensions & 0xfff])?;
     let aspect = header[3] >> 4;
     // Skip optional intra and non-intra quantization matrices.
     let mut next = 8;
@@ -65,19 +67,32 @@ fn mpeg_display_size(bytes: &[u8]) -> Option<[u32; 2]> {
     let following = data.get(next..)?.strip_prefix(b"\0\0\x01")?;
     if *following.first()? != 0xb5 {
         // MPEG-1 codes other than 1 describe pixel shape, not display width.
-        return (aspect == 1).then_some(pixels);
+        if !matches!(*following.first()?, 0 | 0xb2 | 0xb8) || !(1..=14).contains(&aspect) {
+            return None;
+        }
+        return Some(Dimensions {
+            encoded: Some(pixels),
+            display: (aspect == 1).then_some(pixels),
+        });
     }
     let extension = following.get(1..7)?;
-    if extension[0] >> 4 != 1 || extension[1] & 1 != 0 || extension[2] & 0xe0 != 0 {
-        return None; // Unknown extension or dimensions exceeding 12 bits.
+    if extension[0] >> 4 != 1 || extension[3] & 1 == 0 {
+        return None; // Not a sequence extension or missing the marker bit.
     }
-    match aspect {
-        1 => Some(pixels),
-        2 => Some([4, 3]),
-        3 => Some([16, 9]),
-        4 => Some([221, 100]),
-        _ => None,
+    if extension[1] & 1 != 0 || extension[2] & 0xe0 != 0 {
+        return None; // Dimensions exceeding 12 bits need the full decoder.
     }
+    let display = match aspect {
+        1 => pixels,
+        2 => [4, 3],
+        3 => [16, 9],
+        4 => [221, 100],
+        _ => return None,
+    };
+    Some(Dimensions {
+        encoded: Some(pixels),
+        display: Some(display),
+    })
 }
 
 fn le32(bytes: &[u8], start: usize) -> Option<u32> {
@@ -93,14 +108,14 @@ fn avi_display_aspect(mut stream: &[u8]) -> Option<[u32; 2]> {
         let len = le32(stream, 4)? as usize;
         if stream.starts_with(b"vprp") {
             let aspect = le32(stream.get(8..)?.get(..len)?, 20)?;
-            return super::valid([aspect >> 16, aspect & 0xffff]);
+            return valid([aspect >> 16, aspect & 0xffff]);
         }
         stream = stream.get(8 + len + (len & 1)..)?;
     }
     None
 }
 
-fn avi(bytes: &[u8], requested: Size) -> Option<[u32; 2]> {
+fn avi(bytes: &[u8]) -> Option<Dimensions> {
     if bytes.get(..4)? != b"RIFF"
         || bytes.get(8..16)? != b"AVI LIST"
         || bytes.get(20..28)? != b"hdrlavih"
@@ -126,9 +141,7 @@ fn avi(bytes: &[u8], requested: Size) -> Option<[u32; 2]> {
                     return None;
                 }
                 video = true;
-                if requested == Size::Display {
-                    display = avi_display_aspect(&chunk[4..]);
-                }
+                display = avi_display_aspect(&chunk[4..]);
             }
         }
         chunks = chunks.get(8 + len + (len & 1)..)?;
@@ -137,9 +150,13 @@ fn avi(bytes: &[u8], requested: Size) -> Option<[u32; 2]> {
         return None;
     }
     let [w, h] = [le32(bytes, 64)?, le32(bytes, 68)?];
-    Some(match display {
+    let display = match display {
         Some([x, y]) if u64::from(x) * u64::from(h) != u64::from(y) * u64::from(w) => [x, y],
         _ => [w, h],
+    };
+    Some(Dimensions {
+        encoded: valid([w, h]),
+        display: valid(display),
     })
 }
 
@@ -184,7 +201,7 @@ fn number(mut bytes: &[u8], id: u64) -> Option<u32> {
         .then(|| value.iter().fold(0, |v, b| v << 8 | u32::from(*b)))
 }
 
-fn matroska(mut bytes: &[u8], requested: Size) -> Option<[u32; 2]> {
+fn matroska(mut bytes: &[u8]) -> Option<Dimensions> {
     element(&mut bytes, 0x1a45dfa3)?; // EBML header
     if vint(&mut bytes, true)? != 0x18538067 {
         return None;
@@ -203,13 +220,12 @@ fn matroska(mut bytes: &[u8], requested: Size) -> Option<[u32; 2]> {
             }
             let video = element(&mut track, 0xe0)?;
             let pixels = [number(video, 0xb0)?, number(video, 0xba)?];
-            size = Some(if requested == Size::Display {
-                [
+            size = Some(Dimensions {
+                encoded: valid(pixels),
+                display: valid([
                     number(video, 0x54b0).unwrap_or(pixels[0]),
                     number(video, 0x54ba).unwrap_or(pixels[1]),
-                ]
-            } else {
-                pixels
+                ]),
             });
         }
     }
@@ -283,11 +299,33 @@ impl Boxes {
         if a == 0 && d == 0 && b != 0 && c != 0 {
             size.swap(0, 1);
         }
-        super::valid(size)
+        valid(size)
+    }
+
+    fn sample_size(&mut self, media: Range<u64>) -> Option<[u32; 2]> {
+        let info = self.find(media, b"minf")?;
+        let table = self.find(info, b"stbl")?;
+        let description = self.find(table, b"stsd")?;
+        let header = self.bytes::<8>(&description)?;
+        if header != [0, 0, 0, 0, 0, 0, 0, 1] {
+            return None;
+        }
+        let (codec, sample) = self.next(&mut (description.start + 8..description.end))?;
+        if !matches!(
+            &codec,
+            b"avc1" | b"avc3" | b"hvc1" | b"hev1" | b"av01" | b"vp09" | b"mp4v"
+        ) {
+            return None;
+        }
+        let entry = self.bytes::<78>(&sample)?;
+        valid([
+            u16::from_be_bytes([entry[24], entry[25]]).into(),
+            u16::from_be_bytes([entry[26], entry[27]]).into(),
+        ])
     }
 }
 
-fn mp4(file: BufReader<File>, requested: Size) -> Option<[u32; 2]> {
+fn mp4(file: BufReader<File>, requested: Size) -> Option<Dimensions> {
     let len = file.get_ref().metadata().ok()?.len();
     if len > i64::MAX as u64 {
         return None;
@@ -312,31 +350,14 @@ fn mp4(file: BufReader<File>, requested: Size) -> Option<[u32; 2]> {
         if size.is_some() {
             return None;
         }
-        if requested == Size::Display {
-            if let Some(display) = boxes.display_size(track) {
-                size = Some(display);
-                continue;
-            }
-        }
-        let info = boxes.find(media, b"minf")?;
-        let table = boxes.find(info, b"stbl")?;
-        let description = boxes.find(table, b"stsd")?;
-        let header = boxes.bytes::<8>(&description)?;
-        if header != [0, 0, 0, 0, 0, 0, 0, 1] {
-            return None;
-        }
-        let (codec, sample) = boxes.next(&mut (description.start + 8..description.end))?;
-        if !matches!(
-            &codec,
-            b"avc1" | b"avc3" | b"hvc1" | b"hev1" | b"av01" | b"vp09" | b"mp4v"
-        ) {
-            return None;
-        }
-        let entry = boxes.bytes::<78>(&sample)?;
-        size = Some([
-            u16::from_be_bytes([entry[24], entry[25]]).into(),
-            u16::from_be_bytes([entry[26], entry[27]]).into(),
-        ]);
+        let display = (requested == Size::Display)
+            .then(|| boxes.display_size(track))
+            .flatten();
+        let encoded = boxes.sample_size(media);
+        size = Some(Dimensions {
+            encoded,
+            display: display.or(encoded),
+        });
     }
     size
 }

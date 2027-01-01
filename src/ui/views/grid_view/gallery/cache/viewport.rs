@@ -77,6 +77,7 @@ impl Cache {
         if !order_pending || self.opening_since.is_none() {
             self.hints.request_originals(
                 ui.ctx(),
+                &app.columns.media,
                 &app.items,
                 &app.thumbnail_request_epochs,
                 indices.filter(|&index| opening::can_load(app, index)),

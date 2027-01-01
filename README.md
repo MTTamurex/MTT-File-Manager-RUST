@@ -454,8 +454,11 @@ for the primary extractor.
   If libmpv cannot decode the cover because its MIME/extension is incorrect, a
   bounded recovery path recognizes JPEG, PNG, or WebP from the attachment bytes;
   the accepted attachment names remain unchanged. The source file is never rewritten.
-  To refresh a cached frame, choose **Regenerate thumbnail** in the details
-  panel. This refreshes the selected file without clearing other entries.
+- **Choose a frame:** play the video in the details panel, pause on the frame
+  you want, and click **Regenerate thumbnail**. The button's tooltip changes to
+  **Use paused frame as thumbnail**. This replaces the cached thumbnail for
+  that file, even if it has an embedded cover. To return to automatic selection,
+  click the same button while the video is playing or the player is closed.
 - **Adaptive frames:** selects positions in the middle half of the video, retries
   nearly uniform black/white frames, and scales thumbnails to at most 512 pixels
   on the largest side while preserving aspect ratio.

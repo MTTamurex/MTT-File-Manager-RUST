@@ -1289,6 +1289,7 @@ inspector:
   bios_date: "Data"
   bios_mode: "Modo"
   regenerate_thumbnail: "Regenerar thumbnail"
+  use_paused_frame: "Usar o quadro pausado como thumbnail"
 tab_bar:
   unmute: "Ativar Áudio"
   mute: "Mutar Áudio"
@@ -1444,6 +1445,8 @@ panels:
   select_hint: "Selecione algo para ver detalhes"
   refreshing_preview: "Recarregando preview da pasta..."
   refreshing_thumbnail: "Recarregando thumbnail..."
+  paused_thumbnail_saved: "Thumbnail atualizado com o quadro pausado."
+  paused_thumbnail_failed: "Não foi possível usar o quadro pausado como thumbnail."
   folder_removed: "Pasta removida do Acesso Rápido (não encontrada): %{name}"
   close_panel: "Fechar painel"
 search_results:

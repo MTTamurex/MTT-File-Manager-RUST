@@ -165,6 +165,10 @@ impl ThumbnailDiskCache {
         self.cover_changes.lock().files.begin(path)
     }
 
+    pub(crate) fn begin_manual_thumbnail(&self, path: &Path) -> ThumbnailExtraction {
+        ThumbnailExtraction::Manual(self.cover_changes.lock().files.tracker(path))
+    }
+
     pub(crate) fn begin_cover_extraction(
         &self,
         path: &Path,

@@ -9,6 +9,8 @@ pub(crate) enum ThumbnailExtraction {
         sequence: u64,
         committed: Arc<AtomicU64>,
     },
+    /// A user-selected frame wins over automatic work started while saving it.
+    Manual(Arc<AtomicU64>),
     Cover {
         extraction: FolderPreviewValidity,
         preview: FolderPreviewValidity,
@@ -22,6 +24,7 @@ impl ThumbnailExtraction {
                 sequence,
                 committed,
             } => *sequence > committed.load(Ordering::Acquire),
+            Self::Manual(committed) => committed.load(Ordering::Acquire) != u64::MAX,
             Self::Cover {
                 extraction,
                 preview,
@@ -40,12 +43,19 @@ pub(super) struct FileExtractions {
 
 impl FileExtractions {
     pub(super) fn begin(&mut self, path: &Path) -> ThumbnailExtraction {
+        let committed = self.tracker(path);
+        ThumbnailExtraction::File {
+            sequence: self.sequence,
+            committed,
+        }
+    }
+
+    pub(super) fn tracker(&mut self, path: &Path) -> Arc<AtomicU64> {
         self.sequence += 1;
         if self.sequence.is_multiple_of(1024) {
             self.committed.retain(|_, state| state.strong_count() > 0);
         }
-        let committed = self
-            .committed
+        self.committed
             .get(path)
             .and_then(Weak::upgrade)
             .unwrap_or_else(|| {
@@ -53,11 +63,7 @@ impl FileExtractions {
                 self.committed
                     .insert(path.to_owned(), Arc::downgrade(&state));
                 state
-            });
-        ThumbnailExtraction::File {
-            sequence: self.sequence,
-            committed,
-        }
+            })
     }
 
     pub(super) fn record(&mut self, path: &Path, extraction: Option<&ThumbnailExtraction>) {
@@ -70,7 +76,7 @@ impl FileExtractions {
             }
             // A speculative cover must not cancel file pixels sent to the grid.
             Some(ThumbnailExtraction::Cover { .. }) => {}
-            None => {
+            Some(ThumbnailExtraction::Manual(_)) | None => {
                 if let Some(state) = self
                     .committed
                     .remove(path)

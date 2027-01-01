@@ -14,6 +14,10 @@ fn stored(cache: &Cache, file: &FileEntry) -> Option<[u32; 2]> {
     cache.0.disk.as_ref().unwrap().lookup(vec![key])[0]
 }
 
+fn queue(cache: &Cache, file: &FileEntry) -> Option<Arc<Load>> {
+    cache.request(file, &Default::default(), &mut Vec::new())
+}
+
 fn read(cache: &Cache, item: &FileEntry) -> (Option<[u32; 2]>, bool) {
     let listing = cache
         .scan(std::slice::from_ref(item), &Default::default(), |_| {})
@@ -38,6 +42,74 @@ fn a_late_local_badge_retries_missing_dimensions_for_the_same_file_version() {
 }
 
 #[test]
+fn gallery_persists_pixels_for_anamorphic_video_and_ignores_invalidated_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clip.m2v");
+    // 720 x 480 encoded pixels, 16:9 display aspect.
+    std::fs::write(
+        &path,
+        b"\0\0\x01\xb3\x2d\x01\xe0\x33\xff\xff\xe0\x18\0\0\x01\xb5\x14\x8a\0\x01\0\0",
+    )
+    .unwrap();
+    let file = FileEntry::from_path(path, false);
+    let cache = cache_at(dir.path());
+    let obsolete = cache.gallery_reader(&file);
+    assert!(cache.invalidate(&file.path));
+    assert_eq!(obsolete(), Some([16, 9]));
+    assert_eq!(stored(&cache, &file), None);
+    let queued = queue(&cache, &file).unwrap();
+    assert_eq!(cache.gallery_reader(&file)(), Some([16, 9]));
+    assert_eq!(cache.peek(&file), Some([720, 480]));
+    let _writer = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&file.path)
+        .unwrap();
+    cache.run_queued(queued);
+    assert_eq!(read(&cache, &file), (Some([720, 480]), false));
+    cache.shutdown();
+    drop(cache);
+
+    let reopened = cache_at(dir.path());
+    reopened.run_queued(queue(&reopened, &file).unwrap());
+    assert_eq!(reopened.peek(&file), Some([720, 480]));
+}
+
+#[test]
+fn a_failed_gallery_read_does_not_cache_a_missing_resolution() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("photo.png");
+    image::RgbImage::new(37, 23).save(&path).unwrap();
+    let file = FileEntry::from_path(path, false);
+    let cache = Cache::default();
+    let writer = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&file.path)
+        .unwrap();
+    assert_eq!(cache.gallery_reader(&file)(), None);
+    drop(writer);
+    cache.run_queued(queue(&cache, &file).unwrap());
+    assert_eq!(cache.peek(&file), Some([37, 23]));
+}
+
+#[test]
+fn gallery_can_fill_a_deferred_column_before_the_retry_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("photo.png");
+    image::RgbImage::new(39, 18).save(&path).unwrap();
+    let file = FileEntry::from_path(path, false);
+    let cache = cache_at(dir.path());
+    let writer = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&file.path)
+        .unwrap();
+    assert_eq!(read(&cache, &file), (None, true));
+    drop(writer);
+    assert_eq!(cache.gallery_reader(&file)(), Some([39, 18]));
+    assert_eq!(cache.peek(&file), Some([39, 18]));
+    assert_eq!(stored(&cache, &file), Some([39, 18]));
+}
+
+#[test]
 fn cache_skips_cloud_only_files_and_defers_reads_during_writes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("image.png");
@@ -45,7 +117,7 @@ fn cache_skips_cloud_only_files_and_defers_reads_during_writes() {
     let mut item = FileEntry::from_path(path, false);
     let cache = Cache::default();
     item.sync_status = SyncStatus::CloudOnly;
-    assert!(cache.request(&item, &Default::default()).is_none());
+    assert!(queue(&cache, &item).is_none());
     assert_eq!(read(&cache, &item), (None, false));
     assert!(!cache.take_changes());
     item.sync_status = SyncStatus::LocallyAvailable;
@@ -98,7 +170,7 @@ fn fresh_cache_reuses_original_dimensions_and_checks_the_complete_file_version()
         .open(&file.path)
         .unwrap();
     file.sync_status = SyncStatus::CloudOnly;
-    assert!(reopened.request(&file, &Default::default()).is_none());
+    assert!(queue(&reopened, &file).is_none());
     let scan = |file: &FileEntry| {
         reopened
             .scan(std::slice::from_ref(file), &AtomicBool::new(false), |_| {})
@@ -127,7 +199,7 @@ fn a_disconnected_database_does_not_prevent_loading_and_sharing_dimensions() {
         .unwrap();
     assert!(matches!(result.cells[0], Cell::Size([37, 42])));
     assert_eq!(cache.peek(&file), Some([37, 42]));
-    assert!(cache.request(&file, &Default::default()).is_none());
+    assert!(queue(&cache, &file).is_none());
 }
 
 #[test]
@@ -137,7 +209,7 @@ fn readers_share_one_slot_and_a_late_batch_cannot_overwrite_a_new_version() {
     image::RgbImage::new(31, 47).save(&path).unwrap();
     let file = FileEntry::from_path(path, false);
     let cache = cache_at(dir.path());
-    let queued = cache.request(&file, &Default::default()).unwrap();
+    let queued = queue(&cache, &file).unwrap();
     let first = Cache::entry(&mut cache.entries().lock(), &file)
         .result
         .clone();
@@ -145,11 +217,8 @@ fn readers_share_one_slot_and_a_late_batch_cannot_overwrite_a_new_version() {
     assert!(cache.invalidate(&file.path));
     let mut replacement = file.clone();
     replacement.modified += 1;
-    cache
-        .request(&replacement, &Default::default())
-        .unwrap()
-        .run();
-    queued.run();
+    cache.run_queued(queue(&cache, &replacement).unwrap());
+    cache.run_queued(queued);
     assert_eq!(cache.peek(&file), None);
     assert_eq!(cache.peek(&replacement), Some([31, 47]));
     assert_eq!(stored(&cache, &file), None);
@@ -163,23 +232,23 @@ fn invalidated_or_deferred_display_loads_never_repopulate_the_disk_cache() {
     image::RgbImage::new(29, 41).save(&path).unwrap();
     let file = FileEntry::from_path(path, false);
     let cache = cache_at(dir.path());
-    let request = || cache.request(&file, &Default::default()).unwrap();
+    let request = || queue(&cache, &file).unwrap();
     let obsolete = request();
     assert!(cache.invalidate(&file.path));
-    obsolete.run();
+    cache.run_queued(obsolete);
     assert_eq!(stored(&cache, &file), None);
     let writer = std::fs::OpenOptions::new()
         .write(true)
         .open(&file.path)
         .unwrap();
-    request().run();
+    cache.run_queued(request());
     assert_eq!(stored(&cache, &file), None);
     drop(writer);
     cache.invalidate(&file.path);
-    request().run();
+    cache.run_queued(request());
     assert_eq!(stored(&cache, &file), Some([29, 41]));
     let other = cache_at(dir.path());
-    other.request(&file, &Default::default()).unwrap().run();
+    other.run_queued(queue(&other, &file).unwrap());
     assert_eq!(other.peek(&file), Some([29, 41]));
 }
 

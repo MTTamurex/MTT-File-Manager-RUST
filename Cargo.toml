@@ -77,7 +77,7 @@ xlsx_model = { package = "betteroffice-xlsx-model", version = "=0.3.0" }
 # Pin the patched BetterOffice Yrs version used by the local stable-Rust compatibility copy.
 yrs = "=0.27.3"
 mtt-search-protocol = { path = "crates/mtt-search-protocol" }
-mtt-mpv-thumbnail = { path = "crates/mtt-mpv-thumbnail" }
+mtt-mpv-thumbnail = { path = "crates/mtt-mpv-thumbnail", features = ["player"] }
 mtt-copy-engine = { path = "crates/mtt-copy-engine" }
 serde = { workspace = true }
 rust-i18n = "3"

@@ -94,11 +94,14 @@ pub(super) fn render(
     ctx: &mut ListViewContext,
     color: Color32,
 ) {
-    ctx.columns.request_cells(
+    ctx.columns.request_values(
         ui.ctx(),
         item,
         ctx.generation,
-        widths.cells.iter().map(|cell| cell.id),
+        widths.cells.iter().filter_map(|cell| match cell.id {
+            ColumnId::Property(property) => Some(property),
+            _ => None,
+        }),
     );
     for cell in &widths.cells {
         if cell.id == ColumnId::Name {

@@ -13,6 +13,7 @@ mod host_tuning;
 mod lifecycle;
 mod osc_input;
 mod playback_state;
+mod thumbnail;
 mod update_loop;
 mod visibility;
 mod window_embed;

@@ -36,7 +36,6 @@ fn media_length_and_bitrate_are_resolved_together_with_generic_shell_fallback() 
     let item = FileEntry::from_path(path, false);
     let properties = media_properties();
     let request = DisplayRequest {
-        dimensions: None,
         keys: properties
             .iter()
             .map(|&property| ValueKey::new(&item, 1, property))
@@ -92,7 +91,6 @@ fn independent_file_requests_complete_through_the_bounded_worker_pool() {
         let item = FileEntry::from_path(path, false);
         sender
             .send(DisplayRequest {
-                dimensions: None,
                 keys: vec![ValueKey::new(&item, 1, property)],
                 ctx: egui::Context::default(),
                 cancelled: Default::default(),
@@ -123,7 +121,6 @@ fn missing_media_metadata_still_defers_while_the_file_is_locked_for_writing() {
         .unwrap();
     let item = FileEntry::from_path(path, false);
     let request = DisplayRequest {
-        dimensions: None,
         keys: vec![ValueKey::new(&item, 1, media_properties()[0])],
         ctx: egui::Context::default(),
         cancelled: Default::default(),
@@ -141,7 +138,6 @@ fn missing_media_metadata_still_defers_while_the_file_is_locked_for_writing() {
 fn cancelled_queue_entries_are_discarded_without_publishing_or_reading_properties() {
     let item = FileEntry::from_path("file.txt".into(), false);
     let request = DisplayRequest {
-        dimensions: None,
         keys: vec![ValueKey::new(&item, 1, media_properties()[0])],
         ctx: egui::Context::default(),
         cancelled: Arc::new(AtomicBool::new(true)),
