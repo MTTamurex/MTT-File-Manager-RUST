@@ -1,5 +1,6 @@
-//! Native extraction of virtual archive entries. All formats share selection,
+//! Native extraction of whole archives and selected entries. All formats share selection,
 //! resource limits, controlled file creation, progress and cancellation.
+mod destination;
 mod limits;
 mod output;
 mod rar;
@@ -23,6 +24,7 @@ use std::sync::{Arc, Mutex};
 use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
 use crate::domain::file_entry::{canonical_archive_extension, split_archive_path};
+pub(crate) use destination::{suggested_destination, valid_destination};
 use limits::{check_cancel, limit_exceeded, Budget, EntryWriter};
 use output::OutputTree;
 use selection::Selection;
@@ -75,7 +77,30 @@ fn format(path: &Path) -> Option<&'static str> {
 pub fn has_native_support(paths: &[PathBuf]) -> bool {
     paths
         .iter()
-        .all(|path| split_archive_path(path).is_some_and(|(archive, _)| format(&archive).is_some()))
+        .all(|path| split_archive_path(path).is_some_and(|(archive, _)| supports_archive(&archive)))
+}
+
+pub(crate) fn supports_archive(path: &Path) -> bool {
+    format(path).is_some()
+}
+
+pub(crate) fn extract_all(
+    archive: &Path,
+    dest_folder: &Path,
+    progress: &SharedExtractionProgress,
+    cancel: &ExtractionCancelFlag,
+) -> Result<(), ExtractionFailure> {
+    run_extraction(progress, cancel, |budget| {
+        check_cancel(cancel)?;
+        Job {
+            output: OutputTree::prepare(dest_folder, cancel)?,
+            budget,
+            progress,
+            cancel,
+            zone: None,
+        }
+        .extract_selection(archive, Selection::all())
+    })
 }
 
 /// A failure can follow successfully completed entries. Those files remain
@@ -86,8 +111,7 @@ pub fn extract_files_from_archive(
     progress: &SharedExtractionProgress,
     cancel: &ExtractionCancelFlag,
 ) -> Result<(), ExtractionFailure> {
-    let mut budget = Budget::default();
-    let result = (|| -> io::Result<()> {
+    run_extraction(progress, cancel, |budget| {
         check_cancel(cancel)?;
         let mut groups: HashMap<PathBuf, Vec<String>> = HashMap::new();
         for path in paths {
@@ -102,7 +126,7 @@ pub fn extract_files_from_archive(
 
         let mut job = Job {
             output: OutputTree::open(dest_folder)?,
-            budget: &mut budget,
+            budget,
             progress,
             cancel,
             zone: None,
@@ -112,7 +136,16 @@ pub fn extract_files_from_archive(
             job.extract(&path, &paths)?;
         }
         Ok(())
-    })();
+    })
+}
+
+fn run_extraction(
+    progress: &SharedExtractionProgress,
+    cancel: &ExtractionCancelFlag,
+    run: impl FnOnce(&mut Budget) -> io::Result<()>,
+) -> Result<(), ExtractionFailure> {
+    let mut budget = Budget::default();
+    let result = run(&mut budget);
     if let Ok(mut state) = progress.lock() {
         *state = None;
     }
@@ -151,8 +184,13 @@ struct Job<'a> {
 
 impl Job<'_> {
     fn extract(&mut self, path: &Path, paths: &[&str]) -> io::Result<()> {
+        self.extract_selection(path, Selection::new(paths))
+    }
+
+    fn extract_selection(&mut self, path: &Path, mut selection: Selection) -> io::Result<()> {
         check_cancel(self.cancel)?;
         let previous = self.budget.completed;
+        let directories_left = self.budget.directories_left;
         if let Ok(mut state) = self.progress.lock() {
             *state = Some(ExtractionProgress {
                 archive_name: path
@@ -172,7 +210,6 @@ impl Job<'_> {
             .share_mode(FILE_SHARE_READ.0)
             .open(path)?;
         self.zone = Zone::read(&file).map_err(zone::mark_error)?;
-        let mut selection = Selection::new(paths);
         match format(path) {
             Some("zip") => zip_archive::extract(self, file, &mut selection)?,
             Some("7z") => seven_zip::extract(self, file, &mut selection)?,
@@ -180,12 +217,22 @@ impl Job<'_> {
             Some(ext) => tar_archive::extract(self, file, ext, &mut selection)?,
             None => return Err(io::ErrorKind::Unsupported.into()),
         }
-        if self.budget.completed == previous {
+        if self.budget.completed == previous && self.budget.directories_left == directories_left {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "No selected entries",
             ));
         }
+        Ok(())
+    }
+
+    fn directory(&mut self, relative: &Path) -> io::Result<()> {
+        check_cancel(self.cancel)?;
+        if self.budget.directories_left == 0 {
+            return Err(limit_exceeded());
+        }
+        self.output.descend(relative, self.cancel)?;
+        self.budget.directories_left -= 1;
         Ok(())
     }
 

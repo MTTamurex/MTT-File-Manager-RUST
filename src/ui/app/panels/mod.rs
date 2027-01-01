@@ -136,6 +136,7 @@ pub fn render_panels(app: &mut ImageViewerApp, root_ui: &mut egui::Ui, frame: &m
     }
     app.process_pending_pinned_navigation();
     app.process_pending_archive_activations();
+    app.process_pending_extracted_folders();
     let central_ms = t_central.elapsed().as_millis();
     diagnostic_stage.lap("panel_focus_release");
 

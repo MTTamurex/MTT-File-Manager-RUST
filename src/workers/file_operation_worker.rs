@@ -42,7 +42,7 @@ use crate::infrastructure::security::{
 };
 use crate::infrastructure::windows::file_flags::WriteCompletion;
 use crate::infrastructure::windows::ComScope;
-use crate::workers::archive_extraction_worker::ArchiveExtractionRequest;
+use crate::workers::archive_extraction_worker::{ArchiveExtractionRequest, ExtractAllRequest};
 
 pub enum FileOperationResult {
     /// A Shell handoff returned, not a transfer-completion notification. The
@@ -157,6 +157,11 @@ pub enum FileOperationResult {
     /// Clipboard text or a picture became this new file.
     ClipboardFileCreated {
         path: PathBuf,
+    },
+    /// Partial output also needs a refresh, but only success can open a tab.
+    ExtractionFinished {
+        dest_folder: PathBuf,
+        result: Result<Option<crate::app::dual_panel::ActivePanel>, String>,
     },
     /// Archive compression completed - dest folder needs reload if active
     CompressionCompleted {
@@ -398,6 +403,7 @@ fn organizer_path_key(path: &Path) -> String {
 /// Requests that can be sent to the file operation worker.
 #[allow(dead_code)] // Copy/Move variants intentionally kept for single-file operations
 pub(crate) enum FileOperationRequest {
+    ExtractAll(ExtractAllRequest),
     SearchDelete {
         paths: Vec<PathBuf>,
         permanently: bool,
@@ -787,7 +793,7 @@ impl FileOperationRequest {
                 hwnd,
             },
             Self::EmptyRecycleBin { .. } => Self::EmptyRecycleBin { hwnd },
-            Self::UndoMove { .. } => self,
+            Self::ExtractAll(_) | Self::UndoMove { .. } => self,
             Self::UndoDelete { items } => Self::UndoDelete { items },
             Self::UndoNewFolder { path, identity } => Self::UndoNewFolder { path, identity },
             Self::UndoCopy {
@@ -1033,6 +1039,28 @@ fn run_file_operation_loop(
                 return CompletionBehavior::NoFinished;
             }
             match request {
+                FileOperationRequest::ExtractAll(mut request) => {
+                    request.archive = match sanitize_operation_path(&request.archive) {
+                        Ok(archive) => archive,
+                        Err(message) => {
+                            let _ = result_sender
+                                .send(FileOperationResult::OperationFailed { message });
+                            return CompletionBehavior::SendFinishedNoRefresh;
+                        }
+                    };
+                    // The destination can be new. OutputTree validates it and
+                    // opens its leaf relative to the parent without following links.
+                    if archive_extract_sender
+                        .send(ArchiveExtractionRequest::ExtractAll(request))
+                        .is_ok()
+                    {
+                        return CompletionBehavior::NoFinished;
+                    }
+                    let _ = result_sender.send(FileOperationResult::OperationFailed {
+                        message: rust_i18n::t!("operations.error_worker_unavailable").to_string(),
+                    });
+                    return CompletionBehavior::SendFinishedNoRefresh;
+                }
                 FileOperationRequest::SearchDelete {
                     paths,
                     permanently,

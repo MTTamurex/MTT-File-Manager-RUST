@@ -562,6 +562,15 @@ pub fn handle_context_menu(app: &mut ImageViewerApp, ctx: &egui::Context) {
                 -92 => app.move_paths_to_folder(&context_menu.target_paths),
                 -93 => app.add_paths_to_shelf(context_menu.target_paths.clone()),
                 -94 => app.prompt_folder_with_selection(&context_menu.target_paths),
+                crate::application::context_menu::EXTRACT_ALL_ID => {
+                    if let [archive] = context_menu.target_paths.as_slice() {
+                        let panel = context_origin_panel(
+                            context_menu.origin_panel_is_left,
+                            app.dual_panel_active,
+                        );
+                        app.prompt_extract_all(archive, panel);
+                    }
+                }
                 -20 | crate::application::context_menu::OPEN_IN_MTT_ID => {
                     let ctrl = ctx.input(|input| input.modifiers.ctrl);
                     if context_menu.target_paths.len() > 1

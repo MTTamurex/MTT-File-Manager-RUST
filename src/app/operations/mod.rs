@@ -39,6 +39,7 @@ pub mod drive_refresh;
 mod drive_removal;
 pub mod dual_panel_ops;
 pub mod external_open;
+mod extract_all;
 pub mod file_hash;
 pub(crate) mod file_operation_policy;
 pub mod file_ops;

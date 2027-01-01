@@ -663,11 +663,15 @@ impl eframe::App for ImageViewerApp {
         // Render first so the modal owns input before any file view sees this frame.
         // Defer execution until the underlying UI has finished rendering.
         let palette_blocks_frame = self.command_palette.active;
-        let folder_dialog_blocks_frame = self.folder_with_selection.is_some();
+        let folder_dialog_blocks_frame =
+            self.folder_with_selection.is_some() || self.extract_all_dialog.is_some();
         let dialog_blocks_frame =
             folder_dialog_blocks_frame || self.tab_dialog.is_some() || grid_picker.is_some();
         let palette_command = if palette_blocks_frame || dialog_blocks_frame {
-            let command = if folder_dialog_blocks_frame {
+            let command = if self.extract_all_dialog.is_some() {
+                crate::ui::components::extract_all::render(self, ctx);
+                None
+            } else if folder_dialog_blocks_frame {
                 crate::ui::components::folder_with_selection::render(self, ctx);
                 None
             } else if self.tab_dialog.is_some() {

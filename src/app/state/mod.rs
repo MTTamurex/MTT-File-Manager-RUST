@@ -928,6 +928,8 @@ pub struct ImageViewerApp {
     pub show_save_group_dialog: bool,
     pub(crate) tab_dialog: Option<crate::ui::tab_bar::dialogs::TabDialog>,
     pub(crate) folder_with_selection: Option<crate::ui::components::folder_with_selection::Dialog>,
+    pub(crate) extract_all_dialog: Option<crate::ui::components::extract_all::Dialog>,
+    pub(crate) pending_extracted_folders: Vec<(crate::app::dual_panel::ActivePanel, String)>,
 
     // File tags / color labels (persistent metadata keyed by path)
     pub tag_definitions: rustc_hash::FxHashMap<i64, crate::domain::file_tag::FileTag>,

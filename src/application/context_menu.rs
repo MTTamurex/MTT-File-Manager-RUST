@@ -10,6 +10,7 @@ mod folder_targets;
 
 pub const EXTRACT_ALL_PENDING_ID: i32 = -203;
 pub const EXTRACT_ALL_PENDING_COMMAND: &str = "extract_all_pending";
+pub const EXTRACT_ALL_ID: i32 = -204;
 pub const OPEN_IN_MTT_ID: i32 = -87;
 
 /// Identifies Windows' generic application-association command, rather than a

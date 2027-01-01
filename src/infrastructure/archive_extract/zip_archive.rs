@@ -34,15 +34,22 @@ pub(super) fn extract(job: &mut Job<'_>, file: File, selection: &mut Selection) 
     files.reader_mut().inner.allow_local_headers();
     let mut layout = layout::Layout::default();
     let mut selected = Vec::new();
+    let mut matching = 0;
+    let mut directories = 0;
     for entry in files.by_ref() {
         check_cancel(job.cancel)?;
         let entry = entry.map_err(zip_error)?;
         layout.record(&entry)?;
-        if entry.is_dir() {
+        if entry.is_dir() && !selection.is_all() {
             continue;
         }
         if let Some(relative) = selection.relative(&entry.name().map_err(zip_error)?)? {
-            if selected.len() >= job.budget.files_left {
+            if entry.is_dir() {
+                directories += 1;
+            } else {
+                matching += 1;
+            }
+            if matching > job.budget.files_left || directories > job.budget.directories_left {
                 return Err(limit_exceeded());
             }
             selected.push((relative, entry));
@@ -52,12 +59,16 @@ pub(super) fn extract(job: &mut Job<'_>, file: File, selection: &mut Selection) 
     layout.validate(source)?;
     job.budget.zip_metadata_left = source.remaining;
     selection.check_matches()?;
-    job.set_total(selected.len())?;
+    job.set_total(matching)?;
     // The codec requests small chunks. Buffer packed bytes once per archive,
     // under the same per-entry bound as the ZIP reader's inner Take.
     let mut content = io::BufReader::with_capacity(128 * 1024, source);
     for (relative, data) in selected {
         check_cancel(job.cancel)?;
+        if data.is_dir() {
+            job.directory(&relative)?;
+            continue;
+        }
         let size = data.size();
         job.budget.check_output(size)?;
         job.budget.charge_work(size.max(data.compressed_size()))?;

@@ -52,6 +52,7 @@ pub(super) fn decode_error(error: io::Error) -> io::Error {
 pub(super) struct Budget {
     pub(super) scanned_left: usize,
     pub(super) files_left: usize,
+    pub(super) directories_left: usize,
     pub(super) bytes_left: u64,
     pub(super) work_left: u64,
     pub(super) zip_metadata_left: u64,
@@ -63,6 +64,7 @@ impl Default for Budget {
         Self {
             scanned_left: 1_000_000,
             files_left: 250_000,
+            directories_left: 250_000,
             bytes_left: 64 << 30,
             // Count at least the larger of input and decoded bytes, including
             // skipped data in solid blocks and TAR headers/padding.

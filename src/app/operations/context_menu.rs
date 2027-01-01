@@ -109,7 +109,12 @@ fn is_extract_all_shell_item(item: &crate::application::context_menu::ContextMen
 
     matches!(
         normalized_shell_text(&item.text).as_str(),
-        "extract all" | "extrair tudo" | "извлечь все" | "извлечь всё"
+        "extract all"
+            | "extrair tudo"
+            | "извлечь все"
+            | "извлечь всё"
+            | "εξαγωγή όλων"
+            | "全部提取"
     )
 }
 
@@ -238,24 +243,29 @@ fn convert_menu_item(
         )
 }
 
-fn insert_extract_all_pending_item(
+fn insert_extract_all_item(
     menu_items: &mut Vec<crate::application::context_menu::ContextMenuItem>,
+    archive: &std::path::Path,
+    shell_sent: bool,
 ) {
     use crate::application::context_menu::{
-        ContextMenuItem, EXTRACT_ALL_PENDING_COMMAND, EXTRACT_ALL_PENDING_ID,
+        ContextMenuItem, EXTRACT_ALL_ID, EXTRACT_ALL_PENDING_COMMAND, EXTRACT_ALL_PENDING_ID,
     };
 
-    if menu_items.iter().any(is_extract_all_pending_item) {
-        return;
-    }
     let Some(open_with_index) = menu_items.iter().position(is_open_with_menu_item) else {
         return;
     };
-
+    let (id, command) = if crate::infrastructure::archive_extract::supports_archive(archive) {
+        (EXTRACT_ALL_ID, "extract_all")
+    } else if shell_sent {
+        (EXTRACT_ALL_PENDING_ID, EXTRACT_ALL_PENDING_COMMAND)
+    } else {
+        return;
+    };
     menu_items.insert(
         open_with_index + 1,
-        ContextMenuItem::new(EXTRACT_ALL_PENDING_ID, t!("context_menu.extract_all"))
-            .with_command(EXTRACT_ALL_PENDING_COMMAND)
+        ContextMenuItem::new(id, t!("context_menu.extract_all"))
+            .with_command(command)
             .with_svg_icon("extract_all"),
     );
 }
@@ -279,6 +289,13 @@ fn promote_extract_all_shell_item(
     menu_items: &mut Vec<crate::application::context_menu::ContextMenuItem>,
     shell_items: &mut Vec<crate::application::context_menu::ContextMenuItem>,
 ) {
+    if menu_items
+        .iter()
+        .any(|item| item.id == crate::application::context_menu::EXTRACT_ALL_ID)
+    {
+        shell_items.retain(|item| !is_extract_all_shell_item(item));
+        return;
+    }
     let pending_index = menu_items.iter().position(is_extract_all_pending_item);
     let Some(extract_all_index) = shell_items.iter().position(is_extract_all_shell_item) else {
         if let Some(index) = pending_index {
@@ -702,8 +719,13 @@ impl ImageViewerApp {
         let paste_target = paths
             .first()
             .filter(|path| self.context_target_is_directory(_item_index, path));
+        // Archives are navigable like directories. Check the leaf itself to
+        // distinguish a real folder named like an archive, even under another
+        // such folder. Global search already supplies the physical item kind.
+        let archive_file = should_offer_extract_all(paths, is_empty_area, target_is_file)
+            && paste_target.is_none_or(|path| path.is_file());
         let paste_destination_is_archive = paste_target
-            .is_some_and(|path| Self::path_is_archive_namespace(path))
+            .is_some_and(|path| archive_file || Self::path_is_archive_namespace(path))
             || (paste_target.is_none() && self.current_location_is_archive_namespace());
         let can_tag_targets = !is_empty_area
             && !is_drive
@@ -1129,10 +1151,6 @@ impl ImageViewerApp {
             };
             self.context_menu_workers_active = shell_sent || open_with_sent;
 
-            if shell_sent && should_offer_extract_all(paths, is_empty_area, target_is_file) {
-                insert_extract_all_pending_item(&mut items);
-            }
-
             // Add a single loading placeholder for "Show more options".
             // All shell items are placed inside this submenu, so only one
             // placeholder is needed and the menu height stays stable.
@@ -1146,6 +1164,10 @@ impl ImageViewerApp {
                     ..Default::default()
                 });
             }
+        }
+
+        if archive_file {
+            insert_extract_all_item(&mut items, &paths[0], self.shell_menu_loading);
         }
 
         let in_search_view = uses_file_view_location
@@ -1630,7 +1652,7 @@ impl ImageViewerApp {
 mod tests {
     use super::{
         compress_menu_item, convert_menu_item, extract_all_shell_command_id,
-        insert_extract_all_pending_item, is_extract_all_pending_item, is_extract_all_shell_item,
+        insert_extract_all_item, is_extract_all_pending_item, is_extract_all_shell_item,
         is_new_shell_item, is_optical_disc_context_target, promote_extract_all_shell_item,
         should_offer_compress, should_offer_convert, should_offer_extract_all, CompressMenuContext,
     };
@@ -1835,13 +1857,39 @@ mod tests {
     }
 
     #[test]
+    fn internal_extract_all_stays_available_with_or_without_shell_items() {
+        use crate::application::context_menu::EXTRACT_ALL_ID;
+        for shell_sent in [true, false] {
+            let mut items =
+                vec![ContextMenuItem::new(-201, "Open with").with_command("openwith_placeholder")];
+            insert_extract_all_item(&mut items, std::path::Path::new("archive.ZIP"), shell_sent);
+            assert_eq!(items[1].id, EXTRACT_ALL_ID);
+            let mut shell_items = vec![ContextMenuItem::new(10, "Share")];
+            if shell_sent {
+                shell_items
+                    .push(ContextMenuItem::new(11, "Extract All").with_command("extractall"));
+                shell_items.push(ContextMenuItem::new(12, "Extrair tudo..."));
+            }
+            promote_extract_all_shell_item(&mut items, &mut shell_items);
+            assert_eq!(items.len(), 2);
+            assert_eq!(items[1].id, EXTRACT_ALL_ID);
+            assert_eq!(items[1].command_string.as_deref(), Some("extract_all"));
+            assert_eq!(shell_items.len(), 1);
+            assert_eq!(shell_items[0].id, 10);
+        }
+    }
+
+    #[test]
     fn inserts_and_replaces_extract_all_pending_item_in_place() {
         let mut menu_items = vec![
             ContextMenuItem::new(-201, "Open with").with_command("open_with_menu"),
             ContextMenuItem::new(-80, "Open in terminal"),
         ];
 
-        insert_extract_all_pending_item(&mut menu_items);
+        let archive = std::path::Path::new("file.gz");
+        insert_extract_all_item(&mut menu_items, archive, false);
+        assert_eq!(menu_items.len(), 2);
+        insert_extract_all_item(&mut menu_items, archive, true);
 
         assert_eq!(menu_items[1].id, EXTRACT_ALL_PENDING_ID);
         assert_eq!(

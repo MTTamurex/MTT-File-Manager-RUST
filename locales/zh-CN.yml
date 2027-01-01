@@ -1591,6 +1591,12 @@ pdfviewer:
 drive_slot:
   free_of: "可用%{free_val} %{free_unit}，总容量%{total_val} %{total_unit}"
 extract:
+  destination: "目标文件夹"
+  browse: "浏览…"
+  invalid_destination: "请输入有效目标文件夹的完整路径。"
+  open_when_done: "提取完成后在新标签页中打开文件夹"
+  submit: "提取"
+  completed: "提取完成。"
   title: "正在提取文件"
   items_extracted: "已提取"
   preparing: "准备中…"

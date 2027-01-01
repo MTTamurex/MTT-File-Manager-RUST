@@ -77,7 +77,27 @@ pub(super) fn extract(
         check_cancel(job.cancel)?;
         job.budget.scan(1)?;
         let mut entry = result.map_err(limits::decode_error)?;
-        if !entry.header().entry_type().is_dir() {
+        let kind = entry.header().entry_type();
+        // Global PAX records describe the archive, not a filesystem item.
+        if selection.is_all() && kind.is_pax_global_extensions() {
+            available.set(HEADER_BYTES);
+            continue;
+        }
+        if kind.is_dir() {
+            if selection.is_all() {
+                if let Some(relative) = selection.relative(&entry.path()?.to_string_lossy())? {
+                    job.directory(&relative)?;
+                }
+            }
+        } else {
+            // Never publish a link or special member as a successful empty file.
+            if selection.is_all()
+                && !kind.is_file()
+                && !kind.is_gnu_sparse()
+                && !kind.is_contiguous()
+            {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
             if let Some(relative) = selection.relative(&entry.path()?.to_string_lossy())? {
                 available.set(u64::MAX);
                 job.copy(&relative, entry.size(), &mut entry)?;

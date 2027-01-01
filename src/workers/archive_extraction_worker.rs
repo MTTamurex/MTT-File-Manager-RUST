@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender};
 
+use crate::app::dual_panel::ActivePanel;
 use crate::domain::undo::UndoEntry;
 use crate::infrastructure::archive_extract::{
     self, ExtractionCancelFlag, ExtractionFailure, ExtractionProblem, SharedExtractionProgress,
@@ -15,8 +16,15 @@ use crate::infrastructure::diagnostic_logger::{diag_error, field_label};
 use crate::infrastructure::windows::file_flags::WriteCompletion;
 use crate::workers::file_operation_worker::FileOperationResult;
 
+pub(crate) struct ExtractAllRequest {
+    pub archive: PathBuf,
+    pub dest_folder: PathBuf,
+    pub open_in: Option<ActivePanel>,
+}
+
 /// Request sent from the file-operation worker to the archive extraction worker.
 pub(crate) enum ArchiveExtractionRequest {
+    ExtractAll(ExtractAllRequest),
     Copy {
         paths: Vec<PathBuf>,
         dest_folder: PathBuf,
@@ -45,6 +53,14 @@ impl ArchiveExtractionRequest {
         cancel: &ExtractionCancelFlag,
     ) -> Result<(), ExtractionFailure> {
         let (paths, destination) = match self {
+            Self::ExtractAll(request) => {
+                return archive_extract::extract_all(
+                    &request.archive,
+                    &request.dest_folder,
+                    progress,
+                    cancel,
+                );
+            }
             Self::Copy {
                 paths, dest_folder, ..
             }
@@ -63,16 +79,20 @@ impl ArchiveExtractionRequest {
     /// may have written some, so Ctrl+Z says so instead of silently undoing
     /// an older operation.
     fn undo_entry(&self) -> UndoEntry {
-        match self {
-            Self::Copy { paths, .. } => UndoEntry::Copy {
-                items: Vec::new(),
-                left_behind: paths.len(),
-                finished_at: std::time::SystemTime::now(),
-            },
-            Self::MoveSingle { paths, .. } | Self::MoveBatch { paths, .. } => UndoEntry::Move {
-                items: Vec::new(),
-                left_behind: paths.len(),
-            },
+        let left_behind = match self {
+            Self::ExtractAll(_) => 1,
+            Self::Copy { paths, .. } => paths.len(),
+            Self::MoveSingle { paths, .. } | Self::MoveBatch { paths, .. } => {
+                return UndoEntry::Move {
+                    items: Vec::new(),
+                    left_behind: paths.len(),
+                };
+            }
+        };
+        UndoEntry::Copy {
+            items: Vec::new(),
+            left_behind,
+            finished_at: std::time::SystemTime::now(),
         }
     }
 }
@@ -118,31 +138,43 @@ pub(crate) fn start_archive_extraction_worker(
             let undo_entry = request.undo_entry();
 
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                if let Err(failure) = request.extract(&progress, &cancel) {
-                    let _ = result_sender.send(FileOperationResult::OperationFailed {
-                        message: failure_message(failure),
-                    });
-                    return;
-                }
+                let result = request.extract(&progress, &cancel);
                 let completed_at = WriteCompletion::now();
-                match request {
-                    ArchiveExtractionRequest::Copy {
-                        dest_folder,
-                        copied_dests,
-                        ..
-                    } => {
+                match (request, result) {
+                    (ArchiveExtractionRequest::ExtractAll(request), result) => {
+                        let _ = result_sender.send(FileOperationResult::ExtractionFinished {
+                            dest_folder: request.dest_folder,
+                            result: result.map(|()| request.open_in).map_err(failure_message),
+                        });
+                    }
+                    (_, Err(failure)) => {
+                        let _ = result_sender.send(FileOperationResult::OperationFailed {
+                            message: failure_message(failure),
+                        });
+                    }
+                    (
+                        ArchiveExtractionRequest::Copy {
+                            dest_folder,
+                            copied_dests,
+                            ..
+                        },
+                        Ok(()),
+                    ) => {
                         let _ = result_sender.send(FileOperationResult::CopyCompleted {
                             dest_folder,
                             copied_dests,
                             completed_at,
                         });
                     }
-                    ArchiveExtractionRequest::MoveSingle {
-                        paths,
-                        dest_folder,
-                        source_folder,
-                        moved_dest,
-                    } => {
+                    (
+                        ArchiveExtractionRequest::MoveSingle {
+                            paths,
+                            dest_folder,
+                            source_folder,
+                            moved_dest,
+                        },
+                        Ok(()),
+                    ) => {
                         let source_path = paths
                             .first()
                             .cloned()
@@ -155,14 +187,17 @@ pub(crate) fn start_archive_extraction_worker(
                             completed_at,
                         });
                     }
-                    ArchiveExtractionRequest::MoveBatch {
-                        dest_folder,
-                        source_folders,
-                        moved_files,
-                        known_moved_pairs,
-                        clipboard_paste_token,
-                        ..
-                    } => {
+                    (
+                        ArchiveExtractionRequest::MoveBatch {
+                            dest_folder,
+                            source_folders,
+                            moved_files,
+                            known_moved_pairs,
+                            clipboard_paste_token,
+                            ..
+                        },
+                        Ok(()),
+                    ) => {
                         if !source_folders.is_empty() {
                             let _ = result_sender.send(FileOperationResult::MoveBatchCompleted {
                                 source_folders,
@@ -215,6 +250,9 @@ pub(crate) fn start_archive_extraction_worker(
         diag_error("archive_extraction_worker", "spawn_failed", &[]);
     }
 }
+
+#[cfg(test)]
+mod extract_all_tests;
 
 #[cfg(test)]
 mod undo_tests {

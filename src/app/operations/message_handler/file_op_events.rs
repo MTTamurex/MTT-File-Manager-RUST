@@ -219,6 +219,20 @@ impl ImageViewerApp {
                         FileOperationResult::ClipboardFileCreated { path } => {
                             self.handle_clipboard_file_created(&path);
                         }
+                        FileOperationResult::ExtractionFinished {
+                            dest_folder,
+                            result,
+                        } => {
+                            // The destination itself may have been created by the worker.
+                            let folders = dest_folder
+                                .ancestors()
+                                .take(2)
+                                .map(Path::to_owned)
+                                .collect();
+                            self.handle_parent_folder_updates(folders, current_path_norm);
+                            self.request_global_search_refresh();
+                            self.finish_extract_all(&dest_folder, result);
+                        }
                         FileOperationResult::CompressionCompleted {
                             dest_folder,
                             archive_path,

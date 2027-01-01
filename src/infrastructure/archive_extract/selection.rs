@@ -10,7 +10,9 @@ enum Kind {
     Folder,
 }
 
+#[derive(Default)]
 pub(super) struct Selection {
+    all: bool,
     paths: HashMap<String, Option<Kind>>,
     longest: usize,
 }
@@ -21,8 +23,20 @@ fn components(path: &str) -> impl Iterator<Item = &str> {
 }
 
 impl Selection {
+    pub(super) fn all() -> Self {
+        Self {
+            all: true,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn is_all(&self) -> bool {
+        self.all
+    }
+
     pub(super) fn new(paths: &[&str]) -> Self {
         let mut selection = Self {
+            all: false,
             paths: HashMap::with_capacity(paths.len()),
             longest: 0,
         };
@@ -45,12 +59,34 @@ impl Selection {
         Ok(())
     }
 
-    /// Build lookup keys only up to the longest selection. In particular a
-    /// GNU long name must not make us hash every prefix of a huge path.
     pub(super) fn relative(&mut self, entry: &str) -> io::Result<Option<PathBuf>> {
         if components(entry).any(|part| part == "..") {
+            if self.all {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
             return Ok(None);
         }
+        let first = if self.all {
+            0
+        } else if let Some(first) = self.match_start(entry)? {
+            first
+        } else {
+            return Ok(None);
+        };
+        let mut relative = PathBuf::new();
+        for (depth, part) in components(entry).skip(first).enumerate() {
+            // Bound the result before allocating it or creating any directories.
+            if depth > super::limits::MAX_DIRECTORIES || part.len() > 3 * 255 {
+                return Err(super::limit_exceeded());
+            }
+            relative.push(sanitize(part));
+        }
+        Ok((!relative.as_os_str().is_empty()).then_some(relative))
+    }
+
+    /// Build lookup keys only up to the longest selection. In particular a
+    /// GNU long name must not make us hash every prefix of a huge path.
+    fn match_start(&mut self, entry: &str) -> io::Result<Option<usize>> {
         let mut parts = components(entry).enumerate().peekable();
         let mut key = String::with_capacity(entry.len().min(self.longest));
         let mut first = None;
@@ -79,20 +115,11 @@ impl Selection {
                 }
             }
         }
-        let Some(first) = first else { return Ok(None) };
-        let mut relative = PathBuf::new();
-        for (depth, part) in components(entry).skip(first).enumerate() {
-            // Bound the result before allocating it or creating any directories.
-            if depth > super::limits::MAX_DIRECTORIES || part.len() > 3 * 255 {
-                return Err(super::limit_exceeded());
-            }
-            relative.push(sanitize(part));
-        }
-        Ok(Some(relative))
+        Ok(first)
     }
 }
 
-fn sanitize(name: &str) -> String {
+pub(super) fn sanitize(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| match c {

@@ -3,6 +3,7 @@ use crate::infrastructure::windows::file_properties::general::downloaded_mark;
 use base64::{engine::general_purpose::STANDARD, Engine};
 
 mod destination;
+mod extract_all;
 
 fn zip_files(items: &[(&str, &[u8])]) -> Vec<u8> {
     let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));

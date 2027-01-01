@@ -215,6 +215,7 @@ pub(super) fn extract(job: &mut Job<'_>, file: &File, selection: &mut Selection)
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut matching = 0;
+    let mut directories = 0;
     {
         // RAR_SKIP in extract mode may decompress all preceding solid data.
         // List mode counts entries without that extra decompression pass.
@@ -223,7 +224,11 @@ pub(super) fn extract(job: &mut Job<'_>, file: &File, selection: &mut Selection)
             check_cancel(job.cancel)?;
             let Some(entry) = listing.next()? else { break };
             job.budget.scan(1)?;
-            if !entry.directory && selection.relative(&entry.name)?.is_some() {
+            if entry.directory {
+                if selection.is_all() {
+                    directories += 1;
+                }
+            } else if selection.relative(&entry.name)?.is_some() {
                 matching += 1;
             }
             listing.skip()?;
@@ -232,11 +237,17 @@ pub(super) fn extract(job: &mut Job<'_>, file: &File, selection: &mut Selection)
     selection.check_matches()?;
     job.set_total(matching)?;
     let mut archive = Archive::open(&path, rar::RAR_OM_EXTRACT)?;
-    while matching > 0 {
+    while matching > 0 || directories > 0 {
         check_cancel(job.cancel)?;
         let entry = archive.next()?.ok_or(io::ErrorKind::UnexpectedEof)?;
         job.budget.scan(1)?;
         if entry.directory {
+            if selection.is_all() {
+                if let Some(relative) = selection.relative(&entry.name)? {
+                    job.directory(&relative)?;
+                }
+                directories -= 1;
+            }
             archive.skip()?;
             continue;
         }

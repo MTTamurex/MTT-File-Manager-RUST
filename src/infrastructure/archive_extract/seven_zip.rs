@@ -87,7 +87,13 @@ pub(super) fn extract(job: &mut Job<'_>, file: File, selection: &mut Selection) 
     }
     for (index, entry) in archive.files.iter().enumerate() {
         check_cancel(cancel)?;
-        if !entry.is_directory() && archive.stream_map.file_block_index[index].is_none() {
+        if entry.is_directory() {
+            if selection.is_all() {
+                if let Some(relative) = selection.relative(entry.name())? {
+                    job.directory(&relative)?;
+                }
+            }
+        } else if archive.stream_map.file_block_index[index].is_none() {
             if let Some(relative) = selection.relative(entry.name())? {
                 job.copy(&relative, entry.size(), &mut io::empty())?;
             }

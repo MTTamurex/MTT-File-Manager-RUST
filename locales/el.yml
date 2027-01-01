@@ -1591,6 +1591,12 @@ pdfviewer:
 drive_slot:
   free_of: "%{free_val} %{free_unit} ελεύθερα από %{total_val} %{total_unit}"
 extract:
+  destination: "Φάκελος προορισμού"
+  browse: "Αναζήτηση…"
+  invalid_destination: "Εισαγάγετε την πλήρη διαδρομή ενός έγκυρου φακέλου προορισμού."
+  open_when_done: "Άνοιγμα του φακέλου σε νέα καρτέλα μετά την εξαγωγή"
+  submit: "Εξαγωγή"
+  completed: "Η εξαγωγή ολοκληρώθηκε."
   title: "Εξαγωγή στοιχείων"
   items_extracted: "εξήχθησαν"
   preparing: "Προετοιμασία…"

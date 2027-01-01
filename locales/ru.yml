@@ -1591,6 +1591,12 @@ pdfviewer:
 drive_slot:
   free_of: "Свободно %{free_val} %{free_unit} из %{total_val} %{total_unit}"
 extract:
+  destination: "Папка назначения"
+  browse: "Обзор…"
+  invalid_destination: "Укажите полный путь к допустимой папке назначения."
+  open_when_done: "Открыть папку в новой вкладке после извлечения"
+  submit: "Извлечь"
+  completed: "Извлечение завершено."
   title: "Извлечение элементов"
   items_extracted: "извлечено"
   preparing: "Подготовка…"

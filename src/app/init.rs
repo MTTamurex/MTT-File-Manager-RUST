@@ -966,6 +966,8 @@ impl ImageViewerApp {
             show_save_group_dialog: false,
             tab_dialog: None,
             folder_with_selection: None,
+            extract_all_dialog: None,
+            pending_extracted_folders: Vec::new(),
 
             tag_definitions,
             sorted_tag_ids,

@@ -1591,6 +1591,12 @@ pdfviewer:
 drive_slot:
   free_of: "%{free_val} %{free_unit} free of %{total_val} %{total_unit}"
 extract:
+  destination: "Destination folder"
+  browse: "Browse…"
+  invalid_destination: "Enter the full path to a valid destination folder."
+  open_when_done: "Open the folder in a new tab when finished"
+  submit: "Extract"
+  completed: "Extraction complete."
   title: "Extracting items"
   items_extracted: "extracted"
   preparing: "Preparing…"
