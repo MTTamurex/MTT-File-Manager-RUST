@@ -50,7 +50,7 @@ pub(crate) fn tab_title_for_path(path: &str) -> String {
 /// largest unbounded RAM growth vector in long sessions. Creation paths must
 /// check `TabManager::can_add_tab` and surface the limit to the user. Dual-panel
 /// workspaces have a separate shared cap for their left/right pane tabs.
-pub const MAX_TABS: usize = 20;
+pub const MAX_TABS: usize = 40;
 
 /// Represents a single browser tab
 #[derive(Clone)]
